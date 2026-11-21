@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - 减仓、平仓委托同样经过检查。`close_position` / `order_target*(…, 0)` 平仓前要先撤 bracket 止损止盈子单：有检查时先检查平仓委托，被拒则子单不撤。
     - 检查应当无状态：同一个检查对象被本次运行的全部策略共用。它针对经策略公开下单接口提交的委托，不是防范策略代码本身的安全边界。
     - 不传或传空列表时行为与结果同之前完全一致。检查列表不入存档，运行结束后也不留在策略实例上；`run_from_checkpoint` 同样接受 `pre_trade_checks`，续跑时需重新传入，不传则续跑段没有检查；`run_grid_search` 多进程时检查须可 pickle。
+- **`Tick` 增加一档盘口 `bid_price` / `ask_price` / `bid_volume` / `ask_volume`**：构造时以关键字参数传入，不传为 `None`，原有构造方式不变；旧版本 pickle / 存档中的 `Tick` 还原为无报价。CTP 网关按 `BidPrice1` / `AskPrice1` / `BidVolume1` / `AskVolume1` 填充，CTP 表示无报价的 DBL_MAX 或 0 转为 `None`。
 
 ### Fixed
 - **实盘柜台下没给数量的止损单不生效**：`sell(trigger_price=...)` 这类不给数量的止损单在回测里按持仓挂出，实盘柜台（`broker_live`）下却以数量 0 登记进本地止损簿，触发时报不出任何委托，等于没有止损，也没有任何提示。现在登记前先按普通单的口径定出数量（卖出取可用持仓，买入走 sizer）；定出的数量不为正时不登记、返回空回执并记一条告警。给了数量的止损单不受影响。
