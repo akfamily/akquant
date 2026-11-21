@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - 减仓、平仓委托同样经过检查。`close_position` / `order_target*(…, 0)` 平仓前要先撤 bracket 止损止盈子单：有检查时先检查平仓委托，被拒则子单不撤。
     - 检查应当无状态：同一个检查对象被本次运行的全部策略共用。它针对经策略公开下单接口提交的委托，不是防范策略代码本身的安全边界。
     - 不传或传空列表时行为与结果同之前完全一致。检查列表不入存档，运行结束后也不留在策略实例上；`run_from_checkpoint` 同样接受 `pre_trade_checks`，续跑时需重新传入，不传则续跑段没有检查；`run_grid_search` 多进程时检查须可 pickle。
+- **期权定价模块 `akquant.option`**：Black-76 欧式定价与 Greeks、美式期货期权的 BAW 近似、隐含波动率、按认购-认沽平价反推远期，以及期货交易所期权代码解析（覆盖大商所、郑商所、上期所、能源中心、广期所、中金所的代码格式，含大商所、郑商所月度期权）。Black-76 部分在 Rust 中批量计算、长数组多线程，6 核机器上 5 万个合约求隐含波动率约 10 毫秒；隐含波动率按波动率步长收敛，深度实值、深度虚值等 vega 极小的合约也能解到 1e-6 以内。顶层导出，可直接用 `aq.option`。
 - **`Tick` 增加一档盘口 `bid_price` / `ask_price` / `bid_volume` / `ask_volume`**：构造时以关键字参数传入，不传为 `None`，原有构造方式不变；旧版本 pickle / 存档中的 `Tick` 还原为无报价。CTP 网关按 `BidPrice1` / `AskPrice1` / `BidVolume1` / `AskVolume1` 填充，CTP 表示无报价的 DBL_MAX 或 0 转为 `None`。
 
 ### Fixed
