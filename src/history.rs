@@ -527,6 +527,45 @@ impl HistoryBuffer {
             .get(symbol)
             .is_some_and(|h| !h.timestamps.is_empty())
     }
+
+    /// 清除某标的的 bar 序列与它的全部窗口序列; tick 序列与其他标的不动。
+    ///
+    /// 整条序列移除而不是就地清空: 之后的第一次写入按当前容量新建序列, 上一视图
+    /// (见 [`SymbolHistory::previous_view`])随之从头记起, 不会拼出"旧序列的被挤掉
+    /// 一行 + 新序列"这种跨口径的视图。
+    pub fn clear_bar_history(&mut self, symbol: &str) {
+        self.data.remove(symbol);
+        self.window_data.retain(|(s, _), _| s != symbol);
+    }
+}
+
+/// 把一批基础 bar 灌进历史缓冲并喂给窗口聚合器, 返回回放序列。
+///
+/// 闭合出的窗口 bar 只写窗口历史, 不派发回调。回放序列里每根基础 bar 之后紧跟它
+/// 闭合出的窗口 bar(`freq` 为窗口周期), 与实盘 `on_bar` 先于 `on_window_bar` 的
+/// 派发顺序一致。调用方须保证 `bars` 已按 (symbol, timestamp) 升序。
+///
+/// `on_base_row` 在每根基础 bar 写入后调用, 参数是该 bar 与写入的
+/// (时间戳, 最高价, 最低价); 容量为 0 未写入时不调用。
+pub(crate) fn feed_bars(
+    buffer: &mut HistoryBuffer,
+    aggregator: &mut crate::data::WindowAggregator,
+    bars: Vec<Bar>,
+    mut on_base_row: impl FnMut(&Bar, i64, f64, f64),
+) -> Vec<Bar> {
+    let mut events = Vec::with_capacity(bars.len());
+    for bar in bars {
+        if let Some((ts, high, low)) = buffer.update(&bar) {
+            on_base_row(&bar, ts, high, low);
+        }
+        let closed = aggregator.update(&bar);
+        events.push(bar);
+        for window_bar in closed {
+            buffer.update_window(&window_bar);
+            events.push(window_bar);
+        }
+    }
+    events
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -609,6 +648,105 @@ impl From<HistoryBufferSnapshot> for HistoryBuffer {
                 .collect(),
             default_capacity: snapshot.default_capacity,
         }
+    }
+}
+
+#[cfg(test)]
+mod replace_tests {
+    use super::{HistoryBuffer, feed_bars};
+    use crate::data::{WindowAggregator, WindowSubscription};
+    use crate::model::{Bar, Tick};
+    use rust_decimal::Decimal;
+    use std::collections::HashMap;
+
+    const BASE: i64 = 1_704_159_060_000_000_000; // 2024-01-02 09:31:00 +08:00
+    const MINUTE: i64 = 60_000_000_000;
+
+    fn bar(symbol: &str, minute: i64, close: i64) -> Bar {
+        Bar {
+            timestamp: BASE + minute * MINUTE,
+            open: Decimal::from(close),
+            high: Decimal::from(close),
+            low: Decimal::from(close),
+            close: Decimal::from(close),
+            volume: Decimal::from(1),
+            symbol: symbol.to_string(),
+            extra: HashMap::new(),
+            freq: None,
+            interval_start: None,
+        }
+    }
+
+    fn aggregator() -> WindowAggregator {
+        let mut aggregator = WindowAggregator::with_clock(None, 8 * 3600);
+        aggregator
+            .configure(
+                vec![WindowSubscription::parse(None, "5min", None).unwrap()],
+                Some(1),
+            )
+            .unwrap();
+        aggregator
+    }
+
+    #[test]
+    fn clear_bar_history_drops_base_and_window_series_of_one_symbol_only() {
+        let mut buffer = HistoryBuffer::new(100);
+        let mut agg = aggregator();
+        let bars: Vec<Bar> = (0..7)
+            .flat_map(|i| [bar("X", i, 10 + i), bar("Y", i, 50 + i)])
+            .collect();
+        feed_bars(&mut buffer, &mut agg, bars, |_, _, _, _| {});
+        buffer.update_tick(&Tick {
+            timestamp: BASE,
+            price: Decimal::from(9),
+            volume: Decimal::from(1),
+            symbol: "X".to_string(),
+        });
+        assert!(buffer.has_window_history("X", "5min"));
+
+        buffer.clear_bar_history("X");
+
+        assert!(buffer.get_history("X").is_none());
+        assert!(buffer.get_window_history("X", "5min").is_none());
+        // tick 序列与其他标的不动
+        assert_eq!(buffer.get_tick_history("X").unwrap().closes.len(), 1);
+        assert_eq!(buffer.get_history("Y").unwrap().closes.len(), 7);
+        assert_eq!(
+            buffer.get_window_history("Y", "5min").unwrap().closes[0],
+            54.0
+        );
+    }
+
+    #[test]
+    fn discard_forming_drops_partial_windows_of_one_symbol_only() {
+        let mut buffer = HistoryBuffer::new(100);
+        let mut agg = aggregator();
+        let bars = vec![bar("X", 0, 10), bar("Y", 0, 50)];
+        feed_bars(&mut buffer, &mut agg, bars, |_, _, _, _| {});
+        assert!(agg.is_forming("X", "5min"));
+
+        agg.discard_forming("X");
+
+        assert!(!agg.is_forming("X", "5min"));
+        assert_eq!(agg.current("Y", "5min").unwrap().close, Decimal::from(50));
+    }
+
+    #[test]
+    fn feed_bars_reports_each_written_base_row() {
+        let mut buffer = HistoryBuffer::new(100);
+        let mut agg = aggregator();
+        let mut rows = Vec::new();
+        let events = feed_bars(
+            &mut buffer,
+            &mut agg,
+            (0..5).map(|i| bar("X", i, 10 + i)).collect(),
+            |bar, ts, high, low| rows.push((bar.symbol.clone(), ts, high, low)),
+        );
+        // 5 根基础 bar + 第 5 根(09:35)闭合出的一根窗口 bar
+        assert_eq!(events.len(), 6);
+        assert_eq!(events[5].freq.as_deref(), Some("5min"));
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[4], ("X".to_string(), BASE + 4 * MINUTE, 14.0, 14.0));
     }
 }
 
