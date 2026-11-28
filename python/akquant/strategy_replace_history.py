@@ -122,6 +122,11 @@ def replace_history(strategy: Any, data: Any) -> None:
         if result.depth > int(getattr(member, "_history_depth", 0) or 0):
             member._history_depth = result.depth
 
+    # 重建开始前告知指标流的消费方: 这些标的此前发出的指标点已作废。
+    _emit_reset_markers(
+        plans, bar_counts, int(now_ns) if now_ns is not None else time.time_ns()
+    )
+
     tails: Dict[Tuple[str, Optional[str]], int] = {}
     last_base: Dict[str, Any] = {}
     last_event: Dict[Tuple[str, Optional[str]], Any] = {}
@@ -205,6 +210,43 @@ def _flush_snapshots(strategy: Any) -> None:
     )
     if callable(flush):
         flush()
+
+
+def _emit_reset_markers(
+    plans: List[Tuple[Any, List[_Affected]]],
+    bar_counts: Dict[str, int],
+    timestamp_ns: int,
+) -> None:
+    """对每个被替换标的发一条重建标记(sink 的可选方法 ``reset_series``).
+
+    标记里列出受影响的线: 各策略实例里画图(``plot=True``)且与该标的有关的声明,
+    多值指标按分量展开。同一会话的策略共用一个 sink, 每个标的只发一条; 累积型
+    sink 借此删掉旧点。策略用 ``record_indicator`` 手工上报的点不在其列。
+    """
+    by_sink: Dict[int, Tuple[Any, Dict[str, List[Tuple[str, str]]]]] = {}
+    for member, affected in plans:
+        sink = getattr(member, "_indicator_recorder", None)
+        if sink is None or not callable(getattr(sink, "reset_series", None)):
+            continue
+        _, per_symbol = by_sink.setdefault(
+            id(sink), (sink, {symbol: [] for symbol in sorted(bar_counts)})
+        )
+        owner = str(getattr(member, "_owner_strategy_id", None) or "_default")
+        for name, item, targets in affected:
+            if not item.plot:
+                continue
+            for symbol in targets:
+                per_symbol[symbol].extend(
+                    (owner, entry.key) for entry in item.report_entries(name, None)
+                )
+    for sink, per_symbol in by_sink.values():
+        for symbol, series in per_symbol.items():
+            sink.reset_series(
+                symbol=symbol,
+                series=series,
+                reason="replace_history",
+                timestamp=timestamp_ns,
+            )
 
 
 def _reset_declaration(item: IndicatorDeclaration, symbol: str) -> None:

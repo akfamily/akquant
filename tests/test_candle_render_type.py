@@ -441,9 +441,10 @@ def test_v15_events_default_group_role_to_empty() -> None:
     assert (item["group"], item["role"]) == ("", "")
 
 
-def test_stream_schema_version_is_1_6() -> None:
-    """契约升到 1.6."""
-    assert aq.STREAM_SCHEMA_VERSION == "1.7"
+def test_stream_schema_version_is_at_least_1_6() -> None:
+    """契约不低于 1.6(candle 的 group/role 自 1.6 起)."""
+    major, _, minor = aq.STREAM_SCHEMA_VERSION.partition(".")
+    assert (int(major), int(minor)) >= (1, 6), aq.STREAM_SCHEMA_VERSION
 
 
 # ------------------------------------------------------------- 第三方 sink
