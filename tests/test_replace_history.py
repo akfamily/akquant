@@ -1,0 +1,1009 @@
+"""Strategy.replace_history: 实盘会话运行中替换历史并重建指标.
+
+全部走真实实盘路径(``broker="replay"`` + ``trading_mode="paper"``)。行情是 1 分钟
+K 线, 第 ``m`` 分钟(10:01 起)主标的收盘 ``10 + m``、副标的收盘 ``50 + m``; 替换用的
+新历史收盘为 ``100 + m``, 与旧口径一眼可分。指标期望值一律用 numpy 独立算出。
+"""
+
+import logging
+import pickle
+from typing import Any, Dict, List, Optional
+
+import akquant as aq
+import numpy as np
+import pandas as pd
+import pytest
+from akquant import AssetType, Instrument, Strategy, run_backtest, run_live
+from akquant.akquant import Bar
+
+SYM = "600000.SH"
+OTHER = "000001.SZ"
+BASE = pd.Timestamp("2024-01-02 10:01:00", tz="Asia/Shanghai")
+
+
+def _instrument(symbol: str) -> Instrument:
+    return Instrument(
+        symbol=symbol,
+        asset_type=AssetType.Stock,
+        multiplier=1.0,
+        margin_ratio=1.0,
+        tick_size=0.01,
+        lot_size=1,
+        option_type=None,
+        strike_price=None,
+        expiry_date=None,
+    )
+
+
+def _stamp(minute: int) -> pd.Timestamp:
+    return BASE + pd.Timedelta(minutes=minute)
+
+
+def _bar(close: float, minute: int, symbol: str = SYM) -> Bar:
+    return Bar(
+        timestamp=int(_stamp(minute).value),
+        open=close,
+        high=close + 0.5,
+        low=close - 0.5,
+        close=close,
+        volume=1000.0,
+        symbol=symbol,
+    )
+
+
+def _live_bars(count: int) -> List[Bar]:
+    """两个标的各 count 根, 按时间交错(同一分钟主标的在前)."""
+    bars: List[Bar] = []
+    for minute in range(count):
+        bars.append(_bar(10.0 + minute, minute))
+        bars.append(_bar(50.0 + minute, minute, OTHER))
+    return bars
+
+
+def _new_frame(minutes: range, symbol: Optional[str] = None) -> pd.DataFrame:
+    """新口径历史: 第 m 分钟收盘 100 + m. symbol 非空时带 symbol 列."""
+    closes = [100.0 + m for m in minutes]
+    data: Dict[str, Any] = {
+        "open": closes,
+        "high": [c + 0.5 for c in closes],
+        "low": [c - 0.5 for c in closes],
+        "close": closes,
+        "volume": [1000.0] * len(closes),
+    }
+    if symbol is not None:
+        data["symbol"] = [symbol] * len(closes)
+    return pd.DataFrame(data, index=pd.DatetimeIndex([_stamp(m) for m in minutes]))
+
+
+def _run(strategy: Any, *, bars: int = 8, **kwargs: Any) -> Any:
+    run_live(
+        strategy_cls=strategy,
+        instruments=[_instrument(SYM), _instrument(OTHER)],
+        broker="replay",
+        trading_mode="paper",
+        gateway_options={"bars": _live_bars(bars), "freq": "1min"},
+        cash=1_000_000.0,
+        show_progress=False,
+        duration="60s",
+        **kwargs,
+    )
+    return strategy
+
+
+def _minute(bar: Bar) -> int:
+    return int((int(bar.timestamp) - int(BASE.value)) // 60_000_000_000)
+
+
+class _Base(Strategy):
+    """在主标的第 ``at`` 分钟的 on_bar 里调用 ``replace_history``."""
+
+    at = 3
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.set_history_depth(50)
+        self.seen: Dict[str, Any] = {}
+        self.error: Optional[BaseException] = None
+        self.on_bar_calls = 0
+
+    def data(self) -> Any:
+        return {SYM: _new_frame(range(self.at + 1))}
+
+    def before(self) -> None:
+        """替换前的取证(子类覆写)."""
+
+    def after(self) -> None:
+        """替换后的取证(子类覆写)."""
+
+    def later(self, bar: Bar) -> None:
+        """替换之后每根主标的 bar 的取证(子类覆写)."""
+
+    def on_bar(self, bar: Bar) -> None:
+        self.on_bar_calls += 1
+        if bar.symbol != SYM:
+            return
+        minute = _minute(bar)
+        if minute == self.at:
+            self.before()
+            try:
+                self.replace_history(self.data())
+            except Exception as exc:  # noqa: BLE001 - 带出来断言
+                self.error = exc
+                return
+            self.after()
+        elif minute > self.at:
+            self.later(bar)
+
+
+# --- R5 / R6 / R9: 历史 ---------------------------------------------------
+
+
+class _HistoryProbe(_Base):
+    def before(self) -> None:
+        self.seen["before"] = list(self.get_history(4))
+        self.seen["other_before"] = list(self.get_history(3, OTHER))
+
+    def after(self) -> None:
+        self.seen["after"] = list(self.get_history(4))
+        self.seen["after_high"] = list(self.get_history_multi(4)["high"])
+        self.seen["other_after"] = list(self.get_history(3, OTHER))
+
+    def later(self, bar: Bar) -> None:
+        self.seen.setdefault("next", list(self.get_history(5)))
+
+
+def test_replaced_symbol_reads_new_history_and_others_are_untouched() -> None:
+    """R5/R6/R9: 返回后 get_history 即为新数据; 未替换的标的不变."""
+    strategy = _run(_HistoryProbe())
+    assert strategy.error is None, repr(strategy.error)
+    assert strategy.seen["before"] == [10.0, 11.0, 12.0, 13.0]
+    assert strategy.seen["after"] == [100.0, 101.0, 102.0, 103.0]
+    assert strategy.seen["after_high"] == [100.5, 101.5, 102.5, 103.5]
+    assert strategy.seen["other_after"] == strategy.seen["other_before"]
+    assert 50.0 in strategy.seen["other_before"]
+    # 之后的实盘 bar 接在新历史后面
+    assert strategy.seen["next"] == [100.0, 101.0, 102.0, 103.0, 14.0]
+
+
+class _ListInput(_HistoryProbe):
+    def data(self) -> Any:
+        return [_bar(100.0 + m, m) for m in range(self.at + 1)]
+
+
+class _FrameInput(_HistoryProbe):
+    def data(self) -> Any:
+        return _new_frame(range(self.at + 1), symbol=SYM)
+
+
+@pytest.mark.parametrize("strategy_cls", [_ListInput, _FrameInput])
+def test_accepts_the_same_input_shapes_as_preload_history(strategy_cls: Any) -> None:
+    """R1: list[Bar] 与带 symbol 列的 DataFrame 同样可用."""
+    strategy = _run(strategy_cls())
+    assert strategy.error is None, repr(strategy.error)
+    assert strategy.seen["after"] == [100.0, 101.0, 102.0, 103.0]
+
+
+class _ShallowDepth(_Base):
+    def __init__(self) -> None:
+        super().__init__()
+        self.set_history_depth(3)
+
+    def data(self) -> Any:
+        # 10 根: 09:55～10:04
+        return {SYM: _new_frame(range(-6, self.at + 1))}
+
+    def after(self) -> None:
+        self.seen["after"] = list(self.get_history(10))
+        self.seen["other"] = list(self.get_history(3, OTHER))
+
+
+def test_capacity_grows_to_fit_new_history_without_clearing_others() -> None:
+    """R8: 新数据比容量长时加长, 其他标的的历史不被清掉."""
+    strategy = _run(_ShallowDepth())
+    assert strategy.error is None, repr(strategy.error)
+    assert strategy.seen["after"] == [100.0 + m for m in range(-6, 4)]
+    assert not np.isnan(strategy.seen["other"]).all()
+
+
+class _NoDepth(Strategy):
+    """从不 set_history_depth 的策略: 替换后历史即可读."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.seen: List[Any] = []
+
+    def on_bar(self, bar: Bar) -> None:
+        if bar.symbol == SYM and _minute(bar) == 3:
+            self.replace_history({SYM: _new_frame(range(4))})
+            self.seen.append(list(self.get_history(4)))
+
+
+def test_history_becomes_readable_without_explicit_depth() -> None:
+    """R8/R9: 未设历史深度的策略, 替换后 get_history 直接可用."""
+    strategy = _run(_NoDepth())
+    assert strategy.seen == [[100.0, 101.0, 102.0, 103.0]]
+
+
+# --- R12: 指标 ------------------------------------------------------------
+
+
+class _PyMean:
+    """用户自写的增量均值指标(纯 Python, 可 deepcopy / pickle)."""
+
+    def __init__(self, period: int) -> None:
+        self.period = period
+        self.values: List[float] = []
+        self.value: Optional[float] = None
+
+    def update(self, x: float) -> Optional[float]:
+        self.values.append(float(x))
+        window = self.values[-self.period :]
+        self.value = sum(window) / len(window) if len(window) == self.period else None
+        return self.value
+
+
+def _sma_factory() -> Any:
+    return aq.SMA(3)
+
+
+def _py_factory() -> Any:
+    return _PyMean(3)
+
+
+class _SmaProbe(_Base):
+    """SMA(3), 声明方式由子类决定; 新历史只有两根(10:03、10:04), 不够一个窗口.
+
+    只给两根是为了让"指标是不是全新状态"看得出来: 全新的 SMA(3) 吃两根还没有值,
+    沿用旧状态的会把旧口径的收盘价算进去而给出一个数。
+    """
+
+    #: 声明写在哪: "init" 或 "start"
+    where = "start"
+    #: 声明方式: "factory" / "shared"(内建指标实例) / "python"(自写指标实例)
+    kind = "factory"
+
+    def data(self) -> Any:
+        return {SYM: _new_frame(range(self.at - 1, self.at + 1))}
+
+    def __init__(self) -> None:
+        super().__init__()
+        if self.where == "init":
+            self.sma = self._declare()
+
+    def on_start(self) -> None:
+        if self.where == "start":
+            self.sma = self._declare()
+
+    def _declare(self) -> Any:
+        if self.kind == "factory":
+            return self.I(factory=_sma_factory, name="sma3")
+        instance = aq.SMA(3) if self.kind == "shared" else _PyMean(3)
+        return self.I(instance, name="sma3", symbols=[SYM])
+
+    def before(self) -> None:
+        self.seen["before"] = self.sma.of(SYM)[0]
+
+    def after(self) -> None:
+        binding = self.sma.of(SYM)
+        self.seen["after"] = (binding[0], binding[1], len(binding))
+
+    def later(self, bar: Bar) -> None:
+        self.seen.setdefault("next", self.sma[0])
+
+
+class _FactoryInStart(_SmaProbe):
+    where, kind = "start", "factory"
+
+
+class _SharedInStart(_SmaProbe):
+    where, kind = "start", "shared"
+
+
+class _SharedInInit(_SmaProbe):
+    where, kind = "init", "shared"
+
+
+class _PythonSharedInStart(_SmaProbe):
+    where, kind = "start", "python"
+
+
+class _PythonSharedInInit(_SmaProbe):
+    where, kind = "init", "python"
+
+
+@pytest.mark.parametrize(
+    "strategy_cls",
+    [
+        _FactoryInStart,
+        _SharedInStart,
+        _SharedInInit,
+        _PythonSharedInStart,
+        _PythonSharedInInit,
+    ],
+)
+def test_sma_is_rebuilt_from_new_history_then_continues_live(strategy_cls: Any) -> None:
+    """R12: 指标 = 全新实例 + 新历史逐根推进, 之后的实盘 bar 接着算."""
+    strategy = _run(strategy_cls())
+    assert strategy.error is None, repr(strategy.error)
+    assert strategy.seen["before"] == pytest.approx(np.mean([11.0, 12.0, 13.0]))
+    # 两根新 bar 各推进一次, 都还没有值; 回溯缓冲里也只有这两格
+    assert strategy.seen["after"] == (None, None, 2)
+    assert strategy.seen["next"] == pytest.approx(np.mean([102.0, 103.0, 14.0]))
+
+
+class _OtherSymbolSma(_Base):
+    def on_start(self) -> None:
+        self.sma = self.I(factory=_sma_factory, name="sma3")
+        self.other_values: List[Any] = []
+
+    def on_bar(self, bar: Bar) -> None:
+        super().on_bar(bar)
+        if bar.symbol == OTHER:
+            self.other_values.append(self.sma[0])
+
+
+def test_indicators_of_other_symbols_keep_their_state() -> None:
+    """R5: 未替换标的的指标序列与不调用 replace_history 时逐根相同."""
+
+    class _Never(_OtherSymbolSma):
+        at = 10_000
+
+    replaced = _run(_OtherSymbolSma())
+    untouched = _run(_Never())
+    assert replaced.error is None, repr(replaced.error)
+    assert replaced.other_values == untouched.other_values
+    assert replaced.other_values[-1] == pytest.approx(np.mean([55.0, 56.0, 57.0]))
+
+
+# --- R6 / R9 / R12: 窗口 --------------------------------------------------
+
+
+class _WindowProbe(_Base):
+    """5 分钟窗口 + 窗口周期 SMA(2); 盘中(10:07)替换, 新数据 10:01～10:07."""
+
+    at = 6
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.subscribe_bars("5min")
+        self.windows: List[Any] = []
+
+    def on_start(self) -> None:
+        self.wsma = self.I(aq.SMA(2), name="wsma", freq="5min", symbols=[SYM])
+
+    def after(self) -> None:
+        self.seen["window_history"] = list(self.get_history(1, freq="5min"))
+        forming = self.current_window(SYM, "5min")
+        assert forming is not None
+        self.seen["forming"] = (forming.open, forming.close, forming.high)
+        self.seen["wsma"] = self.wsma.of(SYM)[0]
+
+    def on_window_bar(self, bar: Bar) -> None:
+        if bar.symbol == SYM:
+            self.windows.append(
+                (_minute(bar), bar.open, bar.close, bar.high, self.wsma[0])
+            )
+
+
+def test_window_history_and_forming_window_are_reaggregated() -> None:
+    """R6/R9: 窗口历史由新基础 bar 聚合; 在形成窗口重建后, 下一根窗口 bar 的值正确."""
+    strategy = _run(_WindowProbe(), bars=12)
+    assert strategy.error is None, repr(strategy.error)
+    # 新数据 10:01～10:05 闭合一根窗口(收盘 104); 10:06、10:07 在形成
+    assert strategy.seen["window_history"] == [104.0]
+    assert strategy.seen["forming"] == (105.0, 106.0, 106.5)
+    assert strategy.seen["wsma"] is None  # SMA(2) 只吃到一根窗口
+    # 替换前 10:05 那根按旧数据闭合(收盘 14); 之后 10:10 的窗口 = 新数据的
+    # 10:06、10:07 + 实盘的 10:08～10:10(收盘 17、18、19)
+    assert strategy.windows[0][:3] == (4, 10.0, 14.0)
+    minute, open_, close, high, wsma = strategy.windows[1]
+    assert (minute, open_, close, high) == (9, 105.0, 19.0, 106.5)
+    assert wsma == pytest.approx(np.mean([104.0, 19.0]))
+
+
+class _WindowBoundaryProbe(_Base):
+    """在闭合窗口的那根基础 bar(10:05)上替换: 引擎随后才派发这根旧窗口 bar."""
+
+    at = 4
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.subscribe_bars("5min")
+        self.window_calls: List[int] = []
+
+    def on_start(self) -> None:
+        self.wsma = self.I(aq.SMA(2), name="wsma", freq="5min", symbols=[SYM])
+
+    def data(self) -> Any:
+        # 09:56～10:05: 闭合 10:00(收盘 99)与 10:05(收盘 104)两根窗口
+        return {SYM: _new_frame(range(-5, self.at + 1))}
+
+    def after(self) -> None:
+        self.seen["wsma"] = self.wsma.of(SYM)[0]
+
+    def later(self, bar: Bar) -> None:
+        self.seen.setdefault("wsma_next", self.wsma.of(SYM)[0])
+
+    def on_window_bar(self, bar: Bar) -> None:
+        if bar.symbol == SYM:
+            self.window_calls.append(_minute(bar))
+
+
+def test_window_bar_already_covered_by_new_history_is_not_applied_twice() -> None:
+    """盘中调用: 回放已覆盖的窗口 bar 之后才派发时, 不再推进指标(回调照常)."""
+    strategy = _run(_WindowBoundaryProbe(), bars=8)
+    assert strategy.error is None, repr(strategy.error)
+    expected = np.mean([99.0, 104.0])
+    assert strategy.seen["wsma"] == pytest.approx(expected)
+    assert strategy.seen["wsma_next"] == pytest.approx(expected)
+    assert strategy.window_calls[0] == 4  # 这根实盘窗口 bar 的回调没有被吞
+
+
+class _IntrabarWindowProbe(_Base):
+    """窗口周期的 intrabar 指标: 替换后的临时值按重建出的在形成窗口试算."""
+
+    at = 6
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.subscribe_bars("5min")
+
+    def on_start(self) -> None:
+        self.wsma = self.I(
+            aq.SMA(2),
+            name="wsma",
+            freq="5min",
+            symbols=[SYM],
+            intrabar=True,
+            plot=True,
+        )
+
+    def data(self) -> Any:
+        # 09:56～10:07: 闭合 10:00(收盘 99)、10:05(收盘 104), 10:06、10:07 在形成
+        return {SYM: _new_frame(range(-5, self.at + 1))}
+
+    def after(self) -> None:
+        binding = self.wsma.of(SYM)
+        self.seen["after"] = (binding[0], binding[1], binding.confirmed)
+
+
+def test_intrabar_window_indicator_is_previewed_once_on_the_rebuilt_window() -> None:
+    """回放中不试算, 结束后按重建出的在形成窗口补一次.
+
+    回放中的在形成窗口是新历史末尾的那个, 对更早的 bar 是错位的。
+    """
+    from akquant.indicator_stream import to_indicator_message
+
+    events: List[Any] = []
+    strategy = _run(_IntrabarWindowProbe(), bars=8, on_event=events.append)
+    assert strategy.error is None, repr(strategy.error)
+    value, previous, confirmed = strategy.seen["after"]
+    assert value == pytest.approx(np.mean([104.0, 106.0]))
+    assert previous == pytest.approx(np.mean([99.0, 104.0]))
+    assert confirmed is False
+    points = [
+        message["indicator"]
+        for message in (to_indicator_message(event) for event in events)
+        if message is not None and message["type"] == "point"
+    ]
+    replayed = [point for point in points if point["phase"] == "preload"]
+    assert [(p["value"], p["confirmed"]) for p in replayed] == [
+        (pytest.approx(np.mean([99.0, 104.0])), True)
+    ]
+    # 紧跟回放之后的那一个点就是补的试算, 标签是在形成窗口将来闭合的 10:10
+    following = points[points.index(replayed[-1]) + 1]
+    assert following["confirmed"] is False
+    assert following["value"] == pytest.approx(np.mean([104.0, 106.0]))
+    assert following["timestamp"] == int(_stamp(9).value)
+
+
+# --- R10 / R11: 整个会话 --------------------------------------------------
+
+
+class _Follower(Strategy):
+    """槽位策略: 自己不调用 replace_history."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.values: Dict[int, Any] = {}
+        self.first_bar_minute: Optional[int] = None
+
+    def on_start(self) -> None:
+        self.sma = self.I(factory=_sma_factory, name="sma3")
+
+    def on_bar(self, bar: Bar) -> None:
+        if bar.symbol != SYM:
+            return
+        if self.first_bar_minute is None:
+            self.first_bar_minute = _minute(bar)
+        self.values[_minute(bar)] = self.sma[0]
+
+
+class _Script(aq.Indicator):
+    """指标脚本: 由框架实例化, 取值记在类上."""
+
+    values: Dict[int, Any] = {}
+
+    def on_start(self) -> None:
+        self.sma = self.I(factory=_sma_factory, name="sma3")
+
+    def on_bar(self, bar: Bar) -> None:
+        if bar.symbol == SYM:
+            type(self).values[_minute(bar)] = self.sma[0]
+
+
+class _Leader(_Base):
+    follower: Any = None
+
+    def on_start(self) -> None:
+        self.sma = self.I(factory=_sma_factory, name="sma3")
+
+    def before(self) -> None:
+        self.seen["counts_before"] = self._counts()
+
+    def after(self) -> None:
+        self.seen["counts_after"] = self._counts()
+
+    def _counts(self) -> Dict[str, Any]:
+        return {
+            "self": dict(self._symbol_bar_counts),
+            "follower": dict(self.follower._symbol_bar_counts),
+        }
+
+
+def test_slots_and_indicator_scripts_are_rebuilt_too() -> None:
+    """R10: 任一策略调用后, 槽位策略与指标脚本的指标同样按新历史重建."""
+
+    class _TwoBars(_Leader):
+        def data(self) -> Any:
+            return {SYM: _new_frame(range(self.at - 1, self.at + 1))}
+
+    _Script.values = {}
+    leader, follower = _TwoBars(), _Follower()
+    leader.follower = follower
+    _run(leader, strategies_by_slot={"slot": follower}, indicators=[_Script])
+    assert leader.error is None, repr(leader.error)
+    for values in (follower.values, _Script.values):
+        assert values[2] == pytest.approx(np.mean([10.0, 11.0, 12.0]))
+        # 替换发生在主策略第 3 分钟的 on_bar 里, 新历史只有 10:03、10:04 两根:
+        # 全新的 SMA(3) 还没有值; 这根 bar 新历史已含, 轮到它们时不重复推进。
+        assert values[3] is None
+        assert values[4] == pytest.approx(np.mean([102.0, 103.0, 14.0]))
+
+
+def test_warmup_counts_become_the_number_of_new_base_bars() -> None:
+    """R11/R5: 被替换标的的 warmup 计数 = 新基础 bar 根数; 其他标的不变."""
+
+    class _Long(_Leader):
+        def data(self) -> Any:
+            return {SYM: _new_frame(range(-6, self.at + 1))}  # 10 根
+
+    leader, follower = _Long(), _Follower()
+    leader.follower = follower
+    _run(leader, strategies_by_slot={"slot": follower})
+    assert leader.error is None, repr(leader.error)
+    before, after = leader.seen["counts_before"], leader.seen["counts_after"]
+    assert before["self"][SYM] == 4
+    assert after["self"][SYM] == 10
+    assert after["follower"][SYM] == 10
+    assert after["self"].get(OTHER) == before["self"].get(OTHER)
+    assert after["follower"].get(OTHER) == before["follower"].get(OTHER)
+
+
+def test_new_bar_count_lifts_warmup_gate_of_other_strategies() -> None:
+    """R11: 预热了 N 根就等于攒了 N 根 —— 槽位的 warmup_period 随之放行."""
+
+    class _Early(_Leader):
+        at = 1
+
+        def data(self) -> Any:
+            return {SYM: _new_frame(range(-8, self.at + 1))}  # 10 根
+
+    class _Gated(_Follower):
+        warmup_period = 8
+
+    leader, follower = _Early(), _Gated()
+    leader.follower = follower
+    _run(leader, strategies_by_slot={"slot": follower})
+    assert leader.error is None, repr(leader.error)
+    assert follower.first_bar_minute is not None
+    assert follower.first_bar_minute <= 2  # 不替换时要等到第 7 分钟
+
+
+# --- R4: 不触发回调, 不动账户 ---------------------------------------------
+
+
+class _Quiet(_Base):
+    def __init__(self) -> None:
+        super().__init__()
+        self.subscribe_bars("5min")
+        self.starts = 0
+        self.window_calls = 0
+        self.tick_calls = 0
+        self.order_events: List[Any] = []
+
+    def on_start(self) -> None:
+        self.starts += 1
+        self.sma = self.I(factory=_sma_factory, name="sma3")
+
+    def on_tick(self, tick: Any) -> None:
+        self.tick_calls += 1
+
+    def on_window_bar(self, bar: Bar) -> None:
+        self.window_calls += 1
+
+    def on_order(self, order: Any) -> None:
+        self.order_events.append(order.status)
+
+    def on_bar(self, bar: Bar) -> None:
+        if bar.symbol == SYM and _minute(bar) == 0:
+            self.buy(SYM, 100)
+        if bar.symbol == SYM and _minute(bar) == 1:
+            self.buy(SYM, 100, price=1.0)  # 远离市价的限价单, 一直挂着
+        super().on_bar(bar)
+
+    def data(self) -> Any:
+        return {SYM: _new_frame(range(-20, self.at + 1))}
+
+    def _state(self) -> Dict[str, Any]:
+        return {
+            "cash": self.cash,
+            "position": self.get_position(SYM),
+            "open_orders": [str(o.id) for o in self.get_open_orders()],
+            "order_events": len(self.order_events),
+            "calls": (self.on_bar_calls, self.window_calls, self.tick_calls),
+        }
+
+    def before(self) -> None:
+        self.seen["before"] = self._state()
+
+    def after(self) -> None:
+        self.seen["after"] = self._state()
+
+
+def test_no_callbacks_fire_and_account_is_untouched() -> None:
+    """R4: 回放不触发 on_bar/on_window_bar/on_tick, 不重跑 on_start, 不动账户."""
+
+    class _Never(_Quiet):
+        at = 10_000
+
+    replaced = _run(_Quiet())
+    untouched = _run(_Never())
+    assert replaced.error is None, repr(replaced.error)
+    assert replaced.seen["after"] == replaced.seen["before"]
+    assert replaced.seen["before"]["position"] == 100
+    assert len(replaced.seen["before"]["open_orders"]) == 1
+    assert replaced.starts == 1
+    # 整个会话的回调次数与不调用时相同
+    assert replaced.on_bar_calls == untouched.on_bar_calls == 16
+    assert replaced.window_calls == untouched.window_calls
+    assert replaced.tick_calls == untouched.tick_calls == 0
+    assert replaced.order_events == untouched.order_events
+
+
+# --- R1: 规范化 -----------------------------------------------------------
+
+
+class _FutureRows(_HistoryProbe):
+    def data(self) -> Any:
+        return {SYM: _new_frame(range(0, 30))}
+
+    def after(self) -> None:
+        self.seen["after"] = list(self.get_history(6))
+        self.seen["count"] = self._symbol_bar_counts[SYM]
+
+
+def test_rows_later_than_now_are_clipped(caplog: pytest.LogCaptureFixture) -> None:
+    """R1: 晚于当前时刻(这根 bar 的时间)的行被裁掉并告警."""
+    with caplog.at_level(logging.WARNING):
+        strategy = _run(_FutureRows())
+    assert strategy.error is None, repr(strategy.error)
+    assert strategy.seen["count"] == 4
+    assert strategy.seen["after"][-4:] == [100.0, 101.0, 102.0, 103.0]
+    assert np.isnan(strategy.seen["after"][:2]).all()
+    assert any(
+        "26 行晚于当前时刻" in record.getMessage() for record in caplog.records
+    ), [record.getMessage() for record in caplog.records]
+
+
+class _UnknownSymbol(_HistoryProbe):
+    def data(self) -> Any:
+        return {SYM: _new_frame(range(4)), "NOPE.SH": _new_frame(range(4))}
+
+    def after(self) -> None:
+        super().after()
+        self.seen["nope"] = list(self.get_history(2, "NOPE.SH"))
+
+
+def test_unsubscribed_symbol_is_warned_and_ignored(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """R1: 不在本会话订阅集里的标的逐条告警后忽略."""
+    with caplog.at_level(logging.WARNING):
+        strategy = _run(_UnknownSymbol())
+    assert strategy.error is None, repr(strategy.error)
+    assert strategy.seen["after"] == [100.0, 101.0, 102.0, 103.0]
+    assert np.isnan(strategy.seen["nope"]).all()
+    assert any(
+        "NOPE.SH" in record.getMessage() and "已忽略" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+class _NoMatch(_HistoryProbe):
+    def data(self) -> Any:
+        return {"NOPE.SH": _new_frame(range(4))}
+
+
+class _Empty(_HistoryProbe):
+    def data(self) -> Any:
+        return {SYM: _new_frame(range(0))}
+
+
+class _AllFuture(_HistoryProbe):
+    def data(self) -> Any:
+        return {SYM: _new_frame(range(10, 20))}
+
+
+@pytest.mark.parametrize("strategy_cls", [_NoMatch, _Empty, _AllFuture])
+def test_nothing_usable_raises_value_error_and_changes_nothing(
+    strategy_cls: Any,
+) -> None:
+    """R1: 一个标的都对不上、或规范化后为空, 抛 ValueError; 历史保持原样."""
+    strategy = _run(strategy_cls())
+    assert isinstance(strategy.error, ValueError), repr(strategy.error)
+    assert "replace_history" in str(strategy.error)
+    assert "after" not in strategy.seen
+    assert strategy.seen["before"] == [10.0, 11.0, 12.0, 13.0]
+
+
+# --- R2 / R3: 使用场合 ----------------------------------------------------
+
+
+def test_backtest_raises_runtime_error() -> None:
+    """R2: 回测里调用抛 RuntimeError, 说明只用于实盘会话."""
+    errors: List[BaseException] = []
+
+    class _InBacktest(Strategy):
+        def on_bar(self, bar: Bar) -> None:
+            if errors:
+                return
+            try:
+                self.replace_history({SYM: _new_frame(range(2))})
+            except Exception as exc:  # noqa: BLE001 - 带出来断言
+                errors.append(exc)
+
+    frame = _new_frame(range(5))
+    run_backtest(data={SYM: frame}, strategy=_InBacktest, symbols=[SYM])
+    assert len(errors) == 1
+    assert isinstance(errors[0], RuntimeError)
+    assert "实盘" in str(errors[0])
+
+
+def test_outside_callbacks_raises_runtime_error() -> None:
+    """R3: 没有引擎上下文(构造之后、会话之外)时抛 RuntimeError."""
+    with pytest.raises(RuntimeError, match="回调"):
+        Strategy().replace_history({SYM: _new_frame(range(2))})
+
+
+def test_on_start_of_a_live_session_raises_runtime_error() -> None:
+    """R3: 实盘会话的 on_start 里还没有引擎上下文, 同样抛 RuntimeError."""
+
+    class _InStart(Strategy):
+        error: Optional[BaseException] = None
+
+        def on_start(self) -> None:
+            try:
+                self.replace_history({SYM: _new_frame(range(-3, 0))})
+            except Exception as exc:  # noqa: BLE001 - 带出来断言
+                self.error = exc
+
+    strategy = _run(_InStart())
+    assert isinstance(strategy.error, RuntimeError), repr(strategy.error)
+    assert "回调" in str(strategy.error)
+
+
+def test_session_handle_is_gone_after_the_live_session_ends() -> None:
+    """R2: 实盘跑过的策略实例之后不再被当作"在实盘会话里"."""
+    strategy = _run(_HistoryProbe())
+    with pytest.raises(RuntimeError):
+        strategy.replace_history({SYM: _new_frame(range(2))})
+
+
+# --- R14: 存档恢复的策略 --------------------------------------------------
+
+
+class _Restorable(_Base):
+    def on_start(self) -> None:
+        self.sma = self.I(factory=_py_factory, name="sma3")
+        self.shared = self.I(_PyMean(3), name="shared", symbols=[SYM])
+
+    def data(self) -> Any:
+        return {SYM: _new_frame(range(self.at - 1, self.at + 1))}
+
+    def after(self) -> None:
+        self.seen["after"] = (self.sma.of(SYM)[0], self.shared.of(SYM)[0])
+
+    def later(self, bar: Bar) -> None:
+        self.seen.setdefault("next", (self.sma[0], self.shared[0]))
+
+
+def test_restored_strategy_is_rebuilt_as_well() -> None:
+    """R14: is_restored 的策略照样替换与重建(启动预热对它是跳过的)."""
+    first = _Restorable()
+    first._on_start_internal()
+    # 存档前指标已有状态(旧口径的三根): 重建后不得残留
+    for minute, close in enumerate([500.0, 501.0, 502.0]):
+        first._update_incremental_indicators(_bar(close, minute - 10))
+    assert first.shared.of(SYM)[0] == pytest.approx(501.0)
+    restored = pickle.loads(pickle.dumps(first))
+    assert restored.is_restored
+    assert restored.shared.of(SYM)[0] == pytest.approx(501.0)
+    _run(restored)
+    assert restored.error is None, repr(restored.error)
+    # 新历史只有两根: 全新的均值(3)还没有值(存档里与实盘前几根的状态都不残留)
+    assert restored.seen["after"] == (None, None)
+    expected_next = pytest.approx(np.mean([102.0, 103.0, 14.0]))
+    assert restored.seen["next"] == (expected_next, expected_next)
+
+
+class _SharedDeclaredInInit(_Base):
+    def __init__(self) -> None:
+        super().__init__()
+        self.shared = self.I(_PyMean(3), name="shared", symbols=[SYM])
+
+    def before(self) -> None:
+        self.seen["before"] = (list(self.get_history(4)), self.shared.of(SYM)[0])
+
+    def on_bar(self, bar: Bar) -> None:
+        super().on_bar(bar)
+        if bar.symbol == SYM and _minute(bar) == self.at:
+            self.seen["still"] = (list(self.get_history(4)), self.shared.of(SYM)[0])
+
+
+def test_indicator_without_initial_state_fails_before_anything_changes() -> None:
+    """存档恢复 + __init__ 里直接传实例声明: 没有初始状态可用, 报错且一切保持原样."""
+    first = _SharedDeclaredInInit()
+    first._update_incremental_indicators(_bar(500.0, -10))
+    restored = pickle.loads(pickle.dumps(first))
+    _run(restored)
+    assert isinstance(restored.error, RuntimeError), repr(restored.error)
+    assert "factory" in str(restored.error)
+    assert restored.seen["still"] == restored.seen["before"]
+    assert restored.seen["before"][0] == [10.0, 11.0, 12.0, 13.0]
+
+
+class _SharedAcrossSymbols(_Base):
+    def on_start(self) -> None:
+        self.shared = self.I(aq.SMA(3), name="shared", freq="5min")
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.subscribe_bars("5min")
+
+    def data(self) -> Any:
+        return {SYM: _new_frame(range(4)), OTHER: _new_frame(range(4))}
+
+    def before(self) -> None:
+        self.seen["before"] = list(self.get_history(4))
+
+    def on_bar(self, bar: Bar) -> None:
+        super().on_bar(bar)
+        if bar.symbol == SYM and _minute(bar) == self.at:
+            self.seen["still"] = list(self.get_history(4))
+
+
+def test_shared_instance_across_replaced_symbols_fails_before_anything_changes() -> (
+    None
+):
+    """直接传实例的指标只能跟一个标的: 一次替换涉及多个标的时先报错, 不动历史."""
+    strategy = _run(_SharedAcrossSymbols(), bars=4)
+    assert isinstance(strategy.error, ValueError), repr(strategy.error)
+    assert "factory" in str(strategy.error)
+    assert strategy.seen["still"] == strategy.seen["before"] == [10.0, 11.0, 12.0, 13.0]
+
+
+# --- 推荐用法: on_pre_open -------------------------------------------------
+
+
+class _PreOpen(Strategy):
+    """日线会话: 第二个交易日开盘前换口径(除权后整段历史重算)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.set_history_depth(20)
+        self.replaced_on: List[str] = []
+        self.values: Dict[str, Any] = {}
+
+    def on_start(self) -> None:
+        self.sma = self.I(aq.SMA(3), name="sma3")
+
+    def on_pre_open(self, event: Dict[str, Any]) -> None:
+        day = str(event["trading_date"])
+        if day != "2024-01-05":
+            return
+        closes = [5.0, 5.5, 6.0]  # 01-02～01-04 的新口径(原 10、11、12)
+        index = pd.DatetimeIndex(
+            [pd.Timestamp(f"2024-01-0{d} 15:00", tz="Asia/Shanghai") for d in (2, 3, 4)]
+        )
+        frame = pd.DataFrame(
+            {
+                "open": closes,
+                "high": closes,
+                "low": closes,
+                "close": closes,
+                "volume": [1000.0] * 3,
+            },
+            index=index,
+        )
+        self.replace_history({SYM: frame})
+        self.replaced_on.append(day)
+        self.values["pre_open"] = (list(self.get_history(3, SYM)), self.sma.of(SYM)[0])
+
+    def on_bar(self, bar: Bar) -> None:
+        day = pd.Timestamp(int(bar.timestamp), unit="ns", tz="Asia/Shanghai")
+        self.values[day.strftime("%Y-%m-%d")] = self.sma[0]
+
+
+def test_recommended_use_in_on_pre_open_across_trading_days() -> None:
+    """推荐用法: 在 on_pre_open 里替换, 当天的 bar 接在新口径之后."""
+    days = ["2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05"]
+    closes = [10.0, 11.0, 12.0, 6.5]
+    bars = [
+        Bar(
+            timestamp=int(pd.Timestamp(f"{day} 15:00", tz="Asia/Shanghai").value),
+            open=close,
+            high=close,
+            low=close,
+            close=close,
+            volume=1000.0,
+            symbol=SYM,
+        )
+        for day, close in zip(days, closes)
+    ]
+    strategy = _PreOpen()
+    run_live(
+        strategy_cls=strategy,
+        instruments=[_instrument(SYM)],
+        broker="replay",
+        trading_mode="paper",
+        gateway_options={"bars": bars, "freq": "1d"},
+        cash=1_000_000.0,
+        show_progress=False,
+        duration="60s",
+    )
+    assert strategy.replaced_on == ["2024-01-05"]
+    history, sma = strategy.values["pre_open"]
+    assert history == [5.0, 5.5, 6.0]
+    assert sma == pytest.approx(np.mean([5.0, 5.5, 6.0]))
+    assert strategy.values["2024-01-04"] == pytest.approx(np.mean([10.0, 11.0, 12.0]))
+    assert strategy.values["2024-01-05"] == pytest.approx(np.mean([5.5, 6.0, 6.5]))
+
+
+# --- R17: 日志 ------------------------------------------------------------
+
+
+class _Logged(_Base):
+    def on_start(self) -> None:
+        self.sma = self.I(factory=_sma_factory, name="sma3")
+        self.slow = self.I(aq.SMA(10), name="slow", symbols=[SYM])
+
+
+def test_info_log_summarizes_symbols_bars_and_unready_indicators(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """R17: 一条 INFO 写明标的、根数、重建的指标数与仍未就绪的指标(还差几根)."""
+    with caplog.at_level(logging.INFO):
+        strategy = _run(_Logged())
+    assert strategy.error is None, repr(strategy.error)
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.INFO and "replace_history" in record.getMessage()
+    ]
+    assert len(messages) == 1, messages
+    message = messages[0]
+    assert f"{SYM} 4 根" in message
+    assert "重建指标 2 个" in message
+    assert "slow" in message and "还差 6 根" in message
+    assert "sma3" not in message.split("未就绪")[1]

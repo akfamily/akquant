@@ -48,12 +48,20 @@ def peek_indicator(indicator: Any, args: Tuple[Any, ...]) -> Any:
     :param args: 喂给 ``update`` 的位置参数(与 ``input_mode`` 口径一致)
     :return: 副本更新后的取值, 未就绪为 ``None``
     """
-    try:
-        clone = _clone_rust_indicator(indicator)
-    except TypeError:
-        clone = copy.deepcopy(indicator)
+    clone = clone_indicator_state(indicator)
     clone.update(*args)
     return _normalize_value(getattr(clone, "value", None))
+
+
+def clone_indicator_state(indicator: Any) -> Any:
+    """复制一个增量指标的完整状态(内建 Rust 指标与用户自写的 Python 指标都可用).
+
+    :raises Exception: 用户自写的指标无法 ``copy.deepcopy`` 时, 原样抛出
+    """
+    try:
+        return _clone_rust_indicator(indicator)
+    except TypeError:
+        return copy.deepcopy(indicator)
 
 
 def end_stamp_label(timestamp_ns: int, interval_ns: int) -> int:
@@ -235,6 +243,28 @@ class IndicatorDeclaration:
     #: 做差: 从未收到 bar 的 symbol 永远只试算不确认, 是配置错误(纯 tick 会话
     #: 开了 intrabar), 要报错而非静默。
     intrabar_symbols: set[str] = field(default_factory=set)
+    #: 直接传实例(非 ``factory=``)声明的指标在第一次 ``update`` 之前的状态副本。
+    #: 只在实盘会话里留存, ``Strategy.replace_history`` 重建指标时由它再复制出一个
+    #: 全新状态的实例; 留不下来(指标不可复制)时为 ``None``。
+    pristine: Any = None
+
+    def capture_pristine(self) -> None:
+        """给直接传实例的声明留一份初始状态副本(已留过、用不着的不动).
+
+        只应在该实例还没被 ``update`` 过时调用。指标不可复制时留空, 等到真要
+        重建时再报错。
+        """
+        if (
+            self.pristine is not None
+            or self.factory is not None
+            or self.precomputed
+            or self.base_indicator is None
+        ):
+            return
+        try:
+            self.pristine = clone_indicator_state(self.base_indicator)
+        except Exception as exc:  # noqa: BLE001 - 复制不了不影响声明本身
+            _logger.debug("指标初始状态无法复制, 之后不能按新历史重建: %r", exc)
 
     def push_value(self, symbol: str, value: Any) -> None:
         """把一次更新后的取值写入该 symbol 的回溯缓冲.
