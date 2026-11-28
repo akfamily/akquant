@@ -1206,8 +1206,25 @@ Usage notes and limits:
   `RuntimeError`. It must be called from a strategy callback; `__init__` and
   `on_start` have no engine context yet and raise `RuntimeError` too.
 - `on_pre_open` is the recommended place. Calling it intraday works, but the
-  indicators jump at that moment; intraday data should include today's closed
-  bars, otherwise they disappear from the history.
+  indicators jump at that moment, and a few things need care:
+    - The new data should include today's closed bars. When it ends before the
+      latest bar already received for a symbol, the bars in between disappear
+      from the history and the indicators (consistently in every strategy
+      instance), and a WARNING names the symbol and the number of bars.
+    - The new data may contain bars whose timestamp is not later than the
+      current time but which have not been delivered yet (several symbols at
+      the same instant, or a call from a timer callback). When such a bar
+      arrives it counts as already present: it is not written to the history,
+      not added to windows, does not advance indicators and does not count
+      toward `warmup_period`; `on_bar` still fires. If it happens to close a
+      window, that window entered the window history during the replacement
+      and `on_window_bar` is not fired for it.
+    - When called in the callback of the bar that closes a window, the
+      `on_window_bar` that follows still receives the window bar aggregated
+      from the old data, while history and indicators already use the new one.
+- An exception in the middle of the rebuild (e.g. raised by a `factory`) is not
+  rolled back: the history is already replaced and some indicators may not be
+  rebuilt.
 - The maximum favorable / adverse excursion already tracked for open positions
   is not recomputed.
 - History you cache yourself and indicator state computed by hand in `on_bar`
@@ -1217,13 +1234,14 @@ Usage notes and limits:
 - With ticks and bars both enabled (dual stream), only the bar side is
   replaced.
 - For indicators declared with a shared instance (`self.I(aq.SMA(20))`) the
-  framework keeps a copy of the initial state in live sessions and rebuilds
+  framework keeps a copy of the initial state at declaration time and rebuilds
   from it; the rebuilt indicator is a new object, so read values through the
   binding returned by `self.I()` rather than a reference to the original
   instance. When no initial state could be kept (a custom indicator that cannot
-  be copied, or a strategy restored from a checkpoint with the indicator
-  declared in `__init__`), the call raises `RuntimeError` before changing
-  anything — declare it with `self.I(factory=...)` instead.
+  be copied, or a strategy restored from a checkpoint written by an earlier
+  version with the indicator declared in `__init__`), the call raises
+  `RuntimeError` before changing anything — declare it with
+  `self.I(factory=...)` instead.
 
 A runnable example is `examples/80_live_replace_history.py`: under replay
 market data it replaces history in `on_pre_open` on the ex-dividend day and
