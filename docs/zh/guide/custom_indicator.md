@@ -859,6 +859,8 @@ def on_event(event):
     snapshot 的 owner，单 owner 场景键名与此前一致。
     `group` 与 `role`（point 与每个 snapshot item）自 `1.6` 起提供：candle 指标的四个分量
     带组名和 open/high/low/close，其余指标为空串；读到更早的消息时按空串处理。
+    `type="reset"` 的重建标记自 `1.8` 起提供（见下文[运行中替换历史](#replace-history)）：
+    不认识它的消费方直接忽略即可。
 
 它不是新的传输层，只是把 AKQuant 的事件结构整理成更稳定的“前端消息对象”。
 
@@ -1001,6 +1003,74 @@ run_live(
 - 只看得到会话启动前已确定的深度（类属性 `warmup_period`、`__init__` 里的 `set_history_depth`）；
   在 `on_start` 里才设的历史深度由 500 根下限兜底，不够时显式传 `preload_bars`；
 - 周期由行情源决定，与它推送的实时 bar 同周期。
+
+### 运行中替换历史：`replace_history` {: #replace-history }
+
+实盘会话的历史只在启动时灌一次。前复权口径下，除权除息之后整段历史价格会被重算，常驻进程里的
+历史缓冲与 `self.I()` 指标还停在旧口径，与当天的真实价格之间出现一个台阶——没有报错，只是信号
+偏了。不必重启进程：在策略回调里调用 `self.replace_history(data)` 换成新口径。
+
+```python
+class MyStrategy(Strategy):
+    def on_start(self):
+        self.ma = self.I(aq.SMA(20), name="ma20", plot=True)
+
+    def on_pre_open(self, event):
+        if not needs_refresh(event["trading_date"]):   # 例如：今天有标的除权
+            return
+        history = fetch_my_history()                    # 截止到上一根已收盘 bar
+        self.replace_history(history)                   # 形态同 run_live(preload_history=)
+```
+
+对 `data` 里出现的每个标的：
+
+- 基础周期历史清空后按新数据重灌；`subscribe_bars` 订阅的窗口历史与正在形成的窗口由新数据重新
+  聚合。返回后 `get_history` / `current_window` 立即是新数据，历史容量不够时自动加长（只增不减）；
+- 会话内**所有**策略实例（主策略、各槽位策略、`indicators=` 的指标脚本）里与它有关的 `self.I()`
+  指标换成全新状态的实例，再按新历史逐根推进（含 `freq=` 窗口指标），之后的实盘 bar 接着算；
+- `warmup_period` 的计数改为新基础 bar 的根数（与启动预热同口径）；
+- 其余标的的历史、窗口、指标与计数都不变，tick 历史不动。
+
+它不触发 `on_bar` / `on_tick` / `on_bars` / `on_window_bar`，不撮合，不动账户、持仓与订单，不重跑
+`on_start`。数据的规范化与 `preload_history` 相同：不在本会话订阅集里的标的逐条告警后忽略，晚于
+当前时刻的行裁掉；一个标的都对不上、或没有可用数据时抛 `ValueError`。从存档恢复的策略同样重建
+（启动预热对它是跳过的，这里是明确要求换口径）。完成后记一条 INFO 日志：替换了哪些标的、各多少
+根、重建了多少个指标、哪些指标仍未就绪及还差多少根。
+
+指标流里，重建之前每个被替换的标的有一条重建标记，之后是带 `phase="preload"` 的回放点，再往后
+是实时点：
+
+```python
+{"channel": "indicator", "type": "reset", "run_id": "_default", "seq": 128,
+ "ts": 1704675600000000000, "symbol": "600000.SH", "level": "info",
+ "schema_version": "1.8", "reason": "replace_history", "series_keys": ["ma20"],
+ "series": [{"owner_strategy_id": "_default", "indicator_key": "ma20",
+             "series_key": "ma20"}]}
+```
+
+前端收到后清掉该标的上 `series_keys` 这些线已画的点，再按上文“历史段一次下发”的做法画回放点。
+标记经 `is_indicator_stream_event` / `to_indicator_message` 送达（流协议 1.8）。累积型采集器
+`IndicatorRecorder` 同时删掉这些线在该标的上的旧点；自定义 `IndicatorSink` 可实现可选方法
+`reset_series(*, symbol, series, reason, timestamp)` 做同样的事。用 `record_indicator` 手工上报的
+点不在标记之列。
+
+使用要点与限制：
+
+- 只用于实盘与模拟盘（`run_live`），回测里调用抛 `RuntimeError`；只能在策略回调内调用，
+  `__init__` 与 `on_start` 里还没有引擎上下文，同样抛 `RuntimeError`；
+- 推荐在 `on_pre_open` 里调用。盘中也可以，但替换瞬间指标会跳变；盘中调用时新数据应包含当天
+  已收盘的 bar，否则它们会从历史里消失；
+- 已有持仓按历史最高、最低价统计过的最大浮盈、浮亏不重算；
+- 策略自己缓存的历史、在 `on_bar` 里手写的指标状态，框架管不到，需自行处理；
+- 不适用于后复权：后复权下最新价不是真实价格；
+- tick 与 bar 同开（双流）时只换 bar 一侧；
+- 直接传实例声明的指标（`self.I(aq.SMA(20))`）由框架在实盘里留一份初始状态用于重建，重建后是
+  一个新对象，请经 `self.I()` 返回的绑定取值，不要保留对原实例的引用。自写指标不可复制、或策略
+  由存档恢复且该指标在 `__init__` 里声明时留不下初始状态，调用会在动手之前抛 `RuntimeError`，
+  请改用 `self.I(factory=...)`。
+
+可运行的例子见 `examples/80_live_replace_history.py`：replay 行情下在除权日的 `on_pre_open` 里
+替换历史，对比替换与不替换时的 SMA。
 
 ### 实时增量到 LWC 图表
 

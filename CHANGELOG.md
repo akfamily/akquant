@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **实盘会话运行中替换历史 `Strategy.replace_history(data)`**（#484）：前复权口径下，除权除息后整段历史被重算，常驻的实盘进程里历史缓冲与 `self.I()` 指标停在旧口径，此前只能重启。现在在策略回调里（推荐 `on_pre_open`）调用它即可换成新口径，`data` 的形态与规范化同 `run_live(preload_history=)`。
+    - 对 `data` 里出现的每个标的：基础周期历史清空后重灌，`subscribe_bars` 的窗口历史与正在形成的窗口由新数据重新聚合，历史容量不够时加长（只增不减）；会话内所有策略实例（主策略、各槽位、`indicators=` 的指标脚本）里与它有关的 `self.I()` 指标换成全新状态的实例后按新历史逐根推进，`warmup_period` 的计数改为新基础 bar 的根数。其余标的与 tick 历史不变。
+    - 不触发 `on_bar` / `on_tick` / `on_bars` / `on_window_bar`，不撮合，不动账户、持仓与订单，不重跑 `on_start`。从存档恢复的策略同样重建。完成后记一条 INFO 日志（标的、根数、重建的指标数、仍未就绪的指标及还差多少根）。
+    - 只用于实盘与模拟盘：回测里、或没有引擎上下文时（`__init__`、`on_start`）调用抛 `RuntimeError`；一个标的都对不上或没有可用数据抛 `ValueError`。
+    - 限制：已有持仓的最大浮盈、浮亏不重算；策略自己缓存的历史与手写的指标状态需自行处理；不适用于后复权；tick 与 bar 同开时只换 bar 一侧；盘中调用时指标会在替换瞬间跳变。直接传实例声明的指标（`self.I(aq.SMA(20))`）在实盘里由框架留一份初始状态用于重建，留不下来时（自写指标不可复制，或策略由存档恢复且该指标在 `__init__` 里声明）调用会先报错，请改用 `self.I(factory=...)`。
+    - 示例：`examples/80_live_replace_history.py`。
+- **指标流新增重建标记 `type="reset"`，流协议升到 1.8**：`replace_history` 重建指标之前，对每个被替换的标的发一条 `{"channel": "indicator", "type": "reset", "symbol", "reason": "replace_history", "series_keys": [...], "series": [...]}`，告知消费方该标的上这些线此前的点已作废；之后是带 `phase="preload"` 的回放点，再往后是实时点。标记经 `is_indicator_stream_event` / `to_indicator_message` 送达，按 1.7 写的消费方忽略不认识的 `type` 即可。`IndicatorRecorder` 同时删掉这些线在该标的上的旧点；自定义 `IndicatorSink` 可实现可选方法 `reset_series(*, symbol, series, reason, timestamp)`。
+
 ## [0.4.6] - 2026-11-27
 
 ### Fixed

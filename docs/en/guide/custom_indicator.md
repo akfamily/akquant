@@ -955,6 +955,9 @@ derives the millisecond value.
     onward: the four components of a candle indicator carry the group name and
     open/high/low/close, every other indicator carries empty strings; older
     messages decode to empty strings.
+    The `type="reset"` marker ships from `1.8` onward (see
+    [Replacing history in a running session](#replace-history)); a consumer
+    that does not know it can simply ignore it.
 
 This is not a new transport layer. It is just a normalization layer that turns AKQuant stream events into steadier frontend message objects.
 
@@ -1129,6 +1132,102 @@ run_live(
   `warmup_period`, `set_history_depth` in `__init__`); depth set in `on_start`
   is covered by the 500-bar floor, otherwise pass `preload_bars` explicitly.
 - The bar period is the source's own, the same as its live bars.
+
+### Replacing history in a running session: `replace_history` {: #replace-history }
+
+A live session loads history only once, at startup. With forward-adjusted
+prices, a dividend or split re-computes the whole history; a long-running
+process keeps the old adjustment in its history buffer and `self.I()`
+indicators, leaving a step between them and today's real prices — no error,
+just skewed signals. There is no need to restart: call
+`self.replace_history(data)` from a strategy callback.
+
+```python
+class MyStrategy(Strategy):
+    def on_start(self):
+        self.ma = self.I(aq.SMA(20), name="ma20", plot=True)
+
+    def on_pre_open(self, event):
+        if not needs_refresh(event["trading_date"]):   # e.g. a symbol goes ex-dividend today
+            return
+        history = fetch_my_history()                    # up to the last closed bar
+        self.replace_history(history)                   # same shapes as run_live(preload_history=)
+```
+
+For every symbol present in `data`:
+
+- the base-period history is cleared and refilled; window history
+  (`subscribe_bars`) and the window currently forming are re-aggregated from
+  the new bars. `get_history` / `current_window` return the new data as soon
+  as the call returns, and the history capacity grows when the new data is
+  longer (it never shrinks);
+- in **every** strategy instance of the session (main strategy, slots,
+  `indicators=` scripts), the `self.I()` indicators that follow the symbol are
+  swapped for fresh instances and advanced bar by bar over the new history
+  (`freq=` window indicators included); live bars continue from there;
+- the `warmup_period` count becomes the number of new base bars (same rule as
+  the startup preload);
+- other symbols keep their history, windows, indicators and counts; tick
+  history is untouched.
+
+It does not fire `on_bar` / `on_tick` / `on_bars` / `on_window_bar`, does not
+match orders, does not touch the account, positions or orders, and does not
+re-run `on_start`. Data is normalized exactly like `preload_history`: symbols
+outside the session's instruments are warned about and ignored, rows later than
+the current time are clipped; if no symbol matches or nothing usable is left, a
+`ValueError` is raised. Strategies restored from a checkpoint are rebuilt too
+(the startup preload skips them; here the change is explicitly requested). One
+INFO log line summarizes the symbols, bar counts, number of rebuilt indicators
+and the indicators that are still not ready (with the number of bars missing).
+
+On the indicator stream, each replaced symbol gets one reset marker before the
+rebuild, followed by the replayed points (`phase="preload"`) and then live
+points:
+
+```python
+{"channel": "indicator", "type": "reset", "run_id": "_default", "seq": 128,
+ "ts": 1704675600000000000, "symbol": "600000.SH", "level": "info",
+ "schema_version": "1.8", "reason": "replace_history", "series_keys": ["ma20"],
+ "series": [{"owner_strategy_id": "_default", "indicator_key": "ma20",
+             "series_key": "ma20"}]}
+```
+
+A frontend should drop the points already drawn for that symbol on the listed
+`series_keys`, then draw the replayed points in one batch as described above.
+The marker flows through `is_indicator_stream_event` / `to_indicator_message`
+(stream schema 1.8). The accumulating `IndicatorRecorder` drops the superseded
+points as well; a custom `IndicatorSink` may implement the optional
+`reset_series(*, symbol, series, reason, timestamp)` method to do the same.
+Points reported manually with `record_indicator` are not listed in the marker.
+
+Usage notes and limits:
+
+- Live and paper sessions (`run_live`) only: calling it in a backtest raises
+  `RuntimeError`. It must be called from a strategy callback; `__init__` and
+  `on_start` have no engine context yet and raise `RuntimeError` too.
+- `on_pre_open` is the recommended place. Calling it intraday works, but the
+  indicators jump at that moment; intraday data should include today's closed
+  bars, otherwise they disappear from the history.
+- The maximum favorable / adverse excursion already tracked for open positions
+  is not recomputed.
+- History you cache yourself and indicator state computed by hand in `on_bar`
+  are out of the framework's reach.
+- Not meant for backward-adjusted prices, where the latest price is not the
+  real one.
+- With ticks and bars both enabled (dual stream), only the bar side is
+  replaced.
+- For indicators declared with a shared instance (`self.I(aq.SMA(20))`) the
+  framework keeps a copy of the initial state in live sessions and rebuilds
+  from it; the rebuilt indicator is a new object, so read values through the
+  binding returned by `self.I()` rather than a reference to the original
+  instance. When no initial state could be kept (a custom indicator that cannot
+  be copied, or a strategy restored from a checkpoint with the indicator
+  declared in `__init__`), the call raises `RuntimeError` before changing
+  anything — declare it with `self.I(factory=...)` instead.
+
+A runnable example is `examples/80_live_replace_history.py`: under replay
+market data it replaces history in `on_pre_open` on the ex-dividend day and
+compares the SMA with and without the replacement.
 
 ### Live increments to an LWC chart
 

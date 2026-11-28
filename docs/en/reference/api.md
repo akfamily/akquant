@@ -1240,6 +1240,19 @@ run_live(..., preload_history=history)
 *   `GatewayBundle.history_provider`: `Callable[[Sequence[str], int], list[Bar]] | None` (default `None`). Optional for broker plugins: fetch the latest `count` closed bars per symbol, sorted by `(timestamp, symbol)`, at the source's own period; fetch per symbol so one failing symbol is skipped with a warning instead of failing the whole call.
 *   See the "Live history preload" section of the [custom indicator guide](../guide/custom_indicator.md).
 
+### `Strategy.replace_history` (replace history in a running live session) {: #replace-history }
+
+```python
+def replace_history(self, data) -> None
+```
+
+*   `data`: `dict[str, pd.DataFrame]` / a `pd.DataFrame` with a symbol column / `list[Bar]`; same shapes and normalization as `run_live(preload_history=)`: symbols outside the session's instruments are warned about and ignored, rows later than the current time are clipped.
+*   **Does**: for every symbol in `data`, clears and refills the base-period history, re-aggregates window history (`subscribe_bars`) and the forming window from the new bars, and grows the history capacity when needed (never shrinks); in every strategy instance of the session (main strategy, slots, `indicators=` scripts) the `self.I()` indicators following the symbol are swapped for fresh instances and advanced over the new history, with replayed points marked `phase="preload"`; the `warmup_period` count becomes the number of new base bars. `get_history` / `current_window` return the new data right after the call. Strategies restored from a checkpoint are rebuilt too.
+*   **Does not**: fire `on_bar` / `on_tick` / `on_bars` / `on_window_bar`, match orders, touch the account, positions or orders, or re-run `on_start`; other symbols and tick history are unchanged; excursions already tracked for open positions are not recomputed.
+*   **Errors**: `RuntimeError` when called in a backtest or without an engine context (`__init__`, `on_start`); `ValueError` when no symbol matches or nothing usable is left; `RuntimeError`, raised before anything changes, when an indicator declared with a shared instance has no initial state to rebuild from (a custom indicator that cannot be copied, or a restored strategy declaring it in `__init__`) — use `self.I(factory=...)`.
+*   **Indicator stream**: before the rebuild, one `to_indicator_message` message with `type="reset"` per replaced symbol (stream schema 1.8): `{"channel": "indicator", "type": "reset", "symbol", "reason": "replace_history", "series_keys": [...], "series": [{"owner_strategy_id", "indicator_key", "series_key"}, ...], "run_id", "seq", "ts", "level", "schema_version"}`, meaning the earlier points of those series for that symbol are void. `IndicatorRecorder` drops them as well; a custom `IndicatorSink` may implement the optional `reset_series(*, symbol, series, reason, timestamp)`.
+*   `on_pre_open` is the recommended place; intraday calls make indicators jump at that moment. Not meant for backward-adjusted prices; with ticks and bars both enabled only the bar side is replaced. See the [custom indicator guide](../guide/custom_indicator.md#replace-history).
+
 ### `akquant.run_live(timezone=..., sessions=...)` (live timezone and sessions) {: #live-timezone-sessions }
 
 ```python
