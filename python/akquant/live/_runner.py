@@ -61,7 +61,7 @@ from ..strategy_framework_hooks import (
     normalize_dual_stream_declaration,
 )
 from ..strategy_loader import resolve_strategy_input
-from ..strategy_replace_history import LiveSession, capture_pristine_indicators
+from ..strategy_replace_history import LiveSession
 from ..strategy_run_info import (
     EMPTY_RUN_INFO,
     freeze_run_info,
@@ -1011,6 +1011,9 @@ class LiveRunner:
             self._dispatch_strategy_stop()
             for current_strategy in live_session.strategies:
                 current_strategy._framework_live_session = None
+                # replace_history 的"已入账到哪"只属于这次会话: 同一个实例之后再
+                # 跑回测或另一段会话时, 不能因此跳过时间戳更早的 bar。
+                current_strategy.__dict__.pop("_replaced_history_tails", None)
             self._stop_signal_source()
             self._stop_broker_dispatcher()
             self._print_summary(stop_reason)
@@ -1404,11 +1407,6 @@ class LiveRunner:
             mark_live = getattr(target, "_set_live_market_data_owner", None)
             if callable(mark_live):
                 mark_live()
-            # replace_history 重建指标要用到直接传实例声明的指标的初始状态:
-            # __init__ 里的声明此刻还没被推进过, 在这里留副本(on_start 里的声明
-            # 由 Strategy.I 自己留)。上一次会话留下的"已覆盖到哪"一并清掉。
-            capture_pristine_indicators(target)
-            target.__dict__.pop("_replaced_history_tails", None)
             # replay: on_bars 按时间片边界派发(见 bar_batch._is_live)
             setattr(target, "_live_replay_market", self._is_replay_market())
             # 无条件置空 _symbol_whitelist(而非只在它已是 None 时跳过): 与

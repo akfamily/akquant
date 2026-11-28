@@ -244,11 +244,26 @@ def on_bar_event(strategy: Any, bar: Bar, ctx: StrategyContext) -> None:
     strategy.current_bar = bar
     _drive_local_stops(strategy, bar.symbol, bar.close, high=bar.high, low=bar.low)
     _feed_broker_stats_equity(strategy, bar.timestamp)
+    # replace_history 时已入账的 bar(见 Strategy._update_incremental_indicators):
+    # 不再计入 warmup; 只有用过 replace_history 的会话里这张表才非空。该标的出现
+    # 更晚的 bar 后记录清除(与引擎侧一致: 此后迟到的旧 bar 照常入账)。
+    replaced_tails = strategy.__dict__.get("_replaced_history_tails")
+    already_counted = False
+    if replaced_tails:
+        replaced_tail = replaced_tails.get((symbol, None))
+        already_counted = replaced_tail is not None and (
+            int(bar.timestamp) <= replaced_tail
+        )
     if hasattr(strategy, "_update_incremental_indicators"):
         strategy._update_incremental_indicators(bar)
     strategy._last_prices[bar.symbol] = bar.close
     strategy._bar_count += 1
-    strategy._symbol_bar_counts[symbol] = _next_symbol_warmup_count(strategy, symbol)
+    if not already_counted:
+        if replaced_tails:
+            replaced_tails.pop((symbol, None), None)
+        strategy._symbol_bar_counts[symbol] = _next_symbol_warmup_count(
+            strategy, symbol
+        )
     dispatch_portfolio_update(strategy)
 
     if strategy._symbol_bar_counts[symbol] < strategy.warmup_period:

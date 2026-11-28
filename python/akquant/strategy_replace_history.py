@@ -30,7 +30,7 @@ from .strategy_time import current_timestamp
 logger = get_logger("live.replace_history")
 
 #: 估算"还差多少根才就绪"时最多试喂的根数; 超过就只说"超过这么多根"。
-_READY_PROBE_LIMIT = 2000
+_READY_PROBE_LIMIT = 500
 
 _NO_CONTEXT_MESSAGE = (
     "replace_history 只能在实盘会话(run_live)的策略回调内调用(推荐 on_pre_open, "
@@ -57,23 +57,6 @@ class LiveSession:
     strategies: List[Any] = field(default_factory=list)
     #: 本会话订阅的标的(已按 ``normalize_symbol_for_match`` 归一化)
     allowed_symbols: set[str] = field(default_factory=set)
-
-
-def capture_pristine_indicators(strategy: Any) -> None:
-    """给 ``__init__`` 里直接传实例声明的指标留初始状态副本(实盘装配时调用).
-
-    ``on_start`` 里的声明由 ``Strategy.I`` 自己留(那时已知是实盘)。已经被推进过
-    的实例(存档恢复的策略、跑过别的会话的实例)不留: 那不是初始状态。
-    """
-    if getattr(strategy, "is_restored", False):
-        return
-    declarations = getattr(strategy, "_incremental_indicators", None)
-    if not isinstance(declarations, dict):
-        return
-    for name in list(declarations):
-        item = strategy._get_incremental_registration(name)
-        if not item.instances:
-            item.capture_pristine()
 
 
 def replace_history(strategy: Any, data: Any) -> None:
@@ -117,10 +100,22 @@ def replace_history(strategy: Any, data: Any) -> None:
     for member in strategies:
         _flush_snapshots(member)
 
-    events = replace(result.bars)
+    events, previous = replace(result.bars)
     for member in strategies:
         if result.depth > int(getattr(member, "_history_depth", 0) or 0):
             member._history_depth = result.depth
+    for symbol, freq, old_tail, dropped in previous:
+        if freq is None and dropped:
+            logger.warning(
+                "replace_history: 标的 %s 的新数据止于 %s, 早于历史里已有的最后一根 "
+                "K 线(%s): 之后的 %d 根已从历史与指标里移除。盘中调用时新数据应包含"
+                "当天已收盘的 K 线",
+                symbol,
+                result.last_timestamp_ns.get(symbol),
+                old_tail,
+                dropped,
+                extra=build_log_extra(phase="live", symbol=symbol),
+            )
 
     # 重建开始前告知指标流的消费方: 这些标的此前发出的指标点已作废。
     _emit_reset_markers(
@@ -136,6 +131,13 @@ def replace_history(strategy: Any, data: Any) -> None:
         last_event[key] = event
         if event.freq is None:
             last_base[key[0]] = event
+    # 各条序列"已经入账到哪": 取新序列末尾与被换掉的旧序列末尾中较晚的。旧序列里
+    # 的 bar 都已派发或正在派发(盘中调用时, 排在调用方之后的策略实例还会收到当前
+    # 这根基础 bar, 引擎里也可能有一根已闭合、尚未派发的窗口 bar), 新历史覆盖不到
+    # 它们时也不能再推进指标 —— 否则各实例的指标口径不一致。
+    for symbol, freq, old_tail, _ in previous:
+        key = (str(symbol), freq)
+        tails[key] = max(tails.get(key, int(old_tail)), int(old_tail))
 
     rebuilt = 0
     unready: List[str] = []
@@ -289,10 +291,9 @@ def _rebuild_strategy(
 
     if affected:
         _replay(strategy, ctx, events, last_base)
-    # 回放已覆盖到的 bar 之后不再推进指标: 盘中调用时, 同一时间步里排在调用方
-    # 之后的策略还会收到当前这根 bar, 引擎也可能还有一根已闭合、尚未派发的窗口
-    # bar —— 它们都已在新历史里, 再推进一次就重复了(见
-    # Strategy._update_incremental_indicators)。
+    # 已入账的 bar 之后再送达时不推进指标、不计入 warmup(见
+    # Strategy._update_incremental_indicators 与 strategy_events.on_bar_event);
+    # 该序列出现更晚的 bar 后记录即清除。
     covered.update(tails)
 
 
@@ -339,6 +340,9 @@ def _replay(
 
 def _is_ready(indicator: Any) -> bool:
     ready = getattr(indicator, "is_ready", None)
+    if callable(ready):
+        # 自写指标常把 is_ready 写成方法; 绑定方法本身恒为真, 要调用它
+        ready = ready()
     if ready is not None:
         return bool(ready)
     value = getattr(indicator, "value", None)

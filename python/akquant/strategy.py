@@ -1844,7 +1844,6 @@ class Strategy:
             restored = self._incremental_indicators[indicator_name]
             if (
                 indicator is not None
-                and getattr(self, "_live_market_data_owner", False)
                 and isinstance(restored, IndicatorDeclaration)
                 and restored.factory is None
                 and not restored.precomputed
@@ -1948,10 +1947,9 @@ class Strategy:
             reference_lines=reference_lines,
             scale_group=scale_group,
         )
-        if getattr(self, "_live_market_data_owner", False):
-            # 实盘: 留一份初始状态, replace_history 重建指标时用(__init__ 里的
-            # 声明早于实盘标记, 由 runner 在装配时补留)。
-            self._incremental_indicators[indicator_name].capture_pristine()
+        # 直接传实例的声明留一份初始状态(随策略一起存档), 实盘里 replace_history
+        # 重建指标时由它复制出全新状态的实例。
+        self._incremental_indicators[indicator_name].capture_pristine()
         recorder = getattr(self, "_indicator_recorder", None)
         if resolved_plot and recorder is not None:
             # 挂载后的声明(如 on_start 里)即时登记, 让实时流在第一个点之前
@@ -2119,8 +2117,10 @@ class Strategy:
         bar_symbol = getattr(bar, "symbol", None)
         covered = self.__dict__.get("_replaced_history_tails")
         if covered and not isinstance(bar, Tick):
-            # replace_history 的回放已经推进到这根 bar(盘中调用时, 排在调用方之后
-            # 的策略实例收到的当前 bar、引擎里已闭合尚未派发的窗口 bar): 不重复推进。
+            # replace_history 时已入账的 bar(新历史里已有的、或被换掉的旧历史里的:
+            # 排在调用方之后的策略实例收到的当前 bar、引擎里已闭合尚未派发的窗口
+            # bar、时间戳不晚于新历史末尾而行情后到的 bar): 不再推进指标。基础序列的
+            # 记录在该标的出现更晚的 bar 后由 on_bar_event 清除。
             tail = covered.get((bar_symbol, getattr(bar, "freq", None)))
             if tail is not None and int(bar.timestamp) <= tail:
                 # 由 tick 攒出的在形成基础 bar 仍要随这根 bar 的闭合弹掉

@@ -181,6 +181,10 @@ impl DataProcessor {
                         freq: None,
                         interval_start: None,
                     };
+                    // 历史被整体替换过、且新历史已含这一刻: 不再补写。
+                    if buffer.covered_by_replacement(symbol, bar.timestamp) {
+                        continue;
+                    }
                     if let Some((ts, high, low)) = buffer.update(&bar) {
                         engine
                             .state
@@ -845,7 +849,11 @@ impl Processor for DataProcessor {
                         .insert(b.symbol.clone(), Event::Bar(b.clone()));
                     // Update History Buffer, 并把基础 bar 喂给窗口聚合器。闭合的窗口 bar
                     // 只写历史 + 暂存待派发: 不进 feed、不成为 Event、不动 last_prices。
-                    if let Ok(mut buffer) = engine.history_buffer.write() {
+                    // 该标的的历史被 replace_bar_history 整体替换过、且新历史已含这根
+                    // bar 时不再写历史、不再喂聚合器(事件照常派发给策略)。
+                    if let Ok(mut buffer) = engine.history_buffer.write()
+                        && !buffer.covered_by_replacement(&b.symbol, b.timestamp)
+                    {
                         if let Some((ts, high, low)) = buffer.update(b) {
                             engine
                                 .state

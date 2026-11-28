@@ -244,7 +244,7 @@ class IndicatorDeclaration:
     #: 开了 intrabar), 要报错而非静默。
     intrabar_symbols: set[str] = field(default_factory=set)
     #: 直接传实例(非 ``factory=``)声明的指标在第一次 ``update`` 之前的状态副本。
-    #: 只在实盘会话里留存, ``Strategy.replace_history`` 重建指标时由它再复制出一个
+    #: 声明时留存并随策略存档, ``Strategy.replace_history`` 重建指标时由它再复制出一个
     #: 全新状态的实例; 留不下来(指标不可复制)时为 ``None``。
     pristine: Any = None
 

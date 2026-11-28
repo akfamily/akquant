@@ -1071,11 +1071,20 @@ impl StrategyContext {
     /// 与 ``Engine.preload_history`` 的差别: 不更新持仓的最大浮盈、浮亏统计(已按
     /// 旧历史统计过的部分不重算)。
     ///
+    /// 之后到达的、时间戳不晚于新历史末尾的基础 bar 视为已在历史里: 引擎不再把它
+    /// 写入历史、也不再喂窗口聚合器(策略回调照常), 直到该标的出现更晚的 bar。
+    ///
     /// :param bars: 新的历史 K 线, 须已按 (symbol, timestamp) 升序
-    /// :return: 回放序列: 每根基础 bar 之后紧跟它闭合出的窗口 bar
-    ///     (``freq`` 为窗口周期), 与实盘 on_bar 先于 on_window_bar 的顺序一致
+    /// :return: ``(回放序列, 被换掉的旧序列)``。回放序列里每根基础 bar 之后紧跟它
+    ///     闭合出的窗口 bar(``freq`` 为窗口周期), 与实盘 on_bar 先于 on_window_bar
+    ///     的顺序一致。旧序列每条一项 ``(标的, 周期或 None, 旧末尾时间戳, 旧序列里
+    ///     晚于新序列末尾的行数)``, 按标的排序、基础序列在前。
     /// :raises RuntimeError: 上下文未绑定引擎的历史缓冲(如开跑前的只读视图)
-    fn replace_bar_history(&self, bars: Vec<Bar>) -> PyResult<Vec<Bar>> {
+    #[allow(clippy::type_complexity)]
+    fn replace_bar_history(
+        &self,
+        bars: Vec<Bar>,
+    ) -> PyResult<(Vec<Bar>, Vec<(String, Option<String>, i64, usize)>)> {
         let (Some(buffer_lock), Some(aggregator_lock)) =
             (&self.history_buffer, &self.window_aggregator)
         else {
@@ -1094,17 +1103,41 @@ impl StrategyContext {
             .write()
             .expect("window_aggregator 写锁被污染");
         buffer.ensure_capacity(depth);
-        for symbol in depth_by_symbol.keys() {
-            buffer.clear_bar_history(symbol);
+        let mut symbols: Vec<String> = depth_by_symbol.keys().map(|s| s.to_string()).collect();
+        symbols.sort();
+        drop(depth_by_symbol);
+        let mut taken = Vec::new();
+        for symbol in &symbols {
+            for (freq, timestamps) in buffer.take_bar_history(symbol) {
+                taken.push((symbol.clone(), freq, timestamps));
+            }
             aggregator.discard_forming(symbol);
         }
-        drop(depth_by_symbol);
-        Ok(crate::history::feed_bars(
-            &mut buffer,
-            &mut aggregator,
-            bars,
-            |_, _, _, _| {},
-        ))
+        let events = crate::history::feed_bars(&mut buffer, &mut aggregator, bars, |_, _, _, _| {});
+        let mut tails: HashMap<(&str, Option<&str>), i64> = HashMap::new();
+        for event in &events {
+            tails.insert(
+                (event.symbol.as_str(), event.freq.as_deref()),
+                event.timestamp,
+            );
+        }
+        for symbol in &symbols {
+            if let Some(&tail) = tails.get(&(symbol.as_str(), None)) {
+                buffer.mark_replaced(symbol, tail);
+            }
+        }
+        let previous = taken
+            .into_iter()
+            .map(|(symbol, freq, timestamps)| {
+                let last = timestamps.back().copied().unwrap_or(i64::MIN);
+                let dropped = match tails.get(&(symbol.as_str(), freq.as_deref())) {
+                    Some(&tail) => timestamps.iter().filter(|ts| **ts > tail).count(),
+                    None => timestamps.len(),
+                };
+                (symbol, freq, last, dropped)
+            })
+            .collect();
+        Ok((events, previous))
     }
 
     /// 获取历史数据.
@@ -2116,7 +2149,26 @@ mod tests {
 
         // 新数据: 09:31～09:42 共 12 根, 收盘 100～111
         let bars: Vec<Bar> = (0..12).map(|i| replace_bar("X", i, 100 + i)).collect();
-        let events = ctx.replace_bar_history(bars).unwrap();
+        let (events, previous) = ctx.replace_bar_history(bars).unwrap();
+        // 旧序列的末尾: 基础 09:37、5 分钟窗口 09:35; 新数据都覆盖到了, 没有丢行
+        assert_eq!(
+            previous,
+            vec![
+                ("X".to_string(), None, REPLACE_BASE + 6 * REPLACE_MINUTE, 0),
+                (
+                    "X".to_string(),
+                    Some("5min".to_string()),
+                    REPLACE_BASE + 4 * REPLACE_MINUTE,
+                    0
+                ),
+            ]
+        );
+        // 新历史末尾(09:42)之前的基础 bar 之后再到达时视为已有
+        {
+            let mut buffer = ctx.history_buffer.as_ref().unwrap().write().unwrap();
+            assert!(buffer.covered_by_replacement("X", REPLACE_BASE + 11 * REPLACE_MINUTE));
+            assert!(!buffer.covered_by_replacement("Y", REPLACE_BASE));
+        }
 
         // 回放序列: 基础 bar 之后紧跟它闭合出的窗口 bar(09:35、09:40 各一根)
         let window_at: Vec<usize> = events
@@ -2157,9 +2209,22 @@ mod tests {
         assert!(ctx.current_window("X", "5min").is_some());
         // 新数据止于 09:35, 恰好闭合一根窗口: 旧的在形成窗口(09:36、09:37)不得残留
         let bars: Vec<Bar> = (0..5).map(|i| replace_bar("X", i, 100 + i)).collect();
-        ctx.replace_bar_history(bars).unwrap();
+        let (_, previous) = ctx.replace_bar_history(bars).unwrap();
         assert!(ctx.current_window("X", "5min").is_none());
         assert_eq!(window_closes(&ctx, "X"), vec![104.0]);
+        // 旧基础序列止于 09:37, 新数据止于 09:35: 丢了 2 根; 窗口序列没有丢
+        assert_eq!(
+            previous,
+            vec![
+                ("X".to_string(), None, REPLACE_BASE + 6 * REPLACE_MINUTE, 2),
+                (
+                    "X".to_string(),
+                    Some("5min".to_string()),
+                    REPLACE_BASE + 4 * REPLACE_MINUTE,
+                    0
+                ),
+            ]
+        );
     }
 
     #[test]

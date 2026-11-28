@@ -336,6 +336,10 @@ pub struct HistoryBuffer {
     /// 窗口(多周期)序列, 键 (symbol, freq_label)。只存闭合的窗口 bar。
     pub window_data: HashMap<(String, String), SymbolHistory>,
     pub default_capacity: usize,
+    /// 历史被整体替换过的标的 -> 新历史的末尾时间戳。之后到达的、时间戳不晚于它的
+    /// 基础 bar 已在新历史里, 不再写入(见 [`HistoryBuffer::covered_by_replacement`])。
+    /// 会话内的派生状态, 不入快照; 没有标的被替换过时恒为空。
+    replaced_tails: HashMap<String, i64>,
 }
 
 /// 把 `history` 裁剪到 `capacity`(FIFO 淘汰最旧), 三个 map(`data` /
@@ -364,6 +368,32 @@ impl HistoryBuffer {
             tick_data: HashMap::new(),
             window_data: HashMap::new(),
             default_capacity,
+            replaced_tails: HashMap::new(),
+        }
+    }
+
+    /// 记下某标的的历史已被整体替换, 新历史止于 `tail`。
+    pub fn mark_replaced(&mut self, symbol: &str, tail: i64) {
+        self.replaced_tails.insert(symbol.to_string(), tail);
+    }
+
+    /// 这根基础 bar 是否已包含在替换进来的历史里(时间戳不晚于新历史末尾)。
+    ///
+    /// 是则调用方不应再写历史、也不应再喂窗口聚合器: 新历史可以包含"时间戳不晚于
+    /// 当前时刻、但行情还没送达"的 bar, 它送达时再写一次就重复了。该标的出现更晚
+    /// 的 bar 后标记即清除。没有标的被替换过时只做一次判空。
+    #[inline]
+    pub fn covered_by_replacement(&mut self, symbol: &str, timestamp: i64) -> bool {
+        if self.replaced_tails.is_empty() {
+            return false;
+        }
+        match self.replaced_tails.get(symbol) {
+            Some(&tail) if timestamp <= tail => true,
+            Some(_) => {
+                self.replaced_tails.remove(symbol);
+                false
+            }
+            None => false,
         }
     }
 
@@ -534,8 +564,33 @@ impl HistoryBuffer {
     /// (见 [`SymbolHistory::previous_view`])随之从头记起, 不会拼出"旧序列的被挤掉
     /// 一行 + 新序列"这种跨口径的视图。
     pub fn clear_bar_history(&mut self, symbol: &str) {
-        self.data.remove(symbol);
-        self.window_data.retain(|(s, _), _| s != symbol);
+        self.take_bar_history(symbol);
+    }
+
+    /// 同 [`Self::clear_bar_history`], 并交出被清掉的各条非空序列的时间戳:
+    /// `(周期, 时间戳)`, 基础序列(周期为 None)在前, 窗口序列按周期标签排序。
+    pub fn take_bar_history(&mut self, symbol: &str) -> Vec<(Option<String>, VecDeque<i64>)> {
+        let mut taken = Vec::new();
+        if let Some(history) = self.data.remove(symbol)
+            && !history.timestamps.is_empty()
+        {
+            taken.push((None, history.timestamps));
+        }
+        let mut freqs: Vec<String> = self
+            .window_data
+            .keys()
+            .filter(|(s, _)| s == symbol)
+            .map(|(_, f)| f.clone())
+            .collect();
+        freqs.sort();
+        for freq in freqs {
+            if let Some(history) = self.window_data.remove(&(symbol.to_string(), freq.clone()))
+                && !history.timestamps.is_empty()
+            {
+                taken.push((Some(freq), history.timestamps));
+            }
+        }
+        taken
     }
 }
 
@@ -647,6 +702,7 @@ impl From<HistoryBufferSnapshot> for HistoryBuffer {
                 })
                 .collect(),
             default_capacity: snapshot.default_capacity,
+            replaced_tails: HashMap::new(),
         }
     }
 }
@@ -729,6 +785,21 @@ mod replace_tests {
 
         assert!(!agg.is_forming("X", "5min"));
         assert_eq!(agg.current("Y", "5min").unwrap().close, Decimal::from(50));
+    }
+
+    #[test]
+    fn covered_by_replacement_holds_until_a_later_bar_of_that_symbol() {
+        let mut buffer = HistoryBuffer::new(100);
+        assert!(!buffer.covered_by_replacement("X", BASE));
+        buffer.mark_replaced("X", BASE + MINUTE);
+        assert!(buffer.covered_by_replacement("X", BASE));
+        assert!(buffer.covered_by_replacement("X", BASE + MINUTE));
+        // 其他标的不受影响, 也不清除 X 的标记
+        assert!(!buffer.covered_by_replacement("Y", BASE));
+        assert!(buffer.covered_by_replacement("X", BASE));
+        // 更晚的 bar 到来: 不跳过, 标记清除(之后迟到的旧 bar 照常写入)
+        assert!(!buffer.covered_by_replacement("X", BASE + 2 * MINUTE));
+        assert!(!buffer.covered_by_replacement("X", BASE));
     }
 
     #[test]
