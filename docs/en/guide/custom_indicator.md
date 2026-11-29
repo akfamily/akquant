@@ -955,6 +955,12 @@ derives the millisecond value.
     onward: the four components of a candle indicator carry the group name and
     open/high/low/close, every other indicator carries empty strings; older
     messages decode to empty strings.
+    From `1.7` the indicator channel also carries messages of type `"drawing"`
+    (strategy `self.draw` objects, converted by `is_drawing_stream_event()` /
+    `to_drawing_message()`); the older point / snapshot entry points never see
+    them. `freq` (on points and every snapshot item) ships from `1.9`: an empty
+    string means the base feed interval, otherwise it is the `subscribe_bars`
+    label (`"1d"`, `"5min"`, ...); older messages decode to the empty string.
     The `type="reset"` marker ships from `1.8` onward (see
     [Replacing history in a running session](#replace-history)); a consumer
     that does not know it can simply ignore it.
@@ -1187,7 +1193,7 @@ points:
 ```python
 {"channel": "indicator", "type": "reset", "run_id": "_default", "seq": 128,
  "ts": 1704675600000000000, "symbol": "600000.SH", "level": "info",
- "schema_version": "1.8", "reason": "replace_history", "series_keys": ["ma20"],
+ "schema_version": "1.9", "reason": "replace_history", "series_keys": ["ma20"],
  "series": [{"owner_strategy_id": "_default", "indicator_key": "ma20",
              "series_key": "ma20"}]}
 ```
@@ -1404,7 +1410,7 @@ gets the same result.
 If your frontend is lightweight-charts you do not need to unpack the fields of
 `to_indicator_message()` yourself: `akquant.lwc.to_lwc_update()` turns a point
 message into an increment that `series.update()` consumes as-is
-(`{owner_strategy_id, indicator_key, series_key, pane, series_type, color, confirmed, phase, point:{time, value}}`).
+(`{symbol, owner_strategy_id, indicator_key, series_key, display_name, pane, series_type, color, group, role, freq, confirmed, phase, point:{time, value}}`).
 Find the line by `series_key`: it follows the same rule as the `series_key` of the
 historical `to_lwc_indicator_series()` series, so same-named keys from the main
 strategy and an indicator script no longer merge into one line.
@@ -1545,6 +1551,45 @@ earlier in that cycle may carry a different `series_key` from the matching snaps
 item; the snapshot wins.
 
 This keeps AKQuant focused on producing stable indicator data instead of coupling the framework to a specific charting library.
+
+#### Driving period (`freq`)
+
+`self.I(..., freq="1d")` declares an indicator driven by a daily window, which is not the
+same thing as an indicator driven by the base feed interval. Definitions therefore carry a
+`freq` column: `None` means the base interval, anything else is the `subscribe_bars` label
+(`"1d"`, `"5min"`, ...), normalized to lower case. The realtime stream (1.9) puts `freq` on
+the point object and on every snapshot item, absent meaning `""` (base interval); a
+hand-written `record_indicator(..., freq=...)` can annotate its points too, and one
+`(owner, key)` keeps the first non-empty value.
+
+Why it is needed: LWC time values are the same ones the candles use (``YYYY-MM-DD`` on a
+daily axis, UTC seconds intraday), so drawing a 1min indicator on a daily chart collapses
+the dozens of points of a day onto that day's last value - neither a daily indicator nor a
+minute one any more. Filtering by period lets one backtest feed two clean review pages:
+
+```python
+from akquant.lwc import plot_kline_review
+
+plot_kline_review(result, minute_data, filename="review_1min.html")  # draw everything
+plot_kline_review(
+    result,
+    daily_data,
+    filename="review_daily.html",
+    indicator_freqs=("1d",),                                         # daily windows only
+)
+```
+
+`None` is a real value of `indicator_freqs` (the base interval), so `(None,)` means "base
+period only". For a finer rule than "equals one of these values" (for example "period is
+not shorter than the chart period") pass `indicator_filter=`: a predicate receiving the
+definition row and returning whether to keep it. Consuming the adapter directly,
+`to_lwc_indicator_series(..., freqs=..., keep=...)` offers the same switches, and every
+series carries its own `freq` so a frontend can decide for itself. None of these arguments
+is passed by default; the previous behaviour is unchanged.
+
+Filtering never changes `series_key`: keys are computed on the **unfiltered** set. The live
+stream computes them on the full set at emit time, so counting one owner too few here would
+degrade `"{owner}:{key}"` to `"{key}"` and the historical and live sides would disagree.
 
 ### Optional adapter: d3Kline `IndicatorOption`
 

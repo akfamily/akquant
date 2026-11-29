@@ -25,6 +25,7 @@ from ..indicator_recording import (
     SeriesKeyRegistry,
     all_items_confirmed,
     drawing_event_payload,
+    normalize_freq_label,
     reset_event_payload,
     snapshot_phase,
     stamp_snapshot_items,
@@ -92,9 +93,14 @@ class StreamingIndicatorSink:
         phase: str = "run",
         group: str = "",
         role: str = "",
+        freq: Optional[str] = None,
         interval_start: Optional[int] = None,
     ) -> None:
-        """Emit one ``indicator_point`` and buffer it for the next snapshot."""
+        """Emit one ``indicator_point`` and buffer it for the next snapshot.
+
+        ``freq`` 是驱动周期(1.9): ``None`` 表示基础行情周期。实盘 sink 不累积定义,
+        所以每个点都带上自己的周期, 快照 item 同。
+        """
         indicator_key = str(name or "").strip()
         if not indicator_key:
             raise ValueError("indicator name cannot be empty")
@@ -109,6 +115,7 @@ class StreamingIndicatorSink:
         _, timestamp_ns = timestamp_to_ms_and_ns(timestamp)
         timestamp_ms = timestamp_ms_from_ns(bar_end_ns(timestamp_ns, interval_start))
         phase_text = str(phase or "").strip() or "run"
+        freq_text = normalize_freq_label(freq) or ""
         try:
             numeric_value = float(value)
         except (TypeError, ValueError):
@@ -137,6 +144,7 @@ class StreamingIndicatorSink:
                 "scale_group": scale_group_norm,
                 "group": group_text,
                 "role": role_text,
+                "freq": freq_text,
                 "meta_json": meta_json,
             },
             timestamp_ns,
@@ -154,6 +162,7 @@ class StreamingIndicatorSink:
                 "phase": phase_text,
                 "group": group_text,
                 "role": role_text,
+                "freq": freq_text,
                 "meta_json": meta_json,
             }
         )

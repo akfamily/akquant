@@ -51,7 +51,11 @@ from .indicator_declaration import (
     peek_indicator,
     resolve_plot_defaults,
 )
-from .indicator_recording import IndicatorRecorder, declare_plotted_indicators
+from .indicator_recording import (
+    IndicatorRecorder,
+    declare_plotted_indicators,
+    normalize_freq_label,
+)
 from .log import get_logger as _get_logger
 from .params import ParamModel, ParamSpec, legacy_init_warning_message
 from .sizer import FixedSize, Sizer
@@ -2493,6 +2497,7 @@ class Strategy:
                 color=declaration.color,
                 reference_lines=declaration.reference_lines,
                 scale_group=declaration.scale_group,
+                freq=declaration.freq,
                 timestamp=timestamp,
                 confirmed=confirmed,
                 interval_start=interval_start,
@@ -3129,11 +3134,19 @@ class Strategy:
         meta: Optional[Dict[str, Any]] = None,
         reference_lines: Optional[list[Dict[str, Any]]] = None,
         scale_group: Optional[str] = None,
+        freq: Optional[str] = None,
         warmup: bool = False,
         confirmed: bool = True,
     ) -> None:
         """Record one indicator point for downstream visualization and export.
 
+        :param freq: 该点所属指标的驱动周期: ``None``(默认)表示基础行情周期,
+            否则写 ``subscribe_bars`` 的标签(如 ``"1d"``、``"5min"``)。同一
+            ``(owner, key)`` 只记首个非空值, 与 ``display_name``/``pane`` 同口径。
+            它落到 ``indicator_definitions`` 的 ``freq`` 列与流事件的 ``freq`` 字段,
+            复盘端据此分开渲染分钟页与日线页(见
+            ``build_review_payload(indicator_freqs=...)``)。手写的点不需要周期
+            信息时保持默认即可。
         :param confirmed: False 表示未闭合窗口上的临时值: 只走流事件不进
             DataFrame / export, 前端按同
             ``(owner_strategy_id, indicator_key, symbol, timestamp)`` 用后来的
@@ -3162,6 +3175,7 @@ class Strategy:
             meta=meta,
             reference_lines=reference_lines,
             scale_group=scale_group,
+            freq=freq,
             warmup=warmup,
             confirmed=confirmed,
         )
@@ -3182,6 +3196,7 @@ class Strategy:
         meta: Optional[Dict[str, Any]] = None,
         reference_lines: Optional[list[Dict[str, Any]]] = None,
         scale_group: Optional[str] = None,
+        freq: Optional[str] = None,
         warmup: bool = False,
         confirmed: bool = True,
         group: str = "",
@@ -3197,6 +3212,12 @@ class Strategy:
         recorder = getattr(self, "_indicator_recorder", None)
         if recorder is None:
             return
+        # 驱动周期只对认识 freq 的 sink 传: 1.8 及更早协议的第三方 sink 收不到, 其定义
+        # 行的 freq 保持 None(基础周期), 与不带 freq 的手写点同一口径。
+        freq_kw: Dict[str, str] = {}
+        freq_label = normalize_freq_label(freq)
+        if freq_label is not None and self._sink_accepts(recorder, "freq"):
+            freq_kw = {"freq": freq_label}
         group_role: Dict[str, str] = {}
         if self._sink_accepts(recorder, "group") and self._sink_accepts(
             recorder, "role"
@@ -3275,6 +3296,7 @@ class Strategy:
                 else {}
             ),
             **group_role,
+            **freq_kw,
             **interval_start_kw,
         )
 

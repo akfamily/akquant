@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **指标定义与流协议带上驱动周期 `freq`，复盘可按周期过滤（issue #497）**：`Strategy.I(..., freq="1d")` 声明的是「由日线窗口驱动」的指标，但 `BacktestResult.indicator_definitions` 不导出这个周期，复盘端分不清「基础周期」与「窗口周期」。LWC 的时间值与 K 线同一套（日频 `YYYY-MM-DD`、日内 UTC 秒），把 1min 指标画到日线上时，当天几十个点会折叠成「当天最后一个值」——那既不是日线指标，也不再是分钟指标。此前只能让策略「只声明日线口径指标」，1min 页与日线页二选一。现在同一次回测可以出两张互不污染的复盘页。
+    - `indicator_definitions` 新增 nullable 列 `freq`（排在 `owner_strategy_id`、`indicator_key` 之后）：`None` 表示基础行情周期，否则是 `subscribe_bars` 的标签（如 `"1d"`、`"5min"`）。这里刻意不用 `group` / `role` 的空串约定——`None` 是「基础周期」这个有意义的取值，不是「未知」；外部 sink 的旧定义行、`NaN` 与空串一并归一成 `None`，JSON 与 parquet 两个出口一致。
+    - `Strategy.record_indicator(..., freq=...)` 手写的点也能标注。标签经 `normalize_freq_label()` 归一：能按 `subscribe_bars` 语法解析的取解析器规范写法（`"1D"` 与 `I(freq="1d")` 存下的标签逐字相同，过滤时不会因大小写漏掉指标），解析不了的（`run_backtest(freq=)` 新支持的 `"1w"` / `"1mon"`）小写保留。定义行的 `freq` 首次定下后只填空值（与 `display_name` / `pane` 同口径），先到的不带 `freq` 的点不会把后到的窗口周期定义钉死。
+    - 流协议 `STREAM_SCHEMA_VERSION` 1.8 → 1.9：indicator 通道的 point 对象与 snapshot item 新增 `freq`，缺失按空串（基础周期）处理；`to_lwc_update()` 一并带出，前端不必等一次全量 payload。
+    - `build_review_payload` / `plot_kline_review` 新增可选 `indicator_freqs=` 与 `indicator_filter=`。`None` 是 `indicator_freqs` 里的真实取值（基础周期），所以 `(None,)` 表示只留基础周期指标；谓词给「周期不短于图周期」这类比枚举更细的规则用。`to_lwc_indicator_series` 同口径新增 `freqs=` / `keep=`，且每条 series（含 candle 组）自带 `freq`，前端也可以自己决定画不画。这些参数默认都不传，行为与之前完全一致。
+    - `result.viz.review()` 同样透传 `indicator_freqs=` / `indicator_filter=`：文档里「通常经 `result.viz.review()` 调用」的那个入口不必再绕到 `plot_kline_review`。
+    - 过滤不改 `series_key`：键按**未过滤**的全集计算，与实时流在发点那一刻按全集算出的键保持一致；否则历史侧会把 `"{owner}:{key}"` 退化成 `"{key}"`，前端按 `series_key` 找线的逻辑失效。
+    - `freqs=` / `indicator_freqs=` 传裸字符串（如 `"1d"`）直接抛 `TypeError`：`str` 也是 `Sequence[str]`，逐字符拆开会把指标全部过滤掉、画出一张静默的空图；`()` 仍表示「一条都不留」。
+    - 第三方 `IndicatorSink`：`record` 协议新增 `freq`，但按 1.8 及更早签名实现的 sink 经 `_sink_accepts` 探测后收不到该关键字，其定义行保持 `None`，不会因为新增关键字首次记录就 `TypeError`。
+    - 文档（zh / en 自定义指标）补「驱动周期（`freq`）」一节与日线 / 1min 两张复盘页的写法；新增 `tests/test_indicator_freq.py` 32 条（定义列与 nullable 语义、标签归一、首个非空值、日线折叠、按周期过滤与谓词、candle 组、`series_key` 稳定性、流字段与旧事件默认值、增量更新、旧协议 sink 兼容、`plot_kline_review` 与 `result.viz.review()` 透传、裸字符串报错）。
+
 ## [0.4.8] - 2026-11-30
 
 ### Added

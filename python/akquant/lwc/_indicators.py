@@ -23,7 +23,7 @@ pane 映射: akquant ``0`` 叠主图 → LWC pane ``0``; akquant ``k>=1`` → LW
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any, Optional, Union
 
 import pandas as pd
@@ -113,12 +113,54 @@ def _price_lines(raw: Any) -> list[dict[str, Any]]:
     return lines
 
 
+def definition_freq(definition: Mapping[str, Any]) -> Optional[str]:
+    """指标定义行的驱动周期: ``None`` 表示基础行情周期.
+
+    ``BacktestResult.indicator_definitions`` 的 ``freq`` 列是 nullable 的, 经 parquet
+    或 JSON 往返后可能变成 ``NaN`` / ``"null"`` / 空串, 这里一并归一成 ``None``, 于是
+    ``indicator_freqs=[None]`` 在任何来源上都选得中基础周期指标.
+    """
+    raw = definition.get("freq")
+    if raw is None:
+        return None
+    if isinstance(raw, float) and raw != raw:  # NaN
+        return None
+    text = str(raw).strip().lower()
+    if not text or text == "null":
+        return None
+    return text
+
+
+def normalize_freq_filter(
+    freqs: Optional[Iterable[Optional[str]]],
+) -> Optional[frozenset[Optional[str]]]:
+    """把 `freqs=` 归一成允许集合; `None` 表示不按周期过滤.
+
+    `str` 本身也是 `Sequence[str]`: 传 `freqs="1d"` 会被逐字符拆成 `{"1", "d"}`,
+    所有指标都被过滤掉, 画出来是一张**没有指标的空图** —— 静默的错误比报错难查,
+    所以这里直接拒掉并说明该写的形状。`freqs=()` 是合法的("一条都不留"), 不在此列。
+    """
+    if freqs is None:
+        return None
+    if isinstance(freqs, (str, bytes)):
+        raise TypeError(
+            'freqs= 需要一组周期标签(序列), 例如 freqs=("1d",) 或 freqs=(None,); '
+            f"收到字符串 {freqs!r}: 它会被逐字符拆开, 结果是静默的空图"
+        )
+    return frozenset(
+        None if item is None else (str(item).strip().lower() or None) for item in freqs
+    )
+
+
 def to_lwc_indicator_series(
     defs: Iterable[Definition],
     points: Iterable[Point],
     symbol: str,
     intraday: bool,
     naive_tz: Optional[str] = None,
+    *,
+    freqs: Optional[Iterable[Optional[str]]] = None,
+    keep: Optional[Callable[[Mapping[str, Any]], bool]] = None,
 ) -> list[dict[str, Any]]:
     """把某个 symbol 的指标定义与点位转成 LWC 可 ``setData`` 的 series 列表.
 
@@ -130,6 +172,16 @@ def to_lwc_indicator_series(
     :param intraday: 与该标的 K 线同一口径的日内标记, 决定时间值格式.
     :param naive_tz: K 线索引无时区时传回测的策略时区(无时区行情按它解释),
         点位时间据此换成墙钟再编码; ``None`` 保持按 UTC 编码(索引有时区或未知)。
+    :param freqs: 可选, 只保留驱动周期落在该集合里的指标; ``None``(默认)不按周期
+        过滤, 行为与此前一致。集合元素是 ``indicator_definitions`` 的 ``freq`` 值,
+        其中 ``None`` 表示基础行情周期: 日线复盘传 ``("1d",)`` 只剩窗口周期指标,
+        传 ``(None, "1d")`` 则两类都留。这样日线页不会把 1min 指标的整天点位折叠
+        成"当天最后一个值"画出来。
+        必须是序列: 直接传字符串(``"1d"``)会被逐字符拆开, 这里抛 ``TypeError``;
+        ``()`` 表示一条都不留。
+    :param keep: 可选, 调用方自定义谓词(收到定义行, 返回是否保留); 与 ``freqs``
+        同时给时两者都要满足。周期口径不只"等于某几个值"(例如"周期不短于图
+        周期"), 需要更细的规则时用它。
     :return: 按 ``(pane, series_key)`` 排序的 series; 该 symbol 无点位的指标
         不输出(免得前端建空副图). 定义与点位按 ``(owner_strategy_id,
         indicator_key)`` 关联; 每条 series 带 ``owner_strategy_id`` 与
@@ -140,8 +192,18 @@ def to_lwc_indicator_series(
         为组名, ``series_key`` 为组的 series 键, 点位为 OHLC.
     """
     target = str(symbol).strip()
-    defs = list(defs)
-    keys = chart_series_keys(defs)
+    # series_key 的冲突判定必须用**未过滤**的全集: 实时流在发点那一刻算键, 这里若
+    # 因过滤少算一个 owner, "{owner}:{key}" 就会退化成 "{key}", 历史与实时两侧的
+    # 键对不上, 前端按 series_key 找线的逻辑随之失效。
+    all_defs = list(defs)
+    keys = chart_series_keys(all_defs)
+    allowed = normalize_freq_filter(freqs)
+    defs = [
+        definition
+        for definition in all_defs
+        if (keep is None or keep(definition))
+        and (allowed is None or definition_freq(definition) in allowed)
+    ]
     by_identity: dict[tuple[str, str], dict[Union[str, int], float]] = {}
     for point in points:
         if str(point.get("symbol", "")).strip() != target:
@@ -202,6 +264,9 @@ def to_lwc_indicator_series(
                 "render_type": render_type,
                 "series_type": LWC_SERIES_TYPE.get(render_type, "Line"),
                 "color": str(color) if color else None,
+                # 驱动周期: None = 基础行情周期。前端可自行决定画不画, 不必依赖
+                # 调用方提前过滤。
+                "freq": definition_freq(definition),
                 "price_lines": _price_lines(definition.get("reference_lines")),
                 "points": [
                     {"time": t, "value": v}
@@ -253,6 +318,8 @@ def _candle_series(
         "render_type": "candle",
         "series_type": "Candlestick",
         "color": str(color) if color else None,
+        # candle 的四个分量来自同一条声明, 周期天然一致(取 close 分量的即可)
+        "freq": definition_freq(first),
         "price_lines": _price_lines(first.get("reference_lines")),
         "points": points,
     }
@@ -313,6 +380,9 @@ def to_lwc_update(message: Mapping[str, Any]) -> Optional[dict[str, Any]]:
         "color": str(color) if color else None,
         "group": str(indicator.get("group") or "").strip(),
         "role": str(indicator.get("role") or "").strip().lower(),
+        # 驱动周期(1.9, 缺失为空串 -> None): 增量更新也带上, 前端才能对同一条线
+        # 保持"日线页只画 1d 口径"的判断, 不必等一次全量 payload。
+        "freq": str(indicator.get("freq") or "").strip().lower() or None,
         "confirmed": confirmed,
         "phase": str(indicator.get("phase") or "run"),
         "point": {

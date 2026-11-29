@@ -170,6 +170,9 @@ def to_indicator_message(event: BacktestStreamEvent) -> Optional[dict[str, Any]]
             # candle 分量的组名与分量名(1.6); 其余 render_type 与 1.5 事件为空串。
             "group": _to_text(payload.get("group")),
             "role": _to_text(payload.get("role")),
+            # 驱动周期(1.9): "" 表示基础行情周期, 否则是 subscribe_bars 的标签
+            # (如 "1d"); 1.8 及更早的事件与旧协议 sink 没有该字段, 按基础周期处理。
+            "freq": _to_text(payload.get("freq")),
             "meta": _json_loads_or_default(payload.get("meta_json"), {}),
         }
         return base_message
@@ -200,6 +203,7 @@ def to_indicator_message(event: BacktestStreamEvent) -> Optional[dict[str, Any]]
                     "phase": _to_phase(raw_item.get("phase")),
                     "group": _to_text(raw_item.get("group")),
                     "role": _to_text(raw_item.get("role")),
+                    "freq": _to_text(raw_item.get("freq")),
                     "meta": _json_loads_or_default(raw_item.get("meta_json"), {}),
                 }
             )

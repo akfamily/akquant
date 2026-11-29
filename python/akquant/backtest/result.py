@@ -1641,6 +1641,8 @@ class BacktestResult:
         columns = [
             "owner_strategy_id",
             "indicator_key",
+            # 驱动周期: None 表示基础行情周期, 否则是 subscribe_bars 的标签(如 "1d")
+            "freq",
             "display_name",
             "pane",
             "render_type",
@@ -1665,6 +1667,18 @@ class BacktestResult:
                 "" if value is None or value != value else str(value)
                 for value in frame[column]
             ]
+        # freq 是 nullable 列, 与 group/role 的"空串"不同: None 表示基础行情周期
+        # (是一个有意义的取值, 不是"未知")。外部 sink 的旧定义行、1.7 版协议的
+        # sink 与不带 freq 的手写点都落在这里。NaN 一并归一成 None, 免得 JSON 与
+        # parquet 两个出口一个给 null 一个给 NaN。
+        frame["freq"] = [
+            (
+                None
+                if value is None or value != value or not str(value).strip()
+                else str(value)
+            )
+            for value in frame["freq"]
+        ]
         # 身份是 (owner, key); 外部 sink 未带 owner(None/NaN/空串)时按 "_default" 补齐
         frame["owner_strategy_id"] = [
             identity_of({"owner_strategy_id": owner})[0]

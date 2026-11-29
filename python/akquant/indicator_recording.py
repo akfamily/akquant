@@ -74,6 +74,7 @@ class IndicatorSink(Protocol):
         phase: str = ...,
         group: str = ...,
         role: str = ...,
+        freq: Optional[str] = ...,
         interval_start: Optional[int] = ...,
     ) -> None:
         """Record one indicator point.
@@ -95,6 +96,14 @@ class IndicatorSink(Protocol):
         downgrades the candle components to ``render_type="line"`` for that
         sink (four separate lines), since a candle point without its group
         cannot be assembled into a bar.
+
+        ``freq`` (1.9) is the window period driving the indicator: ``None`` (or
+        the empty string) when it is driven by the base feed interval, otherwise
+        the ``subscribe_bars`` label such as ``"1d"`` / ``"5min"`` that the
+        ``Strategy.I(freq=...)`` declaration carried. Sinks written against the
+        1.8 protocol may omit it; the framework then does not pass it and those
+        sinks keep reporting ``freq`` as ``None`` (base period), which is also
+        what an unannotated ``record_indicator`` call produces.
         """
         ...
 
@@ -119,6 +128,26 @@ class IndicatorSink(Protocol):
 def _normalize_text(value: Any, default: str = "") -> str:
     text = str(value or "").strip()
     return text or default
+
+
+def normalize_freq_label(value: Any) -> Optional[str]:
+    """把指标驱动周期标签归一, ``None``/空串表示基础行情周期.
+
+    能按 ``subscribe_bars`` 语法解析的(``"Nmin"``/``"Nh"``/``"1d"``)取解析器的规范
+    写法, 于是手写的 ``record_indicator(freq="1D")`` 与 ``I(freq="1d")`` 存下的
+    标签逐字相同, 复盘端的 ``indicator_freqs`` 过滤不会因为大小写或空白漏掉指标;
+    解析不了的(如 ``run_backtest(freq=)`` 新支持的 ``"1w"``/``"1mon"``)原样小写
+    保留 —— 标注这些基础周期仍然合法, 只是它们不能用来声明窗口订阅.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return None
+    from .strategy_window import parse_window_freq
+
+    try:
+        return parse_window_freq(text)[0]
+    except ValueError:
+        return text.lower()
 
 
 def all_items_confirmed(items: list[Dict[str, Any]]) -> str:
@@ -348,9 +377,16 @@ class IndicatorRecorder:
         phase: str = "run",
         group: str = "",
         role: str = "",
+        freq: Optional[str] = None,
         interval_start: Optional[int] = None,
     ) -> None:
         """Record one indicator definition, instance, and point update.
+
+        ``freq`` 是驱动该指标的周期: ``None`` 表示基础行情周期, 否则是
+        ``subscribe_bars`` 的标签(如 ``"1d"``)。它属于定义(身份
+        ``(owner, key)``), 首次创建时定下, 之后的点只填空值 —— 与
+        ``display_name`` / ``pane`` 等字段同一口径, 免得先到的一个不带
+        ``freq`` 的 ``record_indicator`` 把手写点钉死在"基础周期"。
 
         ``confirmed=False`` 的临时点**不进** ``_points``(DataFrame / export 只含
         确认值), 只发流事件 —— 与实盘 sink "只发不累积" 的口径一致。
@@ -373,6 +409,7 @@ class IndicatorRecorder:
         timestamp_ns = _normalize_timestamp_ns(timestamp)
         timestamp_ms = timestamp_ms_from_ns(bar_end_ns(timestamp_ns, interval_start))
         phase_text = _normalize_text(phase, default="run")
+        freq_text = normalize_freq_label(freq)
 
         try:
             numeric_value = float(value)
@@ -382,7 +419,7 @@ class IndicatorRecorder:
         definition_key = (strategy_id, indicator_key)
         definition = self._definitions.get(definition_key)
         if definition is None:
-            self._definitions[definition_key] = {
+            definition = {
                 "owner_strategy_id": strategy_id,
                 "indicator_key": indicator_key,
                 "display_name": display_name_text,
@@ -395,7 +432,9 @@ class IndicatorRecorder:
                 "scale_group": scale_group_norm,
                 "group": group_text,
                 "role": role_text,
+                "freq": freq_text,
             }
+            self._definitions[definition_key] = definition
         else:
             if not definition.get("display_name"):
                 definition["display_name"] = display_name_text
@@ -416,6 +455,11 @@ class IndicatorRecorder:
             if not definition.get("group") and group_text:
                 definition["group"] = group_text
                 definition["role"] = role_text
+            if not definition.get("freq") and freq_text:
+                definition["freq"] = freq_text
+        # 一个定义的所有点用同一个 freq: 先到的不带 freq 的点不能挡住后到的窗口
+        # 周期定义, 后到的缺 freq 的点也与定义保持一致(流里不至于一半有值一半空)。
+        effective_freq = _normalize_text(definition.get("freq"))
 
         instance_key = (strategy_id, symbol_text, indicator_key, meta_json)
         instance = self._instances.get(instance_key)
@@ -467,6 +511,7 @@ class IndicatorRecorder:
                     "scale_group": scale_group_norm,
                     "group": group_text,
                     "role": role_text,
+                    "freq": effective_freq,
                     "meta_json": meta_json,
                 },
             )
@@ -484,6 +529,7 @@ class IndicatorRecorder:
                     "phase": phase_text,
                     "group": group_text,
                     "role": role_text,
+                    "freq": effective_freq,
                     "meta_json": meta_json,
                 }
             )

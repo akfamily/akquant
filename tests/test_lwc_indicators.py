@@ -207,6 +207,8 @@ def test_to_lwc_update_converts_bridge_point_message() -> None:
         # 1.6 新增: 非 candle 的 group/role 为空串
         "group": "",
         "role": "",
+        # 1.9 新增: 缺失 freq 表示基础行情周期
+        "freq": None,
         "confirmed": True,
         "phase": "run",
         "point": {"time": 1_704_067_200, "value": 12.5},

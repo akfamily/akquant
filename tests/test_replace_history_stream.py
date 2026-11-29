@@ -143,7 +143,7 @@ def test_reset_marker_shape_and_schema_version() -> None:
         reset["series_keys"]
     )
     assert len({entry["owner_strategy_id"] for entry in reset["series"]}) == 1
-    assert reset["schema_version"] == aq.STREAM_SCHEMA_VERSION == "1.8"
+    assert reset["schema_version"] == aq.STREAM_SCHEMA_VERSION
     assert isinstance(reset["seq"], int) and reset["run_id"]
     raw = [event for event in events if event["event_type"] == "indicator_reset"]
     assert len(raw) == 1 and is_indicator_stream_event(raw[0])
