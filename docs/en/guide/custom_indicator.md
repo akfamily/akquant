@@ -1232,15 +1232,22 @@ Usage notes and limits:
 - Not meant for backward-adjusted prices, where the latest price is not the
   real one.
 - With ticks and bars both enabled (dual stream), only the bar side is
-  replaced.
+  replaced. After a call made in `on_tick`, an `intrabar` indicator read in the
+  same callback returns the confirmed value of the last bar of the new history;
+  provisional values resume with the next tick.
 - For indicators declared with a shared instance (`self.I(aq.SMA(20))`) the
-  framework keeps a copy of the initial state at declaration time and rebuilds
-  from it; the rebuilt indicator is a new object, so read values through the
-  binding returned by `self.I()` rather than a reference to the original
-  instance. When no initial state could be kept (a custom indicator that cannot
-  be copied, or a strategy restored from a checkpoint written by an earlier
-  version with the indicator declared in `__init__`), the call raises
-  `RuntimeError` before changing anything — declare it with
+  framework keeps a copy of the initial state in live sessions (not in
+  backtests, and not pickled with the strategy) and rebuilds from it; the
+  rebuilt indicator is a new object, so read values through the binding
+  returned by `self.I()` rather than a reference to the original instance.
+  Custom indicators are copied with `copy.deepcopy`: the strategy itself and
+  objects held directly as strategy attributes are not copied and keep
+  pointing to the originals; only objects owned by the indicator alone are
+  copied — if the indicator carries a large table, hang it on the strategy or
+  use `factory=`. When no initial state could be kept (a custom indicator that
+  cannot be copied, or a strategy restored from a checkpoint with the indicator
+  declared in `__init__`; declarations in `on_start` are unaffected), the call
+  raises `RuntimeError` before changing anything — declare it with
   `self.I(factory=...)` instead.
 
 A runnable example is `examples/80_live_replace_history.py`: under replay
