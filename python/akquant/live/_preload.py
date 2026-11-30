@@ -40,7 +40,7 @@ _REQUIRED_COLUMNS = ("open", "high", "low", "close", "volume")
 _MIN_SANE_TIMESTAMP_NS = 100_000_000_000_000_000
 
 
-def _warn_invalid_timestamps(bars: list[Bar]) -> None:
+def _warn_invalid_timestamps(bars: list[Bar], label: str = "preload_history") -> None:
     """点名时间戳落在合理纳秒区间之外的 bar(只告警, 不改数据).
 
     在 ``_to_bars()`` 之后统一调用, 覆盖 DataFrame / dict / list[Bar] 三条
@@ -63,8 +63,8 @@ def _warn_invalid_timestamps(bars: list[Bar]) -> None:
         extra = build_log_extra(phase="live", symbol=symbol)
         if symbol in warned:
             logger.debug(
-                "preload_history[%s] 时间戳 %s 落在合理纳秒区间之外"
-                "(< %s), 本次预热中已告警过, 不再重复",
+                "%s[%s] 时间戳 %s 落在合理纳秒区间之外(< %s), 本次已告警过, 不再重复",
+                label,
                 symbol,
                 bar.timestamp,
                 _MIN_SANE_TIMESTAMP_NS,
@@ -73,9 +73,10 @@ def _warn_invalid_timestamps(bars: list[Bar]) -> None:
             continue
         warned.add(symbol)
         logger.warning(
-            "preload_history[%s] 时间戳 %s 落在合理纳秒区间之外"
+            "%s[%s] 时间戳 %s 落在合理纳秒区间之外"
             "(< %s, 疑似秒/毫秒/微秒级整数被误当纳秒解析), 未做任何修正"
             "(与回测同源), 请检查取数/转换逻辑",
+            label,
             symbol,
             bar.timestamp,
             _MIN_SANE_TIMESTAMP_NS,
@@ -96,7 +97,7 @@ class PreloadResult:
     last_timestamp_ns: dict[str, int] = field(default_factory=dict)
 
 
-def _require_columns(frame: pd.DataFrame) -> None:
+def _require_columns(frame: pd.DataFrame, label: str = "preload_history") -> None:
     """检查必需列是否存在(支持别名: 英文/中文/大小写变体)."""
     resolved = resolve_columns(frame)
     missing_fields = [f for f in _REQUIRED_COLUMNS if f not in resolved]
@@ -107,20 +108,22 @@ def _require_columns(frame: pd.DataFrame) -> None:
             f"{f}({'/'.join(cands)})" for f, cands in candidates.items()
         )
         raise ValueError(
-            f"preload_history 缺少必需列: {candidates_str}。"
+            f"{label} 缺少必需列: {candidates_str}。"
             "需要含有时间、开盘/收盘/最高/最低/成交量、标的代码，"
             "与 examples/70_csv_multi_symbol_import_demo.py 的格式一致"
         )
 
 
-def _to_bars(preload: PreloadInput, tz: Optional[str] = None) -> list[Bar]:
+def _to_bars(
+    preload: PreloadInput, tz: Optional[str] = None, label: str = "preload_history"
+) -> list[Bar]:
     """三种输入形态统一成 list[Bar](复用唯一的归一化实现).
 
     ``tz`` 为 DataFrame 里 naive 时间的本地化时区(``run_live(timezone=)``),
     缺省 Asia/Shanghai; 带时区的时间与 ``list[Bar]`` 不受影响。
     """
     if isinstance(preload, pd.DataFrame):
-        _require_columns(preload)
+        _require_columns(preload, label)
         ts, o, h, lo, c, v, symbol_val, symbols_list, extra = dataframe_to_arrays(
             preload, tz=tz
         )
@@ -131,12 +134,13 @@ def _to_bars(preload: PreloadInput, tz: Optional[str] = None) -> list[Bar]:
         for symbol, frame in preload.items():
             if frame is None or frame.empty:
                 logger.warning(
-                    "preload_history[%s] 为空, 跳过该标的",
+                    "%s[%s] 为空, 跳过该标的",
+                    label,
                     symbol,
                     extra=build_log_extra(phase="live", symbol=str(symbol)),
                 )
                 continue
-            _require_columns(frame)
+            _require_columns(frame, label)
             ts, o, h, lo, c, v, symbol_val, symbols_list, extra = dataframe_to_arrays(
                 frame, tz=tz
             )
@@ -151,7 +155,9 @@ def _to_bars(preload: PreloadInput, tz: Optional[str] = None) -> list[Bar]:
     return list(preload)
 
 
-def _filter_symbols(bars: list[Bar], allowed_symbols: set[str]) -> list[Bar]:
+def _filter_symbols(
+    bars: list[Bar], allowed_symbols: set[str], label: str = "preload_history"
+) -> list[Bar]:
     """按挂载标的过滤; 一个都没匹配上时 fail-fast(几乎必然是配置错)."""
     if not allowed_symbols:
         return bars
@@ -159,8 +165,8 @@ def _filter_symbols(bars: list[Bar], allowed_symbols: set[str]) -> list[Bar]:
     if not kept:
         seen = sorted({str(b.symbol) for b in bars})[:5]
         raise ValueError(
-            "preload_history 里没有任何标的匹配 run_live(instruments=...): "
-            f"预热数据里的标的形如 {seen}, 挂载的是 {sorted(allowed_symbols)[:5]}。"
+            f"{label} 里没有任何标的匹配 run_live(instruments=...): "
+            f"传入数据里的标的形如 {seen}, 挂载的是 {sorted(allowed_symbols)[:5]}。"
             "常见原因是 pandas.read_csv 把纯数字 symbol 推断成整数丢了前导 0"
             "(如 '002202' -> 2202), 读文件时请显式 dtype={'symbol': str}"
         )
@@ -171,15 +177,21 @@ def _filter_symbols(bars: list[Bar], allowed_symbols: set[str]) -> list[Bar]:
     }
     for symbol in sorted(dropped):
         logger.warning(
-            "preload_history 里的标的 %s 不在挂载列表内, 已忽略",
+            "%s 里的标的 %s 不在挂载列表内, 已忽略",
+            label,
             symbol,
             extra=build_log_extra(phase="live", symbol=symbol),
         )
     return kept
 
 
-def _clip_future(bars: list[Bar], session_start_ns: int) -> list[Bar]:
-    """裁掉晚于会话启动时刻的行, 防止策略"看到未来"."""
+def _clip_future(
+    bars: list[Bar],
+    session_start_ns: int,
+    label: str = "preload_history",
+    moment: str = "会话启动时刻",
+) -> list[Bar]:
+    """裁掉晚于会话启动时刻(``moment`` 是它在告警里的叫法)的行, 防止策略"看到未来"."""
     kept = [b for b in bars if int(b.timestamp) <= session_start_ns]
     dropped_count = len(bars) - len(kept)
     if dropped_count:
@@ -187,8 +199,10 @@ def _clip_future(bars: list[Bar], session_start_ns: int) -> list[Bar]:
             {str(b.symbol) for b in bars if int(b.timestamp) > session_start_ns}
         )
         logger.warning(
-            "preload_history 有 %s 行晚于会话启动时刻, 已裁掉(标的: %s)",
+            "%s 有 %s 行晚于%s, 已裁掉(标的: %s)",
+            label,
             dropped_count,
+            moment,
             symbols,
             extra=build_log_extra(phase="live"),
         )
@@ -225,6 +239,10 @@ def normalize_preload_history(
     allowed_symbols: set[str],
     session_start_ns: int,
     tz: Optional[str] = None,
+    *,
+    label: str = "preload_history",
+    moment: str = "会话启动时刻",
+    warn_empty: bool = True,
 ) -> PreloadResult | None:
     """把三种输入形态规范化成按 (symbol, timestamp) 升序的 bars.
 
@@ -232,24 +250,29 @@ def normalize_preload_history(
     :param allowed_symbols: 已归一化的挂载标的集合; 空集表示不做标的过滤。
     :param session_start_ns: 会话启动时刻(纳秒), 晚于它的行会被裁掉。
     :param tz: DataFrame 里 naive 时间的本地化时区, 缺省 Asia/Shanghai。
+    :param label: 告警与报错里对这份数据的叫法; ``Strategy.replace_history`` 复用
+        本函数时传自己的名字。
+    :param moment: 告警里对 ``session_start_ns`` 的叫法。
+    :param warn_empty: 传入空数据时是否告警(调用方自己报错时关掉)。
     :return: 规范化结果; ``preload`` 为 ``None`` 时返回 ``None``。
     :raises ValueError: 必需列缺失, 或传了数据但一个标的都没匹配上。
     """
     if preload is None:
         return None
 
-    bars = _to_bars(preload, tz)
+    bars = _to_bars(preload, tz, label)
     if not bars:
-        logger.warning(
-            "preload_history 传入了空数据, 跳过预热"
-            "(若上游查历史返回空属正常, 否则检查取数条件)",
-            extra=build_log_extra(phase="live"),
-        )
+        if warn_empty:
+            logger.warning(
+                "%s 传入了空数据, 跳过预热(若上游查历史返回空属正常, 否则检查取数条件)",
+                label,
+                extra=build_log_extra(phase="live"),
+            )
         return PreloadResult()
 
-    _warn_invalid_timestamps(bars)
-    bars = _filter_symbols(bars, allowed_symbols)
-    bars = _clip_future(bars, session_start_ns)
+    _warn_invalid_timestamps(bars, label)
+    bars = _filter_symbols(bars, allowed_symbols, label)
+    bars = _clip_future(bars, session_start_ns, label, moment)
     bars.sort(key=lambda b: (b.symbol, b.timestamp))
     return _build_result(bars)
 

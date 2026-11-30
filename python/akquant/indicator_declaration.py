@@ -48,12 +48,52 @@ def peek_indicator(indicator: Any, args: Tuple[Any, ...]) -> Any:
     :param args: 喂给 ``update`` 的位置参数(与 ``input_mode`` 口径一致)
     :return: 副本更新后的取值, 未就绪为 ``None``
     """
-    try:
-        clone = _clone_rust_indicator(indicator)
-    except TypeError:
-        clone = copy.deepcopy(indicator)
+    clone = clone_indicator_state(indicator)
     clone.update(*args)
     return _normalize_value(getattr(clone, "value", None))
+
+
+#: 框架挂在策略实例上的会话对象。指标直接引用到它们时, 副本里仍指向原对象:
+#: 它们不是指标的状态, 多数也复制不了(引擎对象、锁、闭包)。
+_FRAMEWORK_STRATEGY_ATTRS = (
+    "ctx",  # 引擎上下文(Rust 对象)
+    "_framework_prestart_ctx",  # 开跑前的账户视图(Rust 对象)
+    "_engine",  # 引擎(Rust 对象)
+    "_indicator_recorder",  # 指标采集器(会话内全部策略共用)
+    "_framework_live_session",  # 实盘会话句柄(引用会话内全部策略)
+    "_framework_tick_bar_resolver",  # 时段解析器(Rust 对象)
+    "_live_subscription_forwarder",  # 订阅转发器(闭包, 捕获 runner 与行情网关)
+    "_analyzer_manager",  # 分析器插件管理器(会话级)
+    "execution",  # 下单执行器(引用策略, 实盘下还引用柜台网关)
+    "_order_group_lock",  # 订单分组锁(RLock, 不可复制)
+)
+
+
+def clone_indicator_state(indicator: Any, strategy: Any = None) -> Any:
+    """复制一个增量指标的完整状态(内建 Rust 指标与用户自写的 Python 指标都可用).
+
+    自写指标常持有策略的引用。给了 ``strategy`` 时, 副本里对策略本身、以及框架
+    挂在策略上的会话对象(见 ``_FRAMEWORK_STRATEGY_ATTRS``)的引用仍指向原对象:
+    不把整个策略连同它的数据再复制一份, 副本引用的也不是一份没有上下文的陈旧
+    策略。指标直接持有的其余对象一律复制 —— 包括同时挂在策略属性上的(指标实例
+    自己、与策略共用的缓冲或数据表): 它们可能就是指标的状态, 共用就得不到全新
+    状态的副本。
+
+    :raises Exception: 用户自写的指标无法 ``copy.deepcopy`` 时, 原样抛出
+    """
+    try:
+        return _clone_rust_indicator(indicator)
+    except TypeError:
+        pass
+    memo: Dict[int, Any] = {}
+    if strategy is not None:
+        memo[id(strategy)] = strategy
+        state = getattr(strategy, "__dict__", {})
+        for attr in _FRAMEWORK_STRATEGY_ATTRS:
+            shared = state.get(attr)
+            if shared is not None:
+                memo[id(shared)] = shared
+    return copy.deepcopy(indicator, memo)
 
 
 def end_stamp_label(timestamp_ns: int, interval_ns: int) -> int:
@@ -235,6 +275,36 @@ class IndicatorDeclaration:
     #: 做差: 从未收到 bar 的 symbol 永远只试算不确认, 是配置错误(纯 tick 会话
     #: 开了 intrabar), 要报错而非静默。
     intrabar_symbols: set[str] = field(default_factory=set)
+    #: 直接传实例(非 ``factory=``)声明的指标在第一次 ``update`` 之前的状态副本。
+    #: 只在实盘会话里留存, ``Strategy.replace_history`` 重建指标时由它再复制出一个
+    #: 全新状态的实例; 留不下来(指标不可复制)时为 ``None``。不随策略 pickle
+    #: (见 ``__getstate__``): 存档体积不因它增大。
+    pristine: Any = None
+
+    def __getstate__(self) -> Dict[str, Any]:
+        """Pickle 时不带初始状态副本(它只服务于当次实盘会话)."""
+        state = self.__dict__.copy()
+        state["pristine"] = None
+        return state
+
+    def capture_pristine(self, strategy: Any = None) -> None:
+        """给直接传实例的声明留一份初始状态副本(已留过、用不着的不动).
+
+        只应在该实例还没被 ``update`` 过时调用。指标不可复制时留空, 等到真要
+        重建时再报错。``strategy`` 是声明所在的策略: 指标持有它的引用时不连它
+        一起复制(见 :func:`clone_indicator_state`)。
+        """
+        if (
+            self.pristine is not None
+            or self.factory is not None
+            or self.precomputed
+            or self.base_indicator is None
+        ):
+            return
+        try:
+            self.pristine = clone_indicator_state(self.base_indicator, strategy)
+        except Exception as exc:  # noqa: BLE001 - 复制不了不影响声明本身
+            _logger.debug("指标初始状态无法复制, 之后不能按新历史重建: %r", exc)
 
     def push_value(self, symbol: str, value: Any) -> None:
         """把一次更新后的取值写入该 symbol 的回溯缓冲.

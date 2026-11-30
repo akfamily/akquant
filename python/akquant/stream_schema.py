@@ -68,6 +68,19 @@ History:
   and ``drawing``; identity is ``(owner_strategy_id, symbol, drawing_id)`` and a
   later upsert fully replaces an earlier one. ``symbol`` in the envelope is
   ``None`` for global tables (``drawing.symbol == "*"``).
+- ``1.8`` — added the indicator-channel message ``type="reset"``, emitted by
+  ``Strategy.replace_history`` (live sessions) once per replaced symbol, right
+  before the rebuilt points are replayed with ``phase="preload"``. It tells the
+  consumer that every point previously sent for that ``symbol`` on the listed
+  series is void (the history was replaced, e.g. re-adjusted after a dividend).
+  Fields next to the shared envelope: ``reason`` (``"replace_history"``),
+  ``series_keys`` (the affected ``series_key`` values, same naming rule as the
+  points) and ``series`` (one ``{owner_strategy_id, indicator_key,
+  series_key}`` per entry, parallel to ``series_keys``). It flows through
+  ``is_indicator_stream_event`` / ``to_indicator_message``; a consumer built
+  for 1.7 should ignore the unknown ``type`` — it then keeps the stale points
+  for timestamps the new history no longer covers, and for the rest the
+  supersede rule from ``1.3`` already replaces them with the replayed points.
 """
 
-STREAM_SCHEMA_VERSION = "1.7"
+STREAM_SCHEMA_VERSION = "1.8"

@@ -859,6 +859,8 @@ def on_event(event):
     snapshot 的 owner，单 owner 场景键名与此前一致。
     `group` 与 `role`（point 与每个 snapshot item）自 `1.6` 起提供：candle 指标的四个分量
     带组名和 open/high/low/close，其余指标为空串；读到更早的消息时按空串处理。
+    `type="reset"` 的重建标记自 `1.8` 起提供（见下文[运行中替换历史](#replace-history)）：
+    不认识它的消费方直接忽略即可。
 
 它不是新的传输层，只是把 AKQuant 的事件结构整理成更稳定的“前端消息对象”。
 
@@ -1001,6 +1003,107 @@ run_live(
 - 只看得到会话启动前已确定的深度（类属性 `warmup_period`、`__init__` 里的 `set_history_depth`）；
   在 `on_start` 里才设的历史深度由 500 根下限兜底，不够时显式传 `preload_bars`；
 - 周期由行情源决定，与它推送的实时 bar 同周期。
+
+### 运行中替换历史：`replace_history` {: #replace-history }
+
+实盘会话的历史只在启动时灌一次。前复权口径下，除权除息之后整段历史价格会被重算，常驻进程里的
+历史缓冲与 `self.I()` 指标还停在旧口径，与当天的真实价格之间出现一个台阶——没有报错，只是信号
+偏了。不必重启进程：在策略回调里调用 `self.replace_history(data)` 换成新口径。
+
+```python
+class MyStrategy(Strategy):
+    def on_start(self):
+        self.ma = self.I(aq.SMA(20), name="ma20", plot=True)
+
+    def on_pre_open(self, event):
+        if not needs_refresh(event["trading_date"]):   # 例如：今天有标的除权
+            return
+        history = fetch_my_history()                    # 截止到上一根已收盘 bar
+        self.replace_history(history)                   # 形态同 run_live(preload_history=)
+```
+
+对 `data` 里出现的每个标的：
+
+- 基础周期历史清空后按新数据重灌；`subscribe_bars` 订阅的窗口历史与正在形成的窗口由新数据重新
+  聚合。返回后 `get_history` / `current_window` 立即是新数据，历史容量不够时自动加长（只增不减）；
+- 会话内**所有**策略实例（主策略、各槽位策略、`indicators=` 的指标脚本）里与它有关的 `self.I()`
+  指标换成全新状态的实例，再按新历史逐根推进（含 `freq=` 窗口指标），之后的实盘 bar 接着算；
+- `warmup_period` 的计数改为新基础 bar 的根数（与启动预热同口径）；
+- 其余标的的历史、窗口、指标与计数都不变，tick 历史不动。
+
+它不触发 `on_bar` / `on_tick` / `on_bars` / `on_window_bar`，不撮合，不动账户、持仓与订单，不重跑
+`on_start`。数据的规范化与 `preload_history` 相同：不在本会话订阅集里的标的逐条告警后忽略，晚于
+当前时刻的行裁掉；一个标的都对不上、或没有可用数据时抛 `ValueError`。从存档恢复的策略同样重建
+（启动预热对它是跳过的，这里是明确要求换口径）。完成后记一条 INFO 日志：替换了哪些标的、各多少
+根、重建了多少个指标、哪些指标仍未就绪及还差多少根。
+
+指标流里，重建之前每个被替换的标的有一条重建标记，之后是带 `phase="preload"` 的回放点，再往后
+是实时点：
+
+```python
+{"channel": "indicator", "type": "reset", "run_id": "_default", "seq": 128,
+ "ts": 1704675600000000000, "symbol": "600000.SH", "level": "info",
+ "schema_version": "1.8", "reason": "replace_history", "series_keys": ["ma20"],
+ "series": [{"owner_strategy_id": "_default", "indicator_key": "ma20",
+             "series_key": "ma20"}]}
+```
+
+前端收到后清掉该标的上 `series_keys` 这些线已画的点，再按上文“历史段一次下发”的做法画回放点。
+标记经 `is_indicator_stream_event` / `to_indicator_message` 送达（流协议 1.8）。累积型采集器
+`IndicatorRecorder` 同时删掉这些线在该标的上的旧点；自定义 `IndicatorSink` 可实现可选方法
+`reset_series(*, symbol, series, reason, timestamp)` 做同样的事。用 `record_indicator` 手工上报的
+点不在标记之列。
+
+使用要点与限制：
+
+- 只用于实盘与模拟盘（`run_live`），回测里调用抛 `RuntimeError`；只能在策略回调内调用，
+  `__init__` 与 `on_start` 里还没有引擎上下文，同样抛 `RuntimeError`；
+- 推荐在 `on_pre_open` 里调用。盘中也可以，但替换瞬间指标会跳变，并有下面几条要留意：
+    - 新数据应包含当天已收盘的 bar。新数据的末尾早于该标的最近一根已收到的 bar 时，这之间的
+      bar 会从历史与指标里消失（所有策略实例一致），并记一条 WARNING 写明标的与根数；
+    - 新数据可以包含“时间戳不晚于当前时刻、但行情还没送达”的 bar（如多标的同一时刻、定时器
+      回调里调用）。这样的 bar 之后送达时视为历史里已有：不再写入历史、不再计入窗口、不推进指标、
+      不计入 `warmup_period`，`on_bar` 照常触发；它若恰好闭合一个窗口，这个窗口已在替换时进入
+      窗口历史，不再触发 `on_window_bar`；
+    - 在闭合窗口的那根 bar 的回调里调用时，随后 `on_window_bar` 收到的仍是按旧数据聚合的那根
+      窗口 bar，而历史与指标已是新口径；
+- 重建中途抛错（例如 `factory` 抛异常）不回滚：历史已换成新数据，部分指标可能没有重建完；
+- 已有持仓按历史最高、最低价统计过的最大浮盈、浮亏不重算；
+- 策略自己缓存的历史、在 `on_bar` 里手写的指标状态，框架管不到，需自行处理；
+- 不适用于后复权：后复权下最新价不是真实价格；
+- tick 与 bar 同开（双流）时只换 bar 一侧。在 `on_tick` 里替换后，同一回调里读 `intrabar` 指标
+  得到的是新历史最后一根的确认值，下一笔 tick 起恢复为临时值；
+- 直接传实例声明的指标（`self.I(aq.SMA(20))`）由框架在实盘里留一份初始状态用于重建（回测不留，
+  也不随策略存档），重建后是一个新对象，请经 `self.I()` 返回的绑定取值，不要保留对原实例的引用。
+  自写指标的初始状态用 `copy.deepcopy` 复制：指标引用的策略本身与框架挂在策略上的对象（引擎
+  上下文、指标采集器等）不复制、仍指向原对象；指标直接持有的其余对象一律复制，即使它同时挂在策略
+  属性上（指标实例自己、与策略共用的列表或数据表）——这样重建出的才是全新状态。因此指标直接持有
+  大块数据时实盘里会多一份拷贝，写法的选择见下文“声明写法与内存”。留不下初始状态时调用会在动手之前抛 `RuntimeError`，请改用
+  `self.I(factory=...)`：自写指标不可复制（例如内部包了内建指标 `self.fast = aq.SMA(2)`，内建
+  指标不支持 `deepcopy`）；或策略由存档恢复、该指标在 `__init__` 里声明且存档时已被推进过
+  （`on_start` 里的声明不受影响）。
+- 新数据末尾早于当前 bar、且之后该标的再没有更晚的基础 bar 就到了日终或会话结束时，收尾闭合出的
+  窗口 bar 照常派发给 `on_window_bar`、进入窗口历史，但不进窗口周期指标；
+- 行情乱序（更晚的补 bar 之后旧 bar 才迟到）时，迟到的那根 bar 会进历史但不推进指标。
+
+**声明写法与内存**
+
+重建需要“全新状态”的指标。框架拿到的若只是一个已经造好的实例，它不知道这个实例是怎么造出来的，
+只能在声明时把它整个复制一份留作初始状态；`copy.deepcopy` 会把实例直接持有的数据一并复制。拿到的
+若是 `factory`，重建时再调用一次即可，不需要留任何副本。只有**自写的 Python 指标**、**直接传实例**、
+且**自己持有大块数据**三者同时成立时才有额外内存，并且只在实盘里：
+
+| 写法 | 实盘里额外的内存 | 原因 |
+|---|---|---|
+| 内建指标，任意写法（`self.I(aq.SMA(20))`） | 可忽略 | 内建指标的状态只有窗口内的几十个数 |
+| `self.I(factory=lambda: MyInd(self.table))` | 无 | 不留副本，重建时重新调用 `factory`；各实例经闭包共用同一张表 |
+| `self.I(MyInd(self))`，指标里用 `self.owner.table` 读表 | 无 | 策略本身不复制，表仍只有策略上的那一份 |
+| `self.I(MyInd(table))`，指标自己持有表 | 每个这样的指标声明时多一份表，第一次替换后再多一份 | 留初始状态时表被一并复制；替换时新实例由初始状态再复制一次，各自带一张表 |
+
+指标自己不持有大块数据（只有窗口缓冲、累计量）时，三种自写写法的差别都可以忽略。
+
+可运行的例子见 `examples/80_live_replace_history.py`：replay 行情下在除权日的 `on_pre_open` 里
+替换历史，对比替换与不替换时的 SMA。
 
 ### 实时增量到 LWC 图表
 

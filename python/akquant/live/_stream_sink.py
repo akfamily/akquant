@@ -25,6 +25,7 @@ from ..indicator_recording import (
     SeriesKeyRegistry,
     all_items_confirmed,
     drawing_event_payload,
+    reset_event_payload,
     snapshot_phase,
     stamp_snapshot_items,
 )
@@ -155,6 +156,30 @@ class StreamingIndicatorSink:
                 "role": role_text,
                 "meta_json": meta_json,
             }
+        )
+
+    def reset_series(
+        self,
+        *,
+        symbol: str,
+        series: List[Tuple[str, str]],
+        reason: str,
+        timestamp: int,
+    ) -> None:
+        """Emit one ``indicator_reset`` marker: earlier points of these series are void.
+
+        Called by ``Strategy.replace_history`` once per replaced symbol, before the
+        rebuilt points (``phase="preload"``) are replayed. Nothing is accumulated
+        here, so there is nothing to drop.
+        """
+        symbol_text = str(symbol or "").strip() or "_unknown"
+        self._emit(
+            "indicator_reset",
+            None if symbol_text == "_unknown" else symbol_text,
+            reset_event_payload(
+                self._series_registry, symbol_text, series, reason, timestamp
+            ),
+            int(timestamp),
         )
 
     def record_drawing(self, *, op: str, drawing: Dict[str, Any]) -> None:

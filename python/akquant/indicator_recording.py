@@ -41,6 +41,15 @@ class IndicatorSink(Protocol):
     method (1.7), called by ``Strategy.draw`` with ``op`` of ``"upsert"`` or
     ``"delete"`` and the drawing dict. It is detected with ``getattr`` and not
     declared in this protocol; sinks without it silently drop drawing objects.
+
+    A sink may also implement the **optional**
+    ``reset_series(*, symbol, series, reason, timestamp)`` method (1.8), called by
+    ``Strategy.replace_history`` once per replaced symbol before the rebuilt
+    points arrive: ``series`` lists the ``(owner_strategy_id, indicator_key)``
+    pairs whose earlier points for ``symbol`` are superseded. An accumulating
+    sink should drop those points; a streaming sink should forward the marker.
+    It is detected with ``getattr`` and not declared in this protocol; sinks
+    without it simply receive the replayed points after the old ones.
     """
 
     def record(
@@ -229,6 +238,39 @@ def stamp_snapshot_items(
         item["series_key"] = registry.series_key(
             owner_strategy_id, item.get("indicator_key")
         )
+
+
+def reset_event_payload(
+    registry: SeriesKeyRegistry,
+    symbol: str,
+    series: list[Tuple[str, str]],
+    reason: str,
+    timestamp_ns: int,
+) -> Dict[str, str]:
+    """indicator_reset 事件的 payload(全部为 str, 符合 BacktestStreamEvent 约定).
+
+    ``series_json`` 是 ``[{owner_strategy_id, indicator_key, series_key}, ...]``,
+    ``series_key`` 按此刻的登记表算, 与同一时刻发出的点一致。回测 recorder 与
+    实盘 sink 共用, 两边口径必须严格一致。
+    """
+    rows = []
+    for owner_strategy_id, indicator_key in series:
+        owner, key = identity_of(
+            {"owner_strategy_id": owner_strategy_id, "indicator_key": indicator_key}
+        )
+        rows.append(
+            {
+                "owner_strategy_id": owner,
+                "indicator_key": key,
+                "series_key": registry.series_key(owner, key),
+            }
+        )
+    return {
+        "symbol": str(symbol),
+        "reason": str(reason),
+        "timestamp": str(int(timestamp_ns)),
+        "series_json": json.dumps(rows, ensure_ascii=False),
+    }
 
 
 def drawing_event_payload(op: str, drawing: Dict[str, Any]) -> Dict[str, str]:
@@ -476,6 +518,48 @@ class IndicatorRecorder:
                 },
             )
         self._pending_snapshots.clear()
+
+    def reset_series(
+        self,
+        *,
+        symbol: str,
+        series: list[Tuple[str, str]],
+        reason: str,
+        timestamp: int,
+    ) -> None:
+        """作废某标的上若干条线此前的点, 并发出 indicator_reset 流事件.
+
+        ``Strategy.replace_history`` 在重建指标之前调用: 该标的的历史已换成新
+        口径, 旧点不再成立。已累积的点删掉(``indicator_df`` /
+        ``export_indicators`` 只剩之后回放与实时产出的点, 与流的口径一致), 定义与
+        实例保留。
+
+        :param symbol: 被替换历史的标的
+        :param series: 受影响的 ``(owner_strategy_id, indicator_key)`` 列表
+        :param reason: 作废原因, 目前只有 ``"replace_history"``
+        :param timestamp: 发生时刻(UTC 纳秒)
+        """
+        symbol_text = _normalize_text(symbol, default="_unknown")
+        doomed = {
+            identity_of({"owner_strategy_id": owner, "indicator_key": key})
+            for owner, key in series
+        }
+        if doomed:
+            self._points = [
+                point
+                for point in self._points
+                if point["symbol"] != symbol_text
+                or (point["owner_strategy_id"], point["indicator_key"]) not in doomed
+            ]
+        if self._stream_emitter is not None:
+            self._stream_emitter(
+                "indicator_reset",
+                None if symbol_text == "_unknown" else symbol_text,
+                "info",
+                reset_event_payload(
+                    self._series_registry, symbol_text, series, reason, timestamp
+                ),
+            )
 
     def record_drawing(self, *, op: str, drawing: Dict[str, Any]) -> None:
         """保存/删除一个绘图对象(只留最新状态), 并发出 indicator_drawing 流事件."""

@@ -99,6 +99,7 @@ from .strategy_order_events import (
 )
 from .strategy_position import Position
 from .strategy_preload import PHASE_RUN, replay_preload_history
+from .strategy_replace_history import replace_history as _replace_history_impl
 from .strategy_run_info import EMPTY_RUN_INFO
 from .strategy_runtime_config import (
     REMOVED_PRECISE_BOUNDARY_FIELD,
@@ -438,6 +439,9 @@ class Strategy:
     # 开跑前的账户视图: on_start / on_resume 早于第一个行情事件, ctx 还没绑定,
     # 账户与持仓的读数由它提供(见 strategy_trading_api._account_view)。
     _framework_prestart_ctx: Any
+    # 实盘会话句柄(同会话的全部策略实例与订阅标的): 只在 run_live 运行期间非空,
+    # replace_history 靠它判断"在实盘会话里"并找到要一起重建的其他实例。
+    _framework_live_session: Any
     _framework_emit_previous_portfolio_snapshot: bool
     _framework_current_callback: Optional[str]
     _framework_current_order: Optional[Any]
@@ -712,6 +716,7 @@ class Strategy:
         instance._framework_dual_stream = False
         instance._framework_use_previous_account_snapshot = False
         instance._framework_prestart_ctx = None
+        instance._framework_live_session = None
         instance._framework_previous_account_details = None
         instance._framework_emit_previous_portfolio_snapshot = False
         instance._framework_current_callback = None
@@ -768,6 +773,9 @@ class Strategy:
             del state["ctx"]
         # 开跑前的账户视图同样是引擎对象, 不可 pickle; 恢复时由运行入口重新挂上。
         state.pop("_framework_prestart_ctx", None)
+        # 实盘会话句柄与"替换历史已覆盖到哪"都只属于那一次会话。
+        state.pop("_framework_live_session", None)
+        state.pop("_replaced_history_tails", None)
         # 运行信息属于"这一次运行", 不是策略状态: 不入存档, 也不随 pickle 带到别处;
         # 续跑与子进程里由运行入口按本次传入的值重新写入。
         state.pop("_framework_run_info", None)
@@ -1647,6 +1655,39 @@ class Strategy:
             call_kwargs["freq"] = freq
         return _get_history_df_impl(self, **call_kwargs)
 
+    def replace_history(self, data: Any) -> None:
+        """
+        实盘会话运行中替换指定标的的历史, 并重建相关指标.
+
+        前复权口径下, 除权除息后整段历史被重算, 常驻进程里的历史缓冲与
+        ``self.I()`` 指标还停在旧口径; 调用本方法换成新口径, 不必重启进程。
+
+        对 ``data`` 里出现的每个标的: 基础周期历史清空后按新数据重灌; 多周期窗口
+        历史(``subscribe_bars`` 订阅的周期)与正在形成的窗口由新数据重新聚合;
+        会话内**所有**策略实例(主策略、各槽位策略、``indicators=`` 的指标脚本)
+        里与它有关的 ``self.I()`` 指标换成全新状态的实例, 再按新历史逐根推进;
+        warmup 计数改为新基础 bar 的根数。返回后 ``get_history`` /
+        ``current_window`` 即为新数据。其余标的、tick 历史不受影响。
+
+        不触发 ``on_bar`` / ``on_tick`` / ``on_bars`` / ``on_window_bar``, 不撮合,
+        不动账户、持仓与订单, 不重跑 ``on_start``。回放产出的指标点带
+        ``phase="preload"``。
+
+        推荐在 ``on_pre_open`` 里调用; 盘中也可以, 但替换瞬间指标会跳变。限制:
+        已有持仓按历史最高、最低价统计过的最大浮盈、浮亏不重算; 策略自己缓存的
+        历史与手写的指标状态需自行处理; 不适用于后复权(最新价不是真实价格);
+        tick 与 bar 同开时只换 bar 一侧。
+
+        :param data: 新的历史, 形态与 ``run_live(preload_history=)`` 相同:
+            ``{symbol: DataFrame}``、带 symbol 列的 ``DataFrame`` 或 ``list[Bar]``。
+            不在本会话订阅集里的标的逐条告警后忽略, 晚于当前时刻的行裁掉。
+        :raises RuntimeError: 在回测里调用; 在策略回调之外调用(``__init__``、
+            ``on_start`` 里还没有引擎上下文); 直接传实例声明的指标没有留下初始
+            状态、无法重建(请改用 ``self.I(factory=...)``)
+        :raises ValueError: 一个标的都对不上, 或规范化后没有可用数据
+        """
+        _replace_history_impl(self, data)
+
     def get_rolling_data(
         self,
         length: Optional[int] = None,
@@ -1800,6 +1841,17 @@ class Strategy:
         # warm start 恢复: 声明照旧执行(on_start 会重跑), 但不能覆盖已恢复的
         # 指标状态, 否则预热白做。
         if self.is_restored and indicator_name in self._incremental_indicators:
+            restored = self._incremental_indicators[indicator_name]
+            if (
+                indicator is not None
+                and getattr(self, "_live_market_data_owner", False)
+                and isinstance(restored, IndicatorDeclaration)
+                and restored.factory is None
+                and not restored.precomputed
+            ):
+                # 存档里的实例带着状态; 这次重跑声明传进来的新实例没人用, 正好
+                # 留作初始状态副本, 供 replace_history 重建。
+                restored.pristine = indicator
             return IndicatorBinding(self, indicator_name)
         self._check_candle_key_collision(indicator_name, outs, candle)
         if indicator is not None and factory is not None:
@@ -1896,6 +1948,11 @@ class Strategy:
             reference_lines=reference_lines,
             scale_group=scale_group,
         )
+        if getattr(self, "_live_market_data_owner", False):
+            # 只在实盘留一份初始状态, replace_history 重建指标时用(__init__ 里的
+            # 声明早于实盘标记, 由 runner 在装配时补留)。回测、网格搜索不留: 那里
+            # 用不到, 而自写指标的复制可能很贵。
+            self._incremental_indicators[indicator_name].capture_pristine(self)
         recorder = getattr(self, "_indicator_recorder", None)
         if resolved_plot and recorder is not None:
             # 挂载后的声明(如 on_start 里)即时登记, 让实时流在第一个点之前
@@ -2061,6 +2118,17 @@ class Strategy:
         if not self._incremental_indicators:
             return
         bar_symbol = getattr(bar, "symbol", None)
+        covered = self.__dict__.get("_replaced_history_tails")
+        if covered and not isinstance(bar, Tick):
+            # replace_history 时已入账的 bar(新历史里已有的、或被换掉的旧历史里的:
+            # 排在调用方之后的策略实例收到的当前 bar、引擎里已闭合尚未派发的窗口
+            # bar、时间戳不晚于新历史末尾而行情后到的 bar): 不再推进指标。基础序列的
+            # 记录在该标的出现更晚的 bar 后由 on_bar_event 清除。
+            tail = covered.get((bar_symbol, getattr(bar, "freq", None)))
+            if tail is not None and int(bar.timestamp) <= tail:
+                # 由 tick 攒出的在形成基础 bar 仍要随这根 bar 的闭合弹掉
+                self._track_intrabar_partial(bar)
+                return
         active_start_time_ns = getattr(self, "_active_start_time_ns", None)
         if (
             getattr(self, "_incremental_bootstrap_applied", False)

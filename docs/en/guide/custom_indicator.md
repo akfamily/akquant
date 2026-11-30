@@ -955,6 +955,9 @@ derives the millisecond value.
     onward: the four components of a candle indicator carry the group name and
     open/high/low/close, every other indicator carries empty strings; older
     messages decode to empty strings.
+    The `type="reset"` marker ships from `1.8` onward (see
+    [Replacing history in a running session](#replace-history)); a consumer
+    that does not know it can simply ignore it.
 
 This is not a new transport layer. It is just a normalization layer that turns AKQuant stream events into steadier frontend message objects.
 
@@ -1129,6 +1132,163 @@ run_live(
   `warmup_period`, `set_history_depth` in `__init__`); depth set in `on_start`
   is covered by the 500-bar floor, otherwise pass `preload_bars` explicitly.
 - The bar period is the source's own, the same as its live bars.
+
+### Replacing history in a running session: `replace_history` {: #replace-history }
+
+A live session loads history only once, at startup. With forward-adjusted
+prices, a dividend or split re-computes the whole history; a long-running
+process keeps the old adjustment in its history buffer and `self.I()`
+indicators, leaving a step between them and today's real prices — no error,
+just skewed signals. There is no need to restart: call
+`self.replace_history(data)` from a strategy callback.
+
+```python
+class MyStrategy(Strategy):
+    def on_start(self):
+        self.ma = self.I(aq.SMA(20), name="ma20", plot=True)
+
+    def on_pre_open(self, event):
+        if not needs_refresh(event["trading_date"]):   # e.g. a symbol goes ex-dividend today
+            return
+        history = fetch_my_history()                    # up to the last closed bar
+        self.replace_history(history)                   # same shapes as run_live(preload_history=)
+```
+
+For every symbol present in `data`:
+
+- the base-period history is cleared and refilled; window history
+  (`subscribe_bars`) and the window currently forming are re-aggregated from
+  the new bars. `get_history` / `current_window` return the new data as soon
+  as the call returns, and the history capacity grows when the new data is
+  longer (it never shrinks);
+- in **every** strategy instance of the session (main strategy, slots,
+  `indicators=` scripts), the `self.I()` indicators that follow the symbol are
+  swapped for fresh instances and advanced bar by bar over the new history
+  (`freq=` window indicators included); live bars continue from there;
+- the `warmup_period` count becomes the number of new base bars (same rule as
+  the startup preload);
+- other symbols keep their history, windows, indicators and counts; tick
+  history is untouched.
+
+It does not fire `on_bar` / `on_tick` / `on_bars` / `on_window_bar`, does not
+match orders, does not touch the account, positions or orders, and does not
+re-run `on_start`. Data is normalized exactly like `preload_history`: symbols
+outside the session's instruments are warned about and ignored, rows later than
+the current time are clipped; if no symbol matches or nothing usable is left, a
+`ValueError` is raised. Strategies restored from a checkpoint are rebuilt too
+(the startup preload skips them; here the change is explicitly requested). One
+INFO log line summarizes the symbols, bar counts, number of rebuilt indicators
+and the indicators that are still not ready (with the number of bars missing).
+
+On the indicator stream, each replaced symbol gets one reset marker before the
+rebuild, followed by the replayed points (`phase="preload"`) and then live
+points:
+
+```python
+{"channel": "indicator", "type": "reset", "run_id": "_default", "seq": 128,
+ "ts": 1704675600000000000, "symbol": "600000.SH", "level": "info",
+ "schema_version": "1.8", "reason": "replace_history", "series_keys": ["ma20"],
+ "series": [{"owner_strategy_id": "_default", "indicator_key": "ma20",
+             "series_key": "ma20"}]}
+```
+
+A frontend should drop the points already drawn for that symbol on the listed
+`series_keys`, then draw the replayed points in one batch as described above.
+The marker flows through `is_indicator_stream_event` / `to_indicator_message`
+(stream schema 1.8). The accumulating `IndicatorRecorder` drops the superseded
+points as well; a custom `IndicatorSink` may implement the optional
+`reset_series(*, symbol, series, reason, timestamp)` method to do the same.
+Points reported manually with `record_indicator` are not listed in the marker.
+
+Usage notes and limits:
+
+- Live and paper sessions (`run_live`) only: calling it in a backtest raises
+  `RuntimeError`. It must be called from a strategy callback; `__init__` and
+  `on_start` have no engine context yet and raise `RuntimeError` too.
+- `on_pre_open` is the recommended place. Calling it intraday works, but the
+  indicators jump at that moment, and a few things need care:
+    - The new data should include today's closed bars. When it ends before the
+      latest bar already received for a symbol, the bars in between disappear
+      from the history and the indicators (consistently in every strategy
+      instance), and a WARNING names the symbol and the number of bars.
+    - The new data may contain bars whose timestamp is not later than the
+      current time but which have not been delivered yet (several symbols at
+      the same instant, or a call from a timer callback). When such a bar
+      arrives it counts as already present: it is not written to the history,
+      not added to windows, does not advance indicators and does not count
+      toward `warmup_period`; `on_bar` still fires. If it happens to close a
+      window, that window entered the window history during the replacement
+      and `on_window_bar` is not fired for it.
+    - When called in the callback of the bar that closes a window, the
+      `on_window_bar` that follows still receives the window bar aggregated
+      from the old data, while history and indicators already use the new one.
+- An exception in the middle of the rebuild (e.g. raised by a `factory`) is not
+  rolled back: the history is already replaced and some indicators may not be
+  rebuilt.
+- The maximum favorable / adverse excursion already tracked for open positions
+  is not recomputed.
+- History you cache yourself and indicator state computed by hand in `on_bar`
+  are out of the framework's reach.
+- Not meant for backward-adjusted prices, where the latest price is not the
+  real one.
+- With ticks and bars both enabled (dual stream), only the bar side is
+  replaced. After a call made in `on_tick`, an `intrabar` indicator read in the
+  same callback returns the confirmed value of the last bar of the new history;
+  provisional values resume with the next tick.
+- For indicators declared with a shared instance (`self.I(aq.SMA(20))`) the
+  framework keeps a copy of the initial state in live sessions (not in
+  backtests, and not pickled with the strategy) and rebuilds from it; the
+  rebuilt indicator is a new object, so read values through the binding
+  returned by `self.I()` rather than a reference to the original instance.
+  Custom indicators are copied with `copy.deepcopy`: the strategy itself and
+  the objects the framework attaches to it (engine context, indicator sink,
+  ...) are not copied and keep pointing to the originals; everything else the
+  indicator holds directly is copied, even when it is also a strategy
+  attribute (the indicator instance itself, a list or table shared with the
+  strategy) — otherwise the rebuilt indicator would not start from a fresh
+  state. An indicator that holds a large table directly therefore costs one
+  extra copy in live sessions; see "Declaration style and memory" below. When
+  no initial state could be kept, the call raises `RuntimeError` before
+  changing anything — declare the indicator with `self.I(factory=...)`
+  instead. This happens when a custom indicator cannot be copied (for example
+  one that wraps a built-in indicator, `self.fast = aq.SMA(2)`; built-in
+  indicators do not support `deepcopy`), or when a strategy restored from a
+  checkpoint declared the indicator in `__init__` and it had already been
+  advanced when the checkpoint was written (declarations in `on_start` are
+  unaffected).
+- When the new data ends before the current bar and no later base bar of that
+  symbol arrives before the day close or the end of the session, the window
+  bars closed at that point are still delivered to `on_window_bar` and written
+  to the window history, but do not advance `freq=` indicators.
+- With out-of-order data (an old bar arriving after a later backfilled bar),
+  the late bar enters the history but does not advance indicators.
+
+**Declaration style and memory**
+
+A rebuild needs indicators in a fresh state. When the framework is handed an
+already-built instance it cannot know how that instance was constructed, so
+it copies the whole instance at declaration time and keeps the copy as the
+initial state; `copy.deepcopy` copies the data the instance holds directly as
+well. When it is handed a `factory`, it simply calls the factory again on
+rebuild and keeps no copy. Extra memory therefore only appears when all three
+hold — a **user-written Python indicator**, **declared by passing an
+instance**, that **holds a large block of data itself** — and only in live
+sessions:
+
+| Declaration | Extra memory in live sessions | Why |
+|---|---|---|
+| Built-in indicator, any style (`self.I(aq.SMA(20))`) | Negligible | A built-in's state is just the few dozen numbers in its window |
+| `self.I(factory=lambda: MyInd(self.table))` | None | No copy is kept; the factory is called again on rebuild, and all instances share the one table through the closure |
+| `self.I(MyInd(self))`, reading the table as `self.owner.table` | None | The strategy itself is not copied, so the table exists once, on the strategy |
+| `self.I(MyInd(table))`, the indicator holds the table | One more copy of the table per such indicator at declaration, and another after the first replace | The table is copied along with the initial state; on replace the fresh instance is copied from that state again and carries its own table |
+
+When the indicator holds no large data of its own (only its window buffer and
+running totals), the difference between the three custom styles is
+negligible.
+
+A runnable example is `examples/80_live_replace_history.py`: under replay
+market data it replaces history in `on_pre_open` on the ex-dividend day and
+compares the SMA with and without the replacement.
 
 ### Live increments to an LWC chart
 

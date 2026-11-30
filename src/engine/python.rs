@@ -1038,27 +1038,18 @@ impl Engine {
             .window_aggregator
             .write()
             .expect("window_aggregator 写锁被污染");
-        let mut events = Vec::with_capacity(bars.len());
-        for bar in bars {
-            if let Some((ts, high, low)) = buffer.update(&bar) {
-                self.state.order_manager.trade_tracker.observe_history_row(
-                    &bar.symbol,
-                    crate::analysis::HistorySeries::Bar,
-                    ts,
-                    high,
-                    low,
-                );
-            }
-            // 预加载也要喂窗口聚合器, 否则启动时窗口历史为空、按周期注册的指标要
-            // 重新预热(规格 7.2)。闭合出的窗口 bar 只写历史, 不派发回调。
-            let closed = aggregator.update(&bar);
-            events.push(bar);
-            for window_bar in closed {
-                buffer.update_window(&window_bar);
-                events.push(window_bar);
-            }
-        }
-        events
+        // 预加载也要喂窗口聚合器, 否则启动时窗口历史为空、按周期注册的指标要
+        // 重新预热(规格 7.2)。闭合出的窗口 bar 只写历史, 不派发回调。
+        let trade_tracker = &mut self.state.order_manager.trade_tracker;
+        crate::history::feed_bars(&mut buffer, &mut aggregator, bars, |bar, ts, high, low| {
+            trade_tracker.observe_history_row(
+                &bar.symbol,
+                crate::analysis::HistorySeries::Bar,
+                ts,
+                high,
+                low,
+            );
+        })
     }
 
     /// 配置多周期窗口订阅(由 Python 侧 `Strategy.subscribe_bars` 收集后下发)。

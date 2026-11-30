@@ -181,7 +181,15 @@ impl DataProcessor {
                         freq: None,
                         interval_start: None,
                     };
-                    if let Some((ts, high, low)) = buffer.update(&bar) {
+                    // 历史被整体替换过、且新历史已含这一刻: 不再补写(持仓的最大浮盈、
+                    // 浮亏照常按这根合成 bar 统计)。
+                    let row = if buffer.covered_by_replacement(symbol, bar.timestamp) {
+                        let price = last_price.to_f64().unwrap_or(0.0);
+                        Some((bar.timestamp, price, price))
+                    } else {
+                        buffer.update(&bar)
+                    };
+                    if let Some((ts, high, low)) = row {
                         engine
                             .state
                             .order_manager
@@ -845,8 +853,21 @@ impl Processor for DataProcessor {
                         .insert(b.symbol.clone(), Event::Bar(b.clone()));
                     // Update History Buffer, 并把基础 bar 喂给窗口聚合器。闭合的窗口 bar
                     // 只写历史 + 暂存待派发: 不进 feed、不成为 Event、不动 last_prices。
+                    // 该标的的历史被 replace_bar_history 整体替换过、且新历史已含这根
+                    // bar 时不再写历史、不再喂聚合器; 它仍是一根真实送达的行情, 事件照常
+                    // 派发给策略, 持仓的最大浮盈、浮亏照常统计。
                     if let Ok(mut buffer) = engine.history_buffer.write() {
-                        if let Some((ts, high, low)) = buffer.update(b) {
+                        let covered = buffer.covered_by_replacement(&b.symbol, b.timestamp);
+                        let row = if covered {
+                            Some((
+                                b.timestamp,
+                                b.high.to_f64().unwrap_or(0.0),
+                                b.low.to_f64().unwrap_or(0.0),
+                            ))
+                        } else {
+                            buffer.update(b)
+                        };
+                        if let Some((ts, high, low)) = row {
                             engine
                                 .state
                                 .order_manager
@@ -859,15 +880,17 @@ impl Processor for DataProcessor {
                                     low,
                                 );
                         }
-                        let closed = engine
-                            .window_aggregator
-                            .write()
-                            .expect("window_aggregator 写锁被污染")
-                            .update_in_day(b, grace_day);
-                        for window_bar in &closed {
-                            buffer.update_window(window_bar);
+                        if !covered {
+                            let closed = engine
+                                .window_aggregator
+                                .write()
+                                .expect("window_aggregator 写锁被污染")
+                                .update_in_day(b, grace_day);
+                            for window_bar in &closed {
+                                buffer.update_window(window_bar);
+                            }
+                            engine.pending_window_bars.extend(closed);
                         }
-                        engine.pending_window_bars.extend(closed);
                     }
                     // println!("DataProcessor: Bar Symbol={}, TS={}", b.symbol, b.timestamp);
                 } else if let Event::Tick(ref t) = event {

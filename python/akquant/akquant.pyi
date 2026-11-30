@@ -3226,6 +3226,25 @@ class StrategyContext:
         """
         ...
 
+    def replace_bar_history(
+        self, bars: list[Bar]
+    ) -> tuple[list[Bar], list[tuple[str, typing.Optional[str], int, int]]]:
+        r"""
+        整体替换若干标的的 K 线历史, 返回回放序列.
+
+        对 ``bars`` 里出现的每个标的: 清除基础周期历史、全部窗口历史与正在形成的
+        窗口, 再按 ``bars`` 重灌。新数据比当前保留长度长时加长(只增不减)。tick
+        历史与其他标的不动; 不触发策略回调、不撮合、不动账户与持仓。之后到达的、
+        时间戳不晚于新历史末尾的基础 bar 不再写入历史与窗口聚合器。
+
+        :param bars: 新的历史 K 线, 须已按 (symbol, timestamp) 升序
+        :return: ``(回放序列, 被换掉的旧序列)``。回放序列里每根基础 bar 之后紧跟
+            它闭合出的窗口 bar(``freq`` 为窗口周期); 旧序列每条一项
+            ``(标的, 周期或 None, 旧末尾时间戳, 旧序列里晚于新序列末尾的行数)``
+        :raises RuntimeError: 上下文未绑定引擎的历史缓冲
+        """
+        ...
+
     def history(
         self,
         symbol: str,

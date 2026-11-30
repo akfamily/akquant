@@ -1882,6 +1882,76 @@ mod tests {
     }
 
     #[test]
+    fn test_bar_covered_by_replaced_history_is_not_written_again() {
+        pyo3::Python::initialize();
+        pyo3::Python::attach(|py| {
+            let strategy = none_strategy(py);
+            let mut engine = live_calendar_engine(&[(1, 2), (1, 3)]);
+            engine.configure_history_depth(100);
+            engine
+                .window_aggregator
+                .write()
+                .unwrap()
+                .configure(
+                    vec![crate::data::WindowSubscription::parse(None, "1d", None).unwrap()],
+                    Some(1),
+                )
+                .unwrap();
+            // 替换进来的历史含 14:56、14:57 两根(各 100 手), 14:57 那根行情尚未送达
+            {
+                let mut buffer = engine.history_buffer.write().unwrap();
+                let mut aggregator = engine.window_aggregator.write().unwrap();
+                crate::history::feed_bars(
+                    &mut buffer,
+                    &mut aggregator,
+                    vec![live_bar(sh_ns(1, 2, 14, 56)), live_bar(sh_ns(1, 2, 14, 57))],
+                    |_, _, _, _| {},
+                );
+                buffer.mark_replaced("600000.SH", sh_ns(1, 2, 14, 57));
+            }
+            engine
+                .state
+                .feed
+                .add_bar(live_bar(sh_ns(1, 2, 14, 57)))
+                .unwrap();
+            engine
+                .state
+                .feed
+                .add_bar(live_bar(sh_ns(1, 2, 14, 58)))
+                .unwrap();
+            let mut processor = DataProcessor::new();
+            let mut dispatched = Vec::new();
+            drive_live_until(&mut processor, &mut engine, py, &strategy, |e| {
+                if let Some(crate::event::Event::Bar(ref b)) = e.current_event
+                    && dispatched.last() != Some(&b.timestamp)
+                {
+                    dispatched.push(b.timestamp);
+                }
+                dispatched.len() == 2
+            });
+            // 两根都照常成为当前事件(策略回调照常), 但 14:57 不再写历史、不再喂聚合器
+            assert_eq!(dispatched, vec![sh_ns(1, 2, 14, 57), sh_ns(1, 2, 14, 58)]);
+            let buffer = engine.history_buffer.read().unwrap();
+            let history = buffer.get_history("600000.SH").unwrap();
+            assert_eq!(
+                history.timestamps.iter().copied().collect::<Vec<_>>(),
+                vec![
+                    sh_ns(1, 2, 14, 56),
+                    sh_ns(1, 2, 14, 57),
+                    sh_ns(1, 2, 14, 58)
+                ]
+            );
+            let daily = engine
+                .window_aggregator
+                .read()
+                .unwrap()
+                .current("600000.SH", "1d")
+                .expect("日线仍在形成");
+            assert_eq!(daily.volume, dec!(300));
+        });
+    }
+
+    #[test]
     fn test_live_always_open_next_midnight_event_inside_grace_opens_next_day() {
         pyo3::Python::initialize();
         pyo3::Python::attach(|py| {

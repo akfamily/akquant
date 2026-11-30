@@ -33,9 +33,10 @@ DRAWING = {
 }
 
 
-def test_schema_version_is_1_7() -> None:
-    """Schema version is 1.7."""
-    assert STREAM_SCHEMA_VERSION == "1.7"
+def test_schema_version_is_at_least_1_7() -> None:
+    """Schema version is at least 1.7 (drawing messages were added in 1.7)."""
+    major, _, minor = STREAM_SCHEMA_VERSION.partition(".")
+    assert (int(major), int(minor)) >= (1, 7), STREAM_SCHEMA_VERSION
 
 
 def test_streaming_sink_emits_drawing_and_message_roundtrip() -> None:
@@ -54,7 +55,8 @@ def test_streaming_sink_emits_drawing_and_message_roundtrip() -> None:
     msg = to_drawing_message(events[0])
     assert msg is not None
     assert msg["type"] == "drawing" and msg["op"] == "upsert"
-    assert msg["schema_version"] == "1.7" and msg["drawing"] == DRAWING
+    assert msg["schema_version"] == STREAM_SCHEMA_VERSION
+    assert msg["drawing"] == DRAWING
     assert msg["symbol"] == "AAA" and msg["ts"] == 2 * 1_000_000
     delete_msg = to_drawing_message(events[1])
     assert delete_msg is not None and delete_msg["op"] == "delete"

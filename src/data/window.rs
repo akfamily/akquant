@@ -856,6 +856,12 @@ impl WindowAggregator {
         out.into_iter().map(|(_, _, _, b)| b).collect()
     }
 
+    /// 丢弃某标的全部在形成窗口(不闭合、不产出窗口 bar); 其他标的不动。
+    /// 该标的的历史被整体替换时用: 旧数据攒出的半截窗口不能与新数据拼在一起。
+    pub fn discard_forming(&mut self, symbol: &str) {
+        self.states.retain(|(s, _), _| s != symbol);
+    }
+
     /// 品种在 `freq` 上是否有正在形成的窗口(不克隆快照)。
     pub fn is_forming(&self, symbol: &str, freq: &str) -> bool {
         self.states

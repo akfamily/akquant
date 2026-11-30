@@ -61,6 +61,7 @@ from ..strategy_framework_hooks import (
     normalize_dual_stream_declaration,
 )
 from ..strategy_loader import resolve_strategy_input
+from ..strategy_replace_history import LiveSession, capture_pristine_indicators
 from ..strategy_run_info import (
     EMPTY_RUN_INFO,
     freeze_run_info,
@@ -963,6 +964,14 @@ class LiveRunner:
         # "Manual Stop", 看起来就像正常手动停止, 而那条 CRITICAL 往往已被
         # 几十行日志淹没(实测反馈里"任务看着跑完了其实没跑"即此)。
         stop_reason = "Manual Stop"
+        # 会话句柄: Strategy.replace_history 靠它确认"在实盘会话里", 并找到共用
+        # 历史缓冲的其他策略实例(槽位、指标脚本)。紧贴主循环挂上, finally 里摘掉。
+        live_session = LiveSession(
+            strategies=[strategy_instance, *slot_strategy_instances.values()],
+            allowed_symbols=set(self._subscribed_symbol_set()),
+        )
+        for current_strategy in live_session.strategies:
+            current_strategy._framework_live_session = live_session
         try:
             # SIGTERM(平台的"停止"按钮通常就是它)转成 KeyboardInterrupt, 复用
             # 下面这条收尾路径; guard 只包主循环, 收尾期间恢复原 handler。
@@ -1000,6 +1009,11 @@ class LiveRunner:
             # 策略收尾排最前: on_stop 里的撤单/平仓需要 broker 通道仍然活着,
             # 而摘要排最后才能反映 on_stop 落盘后的最终状态。
             self._dispatch_strategy_stop()
+            for current_strategy in live_session.strategies:
+                current_strategy._framework_live_session = None
+                # replace_history 的"已入账到哪"只属于这次会话: 同一个实例之后再
+                # 跑回测或另一段会话时, 不能因此跳过时间戳更早的 bar。
+                current_strategy.__dict__.pop("_replaced_history_tails", None)
             self._stop_signal_source()
             self._stop_broker_dispatcher()
             self._print_summary(stop_reason)
@@ -1393,6 +1407,10 @@ class LiveRunner:
             mark_live = getattr(target, "_set_live_market_data_owner", None)
             if callable(mark_live):
                 mark_live()
+            # replace_history 重建指标要用到直接传实例声明的指标的初始状态:
+            # __init__ 里的声明此刻还没被推进过, 在这里留副本(on_start 里的声明
+            # 由 Strategy.I 自己留)。
+            capture_pristine_indicators(target)
             # replay: on_bars 按时间片边界派发(见 bar_batch._is_live)
             setattr(target, "_live_replay_market", self._is_replay_market())
             # 无条件置空 _symbol_whitelist(而非只在它已是 None 时跳过): 与

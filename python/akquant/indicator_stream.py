@@ -80,15 +80,48 @@ def _timestamp_ms(payload: Any, timestamp_ns: int) -> int:
     return timestamp_ns // 1_000_000
 
 
+_INDICATOR_EVENT_TYPES = frozenset(
+    {"indicator_point", "indicator_snapshot", "indicator_reset"}
+)
+
+
 def is_indicator_stream_event(event: BacktestStreamEvent) -> bool:
     """Return whether the event belongs to indicator streaming."""
-    return str(event.get("event_type", "")) in {"indicator_point", "indicator_snapshot"}
+    return str(event.get("event_type", "")) in _INDICATOR_EVENT_TYPES
+
+
+def _reset_message(
+    event: BacktestStreamEvent, base_message: dict[str, Any]
+) -> dict[str, Any]:
+    """重建标记(1.8): 该标的上 ``series_keys`` 这些线此前发出的点已作废."""
+    payload = event.get("payload", {})
+    raw_series = _json_loads_or_default(payload.get("series_json"), [])
+    series: list[dict[str, str]] = []
+    if isinstance(raw_series, list):
+        for raw in raw_series:
+            if not isinstance(raw, dict):
+                continue
+            key = str(raw.get("indicator_key", ""))
+            if not key:
+                continue
+            series.append(
+                {
+                    "owner_strategy_id": str(raw.get("owner_strategy_id", "")),
+                    "indicator_key": key,
+                    "series_key": _series_key(raw, key),
+                }
+            )
+    base_message["type"] = "reset"
+    base_message["reason"] = str(payload.get("reason", ""))
+    base_message["series_keys"] = [entry["series_key"] for entry in series]
+    base_message["series"] = series
+    return base_message
 
 
 def to_indicator_message(event: BacktestStreamEvent) -> Optional[dict[str, Any]]:
     """Convert one indicator stream event into a frontend-friendly message."""
     event_type = str(event.get("event_type", ""))
-    if event_type not in {"indicator_point", "indicator_snapshot"}:
+    if event_type not in _INDICATOR_EVENT_TYPES:
         return None
 
     payload = event.get("payload", {})
@@ -104,6 +137,9 @@ def to_indicator_message(event: BacktestStreamEvent) -> Optional[dict[str, Any]]
         "level": str(event.get("level", "info")),
         "schema_version": STREAM_SCHEMA_VERSION,
     }
+
+    if event_type == "indicator_reset":
+        return _reset_message(event, base_message)
 
     if event_type == "indicator_point":
         timestamp_ns = _to_int(payload.get("timestamp", 0))

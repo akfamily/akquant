@@ -412,6 +412,10 @@ The `examples/` directory contains more scripts demonstrating AKShare integratio
     *   **Mixed Frequency**: Combining Daily (for trend) and Minute (for execution) data.
     *   Note: Uses synthetic minute data derived from AKShare daily data for demonstration.
 
+*   **[80_live_replace_history.py](https://github.com/akfamily/akquant/blob/main/examples/80_live_replace_history.py)**:
+    *   **Replacing history in a running live session**: replays daily bars offline with `broker="replay"` and calls `self.replace_history(...)` in `on_pre_open` on the ex-dividend day, switching the history to the new forward adjustment; `self.I()` indicators are rebuilt accordingly.
+    *   Runs the same strategy with and without the replacement and prints the SMA around the ex-dividend day. See the [custom indicator guide](custom_indicator.md#replace-history).
+
 *   **[15_plot_intraday.py](https://github.com/akfamily/akquant/blob/main/examples/15_plot_intraday.py)**:
     *   **Intraday Simulation**: Generates synthetic minute-level data from AKShare daily data.
     *   Demonstrates high-frequency backtesting capabilities.
