@@ -73,7 +73,9 @@ History:
   before the rebuilt points are replayed with ``phase="preload"``. It tells the
   consumer that every point previously sent for that ``symbol`` on the listed
   series is void (the history was replaced, e.g. re-adjusted after a dividend).
-  Fields next to the shared envelope: ``reason`` (``"replace_history"``),
+  Fields next to the shared envelope: ``reason`` (``"replace_history"`` for a
+  call from strategy code, ``"history_refresh"`` when the replacement comes
+  from ``run_live(history_refresh="pre_open")`` — same message otherwise),
   ``series_keys`` (the affected ``series_key`` values, same naming rule as the
   points) and ``series`` (one ``{owner_strategy_id, indicator_key,
   series_key}`` per entry, parallel to ``series_keys``). It flows through

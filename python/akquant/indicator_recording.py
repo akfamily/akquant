@@ -536,7 +536,8 @@ class IndicatorRecorder:
 
         :param symbol: 被替换历史的标的
         :param series: 受影响的 ``(owner_strategy_id, indicator_key)`` 列表
-        :param reason: 作废原因, 目前只有 ``"replace_history"``
+        :param reason: 作废原因: ``"replace_history"``(策略调用) 或
+            ``"history_refresh"``(开盘前自动刷新历史)
         :param timestamp: 发生时刻(UTC 纳秒)
         """
         symbol_text = _normalize_text(symbol, default="_unknown")

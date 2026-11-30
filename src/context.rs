@@ -1140,6 +1140,19 @@ impl StrategyContext {
         Ok((events, previous))
     }
 
+    /// 某个标的基础周期 K 线历史的全部时间戳(纳秒, 升序).
+    ///
+    /// 与 ``history(symbol, field, count, None, "bar")`` 取到的行一一对应(同为当前
+    /// 序列、不做可见性截断), 供实盘会话按时间戳把内存里的历史与重新拉取的历史对齐。
+    ///
+    /// :param symbol: 标的代码
+    /// :return: 时间戳列表; 该标的没有基础周期 K 线历史(或上下文未绑定历史缓冲)时为 None
+    fn bar_history_timestamps(&self, symbol: &str) -> Option<Vec<i64>> {
+        let buffer = self.history_buffer.as_ref()?.read().unwrap();
+        let history = buffer.get_history(symbol)?;
+        Some(history.view().timestamps().collect())
+    }
+
     /// 获取历史数据.
     ///
     /// :param symbol: 标的代码
@@ -2249,6 +2262,17 @@ mod tests {
         ctx.replace_bar_history(bars).unwrap();
         assert_eq!(capacity(&ctx), 12);
         assert_eq!(closes(&ctx, "X"), vec![200.0, 201.0, 202.0]);
+    }
+
+    #[test]
+    fn bar_history_timestamps_lists_the_base_series_in_order() {
+        let ctx = replace_ctx(100);
+        let expected: Vec<i64> = (0..7).map(|i| REPLACE_BASE + i * REPLACE_MINUTE).collect();
+        assert_eq!(ctx.bar_history_timestamps("X"), Some(expected));
+        // 只有 tick、没有 K 线历史的标的与未知标的: None
+        assert_eq!(ctx.bar_history_timestamps("Z"), None);
+        let bare = ctx_with(ContextSessions::default(), 0);
+        assert_eq!(bare.bar_history_timestamps("X"), None);
     }
 
     #[test]

@@ -44,6 +44,11 @@ _NOT_LIVE_MESSAGE = (
 #: 一条待重建的声明: (指标名, 声明, 涉及的被替换标的)
 _Affected = Tuple[str, IndicatorDeclaration, List[str]]
 
+#: 指标流重建标记里的原因: 策略自己调用 ``replace_history``
+REASON_MANUAL = "replace_history"
+#: 指标流重建标记里的原因: ``run_live(history_refresh="pre_open")`` 的自动刷新
+REASON_AUTO = "history_refresh"
+
 
 @dataclass
 class LiveSession:
@@ -57,6 +62,9 @@ class LiveSession:
     strategies: List[Any] = field(default_factory=list)
     #: 本会话订阅的标的(已按 ``normalize_symbol_for_match`` 归一化)
     allowed_symbols: set[str] = field(default_factory=set)
+    #: 开盘前自动刷新历史的执行者(``strategy_history_refresh.HistoryRefresher``);
+    #: 未开启(缺省)或行情源不提供 ``history_provider`` 时为 ``None``
+    history_refresh: Optional[Any] = None
 
 
 def capture_pristine_indicators(strategy: Any) -> None:
@@ -88,10 +96,11 @@ def replace_history(strategy: Any, data: Any) -> None:
     from .live._preload import normalize_preload_history
 
     now_ns = current_timestamp(strategy)
+    timestamp_ns = int(now_ns) if now_ns is not None else time.time_ns()
     result = normalize_preload_history(
         data,
         set(session.allowed_symbols),
-        int(now_ns) if now_ns is not None else time.time_ns(),
+        timestamp_ns,
         tz=getattr(strategy, "timezone", None),
         label="replace_history",
         moment="当前时刻",
@@ -101,15 +110,56 @@ def replace_history(strategy: Any, data: Any) -> None:
         raise ValueError(
             "replace_history: 没有可用的历史数据(传入为空, 或全部行都晚于当前时刻)"
         )
-    bar_counts = {symbol: len(frame) for symbol, frame in result.frames.items()}
+    # 先把重建不了的情况全部查出来再动手: 报错时历史与指标都保持原样。
+    plans = plan_rebuild(strategy, session, result)
+    apply_replacement(strategy, plans, result, timestamp_ns, reason=REASON_MANUAL)
 
+
+def plan_rebuild(
+    strategy: Any, session: LiveSession, result: Any
+) -> List[Tuple[Any, List[_Affected]]]:
+    """列出会话内每个策略实例要按新历史重建的声明; 重建不了的在这里报错.
+
+    只读, 不改任何状态: 开盘前自动刷新历史先调它做预检, 报错就跳过当天的刷新。
+
+    :param result: 规范化后的新历史(``PreloadResult``)
+    :return: ``[(策略实例, 该实例要重建的声明)]``, 调用方排在最后(不在会话名单里时)
+    :raises ValueError: 见 ``_affected_declarations``
+    :raises RuntimeError: 见 ``_affected_declarations``
+    """
+    bar_counts = _bar_counts(result)
     strategies = list(session.strategies)
     if not any(member is strategy for member in strategies):
         strategies.append(strategy)
-    # 先把重建不了的情况全部查出来再动手: 报错时历史与指标都保持原样。
-    plans = [
+    return [
         (member, _affected_declarations(member, bar_counts)) for member in strategies
     ]
+
+
+def _bar_counts(result: Any) -> Dict[str, int]:
+    return {symbol: len(frame) for symbol, frame in result.frames.items()}
+
+
+def apply_replacement(
+    strategy: Any,
+    plans: List[Tuple[Any, List[_Affected]]],
+    result: Any,
+    now_ns: int,
+    *,
+    reason: str,
+) -> None:
+    """按 ``plan_rebuild`` 的结果换掉历史并重建指标(手动与自动刷新共用).
+
+    :param strategy: 发起替换的策略实例(用它的引擎上下文)
+    :param plans: ``plan_rebuild`` 的返回值
+    :param result: 规范化后的新历史(``PreloadResult``)
+    :param now_ns: 当前时刻(UTC 纳秒), 写进重建标记
+    :param reason: 重建标记里的原因(``REASON_MANUAL`` / ``REASON_AUTO``)
+    """
+    ctx = strategy.ctx
+    replace = ctx.replace_bar_history
+    bar_counts = _bar_counts(result)
+    strategies = [member for member, _ in plans]
 
     # 当前回调里已经缓冲、还没发出的旧口径快照先发出去, 不与回放点混在一份快照里。
     for member in strategies:
@@ -133,9 +183,7 @@ def replace_history(strategy: Any, data: Any) -> None:
             )
 
     # 重建开始前告知指标流的消费方: 这些标的此前发出的指标点已作废。
-    _emit_reset_markers(
-        plans, bar_counts, int(now_ns) if now_ns is not None else time.time_ns()
-    )
+    _emit_reset_markers(plans, bar_counts, now_ns, reason)
 
     tails: Dict[Tuple[str, Optional[str]], int] = {}
     last_base: Dict[str, Any] = {}
@@ -243,6 +291,7 @@ def _emit_reset_markers(
     plans: List[Tuple[Any, List[_Affected]]],
     bar_counts: Dict[str, int],
     timestamp_ns: int,
+    reason: str,
 ) -> None:
     """对每个被替换标的发一条重建标记(sink 的可选方法 ``reset_series``).
 
@@ -271,7 +320,7 @@ def _emit_reset_markers(
             sink.reset_series(
                 symbol=symbol,
                 series=series,
-                reason="replace_history",
+                reason=reason,
                 timestamp=timestamp_ns,
             )
 
