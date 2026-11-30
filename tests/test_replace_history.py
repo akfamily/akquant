@@ -1483,23 +1483,147 @@ def test_initial_state_copy_is_not_pickled_with_the_strategy() -> None:
     assert restored._get_incremental_registration("r0").pristine is None
 
 
-def test_objects_held_by_the_strategy_are_shared_not_copied() -> None:
-    """指标引用的对象若挂在策略上, 副本里共用它; 只属于指标自己的对象才复制."""
+def test_copy_shares_framework_objects_and_copies_user_objects() -> None:
+    """副本里: 策略本身与框架挂在策略上的对象共用; 用户挂在策略上的对象照常复制."""
     strategy: Any = Strategy()
     strategy._set_live_market_data_owner()
+    engine, recorder = object(), object()
+    strategy._engine = engine
+    strategy._indicator_recorder = recorder
     strategy.table = bytearray(1_000)
-    own = bytearray(10)
 
     class _Holder(_PyMean):
         def __init__(self) -> None:
             super().__init__(3)
+            self.owner = strategy
+            self.engine = engine
+            self.recorder = recorder
             self.table = strategy.table
-            self.own = own
 
     strategy.I(_Holder(), name="h")
     pristine = strategy._get_incremental_registration("h").pristine
-    assert pristine.table is strategy.table
-    assert pristine.own == own and pristine.own is not own
+    assert pristine.owner is strategy
+    assert pristine.engine is engine and pristine.recorder is recorder
+    assert pristine.table == strategy.table and pristine.table is not strategy.table
+
+
+class _SharedBuf:
+    """与策略共用一个可变缓冲的自写指标: 取值 = 缓冲里最近 3 个的均值."""
+
+    def __init__(self, buf: List[float]) -> None:
+        self.buf = buf
+        self.value: Optional[float] = None
+
+    def update(self, x: float) -> None:
+        self.buf.append(float(x))
+        self.value = sum(self.buf[-3:]) / 3 if len(self.buf) >= 3 else None
+
+
+class _OnStrategy(_Base):
+    """指标实例本身、或它的状态对象, 同时挂在策略属性上."""
+
+    where = "start"
+    kind = "instance"
+
+    def __init__(self) -> None:
+        super().__init__()
+        if self.where == "init":
+            self._declare()
+
+    def on_start(self) -> None:
+        if self.where == "start":
+            self._declare()
+
+    def _declare(self) -> None:
+        if self.kind == "instance":
+            self.raw: Any = _PyMean(3)
+        else:
+            self.buf: List[float] = []
+            self.raw = _SharedBuf(self.buf)
+        self.ind = self.I(self.raw, name="ind", symbols=[SYM])
+
+    def data(self) -> Any:
+        return {SYM: _new_frame(range(self.at - 1, self.at + 1))}
+
+    def _state(self) -> List[float]:
+        live = self.ind.get_instance(SYM)
+        return list(live.values if self.kind == "instance" else live.buf)
+
+    def before(self) -> None:
+        self.seen["before"] = self._state()
+
+    def after(self) -> None:
+        binding = self.ind.of(SYM)
+        self.seen["after"] = (binding[0], binding[1], self._state())
+
+    def later(self, bar: Bar) -> None:
+        self.seen.setdefault("next", self.ind[0])
+
+
+class _InstanceInInit(_OnStrategy):
+    where = "init"
+
+
+class _BufInStart(_OnStrategy):
+    kind = "buf"
+
+
+class _BufInInit(_OnStrategy):
+    where, kind = "init", "buf"
+
+
+@pytest.mark.parametrize(
+    "strategy_cls", [_OnStrategy, _InstanceInInit, _BufInStart, _BufInInit]
+)
+def test_indicator_or_its_state_kept_on_the_strategy_is_still_rebuilt_fresh(
+    strategy_cls: Any,
+) -> None:
+    """指标实例(或它的可变状态)也挂在策略属性上: 重建出的仍是全新状态.
+
+    新历史两根(102、103)不够均值(3)的窗口, 所以还会走"未就绪还差几根"的估算:
+    估算在副本上试喂, 不得改动活实例的内部状态。
+    """
+    strategy = _run(strategy_cls())
+    assert strategy.error is None, repr(strategy.error)
+    assert strategy.seen["before"] == [10.0, 11.0, 12.0, 13.0]
+    assert strategy.seen["after"] == (None, None, [102.0, 103.0])
+    assert strategy.seen["next"] == pytest.approx(np.mean([102.0, 103.0, 14.0]))
+
+
+class _Wrapper:
+    """内部包了内建指标的自写指标: 内建指标不支持 deepcopy, 整个复制不了."""
+
+    def __init__(self) -> None:
+        self.fast = aq.SMA(2)
+        self.value: Optional[float] = None
+
+    def update(self, x: float) -> None:
+        self.fast.update(x)
+        self.value = self.fast.value
+
+
+def test_custom_indicator_wrapping_a_builtin_fails_before_anything_changes() -> None:
+    """包了内建指标的自写指标留不下初始状态: 动手之前报错, 历史保持原样."""
+
+    class _Wrapped(_SharedDeclaredInInit):
+        def __init__(self) -> None:
+            _Base.__init__(self)
+            self.shared = self.I(_Wrapper(), name="shared", symbols=[SYM])
+
+    strategy = _run(_Wrapped())
+    assert isinstance(strategy.error, RuntimeError), repr(strategy.error)
+    assert "factory" in str(strategy.error)
+    assert strategy.seen["still"] == strategy.seen["before"]
+
+
+def test_restored_before_any_bar_keeps_initial_state_of_init_declarations() -> None:
+    """存档恢复时指标还没被推进过: __init__ 里的声明此刻就是初始状态, 装配时照留."""
+    restored = pickle.loads(pickle.dumps(_PythonSharedInInit()))
+    assert restored.is_restored
+    _run(restored)
+    assert restored.error is None, repr(restored.error)
+    assert restored.seen["after"] == (None, None, 2)
+    assert restored.seen["next"] == pytest.approx(np.mean([102.0, 103.0, 14.0]))
 
 
 class _RefProbe(_Base):

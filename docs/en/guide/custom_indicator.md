@@ -1241,14 +1241,28 @@ Usage notes and limits:
   rebuilt indicator is a new object, so read values through the binding
   returned by `self.I()` rather than a reference to the original instance.
   Custom indicators are copied with `copy.deepcopy`: the strategy itself and
-  objects held directly as strategy attributes are not copied and keep
-  pointing to the originals; only objects owned by the indicator alone are
-  copied — if the indicator carries a large table, hang it on the strategy or
-  use `factory=`. When no initial state could be kept (a custom indicator that
-  cannot be copied, or a strategy restored from a checkpoint with the indicator
-  declared in `__init__`; declarations in `on_start` are unaffected), the call
-  raises `RuntimeError` before changing anything — declare it with
-  `self.I(factory=...)` instead.
+  the objects the framework attaches to it (engine context, indicator sink,
+  ...) are not copied and keep pointing to the originals; everything else the
+  indicator holds directly is copied, even when it is also a strategy
+  attribute (the indicator instance itself, a list or table shared with the
+  strategy) — otherwise the rebuilt indicator would not start from a fresh
+  state. An indicator that holds a large table directly therefore costs one
+  extra copy in live sessions: use `factory=`, or let the indicator reach the
+  table through the strategy (`self.owner.table`) instead of holding it. When
+  no initial state could be kept, the call raises `RuntimeError` before
+  changing anything — declare the indicator with `self.I(factory=...)`
+  instead. This happens when a custom indicator cannot be copied (for example
+  one that wraps a built-in indicator, `self.fast = aq.SMA(2)`; built-in
+  indicators do not support `deepcopy`), or when a strategy restored from a
+  checkpoint declared the indicator in `__init__` and it had already been
+  advanced when the checkpoint was written (declarations in `on_start` are
+  unaffected).
+- When the new data ends before the current bar and no later base bar of that
+  symbol arrives before the day close or the end of the session, the window
+  bars closed at that point are still delivered to `on_window_bar` and written
+  to the window history, but do not advance `freq=` indicators.
+- With out-of-order data (an old bar arriving after a later backfilled bar),
+  the late bar enters the history but does not advance indicators.
 
 A runnable example is `examples/80_live_replace_history.py`: under replay
 market data it replaces history in `on_pre_open` on the ex-dividend day and

@@ -53,13 +53,31 @@ def peek_indicator(indicator: Any, args: Tuple[Any, ...]) -> Any:
     return _normalize_value(getattr(clone, "value", None))
 
 
+#: 框架挂在策略实例上的会话对象。指标直接引用到它们时, 副本里仍指向原对象:
+#: 它们不是指标的状态, 多数也复制不了(引擎对象、锁、闭包)。
+_FRAMEWORK_STRATEGY_ATTRS = (
+    "ctx",  # 引擎上下文(Rust 对象)
+    "_framework_prestart_ctx",  # 开跑前的账户视图(Rust 对象)
+    "_engine",  # 引擎(Rust 对象)
+    "_indicator_recorder",  # 指标采集器(会话内全部策略共用)
+    "_framework_live_session",  # 实盘会话句柄(引用会话内全部策略)
+    "_framework_tick_bar_resolver",  # 时段解析器(Rust 对象)
+    "_live_subscription_forwarder",  # 订阅转发器(闭包, 捕获 runner 与行情网关)
+    "_analyzer_manager",  # 分析器插件管理器(会话级)
+    "execution",  # 下单执行器(引用策略, 实盘下还引用柜台网关)
+    "_order_group_lock",  # 订单分组锁(RLock, 不可复制)
+)
+
+
 def clone_indicator_state(indicator: Any, strategy: Any = None) -> Any:
     """复制一个增量指标的完整状态(内建 Rust 指标与用户自写的 Python 指标都可用).
 
-    自写指标常持有策略的引用。给了 ``strategy`` 时, 副本里对策略本身、以及策略
-    实例属性直接持有的对象(引擎上下文、引擎、指标采集器, 还有用户挂在策略上的
-    数据表等)的引用仍指向原对象: 不把整个策略连同它的数据再复制一份, 副本引用
-    的也不是一份没有上下文的陈旧策略。只有指标自己持有、策略上没有的对象才复制。
+    自写指标常持有策略的引用。给了 ``strategy`` 时, 副本里对策略本身、以及框架
+    挂在策略上的会话对象(见 ``_FRAMEWORK_STRATEGY_ATTRS``)的引用仍指向原对象:
+    不把整个策略连同它的数据再复制一份, 副本引用的也不是一份没有上下文的陈旧
+    策略。指标直接持有的其余对象一律复制 —— 包括同时挂在策略属性上的(指标实例
+    自己、与策略共用的缓冲或数据表): 它们可能就是指标的状态, 共用就得不到全新
+    状态的副本。
 
     :raises Exception: 用户自写的指标无法 ``copy.deepcopy`` 时, 原样抛出
     """
@@ -70,8 +88,11 @@ def clone_indicator_state(indicator: Any, strategy: Any = None) -> Any:
     memo: Dict[int, Any] = {}
     if strategy is not None:
         memo[id(strategy)] = strategy
-        for shared in list(getattr(strategy, "__dict__", {}).values()):
-            memo[id(shared)] = shared
+        state = getattr(strategy, "__dict__", {})
+        for attr in _FRAMEWORK_STRATEGY_ATTRS:
+            shared = state.get(attr)
+            if shared is not None:
+                memo[id(shared)] = shared
     return copy.deepcopy(indicator, memo)
 
 

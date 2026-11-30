@@ -63,10 +63,8 @@ def capture_pristine_indicators(strategy: Any) -> None:
     """给 ``__init__`` 里直接传实例声明的指标留初始状态副本(实盘装配时调用).
 
     ``on_start`` 里的声明由 ``Strategy.I`` 自己留(那时已知是实盘)。已经被推进过
-    的实例(存档恢复的策略、跑过别的会话的实例)不留: 那不是初始状态。
+    的实例(存档里带着状态的、跑过别的会话的)不留: 那不是初始状态。
     """
-    if getattr(strategy, "is_restored", False):
-        return
     declarations = getattr(strategy, "_incremental_indicators", None)
     if not isinstance(declarations, dict):
         return
