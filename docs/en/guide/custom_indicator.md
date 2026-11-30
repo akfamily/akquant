@@ -1313,26 +1313,49 @@ run_live(
   the next trading day.
 - **What is fetched**: `history_provider(symbols, count)` is called for the
   symbols that have base-frequency bar history in the session, with `count`
-  the largest current history length among them (capped at 10000). A
-  tick-driven session without bar history is not refreshed.
+  the largest current history length among them (capped at 10000, the
+  history capacity) — what is re-fetched every day is as long as the history
+  in memory. A tick-driven session without bar history is not refreshed.
 - **Decision rule**: per symbol, take the rows whose timestamps exist both in
   the new data and in memory and compare open, high, low and close; the
   symbol counts as re-adjusted as soon as one price in one row differs by
   more than `1e-4` in relative terms (the denominator is the larger of the
   two absolute values). Volume is not compared. A symbol with no overlapping
-  row is neither judged nor replaced.
+  row is neither judged nor replaced. Rows are aligned by symbol and
+  timestamp, so the bars returned by `history_provider` **must use exactly
+  the same symbol spelling and timestamp convention as the live bars pushed
+  by that market source**.
+- **Lagging data is not applied**: when a symbol was re-adjusted but the new
+  data ends before the latest bar in memory (the source's history has not
+  caught up with the previous trading day yet), that symbol is not replaced
+  that day and a WARNING with both times is logged; the next trading day
+  tries again and the other symbols are processed as usual. This is where
+  the automatic refresh differs from a manual call: a manual
+  `replace_history` with such data goes ahead and removes the bars in
+  between.
 - **Replacement**: only the re-adjusted symbols are replaced, exactly like
   `replace_history({symbol: new_data})`; everything described above applies.
   The `reason` of the stream reset marker is `"history_refresh"` (a manual
   call uses `"replace_history"`). Nothing happens when no symbol changed.
 - **Logging**: one INFO line per trading day: how many symbols were compared,
   which ones were replaced and with how many bars; it is also written when
-  everything matched.
+  everything matched. Re-adjusted symbols come with the evidence: number of
+  overlapping rows, number of differing rows, largest relative difference,
+  and time and field of the first difference — enough to tell a real
+  dividend from small discrepancies in the data source. Symbols that
+  `history_provider` did not return and symbols returned without any common
+  timestamp are named separately; when **none** of the symbols with bar
+  history could be compared, the line is a WARNING.
 - **Failures** never stop the session. Without a `history_provider` a single
   warning is logged at startup and nothing is refreshed; when
-  `history_provider` raises, returns nothing or returns unusable data, a
-  WARNING is logged, that day is skipped and the next trading day tries
-  again; when an indicator declared by passing an instance has no initial
+  `history_provider` raises, returns nothing, returns unusable data
+  (including bars that carry a `freq`, i.e. not base-frequency bars) or does
+  not return within 20 seconds, a WARNING is logged, that day is skipped and
+  the next trading day tries again; if the timed-out call still has not
+  returned by the next pre-open, that day is skipped too (no concurrent
+  calls); an unexpected error in the middle of a replacement is logged as an
+  ERROR — history and indicators may then be inconsistent and restarting the
+  session is recommended; when an indicator declared by passing an instance has no initial
   state (the case in which a manual call raises `RuntimeError`), a WARNING is
   logged and that day is skipped.
 
@@ -1342,22 +1365,28 @@ Limitations:
   If the adjustment factor is published after that instant, the history is
   not refreshed that day; call `replace_history` from the strategy or the
   host program when needed.
-- `history_provider` runs synchronously on the engine thread; the session
-  does not process market data while it fetches (there is normally none at
-  the pre-open instant).
+- The pre-open instant is the moment just before the earliest trading
+  session of the day starts (before the opening call auction for stocks;
+  before the call auction of the night or day session for futures), so a
+  tick or dual-stream session gets auction quotes right after it. The
+  session processes no events during the refresh: `history_provider` runs on
+  a worker thread and the session waits at most 20 seconds for it, skipping
+  the day on timeout; the comparison and replacement that follow are
+  in-memory work.
 - The market source's history wins: if the history you passed in through
   `preload_history` uses a different adjustment than the market source, it is
   judged "re-adjusted" at the first pre-open instant and replaced with the
   market source's history.
 - The history returned by the market source should include the bar closed on
-  the previous trading day. When the new data ends before the latest bar in
-  memory and the adjustment changed as well, the replacement removes the bars
-  in between from history and indicators (same as a manual call; a WARNING
-  is logged).
+  the previous trading day; otherwise a re-adjustment is only applied once
+  the source has caught up (see "Lagging data is not applied" above).
+- The refresh covers the symbols in `run_live(instruments=)`; symbols only
+  subscribed in `on_start` are not included.
 - With the switch on, the pre-open event is dispatched every trading day, so
   timers registered in `on_start` with `schedule_daily` and the like get
   their first registration on that event rather than on the first market
-  event.
+  event; `on_portfolio_update`, order callbacks and expiry callbacks also
+  get one more delivery point at pre-open.
 - Backtests have no such parameter.
 
 A runnable example is `examples/80_live_replace_history.py`: under replay
