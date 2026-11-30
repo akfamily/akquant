@@ -11,6 +11,8 @@
 """
 
 import logging
+import threading
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -30,6 +32,7 @@ from akquant.strategy_history_refresh import (
     NO_OVERLAP,
     SAME,
     compare_history,
+    compare_history_detail,
 )
 
 SYM = "600000.SH"
@@ -232,6 +235,21 @@ class _Probe(Strategy):
         self.instances[key] = registration.instances.get(str(bar.symbol))
 
 
+class _Both(_Probe):
+    """另记下每天盘前与每根 bar 上副标的的历史读数."""
+
+    def on_pre_open(self, event: Dict[str, Any]) -> None:
+        super().on_pre_open(event)
+        self.pre_open[f"{event['trading_date']}:other"] = list(
+            self.get_history(3, OTHER)
+        )
+
+    def on_bar(self, bar: Bar) -> None:
+        super().on_bar(bar)
+        if bar.symbol == OTHER:
+            self.pre_open[f"{_day(bar)}:other_bar"] = list(self.get_history(4, OTHER))
+
+
 def _resets(events: List[Any]) -> List[Dict[str, Any]]:
     return [m for m in to_indicator_messages(events) if m["type"] == "reset"]
 
@@ -414,6 +432,10 @@ def test_readjusted_history_is_applied_before_on_pre_open(
     assert all("比对 1 个标的" in info for info in infos)
     assert all("一致" in info for info in infos[:3])
     assert "2024-01-05" in infos[3] and f"{SYM} 6 根" in infos[3]
+    # 判定依据: 重叠行数、有差异的行数、最大相对差、首个差异行的时间与字段
+    assert "重叠 6 行" in infos[3] and "6 行有差异" in infos[3]
+    assert "最大相对差 5.38e-01" in infos[3]  # 12-27 的最低价 6.5 → 3.0
+    assert "首个差异 2023-12-27 15:00:00 的 open" in infos[3]
     assert "一致" not in infos[3]
     assert _warnings(caplog) == []
 
@@ -480,16 +502,11 @@ def test_only_price_differences_beyond_tolerance_trigger_replacement(
 
 def test_only_the_changed_symbol_is_replaced(provider: _Provider) -> None:
     """A10: 两个标的只有一个口径变了: 只替换它, 另一个的历史与指标对象不动."""
-    provider.script = {4: _history(6, scale=0.5) + _history(6, OTHER)}
+    # 副标的的新数据与内存只差在容差之内(判定一致): 它若也被交给引擎, 历史读数会变
+    provider.script = {
+        4: _history(6, scale=0.5) + _history(6, OTHER, scale=1.0 + 5e-5),
+    }
     events: List[Any] = []
-
-    class _Both(_Probe):
-        def on_pre_open(self, event: Dict[str, Any]) -> None:
-            super().on_pre_open(event)
-            self.pre_open[f"{event['trading_date']}:other"] = list(
-                self.get_history(3, OTHER)
-            )
-
     strategy = _run(_Both(), symbols=(SYM, OTHER), on_event=events.append)
     assert provider.calls[0] == ([SYM, OTHER], 500)
     assert provider.calls[4] == ([SYM, OTHER], 6)
@@ -508,6 +525,7 @@ def test_only_the_changed_symbol_is_replaced(provider: _Provider) -> None:
         np.mean([54.0, 55.0, 56.0])
     )
     assert strategy._symbol_bar_counts[OTHER] == 3 + 4
+    assert strategy.pre_open["2024-01-05:other_bar"] == [53.0, 54.0, 55.0, 56.0]
 
 
 def test_symbol_without_overlapping_rows_is_left_alone(
@@ -520,14 +538,18 @@ def test_symbol_without_overlapping_rows_is_left_alone(
     }
     events: List[Any] = []
     with caplog.at_level(logging.INFO):
-        strategy = _run(_Probe(), symbols=(SYM, OTHER), on_event=events.append)
+        strategy = _run(_Both(), symbols=(SYM, OTHER), on_event=events.append)
     assert _resets(events) == []
+    # 没比对上的标的: 历史读数仍是旧值(没有被悄悄交给引擎)
+    assert strategy.pre_open["2024-01-05:other"] == [53.0, 54.0, 55.0]
+    assert strategy.pre_open["2024-01-05:other_bar"] == [53.0, 54.0, 55.0, 56.0]
     assert strategy.values[("2024-01-05", OTHER)] == pytest.approx(
         np.mean([54.0, 55.0, 56.0])
     )
     info = _daily_infos(caplog)[3]
     assert "比对 1 个标的" in info
-    assert OTHER in info and "没有重叠" in info
+    assert OTHER in info and "没有相同时间戳" in info
+    assert "没有返回" not in info
     assert _warnings(caplog) == []
 
 
@@ -646,7 +668,13 @@ def test_pre_open_dispatch_is_forced_only_when_asked() -> None:
 def test_session_started_after_pre_open_does_not_refresh_that_day(
     provider: _Provider,
 ) -> None:
-    """A7: 生命周期按墙钟排程的会话, 启动后当天不补做刷新(只有启动时的预加载)."""
+    """A7: 生命周期按墙钟排程的会话, 启动后当天不补做刷新(只有启动时的预加载).
+
+    这里只是守卫: 短测试里墙钟排程的盘前事件本来就到不了。真正保证"当天已过的
+    盘前不排、改排下一交易日"的是引擎的排程规则, 由 Rust 单测
+    ``live_session_start_schedules_today_or_next_trading_day``
+    (``src/engine/core.rs``)覆盖。
+    """
     provider.script = {1: _readjusted()}  # 若启动后补做, 这一次会被用掉
     events: List[Any] = []
     strategy = _run(_Probe(), broker=_WALL_CLOCK_BROKER, on_event=events.append)
@@ -808,6 +836,338 @@ def test_tick_driven_session_without_bar_history_never_calls_the_provider(
     assert _daily_infos(caplog) == []
 
 
+# --- 新数据滞后: 自动路径不替换 ----------------------------------------------
+
+
+def test_lagging_readjusted_data_waits_until_the_provider_catches_up(
+    provider: _Provider, caplog: pytest.LogCaptureFixture
+) -> None:
+    """口径已变但新数据末尾早于内存里最近一根: 不替换并告警, 补齐后的交易日再替换."""
+    new = [_close(i, scale=0.5) for i in range(8)]
+    provider.script = {
+        4: _history(5, scale=0.5),  # 01-05 盘前: 新口径, 但缺 01-04 那根
+        5: _history(7, scale=0.5),  # 01-08 盘前: 补齐
+    }
+    live = _live(4) + [_bar("2024-01-08", new[7])]
+    events: List[Any] = []
+    with caplog.at_level(logging.INFO):
+        strategy = _run(_Probe(), bars=live, on_event=events.append)
+
+    warned = _warnings(caplog)
+    assert len(warned) == 1, warned
+    assert "2024-01-05" in warned[0] and SYM in warned[0]
+    assert "2024-01-03 15:00:00" in warned[0]  # 新数据末尾
+    assert "2024-01-04 15:00:00" in warned[0]  # 内存末尾
+    # 01-05 这天历史与指标保持旧口径, 一根不少
+    assert strategy.pre_open["2024-01-05"] == (
+        [10.0, 11.0, 12.0],
+        pytest.approx(np.mean([10.0, 11.0, 12.0])),
+    )
+    assert strategy.values[("2024-01-05", SYM)] == pytest.approx(
+        np.mean([11.0, 12.0, 13.0])
+    )
+    assert strategy._symbol_bar_counts[SYM] == 7 + 1
+    # 01-08 盘前补齐: 替换, 之后的指标是"新历史 + 实盘 bar"
+    assert [reset["reason"] for reset in _resets(events)] == ["history_refresh"]
+    assert strategy.pre_open["2024-01-08"][0] == new[4:7]
+    assert strategy.values[("2024-01-08", SYM)] == pytest.approx(np.mean(new[5:8]))
+
+
+def test_lagging_but_consistent_data_is_silent(
+    provider: _Provider, caplog: pytest.LogCaptureFixture
+) -> None:
+    """新数据滞后但口径一致: 不替换, 也不告警."""
+    provider.script = {4: _history(5)}
+    events: List[Any] = []
+    with caplog.at_level(logging.INFO):
+        strategy = _run(_Probe(), on_event=events.append)
+    assert _resets(events) == []
+    assert _warnings(caplog) == []
+    assert "全部一致" in _daily_infos(caplog)[3]
+    assert strategy.values[("2024-01-05", SYM)] == pytest.approx(
+        np.mean([11.0, 12.0, 13.0])
+    )
+
+
+def test_only_the_lagging_symbol_is_held_back(
+    provider: _Provider, caplog: pytest.LogCaptureFixture
+) -> None:
+    """两个标的口径都变了, 其中一个的新数据滞后: 只替换不滞后的那个."""
+    provider.script = {
+        4: _history(5, scale=0.5) + _history(6, OTHER, scale=0.5),
+    }
+    events: List[Any] = []
+    with caplog.at_level(logging.INFO):
+        strategy = _run(_Both(), symbols=(SYM, OTHER), on_event=events.append)
+    assert [reset["symbol"] for reset in _resets(events)] == [OTHER]
+    warned = _warnings(caplog)
+    assert len(warned) == 1 and SYM in warned[0] and OTHER not in warned[0]
+    assert strategy.pre_open["2024-01-05"][0] == [10.0, 11.0, 12.0]
+    assert strategy.pre_open["2024-01-05:other"] == [26.5, 27.0, 27.5]
+    info = _daily_infos(caplog)[3]
+    assert f"{OTHER} 6 根" in info and "滞后" in info and SYM in info
+
+
+# --- 标的或时间戳对不上: 不能静默 ---------------------------------------------
+
+
+def test_nothing_comparable_is_a_warning_that_names_both_causes(
+    provider: _Provider, caplog: pytest.LogCaptureFixture
+) -> None:
+    """一个标的都没比对上: 当天那条日志是 WARNING, 区分"没返回"与"时间戳对不上"."""
+    # 主标的 provider 没有返回; 副标的返回了, 但时间戳落在 14:00
+    provider.script = {4: _history(6, OTHER, scale=0.5, clock="14:00")}
+    events: List[Any] = []
+    with caplog.at_level(logging.INFO):
+        strategy = _run(_Both(), symbols=(SYM, OTHER), on_event=events.append)
+    assert _resets(events) == []
+    warned = _warnings(caplog)
+    assert len(warned) == 1, warned
+    message = warned[0]
+    assert "2024-01-05" in message
+    assert "没有返回" in message and "没有相同时间戳" in message
+    head, tail = message.split("没有相同时间戳", 1)
+    # 先说"没有返回"的(主标的), 再说"时间戳对不上"的(副标的)
+    assert SYM in head and OTHER not in head
+    assert OTHER in tail
+    assert "标的写法" in message and "时间戳口径" in message
+    infos = _daily_infos(caplog)
+    assert len(infos) == 3  # 这一天没有 INFO, 更没有"比对 0 个标的, 全部一致"
+    assert not any("比对 0 个" in text for text in infos + warned)
+    assert strategy.pre_open["2024-01-05:other_bar"] == [53.0, 54.0, 55.0, 56.0]
+
+
+def test_symbol_the_provider_did_not_return_is_named_in_the_info(
+    provider: _Provider, caplog: pytest.LogCaptureFixture
+) -> None:
+    """部分标的 provider 没返回: 仍是 INFO, 写明是"没有返回"."""
+    provider.script = {4: _history(6)}
+    with caplog.at_level(logging.INFO):
+        _run(_Probe(), symbols=(SYM, OTHER))
+    info = _daily_infos(caplog)[3]
+    assert "比对 1 个标的" in info
+    assert OTHER in info and "没有返回" in info
+    assert "没有相同时间戳" not in info
+    assert _warnings(caplog) == []
+
+
+def test_bars_of_another_frequency_skip_the_day_with_a_warning(
+    provider: _Provider, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Provider 返回的 bar 带 freq(不是基础周期): WARNING, 当天跳过, 不交给替换."""
+    provider.script = {
+        4: [
+            Bar(
+                int(bar.timestamp),
+                float(bar.open),
+                float(bar.high),
+                float(bar.low),
+                float(bar.close),
+                float(bar.volume),
+                SYM,
+                None,
+                "5min",
+            )
+            for bar in _readjusted()
+        ]
+    }
+    events: List[Any] = []
+    with caplog.at_level(logging.INFO):
+        strategy = _run(_Probe(), on_event=events.append)
+    assert _resets(events) == []
+    warned = _warnings(caplog)
+    assert len(warned) == 1, warned
+    assert "2024-01-05" in warned[0] and "5min" in warned[0]
+    assert strategy.pre_open["2024-01-05"][0] == [10.0, 11.0, 12.0]
+    assert len(_daily_infos(caplog)) == 3
+
+
+# --- 拉取的总时限 ------------------------------------------------------------
+
+
+def _refresher(strategy: Any) -> Any:
+    return strategy._framework_live_session.history_refresh
+
+
+def _wait_until_idle(strategy: Any) -> None:
+    deadline = time.monotonic() + 10.0
+    while _refresher(strategy).busy and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not _refresher(strategy).busy
+
+
+class _ReleaseOn(_Probe):
+    """在指定交易日的 on_bar 里放行卡住的 provider, 并等它那次调用结束."""
+
+    release_day = ""
+    gate: Any = None
+    busy_before_release: Optional[bool] = None
+
+    def on_bar(self, bar: Bar) -> None:
+        if _day(bar) == self.release_day:
+            self.busy_before_release = _refresher(self).busy
+            self.gate.set()
+            _wait_until_idle(self)
+        super().on_bar(bar)
+
+
+def _blocked(gate: threading.Event, threads: List[Any]) -> Callable[[], List[Bar]]:
+    def answer() -> List[Bar]:
+        threads.append(threading.current_thread())
+        gate.wait(10.0)
+        return _readjusted()
+
+    return answer
+
+
+def test_slow_provider_times_out_and_its_late_answer_is_discarded(
+    provider: _Provider,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Provider 比总时限慢: WARNING、不替换、会话继续; 迟到的结果不用, 次日照常."""
+    monkeypatch.setattr(
+        "akquant.strategy_history_refresh.PROVIDER_TIMEOUT_SECONDS", 0.2
+    )
+    new = [_close(i, scale=0.5) for i in range(8)]
+    gate = threading.Event()
+    threads: List[Any] = []
+    provider.script = {
+        4: _blocked(gate, threads),  # 01-05 盘前: 卡住, 放行后返回新口径
+        5: _history(7, scale=0.5),  # 01-08 盘前: 正常
+    }
+    strategy = _ReleaseOn()
+    strategy.release_day, strategy.gate = "2024-01-05", gate
+    live = _live(4) + [_bar("2024-01-08", new[7])]
+    events: List[Any] = []
+    started = time.monotonic()
+    with caplog.at_level(logging.INFO):
+        _run(strategy, bars=live, on_event=events.append)
+    assert time.monotonic() - started < 5.0
+
+    assert strategy.bars == 5
+    warned = _warnings(caplog)
+    assert len(warned) == 1, warned
+    assert "2024-01-05" in warned[0] and "0.2 秒" in warned[0]
+    # provider 在工作线程里执行, 且是守护线程(不挡会话退出)
+    assert threads[0] is not threading.main_thread() and threads[0].daemon
+    assert strategy.busy_before_release is True
+    # 迟到的结果(新口径)没有被用上: 放行并等它结束之后, 01-05 的指标仍是旧口径
+    assert strategy.pre_open["2024-01-05"][0] == [10.0, 11.0, 12.0]
+    assert strategy.values[("2024-01-05", SYM)] == pytest.approx(
+        np.mean([11.0, 12.0, 13.0])
+    )
+    # 次日正常刷新
+    assert len(provider.calls) == 6
+    assert len(_resets(events)) == 1
+    assert strategy.pre_open["2024-01-08"][0] == new[4:7]
+    assert strategy.values[("2024-01-08", SYM)] == pytest.approx(np.mean(new[5:8]))
+
+
+def test_next_day_is_skipped_while_the_previous_fetch_is_still_running(
+    provider: _Provider,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """上一次拉取还没返回: 次日直接跳过并告警(不并发调用 provider), 再下一日恢复."""
+    monkeypatch.setattr(
+        "akquant.strategy_history_refresh.PROVIDER_TIMEOUT_SECONDS", 0.2
+    )
+    gate = threading.Event()
+    provider.script = {4: _blocked(gate, [])}  # 01-05 盘前卡住, 01-08 的 bar 上才放行
+    strategy = _ReleaseOn()
+    strategy.release_day, strategy.gate = "2024-01-08", gate
+    events: List[Any] = []
+    with caplog.at_level(logging.INFO):
+        _run(strategy, days=6, on_event=events.append)
+
+    assert strategy.bars == 6
+    # 01-08 盘前没有再调 provider; 01-09 盘前恢复(第 5 次调用)
+    assert len(provider.calls) == 6
+    assert provider.calls[5] == ([SYM], 8)
+    warned = _warnings(caplog)
+    assert len(warned) == 2, warned
+    assert "2024-01-05" in warned[0] and "0.2 秒" in warned[0]
+    assert "2024-01-08" in warned[1] and "还没有返回" in warned[1]
+    assert _resets(events) == []
+    assert len(_daily_infos(caplog)) == 4  # 01-02～01-04 与 01-09
+
+
+# --- 无 provider 与意外异常 ---------------------------------------------------
+
+
+def test_without_provider_dispatch_and_logs_match_a_session_with_it_off(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """开启但没有 provider: 不强制派发盘前事件, 除启动那条 WARNING 外没有任何日志."""
+    forced: List[bool] = []
+
+    def spy(engine: Any, strategies: Any, force_pre_open: bool = False) -> None:
+        forced.append(force_pre_open)
+        configure_engine_lifecycle_dispatch(engine, strategies, force_pre_open)
+
+    monkeypatch.setattr("akquant.live._runner.configure_engine_lifecycle_dispatch", spy)
+    with caplog.at_level(logging.DEBUG):
+        _run(_NoHooks(), history_refresh="off")
+        _run(_NoHooks())
+    assert forced == [False, False]
+    mentions = [
+        record
+        for record in caplog.records
+        if "自动刷新历史" in record.getMessage()
+        or "history_refresh" in record.getMessage()
+    ]
+    assert len(mentions) == 1 and mentions[0].levelno == logging.WARNING
+
+
+_FACTORY_CALLS: List[int] = []
+
+
+def _fragile_factory() -> Any:
+    """第二次被调用(重建时)抛错, 其余照常."""
+    _FACTORY_CALLS.append(1)
+    if len(_FACTORY_CALLS) == 2:
+        raise RuntimeError("factory broke")
+    return aq.SMA(3)
+
+
+class _Fragile(Strategy):
+    def __init__(self) -> None:
+        super().__init__()
+        self.bars = 0
+        self.last: Any = None
+
+    def on_start(self) -> None:
+        self.sma = self.I(factory=_fragile_factory, name="sma3")
+
+    def on_bar(self, bar: Bar) -> None:
+        self.bars += 1
+        self.last = self.sma[0]
+
+
+def test_unexpected_error_is_logged_and_the_session_keeps_running(
+    provider: _Provider, caplog: pytest.LogCaptureFixture
+) -> None:
+    """替换中途抛错: 一条 ERROR(提示可能不一致、建议重启), 会话跑完, 次日再试."""
+    _FACTORY_CALLS.clear()
+    provider.script = {4: _readjusted(), 5: _history(7, scale=0.5)}
+    live = _live(4) + [_bar("2024-01-08", 7.0)]
+    with caplog.at_level(logging.INFO):
+        strategy = _run(_Fragile(), bars=live)
+    assert strategy.bars == 5
+    errors = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.ERROR and "自动刷新历史" in record.getMessage()
+    ]
+    assert len(errors) == 1, errors
+    assert "2024-01-05" in errors[0] and "factory broke" in errors[0]
+    assert "不一致" in errors[0] and "重启" in errors[0]
+    # 次日再试: provider 又被调了一次, 且照常记当天的 INFO
+    assert len(provider.calls) == 6
+    assert any("2024-01-08" in info for info in _daily_infos(caplog))
+
+
 # --- A9: 比对函数(纯函数) ---------------------------------------------------
 
 
@@ -865,3 +1225,30 @@ def test_compare_history_tolerance(old: float, new: float, expected: str) -> Non
         memory = {"x": (np.asarray(stamps, dtype=np.int64), before)}
         fresh = {"x": (np.asarray(stamps, dtype=np.int64), after)}
         assert compare_history(memory, fresh) == {"x": expected}, column
+
+
+def test_compare_history_detail_reports_the_evidence() -> None:
+    """判定依据: 重叠行数、有差异的行数、最大相对差、首个差异行的时间戳与字段."""
+    stamps = np.asarray([10, 20, 30, 40], dtype=np.int64)
+    old = np.full((4, 4), 100.0)
+    new = old.copy()
+    new[1, 2] = 100.0 * (1 + 0.5e-4)  # 容差之内, 不算
+    new[2, 3] = 90.0  # close
+    new[3, 0] = 80.0  # open
+    new[3, 1] = float("nan")
+    detail = compare_history_detail(
+        {"x": (stamps, old)}, {"x": (stamps[1:], new[1:]), "y": (stamps, old)}
+    )
+    assert set(detail) == {"x"}
+    x = detail["x"]
+    assert (x.verdict, x.returned, x.overlap, x.differing_rows) == (CHANGED, True, 3, 2)
+    assert x.max_relative == pytest.approx(0.2)
+    assert (x.first_timestamp, x.first_field) == (30, "close")
+    assert (x.memory_last, x.fresh_last) == (40, 40)
+    missing = compare_history_detail({"x": (stamps, old)}, {})["x"]
+    assert (missing.verdict, missing.returned, missing.overlap) == (
+        NO_OVERLAP,
+        False,
+        0,
+    )
+    assert missing.fresh_last is None

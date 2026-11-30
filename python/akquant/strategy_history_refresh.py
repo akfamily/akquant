@@ -11,11 +11,18 @@
   ``HistoryRefresher``, 并让引擎无条件派发盘前事件(不看策略是否重写了钩子);
 - 盘前事件到达第一个策略实例时(``strategy_framework_hooks.dispatch_lifecycle_timer``)
   调 ``HistoryRefresher.on_pre_open``: 按交易日去重, 先于任何实例的 ``on_pre_open``;
-- 比对是纯函数 ``compare_history``。
+- 比对是纯函数 ``compare_history_detail``。
+
+线程: ``history_provider`` 是阻塞调用(真实行情源是 HTTP), 放在守护的工作线程里
+执行, 引擎线程限时等待(``PROVIDER_TIMEOUT_SECONDS``)。工作线程只调 provider、把
+结果放进本次调用自己的结果盒; 读内存历史、规范化、比对、替换全部在引擎线程上做
+(引擎上下文只能在引擎线程里用)。超时后那次调用的结果盒被丢弃; 它还没返回时,
+之后的交易日直接跳过, 不并发调用 provider。
 
 失败一律不让会话中止: 记日志, 当天不刷新, 下一个交易日再试。
 """
 
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -26,6 +33,7 @@ from .log import build_log_extra, get_logger
 from .strategy_replace_history import (
     REASON_AUTO,
     LiveSession,
+    _readable,
     apply_replacement,
     plan_rebuild,
 )
@@ -40,7 +48,11 @@ _HISTORY_REFRESH_OFF = "off"
 #: 判定"口径已变"的相对差阈值(分母取两个价格绝对值的较大者)
 PRICE_TOLERANCE = 1e-4
 
-#: ``compare_history`` 的结论
+#: 引擎线程等 ``history_provider`` 返回的总时限(秒): 等待期间会话不处理任何事件,
+#: 而盘前时点之后紧接着就可能有竞价行情。超时当天不刷新。
+PROVIDER_TIMEOUT_SECONDS = 20.0
+
+#: 比对的结论
 SAME = "same"
 CHANGED = "changed"
 NO_OVERLAP = "no_overlap"
@@ -71,12 +83,34 @@ def validate_history_refresh(history_refresh: object) -> Optional[str]:
     )
 
 
-def compare_history(
+@dataclass(frozen=True)
+class HistoryComparison:
+    """一个标的的比对结论与依据."""
+
+    #: ``SAME`` / ``CHANGED`` / ``NO_OVERLAP``
+    verdict: str
+    #: 新拉取的历史里有没有这个标的(``NO_OVERLAP`` 时区分"没返回"与"时间戳对不上")
+    returned: bool = True
+    #: 两边时间戳相同的行数
+    overlap: int = 0
+    #: 重叠行里至少一个价格超出容差的行数
+    differing_rows: int = 0
+    #: 重叠行里最大的相对差(只有一边是 NaN 的格子不计入; 没有可算的为 0)
+    max_relative: float = 0.0
+    #: 第一个有差异的行的时间戳与字段名(同一行取 开、高、低、收 里靠前的)
+    first_timestamp: Optional[int] = None
+    first_field: Optional[str] = None
+    #: 内存历史与新历史各自的最后一个时间戳
+    memory_last: Optional[int] = None
+    fresh_last: Optional[int] = None
+
+
+def compare_history_detail(
     memory: Mapping[str, HistoryRows],
     fresh: Mapping[str, HistoryRows],
     tolerance: float = PRICE_TOLERANCE,
-) -> Dict[str, str]:
-    """逐标的比对内存里的历史与新拉取的历史(纯函数).
+) -> Dict[str, HistoryComparison]:
+    """逐标的比对内存里的历史与新拉取的历史, 带判定依据(纯函数).
 
     取两边时间戳重叠的行, 比较开、高、低、收: 任一行任一价格的相对差(分母取两者
     绝对值的较大者, 均为 0 视为相等)超过 ``tolerance`` 即 ``CHANGED``; 一边是
@@ -86,32 +120,76 @@ def compare_history(
     :param memory: 内存里的历史 ``{标的: (时间戳, 价格)}``
     :param fresh: 新拉取的历史, 形态相同
     :param tolerance: 相对差阈值
-    :return: ``{标的: SAME / CHANGED / NO_OVERLAP}``
+    :return: ``{标的: HistoryComparison}``
     """
-    verdicts: Dict[str, str] = {}
-    for symbol, (old_stamps, old_prices) in memory.items():
+    outcome: Dict[str, HistoryComparison] = {}
+    for symbol, (old_stamps_raw, old_prices) in memory.items():
+        old_stamps = np.asarray(old_stamps_raw, dtype=np.int64)
+        memory_last = int(old_stamps[-1]) if old_stamps.size else None
         rows = fresh.get(symbol)
         if rows is None:
-            verdicts[symbol] = NO_OVERLAP
+            outcome[symbol] = HistoryComparison(
+                NO_OVERLAP, returned=False, memory_last=memory_last
+            )
             continue
-        new_stamps, new_prices = rows
-        _, old_index, new_index = np.intersect1d(
-            np.asarray(old_stamps, dtype=np.int64),
-            np.asarray(new_stamps, dtype=np.int64),
-            return_indices=True,
+        new_stamps = np.asarray(rows[0], dtype=np.int64)
+        fresh_last = int(new_stamps.max()) if new_stamps.size else None
+        common, old_index, new_index = np.intersect1d(
+            old_stamps, new_stamps, return_indices=True
         )
-        if old_index.size == 0:
-            verdicts[symbol] = NO_OVERLAP
+        if common.size == 0:
+            outcome[symbol] = HistoryComparison(
+                NO_OVERLAP, memory_last=memory_last, fresh_last=fresh_last
+            )
             continue
         old = np.asarray(old_prices, dtype=float)[old_index]
-        new = np.asarray(new_prices, dtype=float)[new_index]
-        old_nan, new_nan = np.isnan(old), np.isnan(new)
+        new = np.asarray(rows[1], dtype=float)[new_index]
         scale = np.maximum(np.abs(old), np.abs(new))
-        # NaN 参与的比较恒为假: 两边都是 NaN 视为相等, 只有一边是 NaN 由下一项判定
-        differs = np.abs(old - new) > tolerance * scale
-        changed = bool(np.any(differs) or np.any(old_nan != new_nan))
-        verdicts[symbol] = CHANGED if changed else SAME
-    return verdicts
+        gap = np.abs(old - new)
+        # NaN 参与的比较恒为假: 两边都是 NaN 视为相等, 只有一边是 NaN 由第二项判定
+        differs = (gap > tolerance * scale) | (np.isnan(old) != np.isnan(new))
+        row_differs = differs.any(axis=1)
+        first_timestamp: Optional[int] = None
+        first_field: Optional[str] = None
+        if row_differs.any():
+            first_row = int(np.argmax(row_differs))
+            first_timestamp = int(common[first_row])
+            first_field = _PRICE_FIELDS[int(np.argmax(differs[first_row]))]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            relative = np.where(scale > 0, gap / scale, 0.0)
+        finite = relative[np.isfinite(relative)]
+        outcome[symbol] = HistoryComparison(
+            CHANGED if row_differs.any() else SAME,
+            overlap=int(common.size),
+            differing_rows=int(row_differs.sum()),
+            max_relative=float(finite.max()) if finite.size else 0.0,
+            first_timestamp=first_timestamp,
+            first_field=first_field,
+            memory_last=memory_last,
+            fresh_last=fresh_last,
+        )
+    return outcome
+
+
+def compare_history(
+    memory: Mapping[str, HistoryRows],
+    fresh: Mapping[str, HistoryRows],
+    tolerance: float = PRICE_TOLERANCE,
+) -> Dict[str, str]:
+    """只要结论的 ``compare_history_detail``: ``{标的: 结论}``."""
+    return {
+        symbol: item.verdict
+        for symbol, item in compare_history_detail(memory, fresh, tolerance).items()
+    }
+
+
+@dataclass
+class _Fetch:
+    """一次 ``history_provider`` 调用的结果盒(工作线程写, 引擎线程读)."""
+
+    done: threading.Event = field(default_factory=threading.Event)
+    bars: Any = None
+    error: Optional[BaseException] = None
 
 
 @dataclass
@@ -124,6 +202,13 @@ class HistoryRefresher:
     symbols: List[str] = field(default_factory=list)
     #: 已处理过的最近一个交易日: 每个交易日只做一次, 失败了当天也不再试
     done_day: Any = None
+    #: 超时后仍在工作线程里跑的那次调用; 它返回之前不再调 provider
+    _stale: Optional[_Fetch] = None
+
+    @property
+    def busy(self) -> bool:
+        """上一次超时的 ``history_provider`` 调用是否还没返回."""
+        return self._stale is not None and not self._stale.done.is_set()
 
     def on_pre_open(self, strategy: Any, session: LiveSession, day: Any) -> None:
         """盘前事件到达某个策略实例时调用; 同一交易日只有第一次调用起作用."""
@@ -134,7 +219,10 @@ class HistoryRefresher:
             self._refresh(strategy, session, day)
         except Exception as exc:  # noqa: BLE001 - 自动刷新出错不让会话中止
             logger.error(
-                "自动刷新历史: 交易日 %s 刷新时出错, 当天不再刷新, 会话继续: %s: %s",
+                "自动刷新历史: 交易日 %s 刷新时出错, 当天不再刷新, 会话继续。若出错时"
+                "替换已经开始(上面有 replace_history 的日志或异常出在指标重建里), "
+                "历史与指标可能不一致(历史已换成新口径而部分指标没有重建完), 建议"
+                "重启会话: %s: %s",
                 day,
                 type(exc).__name__,
                 exc,
@@ -165,6 +253,66 @@ class HistoryRefresher:
             memory[symbol] = (np.asarray(stamps, dtype=np.int64), prices)
         return memory
 
+    def _fetch(self, symbols: List[str], count: int, day: Any) -> Optional[List[Any]]:
+        """在工作线程里调 provider, 限时等它返回; 拿不到可用结果时记日志返回 None."""
+        extra = build_log_extra(phase="live")
+        if self.busy:
+            logger.warning(
+                "自动刷新历史: 交易日 %s 不刷新: 上一次 history_provider 调用超时后"
+                "到现在还没有返回, 不并发调用(它返回之后的交易日再试)",
+                day,
+                extra=extra,
+            )
+            return None
+        self._stale = None
+        timeout = float(PROVIDER_TIMEOUT_SECONDS)
+        box = _Fetch()
+        provider = self.provider
+
+        def work() -> None:
+            # 只碰本次调用自己的结果盒: 超时后引擎线程不再读它, 迟到的结果就此作废。
+            try:
+                box.bars = list(provider(list(symbols), count))
+            except Exception as exc:  # noqa: BLE001 - 带回引擎线程处理
+                box.error = exc
+            finally:
+                box.done.set()
+
+        threading.Thread(
+            target=work, name="akquant-history-refresh", daemon=True
+        ).start()
+        if not box.done.wait(timeout):
+            self._stale = box
+            logger.warning(
+                "自动刷新历史: 交易日 %s history_provider 等了 %g 秒仍未返回, 当天"
+                "不刷新(这次调用的结果作废; 下一个交易日再试)",
+                day,
+                timeout,
+                extra=extra,
+            )
+            return None
+        if box.error is not None:
+            logger.warning(
+                "自动刷新历史: 交易日 %s history_provider 拉取历史失败, 当天不刷新"
+                "(下一个交易日再试): %s: %s",
+                day,
+                type(box.error).__name__,
+                box.error,
+                extra=extra,
+            )
+            return None
+        if not box.bars:
+            logger.warning(
+                "自动刷新历史: 交易日 %s history_provider 未返回历史(%d 个标的, "
+                "每标的请求 %d 根), 当天不刷新(下一个交易日再试)",
+                day,
+                len(symbols),
+                count,
+                extra=extra,
+            )
+            return None
+        return list(box.bars)
+
     def _refresh(self, strategy: Any, session: LiveSession, day: Any) -> None:
         # 局部导入: live 包在导入期依赖 strategy 模块。
         from .live._preload import (
@@ -186,27 +334,8 @@ class HistoryRefresher:
         extra = build_log_extra(phase="live")
         symbols = list(memory)
         count = clamp_preload_bars(max(len(stamps) for stamps, _ in memory.values()))
-        try:
-            fetched = list(self.provider(symbols, count))
-        except Exception as exc:  # noqa: BLE001 - 拉取失败当天不刷新
-            logger.warning(
-                "自动刷新历史: 交易日 %s history_provider 拉取历史失败, 当天不刷新"
-                "(下一个交易日再试): %s: %s",
-                day,
-                type(exc).__name__,
-                exc,
-                extra=extra,
-            )
-            return
-        if not fetched:
-            logger.warning(
-                "自动刷新历史: 交易日 %s history_provider 未返回历史(%d 个标的, "
-                "每标的请求 %d 根), 当天不刷新(下一个交易日再试)",
-                day,
-                len(symbols),
-                count,
-                extra=extra,
-            )
+        fetched = self._fetch(symbols, count, day)
+        if fetched is None:
             return
         now_raw = current_timestamp(strategy)
         now_ns = int(now_raw) if now_raw is not None else time.time_ns()
@@ -220,7 +349,9 @@ class HistoryRefresher:
                 moment="当前时刻",
                 warn_empty=False,
             )
-            fresh = {} if result is None else _rows_by_symbol(result.bars)
+            usable = [] if result is None else list(result.bars)
+            other_freqs = sorted({str(bar.freq) for bar in usable if bar.freq})
+            fresh = _rows_by_symbol(usable)
         except Exception as exc:  # noqa: BLE001 - 数据无法使用当天不刷新
             logger.warning(
                 "自动刷新历史: 交易日 %s history_provider 返回的历史无法使用, "
@@ -239,39 +370,105 @@ class HistoryRefresher:
                 extra=extra,
             )
             return
+        if other_freqs:
+            logger.warning(
+                "自动刷新历史: 交易日 %s history_provider 返回的 K 线带周期标记(%s), "
+                "不是基础周期的 K 线, 当天不刷新(下一个交易日再试)",
+                day,
+                ", ".join(other_freqs),
+                extra=extra,
+            )
+            return
 
-        verdicts = compare_history(memory, fresh)
-        changed = [symbol for symbol in symbols if verdicts[symbol] == CHANGED]
-        apart = [symbol for symbol in symbols if verdicts[symbol] == NO_OVERLAP]
-        compared = len(symbols) - len(apart)
-        apart_note = (
-            f"; {len(apart)} 个标的新拉取的历史与内存里的历史没有重叠的 K 线, "
-            f"未比对、未替换({', '.join(apart)})"
-            if apart
+        detail = compare_history_detail(memory, fresh)
+        same = [s for s in symbols if detail[s].verdict == SAME]
+        not_returned = [s for s in symbols if not detail[s].returned]
+        apart = [
+            s for s in symbols if detail[s].verdict == NO_OVERLAP and detail[s].returned
+        ]
+        changed: List[str] = []
+        lagging: List[str] = []
+        for symbol in symbols:
+            item = detail[symbol]
+            if item.verdict != CHANGED:
+                continue
+            # 新数据末尾早于内存里最近一根: 替换会把这之间的 K 线从历史与指标里
+            # 移除, 而之后 provider 补齐时两边已是同一口径、不会再替换, 缺口就永久
+            # 留下了。所以不替换, 等它补齐。
+            behind = (
+                item.fresh_last is not None
+                and item.memory_last is not None
+                and item.fresh_last < item.memory_last
+            )
+            (lagging if behind else changed).append(symbol)
+        for symbol in lagging:
+            logger.warning(
+                "自动刷新历史: 交易日 %s 标的 %s 口径已变(%s), 但新拉取的历史止于 %s, "
+                "早于内存里最近一根 K 线(%s): 替换会丢掉这之间的 K 线, 今天不替换, "
+                "下一个交易日再试",
+                day,
+                symbol,
+                _evidence(strategy, detail[symbol]),
+                _readable(strategy, detail[symbol].fresh_last),
+                _readable(strategy, detail[symbol].memory_last),
+                extra=build_log_extra(phase="live", symbol=symbol),
+            )
+
+        compared = len(same) + len(changed) + len(lagging)
+        unmatched: List[str] = []
+        if not_returned:
+            unmatched.append(
+                f"{len(not_returned)} 个标的 history_provider 没有返回"
+                f"({', '.join(not_returned)})"
+            )
+        if apart:
+            unmatched.append(
+                f"{len(apart)} 个标的返回了但与内存历史没有相同时间戳的 K 线"
+                f"({', '.join(apart)})"
+            )
+        if compared == 0:
+            logger.warning(
+                "自动刷新历史: 交易日 %s 会话里有 K 线历史的 %d 个标的一个都没有"
+                "比对上, 未替换: %s。请检查 history_provider 返回的标的写法与时间戳"
+                "口径是否与该行情源推送的实时 K 线一致",
+                day,
+                len(symbols),
+                "; ".join(unmatched),
+                extra=extra,
+            )
+            return
+        unmatched_note = (
+            "; 未比对、未替换: " + "; ".join(unmatched) if unmatched else ""
+        )
+        lagging_note = (
+            f", {len(lagging)} 个口径已变但新数据滞后未替换({', '.join(lagging)})"
+            if lagging
             else ""
         )
         if not changed:
             logger.info(
-                "自动刷新历史: 交易日 %s 比对 %d 个标的, 全部一致, 未替换%s",
+                "自动刷新历史: 交易日 %s 比对 %d 个标的, %s, 未替换%s",
                 day,
                 compared,
-                apart_note,
+                "全部一致" if not lagging else f"{len(same)} 个一致{lagging_note}",
+                unmatched_note,
                 extra=extra,
             )
             return
 
         wanted = set(changed)
-        bars = [bar for bar in result.bars if str(bar.symbol) in wanted]
         subset = PreloadResult(
-            bars=bars,
+            bars=[bar for bar in usable if str(bar.symbol) in wanted],
             frames={symbol: result.frames[symbol] for symbol in changed},
             depth=max(len(result.frames[symbol]) for symbol in changed),
             last_timestamp_ns={
                 symbol: result.last_timestamp_ns[symbol] for symbol in changed
             },
         )
-        replaced_note = ", ".join(
-            f"{symbol} {len(result.frames[symbol])} 根" for symbol in changed
+        replaced_note = "; ".join(
+            f"{symbol} {len(result.frames[symbol])} 根, "
+            f"{_evidence(strategy, detail[symbol])}"
+            for symbol in changed
         )
         try:
             # 与手动 replace_history 同一份预检: 只读, 报错时历史与指标保持原样。
@@ -279,30 +476,41 @@ class HistoryRefresher:
         except (RuntimeError, ValueError) as exc:
             logger.warning(
                 "自动刷新历史: 交易日 %s 比对 %d 个标的, %d 个口径已变(%s), 但指标"
-                "无法按新历史重建, 当天不刷新: %s%s",
+                "无法按新历史重建, 当天不刷新: %s%s%s",
                 day,
                 compared,
                 len(changed),
                 replaced_note,
                 exc,
-                apart_note,
+                lagging_note,
+                unmatched_note,
                 extra=extra,
             )
             return
         apply_replacement(strategy, plans, subset, now_ns, reason=REASON_AUTO)
         logger.info(
-            "自动刷新历史: 交易日 %s 比对 %d 个标的, %d 个口径已变并已替换(%s)%s",
+            "自动刷新历史: 交易日 %s 比对 %d 个标的, %d 个口径已变并已替换(%s)%s%s",
             day,
             compared,
             len(changed),
             replaced_note,
-            apart_note,
+            lagging_note,
+            unmatched_note,
             extra=extra,
         )
 
 
+def _evidence(strategy: Any, item: HistoryComparison) -> str:
+    """判定"口径已变"的依据, 写进日志: 用来分辨真除权与数据源的细微差异."""
+    return (
+        f"重叠 {item.overlap} 行, {item.differing_rows} 行有差异, "
+        f"最大相对差 {item.max_relative:.2e}, "
+        f"首个差异 {_readable(strategy, item.first_timestamp)} 的 {item.first_field}"
+    )
+
+
 def _rows_by_symbol(bars: Sequence[Any]) -> Dict[str, HistoryRows]:
-    """规范化后的 bar 列表按标的拆成 ``compare_history`` 要的形态."""
+    """规范化后的 bar 列表按标的拆成比对要的形态."""
     stamps: Dict[str, List[int]] = {}
     prices: Dict[str, List[Tuple[float, float, float, float]]] = {}
     for bar in bars:

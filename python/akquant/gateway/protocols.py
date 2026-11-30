@@ -16,7 +16,9 @@ if TYPE_CHECKING:
 
 #: 行情源提供的历史 bar 拉取函数, ``(symbols, count) -> list[Bar]``: 给 symbols
 #: 各拉最近 count 根**已收盘** bar, 按 (timestamp, symbol) 升序返回; 周期由行情源
-#: 自身决定(与它推送的实时 bar 同周期)。
+#: 自身决定(与它推送的实时 bar 同周期)。返回的 bar 的标的写法与时间戳口径须与该
+#: 行情源推送的实时 bar 完全一致: ``run_live(history_refresh="pre_open")`` 按标的
+#: 与时间戳把它和内存里的历史逐行对齐比对, 对不上的标的不会被刷新。
 HistoryProvider = Callable[[Sequence[str], int], list["Bar"]]
 
 
@@ -134,6 +136,8 @@ class GatewayBundle:
     ``HistoryProvider``)。提供时 ``run_live`` 默认在会话启动前按策略所需回看
     深度自动预加载历史(由 ``preload_bars`` 控制); 不提供则保持原行为。实现应
     按标的逐个拉取, 单个标的失败只跳过它并告警, 而不是整体抛异常。
+    ``run_live(history_refresh="pre_open")`` 每个交易日开盘前会在工作线程里再调用
+    它(同一时刻最多一次调用), 实现不应依赖调用线程。
     """
 
     market_gateway: MarketGateway | None = None
