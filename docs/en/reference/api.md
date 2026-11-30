@@ -1254,6 +1254,19 @@ def replace_history(self, data) -> None
 *   **New data vs. bars already received**: when the new data ends before the latest bar already received for a symbol, the bars in between disappear from history and indicators and a WARNING is logged; a bar in the new data whose timestamp is not later than the current time but which has not been delivered yet counts as already present when it arrives (not written to history, windows, indicators or the `warmup_period` count; `on_bar` still fires; a window it closes does not fire `on_window_bar`); when called in the callback of the bar that closes a window, the following `on_window_bar` still receives the old window bar.
 *   `on_pre_open` is the recommended place; intraday calls make indicators jump at that moment. Not meant for backward-adjusted prices; with ticks and bars both enabled only the bar side is replaced. See the [custom indicator guide](../guide/custom_indicator.md#replace-history).
 
+### `akquant.run_live(history_refresh=...)` (automatic history refresh before the open) {: #live-history-refresh }
+
+```python
+run_live(..., history_refresh="pre_open")
+```
+
+*   `history_refresh`: `None` (default) / `"off"` disables it; `"pre_open"` enables it. Any other value raises `ValueError` before any gateway is connected. `run_live` only; the backtest entry points have no such parameter.
+*   **When**: once per trading day, at the pre-open instant (the same instant as `on_pre_open`), before the `on_pre_open` of every strategy instance in the session; it does not depend on whether a strategy overrides lifecycle hooks, and indicator scripts are covered too. A session started intraday does not catch up on that day; it takes effect from the next trading day.
+*   **What it does**: calls the market source's `GatewayBundle.history_provider(symbols, count)` for the symbols that have base-frequency bar history in the session (`count` is the largest current history length among them, capped at 10000), then per symbol compares open, high, low and close on the rows whose timestamps overlap with the history in memory: a relative difference above `1e-4` in any price of any row (denominator: the larger of the two absolute values) means the symbol was re-adjusted; volume is not compared; a symbol with no overlapping row is not judged. Only re-adjusted symbols go through the same replacement and indicator rebuild as [`Strategy.replace_history`](#replace-history), with `reason` `"history_refresh"` on the stream reset marker; when nothing changed, nothing is replaced and no marker is sent.
+*   **Logging**: one INFO line per trading day (how many symbols were compared, which were replaced and with how many bars; also written when everything matched).
+*   **Failures never stop the session**: without a `history_provider` one warning is logged at startup and nothing is refreshed; when `history_provider` raises, returns nothing or returns unusable data a WARNING is logged, that day is skipped and the next trading day tries again; when an indicator declared by passing an instance has no initial state (the case in which a manual call raises `RuntimeError`) a WARNING is logged and that day is skipped. A tick-driven session without bar history is not refreshed.
+*   **Limitations**: the check runs once at the pre-open instant, so a factor published later is not picked up that day (call `replace_history` yourself when needed); `history_provider` runs synchronously on the engine thread; with the switch on, the pre-open event is dispatched every trading day. See the [custom indicator guide](../guide/custom_indicator.md#history-refresh).
+
 ### `akquant.run_live(timezone=..., sessions=...)` (live timezone and sessions) {: #live-timezone-sessions }
 
 ```python

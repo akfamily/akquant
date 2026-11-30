@@ -1286,9 +1286,85 @@ When the indicator holds no large data of its own (only its window buffer and
 running totals), the difference between the three custom styles is
 negligible.
 
+**Automatic refresh: `run_live(history_refresh="pre_open")`** {: #history-refresh }
+
+When the market source can supply history itself
+(`GatewayBundle.history_provider`, the same function the automatic preload at
+startup uses), you do not have to write the `on_pre_open` code above: let the
+framework re-fetch the history before the open of every trading day, compare
+it, and replace only what differs. Indicator scripts (`aq.Indicator`) benefit
+without any code.
+
+```python
+run_live(
+    strategy_cls=MyStrategy,
+    instruments=instruments,
+    broker="...",                      # the market source must offer history_provider
+    history_refresh="pre_open",        # default None / "off": disabled
+)
+```
+
+- **When**: once per trading day, at the pre-open instant (the same instant as
+  `on_pre_open`), before the `on_pre_open` of every strategy instance in the
+  session — inside `on_pre_open` you already read the refreshed history and
+  indicators. It does not depend on whether a strategy overrides `on_pre_open`
+  or any other lifecycle hook. A session started intraday does not catch up on
+  that day (the preload at startup is already current); it takes effect from
+  the next trading day.
+- **What is fetched**: `history_provider(symbols, count)` is called for the
+  symbols that have base-frequency bar history in the session, with `count`
+  the largest current history length among them (capped at 10000). A
+  tick-driven session without bar history is not refreshed.
+- **Decision rule**: per symbol, take the rows whose timestamps exist both in
+  the new data and in memory and compare open, high, low and close; the
+  symbol counts as re-adjusted as soon as one price in one row differs by
+  more than `1e-4` in relative terms (the denominator is the larger of the
+  two absolute values). Volume is not compared. A symbol with no overlapping
+  row is neither judged nor replaced.
+- **Replacement**: only the re-adjusted symbols are replaced, exactly like
+  `replace_history({symbol: new_data})`; everything described above applies.
+  The `reason` of the stream reset marker is `"history_refresh"` (a manual
+  call uses `"replace_history"`). Nothing happens when no symbol changed.
+- **Logging**: one INFO line per trading day: how many symbols were compared,
+  which ones were replaced and with how many bars; it is also written when
+  everything matched.
+- **Failures** never stop the session. Without a `history_provider` a single
+  warning is logged at startup and nothing is refreshed; when
+  `history_provider` raises, returns nothing or returns unusable data, a
+  WARNING is logged, that day is skipped and the next trading day tries
+  again; when an indicator declared by passing an instance has no initial
+  state (the case in which a manual call raises `RuntimeError`), a WARNING is
+  logged and that day is skipped.
+
+Limitations:
+
+- The check runs once, at the pre-open instant, and is not repeated intraday.
+  If the adjustment factor is published after that instant, the history is
+  not refreshed that day; call `replace_history` from the strategy or the
+  host program when needed.
+- `history_provider` runs synchronously on the engine thread; the session
+  does not process market data while it fetches (there is normally none at
+  the pre-open instant).
+- The market source's history wins: if the history you passed in through
+  `preload_history` uses a different adjustment than the market source, it is
+  judged "re-adjusted" at the first pre-open instant and replaced with the
+  market source's history.
+- The history returned by the market source should include the bar closed on
+  the previous trading day. When the new data ends before the latest bar in
+  memory and the adjustment changed as well, the replacement removes the bars
+  in between from history and indicators (same as a manual call; a WARNING
+  is logged).
+- With the switch on, the pre-open event is dispatched every trading day, so
+  timers registered in `on_start` with `schedule_daily` and the like get
+  their first registration on that event rather than on the first market
+  event.
+- Backtests have no such parameter.
+
 A runnable example is `examples/80_live_replace_history.py`: under replay
 market data it replaces history in `on_pre_open` on the ex-dividend day and
-compares the SMA with and without the replacement.
+compares the SMA with and without the replacement; its last part switches to
+`history_refresh="pre_open"` with no replacement code in the strategy and
+gets the same result.
 
 ### Live increments to an LWC chart
 

@@ -14,12 +14,17 @@
 
 ``on_pre_open`` 是推荐的调用时点: 开盘前、当天第一根行情之前。盘中调用也可以,
 但替换瞬间指标会跳变。
+
+最后再跑第三遍: 策略里不写任何替换代码, 改用 ``run_live(history_refresh="pre_open")``
+—— 行情源能提供历史(``history_provider``)时, 框架在每个交易日开盘前自己重拉、
+比对, 发现口径变了才替换。结果与手动替换相同。
 """
 
-from typing import Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 import pandas as pd
 from akquant import SMA, AssetType, Bar, BoolParam, Instrument, Strategy, run_live
+from akquant.gateway.registry import get_broker_builder, register_broker
 
 SYMBOL = "600000.SH"
 EX_DATE = "2024-01-08"
@@ -107,9 +112,59 @@ class ReAdjustOnExDate(Strategy):
         self.sma_by_day[day] = self.sma[0]
 
 
-def run_session(refresh: bool) -> Dict[str, Optional[float]]:
-    """跑一段 replay 实盘会话, 返回每个交易日的 SMA(3)."""
+def make_history_provider(closed_days: Callable[[], List[str]]) -> Any:
+    """模拟行情服务的历史接口: 返回截止到最近一根已收盘日线的前复权历史.
+
+    ``closed_days`` 给出此刻已收盘的交易日。下一个交易日是除权日(或更晚)时,
+    服务端已按除权因子重算过除权日之前的价格。真实的行情源自带这样的函数
+    (``GatewayBundle.history_provider``), 不需要自己写。
+    """
+
+    def provider(symbols: Sequence[str], count: int) -> List[Bar]:
+        closed = closed_days()
+        upcoming = TRADING_DAYS[len(closed)] if len(closed) < len(TRADING_DAYS) else ""
+        bars: List[Bar] = []
+        for day, close in list(zip(TRADING_DAYS, RAW_CLOSES))[: len(closed)][-count:]:
+            if upcoming >= EX_DATE and day < EX_DATE:
+                close = round(close * FACTOR, 4)
+            stamp = int(_stamp(day).value)
+            bars.append(Bar(stamp, close, close, close, close, 1_000_000.0, SYMBOL))
+        return bars
+
+    return provider
+
+
+def run_session(refresh: bool, auto: bool = False) -> Dict[str, Optional[float]]:
+    """跑一段 replay 实盘会话, 返回每个交易日的 SMA(3).
+
+    ``auto=True`` 时给 replay 行情源挂上历史接口, 并打开
+    ``history_refresh="pre_open"``。
+    """
     strategy = ReAdjustOnExDate(refresh=refresh)
+    if not auto:
+        _run_live(strategy)
+        return strategy.sma_by_day
+
+    # replay 本身不提供历史: 为了离线演示, 临时把它包一层挂上 history_provider,
+    # 用完还原。接真实行情源(自带 history_provider)时只需要最后那个参数。
+    replay_builder = get_broker_builder("replay")
+    assert replay_builder is not None
+    provider = make_history_provider(lambda: list(strategy.sma_by_day))
+
+    def build_with_history(*args: Any, **kwargs: Any) -> Any:
+        bundle = replay_builder(*args, **kwargs)
+        bundle.history_provider = provider
+        return bundle
+
+    register_broker("replay", build_with_history)
+    try:
+        _run_live(strategy, history_refresh="pre_open")
+    finally:
+        register_broker("replay", replay_builder)
+    return strategy.sma_by_day
+
+
+def _run_live(strategy: Strategy, **kwargs: Any) -> None:
     run_live(
         strategy_cls=strategy,
         instruments=[
@@ -131,8 +186,8 @@ def run_session(refresh: bool) -> Dict[str, Optional[float]]:
         cash=1_000_000.0,
         show_progress=False,
         duration="60s",
+        **kwargs,
     )
-    return strategy.sma_by_day
 
 
 def _fmt(value: Optional[float]) -> str:
@@ -140,17 +195,18 @@ def _fmt(value: Optional[float]) -> str:
 
 
 def main() -> None:
-    """不替换与替换各跑一遍, 对比除权日前后的 SMA(3)."""
+    """不替换、手动替换、自动刷新各跑一遍, 对比除权日前后的 SMA(3)."""
     stale = run_session(refresh=False)
     fresh = run_session(refresh=True)
+    auto = run_session(refresh=False, auto=True)
 
     print()
-    print("交易日        收盘价   SMA(3) 不替换   SMA(3) 替换后")
+    print("交易日        收盘价   SMA(3) 不替换   SMA(3) 替换后   SMA(3) 自动刷新")
     for day, close in zip(TRADING_DAYS, RAW_CLOSES):
         mark = "  <- 除权日" if day == EX_DATE else ""
         print(
             f"{day}  {close:7.2f}   {_fmt(stale.get(day))}        "
-            f"{_fmt(fresh.get(day))}{mark}"
+            f"{_fmt(fresh.get(day))}        {_fmt(auto.get(day))}{mark}"
         )
 
     # 除权日当天: 不替换时均值里混着两根旧口径的价格, 替换后三根同口径。
@@ -160,9 +216,11 @@ def main() -> None:
     assert stale_value is not None and abs(stale_value - mixed) < 1e-9
     assert fresh_value is not None and abs(fresh_value - consistent) < 1e-9
     print()
+    # 自动刷新: 策略里没有任何替换代码, 每个交易日的结果都与手动替换相同。
+    assert auto == fresh
     print(
         f"除权日 SMA(3): 不替换 {stale_value:.4f}(口径混用), "
-        f"替换后 {fresh_value:.4f}(同一口径)"
+        f"替换后 {fresh_value:.4f}(同一口径), 自动刷新 {auto[EX_DATE]:.4f}"
     )
 
 

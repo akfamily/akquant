@@ -1323,6 +1323,19 @@ def replace_history(self, data) -> None
 *   **新数据与已收到的行情**：新数据末尾早于该标的最近一根已收到的 bar 时，这之间的 bar 从历史与指标里消失并记 WARNING；新数据里“时间戳不晚于当前时刻、但行情还没送达”的 bar 之后送达时视为已有（不再写历史、窗口、指标与 `warmup_period` 计数，`on_bar` 照常触发，它闭合的窗口不再触发 `on_window_bar`）；在闭合窗口的那根 bar 的回调里调用时，随后的 `on_window_bar` 仍收到旧口径的窗口 bar。
 *   推荐在 `on_pre_open` 里调用；盘中调用时指标会在替换瞬间跳变。不适用于后复权；tick 与 bar 同开时只换 bar 一侧。详见[自定义指标指南](../guide/custom_indicator.md#replace-history)。
 
+### `akquant.run_live(history_refresh=...)`（开盘前自动刷新历史） {: #live-history-refresh }
+
+```python
+run_live(..., history_refresh="pre_open")
+```
+
+*   `history_refresh`：`None`（默认）/ `"off"` 关闭；`"pre_open"` 开启。其他取值在连接网关之前抛 `ValueError`。只用于 `run_live`，回测入口没有这个参数。
+*   **何时**：每个交易日一次，在盘前时点（与 `on_pre_open` 同一时点），先于会话内所有策略实例的 `on_pre_open`；不取决于策略是否重写了生命周期钩子，指标脚本同样生效。盘中启动的会话当天不补做，从下一个交易日起生效。
+*   **做什么**：对会话里已有基础周期 K 线历史的标的调用行情源的 `GatewayBundle.history_provider(symbols, count)`（`count` 取各标的当前历史根数的最大值，上限 10000），逐标的取与内存历史时间戳重叠的行比较开、高、低、收：任一行任一价格的相对差超过 `1e-4`（分母取两者绝对值的较大者）即判定口径已变，不比成交量；没有重叠行的标的不判定。只对口径已变的标的执行与 [`Strategy.replace_history`](#replace-history) 相同的替换与指标重建，指标流重建标记的 `reason` 为 `"history_refresh"`；没有标的变化时不替换、不发标记。
+*   **日志**：每个交易日一条 INFO（比对了几个标的、替换了哪几个、各多少根，全部一致时也记）。
+*   **失败不中止会话**：行情源没有 `history_provider` 时启动告警一次、之后不刷新；`history_provider` 抛异常、返回空或数据无法使用时记 WARNING，当天不刷新，下一个交易日再试；直接传实例声明的指标留不下初始状态时（手动调用抛 `RuntimeError` 的情形）记 WARNING 并跳过当天。tick 驱动且没有 K 线历史的会话不刷新。
+*   **限制**：只在盘前时点检查一次，除权因子在此之后才发布则当天不刷新（需要时自行调用 `replace_history`）；`history_provider` 在引擎线程里同步执行；开启后盘前事件每个交易日都派发。详见[自定义指标指南](../guide/custom_indicator.md#history-refresh)。
+
 ### `akquant.run_live(timezone=..., sessions=...)`（实盘时区与交易时段） {: #live-timezone-sessions }
 
 ```python

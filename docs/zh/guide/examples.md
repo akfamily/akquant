@@ -465,7 +465,7 @@ class TargetPositionsDemoStrategy(Strategy):
 
 *   **[80_live_replace_history.py](https://github.com/akfamily/akquant/blob/main/examples/80_live_replace_history.py)**:
     *   **实盘运行中替换历史**: `broker="replay"` 离线回放日线，除权日的 `on_pre_open` 里调用 `self.replace_history(...)` 把历史换成新的前复权口径，`self.I()` 指标随之重建。
-    *   同一个策略替换与不替换各跑一遍，打印除权日前后的 SMA 对比。说明见[自定义指标指南](custom_indicator.md#replace-history)。
+    *   同一个策略替换与不替换各跑一遍，打印除权日前后的 SMA 对比；最后改用 `run_live(history_refresh="pre_open")`，策略里不写替换代码，由框架在开盘前自动重拉、比对并替换。说明见[自定义指标指南](custom_indicator.md#replace-history)。
 
 *   **[15_plot_intraday.py](https://github.com/akfamily/akquant/blob/main/examples/15_plot_intraday.py)**:
     *   **日内模拟 (Intraday Simulation)**: 基于 AKShare 日线数据生成合成的分钟级数据。

@@ -1102,8 +1102,54 @@ class MyStrategy(Strategy):
 
 指标自己不持有大块数据（只有窗口缓冲、累计量）时，三种自写写法的差别都可以忽略。
 
+**自动刷新：`run_live(history_refresh="pre_open")`** {: #history-refresh }
+
+行情源自己能提供历史时（`GatewayBundle.history_provider`，启动时的自动预加载用的就是它），不必在
+策略里写上面那段 `on_pre_open`：让框架在每个交易日开盘前重拉一遍、比对，有差异才替换。指标脚本
+（`aq.Indicator`）不写任何代码也能用。
+
+```python
+run_live(
+    strategy_cls=MyStrategy,
+    instruments=instruments,
+    broker="...",                      # 行情源须提供 history_provider
+    history_refresh="pre_open",        # 缺省 None / "off"：关闭
+)
+```
+
+- **何时触发**：每个交易日一次，在盘前时点（与 `on_pre_open` 同一时点），先于会话里所有策略实例的
+  `on_pre_open`——在 `on_pre_open` 里读到的已是刷新后的历史与指标。不取决于策略有没有重写
+  `on_pre_open` 等生命周期钩子。盘中启动的会话当天不补做（启动时的预加载已是最新口径），从下一个
+  交易日起生效；
+- **拉什么**：对会话里已有基础周期 K 线历史的标的调用 `history_provider(symbols, count)`，`count`
+  取各标的当前历史根数的最大值（上限 10000）。tick 驱动且没有 K 线历史的会话不刷新；
+- **判定规则**：逐标的取新数据与内存历史时间戳重叠的行，比较开、高、低、收，任一行任一价格的相对差
+  超过 `1e-4`（分母取两者绝对值的较大者）即认为口径已变。不比成交量。没有重叠行的标的不判定、
+  不替换；
+- **替换**：只替换口径已变的标的，等价于 `replace_history({symbol: 新数据})`，上文的行为与限制全部
+  适用。指标流重建标记的 `reason` 为 `"history_refresh"`（手动调用是 `"replace_history"`）。没有
+  标的变化时什么都不做；
+- **日志**：每个交易日一条 INFO，写明比对了几个标的、替换了哪几个、各多少根，全部一致时也记；
+- **失败行为**：都不会让会话中止。行情源没有 `history_provider` 时启动告警一次，之后不刷新；
+  `history_provider` 抛异常、返回空或返回的数据无法使用时记 WARNING，当天不刷新，下一个交易日再试；
+  直接传实例声明的指标留不下初始状态时（手动调用会抛 `RuntimeError` 的情形）记 WARNING 并跳过当天。
+
+限制：
+
+- 只在盘前时点检查一次，盘中不反复检查。除权因子若在盘前时点之后才发布，当天不会刷新，需要时由
+  策略或宿主程序自行调用 `replace_history`；
+- `history_provider` 在引擎线程里同步执行，拉取期间会话不处理行情（盘前时点通常没有行情）；
+- 以行情源的历史为准：自己经 `preload_history` 灌入的历史若与行情源的口径不同，会在第一个盘前
+  时点被判定为“口径已变”并换成行情源的历史；
+- 行情源返回的历史应包含上一个交易日已收盘的 K 线。新数据的末尾早于内存里最近一根 K 线、同时
+  口径又变了时，替换会把这之间的 K 线从历史与指标里移除（与手动调用相同，记 WARNING）；
+- 开启后盘前事件每个交易日都会派发：`on_start` 里用 `schedule_daily` 等登记的定时任务因此在盘前
+  事件上就完成首次登记，而不是等到首个行情事件；
+- 回测没有这个参数。
+
 可运行的例子见 `examples/80_live_replace_history.py`：replay 行情下在除权日的 `on_pre_open` 里
-替换历史，对比替换与不替换时的 SMA。
+替换历史，对比替换与不替换时的 SMA；最后一段改用 `history_refresh="pre_open"`，策略里不写任何替换
+代码，得到相同的结果。
 
 ### 实时增量到 LWC 图表
 
