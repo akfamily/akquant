@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.8] - 2026-11-30
+
 ### Added
 - **实盘会话开盘前自动刷新历史 `run_live(history_refresh="pre_open")`**（#484 的后续）：0.4.7 的 `Strategy.replace_history` 要求策略自己在 `on_pre_open` 里拉数据并调用，指标脚本与容易忘写的策略用不上。现在行情源提供 `GatewayBundle.history_provider` 时，由框架在每个交易日的盘前时点重拉、比对，有差异才替换。缺省关闭（`None` / `"off"`），关闭时行为与此前完全相同；其他取值在入口抛 `ValueError`。回测入口没有这个参数。
     - 每个交易日一次，先于会话内所有策略实例的 `on_pre_open`，不取决于策略是否重写了生命周期钩子（只声明指标的策略、`aq.Indicator` 指标脚本、多槽位会话都只触发一次）。盘中启动的会话当天不补做。
