@@ -44,3 +44,37 @@ class EmaCrossStrategy(Strategy):
         elif fast_prev >= slow_prev and fast_now < slow_now and position > 0:
             self.order_target_percent(target_percent=0.0, symbol=bar.symbol)
 ```
+
+## 多值指标：布林带、MACD 等
+
+一次给出几条线的指标，声明时用 `outputs=` 给各分量起名，再按名字取值，写法与单值指标相同（`[0]` 当前值、`[1]` 上一根、预热期为 `None`）。分量的个数和顺序由指标决定，名字自己起：
+
+- `BollingerBands(period, multiplier)`：依次是上轨、中轨、下轨。
+- `MACD(fast_period, slow_period, signal_period)`：依次是 DIF、DEA、柱。
+
+其他多值指标同样用 `outputs=` 起名后按名字取，不需要另查分量的属性名。
+
+```python
+from akquant import MACD, Bar, BollingerBands, Strategy
+
+
+class BollMacdStrategy(Strategy):
+    """收盘跌破下轨且 MACD 柱回升时买入, 突破上轨卖出."""
+
+    def on_start(self) -> None:
+        self.boll = self.I(
+            BollingerBands(20, 2.0), name="boll", outputs=("upper", "middle", "lower")
+        )
+        self.macd = self.I(MACD(12, 26, 9), name="macd", outputs=("dif", "dea", "hist"))
+
+    def on_bar(self, bar: Bar) -> None:
+        upper, lower = self.boll.upper[0], self.boll.lower[0]
+        hist_now, hist_prev = self.macd.hist[0], self.macd.hist[1]
+        if upper is None or lower is None or hist_prev is None:
+            return  # 预热期
+        position = self.get_position(bar.symbol)
+        if bar.close < lower and hist_now > hist_prev and position == 0:
+            self.order_target_percent(target_percent=0.9, symbol=bar.symbol)
+        elif bar.close > upper and position > 0:
+            self.order_target_percent(target_percent=0.0, symbol=bar.symbol)
+```
