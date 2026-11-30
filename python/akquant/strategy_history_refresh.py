@@ -52,6 +52,10 @@ PRICE_TOLERANCE = 1e-4
 #: 而盘前时点之后紧接着就可能有竞价行情。超时当天不刷新。
 PROVIDER_TIMEOUT_SECONDS = 20.0
 
+#: 等待时每一小段的长度(秒): Windows 上 ``Event.wait`` 不会被 Ctrl+C / SIGTERM 打断,
+#: 分段等才能让停止请求(``KeyboardInterrupt``)在一小段之内冒出来。
+_WAIT_SLICE_SECONDS = 0.5
+
 #: 比对的结论
 SAME = "same"
 CHANGED = "changed"
@@ -145,9 +149,15 @@ def compare_history_detail(
         old = np.asarray(old_prices, dtype=float)[old_index]
         new = np.asarray(rows[1], dtype=float)[new_index]
         scale = np.maximum(np.abs(old), np.abs(new))
-        gap = np.abs(old - new)
-        # NaN 参与的比较恒为假: 两边都是 NaN 视为相等, 只有一边是 NaN 由第二项判定
-        differs = (gap > tolerance * scale) | (np.isnan(old) != np.isnan(new))
+        with np.errstate(invalid="ignore"):  # inf - inf
+            gap = np.abs(old - new)
+        # NaN 参与的比较恒为假: 两边都是 NaN 视为相等, 只有一边是 NaN 由第二项判定。
+        # 有无穷大时第一项是 inf > inf(恒为假), 由第三项判定: 两边不相等即已变。
+        differs = (
+            (gap > tolerance * scale)
+            | (np.isnan(old) != np.isnan(new))
+            | ((np.isinf(old) | np.isinf(new)) & (old != new))
+        )
         row_differs = differs.any(axis=1)
         first_timestamp: Optional[int] = None
         first_field: Optional[str] = None
@@ -190,6 +200,14 @@ class _Fetch:
     done: threading.Event = field(default_factory=threading.Event)
     bars: Any = None
     error: Optional[BaseException] = None
+    #: 请求的规模与引擎线程等待的秒数(写日志用)
+    request: str = ""
+    waited: float = 0.0
+
+    @property
+    def note(self) -> str:
+        """日志里的拉取规模与耗时."""
+        return f"{self.request}, 耗时 {self.waited:.1f} 秒"
 
 
 @dataclass
@@ -253,8 +271,12 @@ class HistoryRefresher:
             memory[symbol] = (np.asarray(stamps, dtype=np.int64), prices)
         return memory
 
-    def _fetch(self, symbols: List[str], count: int, day: Any) -> Optional[List[Any]]:
-        """在工作线程里调 provider, 限时等它返回; 拿不到可用结果时记日志返回 None."""
+    def _fetch(self, symbols: List[str], count: int, day: Any) -> Optional[_Fetch]:
+        """在工作线程里调 provider, 限时等它返回; 拿不到可用结果时记日志返回 None.
+
+        等待分成小段: 期间的停止请求(Ctrl+C、SIGTERM, 都表现为引擎线程上的
+        ``KeyboardInterrupt``)在一小段之内向外抛出, 不等到 provider 返回或超时。
+        """
         extra = build_log_extra(phase="live")
         if self.busy:
             logger.warning(
@@ -264,16 +286,17 @@ class HistoryRefresher:
                 extra=extra,
             )
             return None
-        self._stale = None
         timeout = float(PROVIDER_TIMEOUT_SECONDS)
-        box = _Fetch()
+        box = _Fetch(request=f"请求 {len(symbols)} 个标的, 每标的 {count} 根")
         provider = self.provider
 
         def work() -> None:
             # 只碰本次调用自己的结果盒: 超时后引擎线程不再读它, 迟到的结果就此作废。
             try:
                 box.bars = list(provider(list(symbols), count))
-            except Exception as exc:  # noqa: BLE001 - 带回引擎线程处理
+            except BaseException as exc:  # noqa: BLE001 - 带回引擎线程记日志
+                # 含 KeyboardInterrupt / SystemExit: 那是 provider 线程里的异常,
+                # 不在引擎线程上重新抛出, 只按拉取失败处理。
                 box.error = exc
             finally:
                 box.done.set()
@@ -281,21 +304,36 @@ class HistoryRefresher:
         threading.Thread(
             target=work, name="akquant-history-refresh", daemon=True
         ).start()
-        if not box.done.wait(timeout):
+        started = time.monotonic()
+        deadline = started + timeout
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or box.done.wait(min(_WAIT_SLICE_SECONDS, remaining)):
+                    break
+        except BaseException:
+            # 停止请求打断了等待: 这次调用的结果同样作废
+            self._stale = box
+            raise
+        box.waited = time.monotonic() - started
+        if not box.done.is_set():
             self._stale = box
             logger.warning(
-                "自动刷新历史: 交易日 %s history_provider 等了 %g 秒仍未返回, 当天"
-                "不刷新(这次调用的结果作废; 下一个交易日再试)",
+                "自动刷新历史: 交易日 %s history_provider 在 %g 秒的时限内没有返回"
+                "(%s, 已等 %.1f 秒), 当天不刷新(这次调用的结果作废; 下一个交易日再试)",
                 day,
                 timeout,
+                box.request,
+                box.waited,
                 extra=extra,
             )
             return None
         if box.error is not None:
             logger.warning(
-                "自动刷新历史: 交易日 %s history_provider 拉取历史失败, 当天不刷新"
-                "(下一个交易日再试): %s: %s",
+                "自动刷新历史: 交易日 %s history_provider 拉取历史失败(%s), 当天"
+                "不刷新(下一个交易日再试): %s: %s",
                 day,
+                box.note,
                 type(box.error).__name__,
                 box.error,
                 extra=extra,
@@ -303,15 +341,14 @@ class HistoryRefresher:
             return None
         if not box.bars:
             logger.warning(
-                "自动刷新历史: 交易日 %s history_provider 未返回历史(%d 个标的, "
-                "每标的请求 %d 根), 当天不刷新(下一个交易日再试)",
+                "自动刷新历史: 交易日 %s history_provider 未返回历史(%s), 当天"
+                "不刷新(下一个交易日再试)",
                 day,
-                len(symbols),
-                count,
+                box.note,
                 extra=extra,
             )
             return None
-        return list(box.bars)
+        return box
 
     def _refresh(self, strategy: Any, session: LiveSession, day: Any) -> None:
         # 局部导入: live 包在导入期依赖 strategy 模块。
@@ -334,9 +371,10 @@ class HistoryRefresher:
         extra = build_log_extra(phase="live")
         symbols = list(memory)
         count = clamp_preload_bars(max(len(stamps) for stamps, _ in memory.values()))
-        fetched = self._fetch(symbols, count, day)
-        if fetched is None:
+        fetch = self._fetch(symbols, count, day)
+        if fetch is None:
             return
+        fetched = list(fetch.bars)
         now_raw = current_timestamp(strategy)
         now_ns = int(now_raw) if now_raw is not None else time.time_ns()
         try:
@@ -430,10 +468,11 @@ class HistoryRefresher:
             logger.warning(
                 "自动刷新历史: 交易日 %s 会话里有 K 线历史的 %d 个标的一个都没有"
                 "比对上, 未替换: %s。请检查 history_provider 返回的标的写法与时间戳"
-                "口径是否与该行情源推送的实时 K 线一致",
+                "口径是否与该行情源推送的实时 K 线一致(%s)",
                 day,
                 len(symbols),
                 "; ".join(unmatched),
+                fetch.note,
                 extra=extra,
             )
             return
@@ -447,11 +486,12 @@ class HistoryRefresher:
         )
         if not changed:
             logger.info(
-                "自动刷新历史: 交易日 %s 比对 %d 个标的, %s, 未替换%s",
+                "自动刷新历史: 交易日 %s 比对 %d 个标的, %s, 未替换%s(%s)",
                 day,
                 compared,
                 "全部一致" if not lagging else f"{len(same)} 个一致{lagging_note}",
                 unmatched_note,
+                fetch.note,
                 extra=extra,
             )
             return
@@ -476,7 +516,7 @@ class HistoryRefresher:
         except (RuntimeError, ValueError) as exc:
             logger.warning(
                 "自动刷新历史: 交易日 %s 比对 %d 个标的, %d 个口径已变(%s), 但指标"
-                "无法按新历史重建, 当天不刷新: %s%s%s",
+                "无法按新历史重建, 当天不刷新: %s%s%s(%s)",
                 day,
                 compared,
                 len(changed),
@@ -484,18 +524,20 @@ class HistoryRefresher:
                 exc,
                 lagging_note,
                 unmatched_note,
+                fetch.note,
                 extra=extra,
             )
             return
         apply_replacement(strategy, plans, subset, now_ns, reason=REASON_AUTO)
         logger.info(
-            "自动刷新历史: 交易日 %s 比对 %d 个标的, %d 个口径已变并已替换(%s)%s%s",
+            "自动刷新历史: 交易日 %s 比对 %d 个标的, %d 个口径已变并已替换(%s)%s%s(%s)",
             day,
             compared,
             len(changed),
             replaced_note,
             lagging_note,
             unmatched_note,
+            fetch.note,
             extra=extra,
         )
 

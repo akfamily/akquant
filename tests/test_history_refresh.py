@@ -10,7 +10,9 @@
 的第一个交易日也有盘前时点)。
 """
 
+import _thread
 import logging
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -436,6 +438,11 @@ def test_readjusted_history_is_applied_before_on_pre_open(
     assert "重叠 6 行" in infos[3] and "6 行有差异" in infos[3]
     assert "最大相对差 5.38e-01" in infos[3]  # 12-27 的最低价 6.5 → 3.0
     assert "首个差异 2023-12-27 15:00:00 的 open" in infos[3]
+    # 拉取的规模与耗时(判断总时限的余量用)
+    for index, info in enumerate(infos):
+        assert re.search(
+            rf"请求 1 个标的, 每标的 {3 + index} 根, 耗时 \d+\.\d 秒", info
+        ), info
     assert "一致" not in infos[3]
     assert _warnings(caplog) == []
 
@@ -723,6 +730,8 @@ def test_provider_failures_warn_and_the_next_day_tries_again(
     warned = _warnings(caplog)
     assert len(warned) == 3, warned
     assert "2024-01-03" in warned[0]
+    assert re.search(r"请求 1 个标的, 每标的 4 根, 耗时 \d+\.\d 秒", warned[0])
+    assert re.search(r"请求 1 个标的, 每标的 5 根, 耗时 \d+\.\d 秒", warned[1])
     assert "ConnectionError" in warned[0] and "history down" in warned[0]
     assert "2024-01-04" in warned[1]
     assert "2024-01-05" in warned[2]
@@ -1027,7 +1036,7 @@ def test_slow_provider_times_out_and_its_late_answer_is_discarded(
 ) -> None:
     """Provider 比总时限慢: WARNING、不替换、会话继续; 迟到的结果不用, 次日照常."""
     monkeypatch.setattr(
-        "akquant.strategy_history_refresh.PROVIDER_TIMEOUT_SECONDS", 0.2
+        "akquant.strategy_history_refresh.PROVIDER_TIMEOUT_SECONDS", 0.5
     )
     new = [_close(i, scale=0.5) for i in range(8)]
     gate = threading.Event()
@@ -1048,7 +1057,9 @@ def test_slow_provider_times_out_and_its_late_answer_is_discarded(
     assert strategy.bars == 5
     warned = _warnings(caplog)
     assert len(warned) == 1, warned
-    assert "2024-01-05" in warned[0] and "0.2 秒" in warned[0]
+    assert "2024-01-05" in warned[0] and "0.5 秒" in warned[0]
+    # 请求的规模与已等的时间
+    assert "请求 1 个标的, 每标的 6 根" in warned[0] and "已等 0.5 秒" in warned[0]
     # provider 在工作线程里执行, 且是守护线程(不挡会话退出)
     assert threads[0] is not threading.main_thread() and threads[0].daemon
     assert strategy.busy_before_release is True
@@ -1071,7 +1082,7 @@ def test_next_day_is_skipped_while_the_previous_fetch_is_still_running(
 ) -> None:
     """上一次拉取还没返回: 次日直接跳过并告警(不并发调用 provider), 再下一日恢复."""
     monkeypatch.setattr(
-        "akquant.strategy_history_refresh.PROVIDER_TIMEOUT_SECONDS", 0.2
+        "akquant.strategy_history_refresh.PROVIDER_TIMEOUT_SECONDS", 0.5
     )
     gate = threading.Event()
     provider.script = {4: _blocked(gate, [])}  # 01-05 盘前卡住, 01-08 的 bar 上才放行
@@ -1087,10 +1098,71 @@ def test_next_day_is_skipped_while_the_previous_fetch_is_still_running(
     assert provider.calls[5] == ([SYM], 8)
     warned = _warnings(caplog)
     assert len(warned) == 2, warned
-    assert "2024-01-05" in warned[0] and "0.2 秒" in warned[0]
+    assert "2024-01-05" in warned[0] and "0.5 秒" in warned[0]
     assert "2024-01-08" in warned[1] and "还没有返回" in warned[1]
     assert _resets(events) == []
     assert len(_daily_infos(caplog)) == 4  # 01-02～01-04 与 01-09
+
+
+class _Fatal(BaseException):
+    """不是 Exception 的子类的自定义异常."""
+
+
+@pytest.mark.parametrize(
+    "error",
+    [KeyboardInterrupt("stop it"), SystemExit("bye"), _Fatal("fatal")],
+    ids=["KeyboardInterrupt", "SystemExit", "custom"],
+)
+def test_base_exceptions_from_the_provider_are_reported_as_fetch_failures(
+    provider: _Provider, caplog: pytest.LogCaptureFixture, error: BaseException
+) -> None:
+    """Provider 抛非 Exception 的异常: 同样是"拉取历史失败"的 WARNING, 会话不中止."""
+    provider.script = {4: error}
+    events: List[Any] = []
+    with caplog.at_level(logging.INFO):
+        strategy = _run(_Probe(), on_event=events.append)
+    assert strategy.bars == 4
+    assert _resets(events) == []
+    warned = _warnings(caplog)
+    assert len(warned) == 1, warned
+    assert "2024-01-05" in warned[0] and "拉取历史失败" in warned[0]
+    assert f"{type(error).__name__}: {error}" in warned[0]
+
+
+class _Stoppable(_Probe):
+    stopped = False
+
+    def on_stop(self) -> None:
+        self.stopped = True
+
+
+def test_stop_request_during_the_wait_is_not_delayed(
+    provider: _Provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """等 provider 期间收到停止请求(KeyboardInterrupt): 约半秒内进入收尾, 不等到超时."""
+    monkeypatch.setattr(
+        "akquant.strategy_history_refresh.PROVIDER_TIMEOUT_SECONDS", 6.0
+    )
+    gate = threading.Event()
+
+    def answer() -> List[Bar]:
+        time.sleep(0.3)  # 等引擎线程进入等待
+        _thread.interrupt_main()  # 等同于此刻按下 Ctrl+C
+        gate.wait(15.0)
+        return _readjusted()
+
+    provider.script = {4: answer}  # 01-05 盘前
+    strategy = _Stoppable()
+    started = time.monotonic()
+    try:
+        _run(strategy)
+    finally:
+        gate.set()
+    assert time.monotonic() - started < 2.5
+    assert strategy.stopped is True
+    # 会话停在 01-05 的盘前: 那天的 on_pre_open 与 bar 都没有到
+    assert strategy.bars == 3
+    assert "2024-01-05" not in strategy.pre_open
 
 
 # --- 无 provider 与意外异常 ---------------------------------------------------
@@ -1212,6 +1284,10 @@ def test_compare_history_classifies_each_symbol() -> None:
         (-100.0, -100.0 - 0.9e-2, SAME),
         (float("nan"), float("nan"), SAME),
         (float("nan"), 1.0, CHANGED),
+        (100.0, float("inf"), CHANGED),  # 一边有限、一边无穷
+        (float("-inf"), 100.0, CHANGED),
+        (float("inf"), float("-inf"), CHANGED),
+        (float("inf"), float("inf"), SAME),
     ],
 )
 def test_compare_history_tolerance(old: float, new: float, expected: str) -> None:

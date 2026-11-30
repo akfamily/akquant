@@ -1372,7 +1372,11 @@ Limitations:
   session processes no events during the refresh: `history_provider` runs on
   a worker thread and the session waits at most 20 seconds for it, skipping
   the day on timeout; the comparison and replacement that follow are
-  in-memory work.
+  in-memory work. Ctrl+C / SIGTERM received while waiting takes effect
+  within about half a second (the session shuts down normally and `on_stop`
+  runs); a `duration` limit is checked by the engine between events and is
+  not noticed while waiting, so it is delayed until the fetch returns or
+  times out at the latest.
 - The market source's history wins: if the history you passed in through
   `preload_history` uses a different adjustment than the market source, it is
   judged "re-adjusted" at the first pre-open instant and replaced with the
