@@ -61,7 +61,7 @@ from ..strategy_framework_hooks import (
     normalize_dual_stream_declaration,
 )
 from ..strategy_loader import resolve_strategy_input
-from ..strategy_replace_history import LiveSession
+from ..strategy_replace_history import LiveSession, capture_pristine_indicators
 from ..strategy_run_info import (
     EMPTY_RUN_INFO,
     freeze_run_info,
@@ -1407,6 +1407,10 @@ class LiveRunner:
             mark_live = getattr(target, "_set_live_market_data_owner", None)
             if callable(mark_live):
                 mark_live()
+            # replace_history 重建指标要用到直接传实例声明的指标的初始状态:
+            # __init__ 里的声明此刻还没被推进过, 在这里留副本(on_start 里的声明
+            # 由 Strategy.I 自己留)。
+            capture_pristine_indicators(target)
             # replay: on_bars 按时间片边界派发(见 bar_batch._is_live)
             setattr(target, "_live_replay_market", self._is_replay_market())
             # 无条件置空 _symbol_whitelist(而非只在它已是 None 时跳过): 与

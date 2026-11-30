@@ -260,7 +260,11 @@ def on_bar_event(strategy: Any, bar: Bar, ctx: StrategyContext) -> None:
     strategy._bar_count += 1
     if not already_counted:
         if replaced_tails:
-            replaced_tails.pop((symbol, None), None)
+            # 窗口序列的记录一并清掉: 它只为挡住"替换时已闭合、尚未派发"的旧窗口
+            # bar, 那些在替换所在的时间步里就派发完了; 留着会把新数据聚出的、
+            # 标签不晚于旧末尾的窗口 bar 也挡在指标之外。
+            for key in [key for key in replaced_tails if key[0] == symbol]:
+                del replaced_tails[key]
         strategy._symbol_bar_counts[symbol] = _next_symbol_warmup_count(
             strategy, symbol
         )

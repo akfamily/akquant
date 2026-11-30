@@ -1844,6 +1844,7 @@ class Strategy:
             restored = self._incremental_indicators[indicator_name]
             if (
                 indicator is not None
+                and getattr(self, "_live_market_data_owner", False)
                 and isinstance(restored, IndicatorDeclaration)
                 and restored.factory is None
                 and not restored.precomputed
@@ -1947,9 +1948,11 @@ class Strategy:
             reference_lines=reference_lines,
             scale_group=scale_group,
         )
-        # 直接传实例的声明留一份初始状态(随策略一起存档), 实盘里 replace_history
-        # 重建指标时由它复制出全新状态的实例。
-        self._incremental_indicators[indicator_name].capture_pristine()
+        if getattr(self, "_live_market_data_owner", False):
+            # 只在实盘留一份初始状态, replace_history 重建指标时用(__init__ 里的
+            # 声明早于实盘标记, 由 runner 在装配时补留)。回测、网格搜索不留: 那里
+            # 用不到, 而自写指标的复制可能很贵。
+            self._incremental_indicators[indicator_name].capture_pristine(self)
         recorder = getattr(self, "_indicator_recorder", None)
         if resolved_plot and recorder is not None:
             # 挂载后的声明(如 on_start 里)即时登记, 让实时流在第一个点之前

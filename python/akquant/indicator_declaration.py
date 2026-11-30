@@ -53,15 +53,26 @@ def peek_indicator(indicator: Any, args: Tuple[Any, ...]) -> Any:
     return _normalize_value(getattr(clone, "value", None))
 
 
-def clone_indicator_state(indicator: Any) -> Any:
+def clone_indicator_state(indicator: Any, strategy: Any = None) -> Any:
     """复制一个增量指标的完整状态(内建 Rust 指标与用户自写的 Python 指标都可用).
+
+    自写指标常持有策略的引用。给了 ``strategy`` 时, 副本里对策略本身、以及策略
+    实例属性直接持有的对象(引擎上下文、引擎、指标采集器, 还有用户挂在策略上的
+    数据表等)的引用仍指向原对象: 不把整个策略连同它的数据再复制一份, 副本引用
+    的也不是一份没有上下文的陈旧策略。只有指标自己持有、策略上没有的对象才复制。
 
     :raises Exception: 用户自写的指标无法 ``copy.deepcopy`` 时, 原样抛出
     """
     try:
         return _clone_rust_indicator(indicator)
     except TypeError:
-        return copy.deepcopy(indicator)
+        pass
+    memo: Dict[int, Any] = {}
+    if strategy is not None:
+        memo[id(strategy)] = strategy
+        for shared in list(getattr(strategy, "__dict__", {}).values()):
+            memo[id(shared)] = shared
+    return copy.deepcopy(indicator, memo)
 
 
 def end_stamp_label(timestamp_ns: int, interval_ns: int) -> int:
@@ -244,15 +255,23 @@ class IndicatorDeclaration:
     #: 开了 intrabar), 要报错而非静默。
     intrabar_symbols: set[str] = field(default_factory=set)
     #: 直接传实例(非 ``factory=``)声明的指标在第一次 ``update`` 之前的状态副本。
-    #: 声明时留存并随策略存档, ``Strategy.replace_history`` 重建指标时由它再复制出一个
-    #: 全新状态的实例; 留不下来(指标不可复制)时为 ``None``。
+    #: 只在实盘会话里留存, ``Strategy.replace_history`` 重建指标时由它再复制出一个
+    #: 全新状态的实例; 留不下来(指标不可复制)时为 ``None``。不随策略 pickle
+    #: (见 ``__getstate__``): 存档体积不因它增大。
     pristine: Any = None
 
-    def capture_pristine(self) -> None:
+    def __getstate__(self) -> Dict[str, Any]:
+        """Pickle 时不带初始状态副本(它只服务于当次实盘会话)."""
+        state = self.__dict__.copy()
+        state["pristine"] = None
+        return state
+
+    def capture_pristine(self, strategy: Any = None) -> None:
         """给直接传实例的声明留一份初始状态副本(已留过、用不着的不动).
 
         只应在该实例还没被 ``update`` 过时调用。指标不可复制时留空, 等到真要
-        重建时再报错。
+        重建时再报错。``strategy`` 是声明所在的策略: 指标持有它的引用时不连它
+        一起复制(见 :func:`clone_indicator_state`)。
         """
         if (
             self.pristine is not None
@@ -262,7 +281,7 @@ class IndicatorDeclaration:
         ):
             return
         try:
-            self.pristine = clone_indicator_state(self.base_indicator)
+            self.pristine = clone_indicator_state(self.base_indicator, strategy)
         except Exception as exc:  # noqa: BLE001 - 复制不了不影响声明本身
             _logger.debug("指标初始状态无法复制, 之后不能按新历史重建: %r", exc)
 

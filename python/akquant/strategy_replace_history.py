@@ -25,7 +25,7 @@ from .indicator_declaration import (
 )
 from .log import build_log_extra, get_logger
 from .strategy_preload import PHASE_PRELOAD, PHASE_RUN
-from .strategy_time import current_timestamp
+from .strategy_time import current_timestamp, format_time
 
 logger = get_logger("live.replace_history")
 
@@ -57,6 +57,23 @@ class LiveSession:
     strategies: List[Any] = field(default_factory=list)
     #: 本会话订阅的标的(已按 ``normalize_symbol_for_match`` 归一化)
     allowed_symbols: set[str] = field(default_factory=set)
+
+
+def capture_pristine_indicators(strategy: Any) -> None:
+    """给 ``__init__`` 里直接传实例声明的指标留初始状态副本(实盘装配时调用).
+
+    ``on_start`` 里的声明由 ``Strategy.I`` 自己留(那时已知是实盘)。已经被推进过
+    的实例(存档恢复的策略、跑过别的会话的实例)不留: 那不是初始状态。
+    """
+    if getattr(strategy, "is_restored", False):
+        return
+    declarations = getattr(strategy, "_incremental_indicators", None)
+    if not isinstance(declarations, dict):
+        return
+    for name in list(declarations):
+        item = strategy._get_incremental_registration(name)
+        if not item.instances:
+            item.capture_pristine(strategy)
 
 
 def replace_history(strategy: Any, data: Any) -> None:
@@ -111,8 +128,8 @@ def replace_history(strategy: Any, data: Any) -> None:
                 "K 线(%s): 之后的 %d 根已从历史与指标里移除。盘中调用时新数据应包含"
                 "当天已收盘的 K 线",
                 symbol,
-                result.last_timestamp_ns.get(symbol),
-                old_tail,
+                _readable(strategy, result.last_timestamp_ns.get(symbol)),
+                _readable(strategy, old_tail),
                 dropped,
                 extra=build_log_extra(phase="live", symbol=symbol),
             )
@@ -206,6 +223,16 @@ def _affected_declarations(
     return affected
 
 
+def _readable(strategy: Any, timestamp_ns: Optional[int]) -> str:
+    """纳秒时间戳写成会话时区下的可读时间(日志用)."""
+    if timestamp_ns is None:
+        return "?"
+    try:
+        return format_time(strategy, int(timestamp_ns))
+    except Exception:  # noqa: BLE001 - 日志文案不该让替换失败
+        return str(timestamp_ns)
+
+
 def _flush_snapshots(strategy: Any) -> None:
     flush = getattr(
         getattr(strategy, "_indicator_recorder", None), "flush_stream_snapshot", None
@@ -251,7 +278,9 @@ def _emit_reset_markers(
             )
 
 
-def _reset_declaration(item: IndicatorDeclaration, symbol: str) -> None:
+def _reset_declaration(
+    item: IndicatorDeclaration, symbol: str, strategy: Any = None
+) -> None:
     """把一条声明在某个标的上的运行期状态清回"从未推进过"."""
     item.history.pop(symbol, None)
     item.clear_provisional(symbol)
@@ -259,7 +288,7 @@ def _reset_declaration(item: IndicatorDeclaration, symbol: str) -> None:
         # 下一次取用时由 factory 现造
         item.instances.pop(symbol, None)
     elif item.primary_symbol == symbol:
-        fresh = clone_indicator_state(item.pristine)
+        fresh = clone_indicator_state(item.pristine, strategy)
         item.base_indicator = fresh
         item.instances[symbol] = fresh
 
@@ -287,7 +316,7 @@ def _rebuild_strategy(
 
     for _, item, targets in affected:
         for symbol in targets:
-            _reset_declaration(item, symbol)
+            _reset_declaration(item, symbol, strategy)
 
     if affected:
         _replay(strategy, ctx, events, last_base)
@@ -356,7 +385,7 @@ def _bars_until_ready(
 ) -> Optional[int]:
     """在副本上重复喂最后一根 bar, 数出还差几根才就绪; 数不出来返回 ``None``."""
     try:
-        probe = clone_indicator_state(indicator)
+        probe = clone_indicator_state(indicator, strategy)
         args = strategy._build_incremental_indicator_args(
             payload=payload, source=item.source, input_mode=item.input_mode
         )
