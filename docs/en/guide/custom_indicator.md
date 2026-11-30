@@ -1247,8 +1247,7 @@ Usage notes and limits:
   attribute (the indicator instance itself, a list or table shared with the
   strategy) — otherwise the rebuilt indicator would not start from a fresh
   state. An indicator that holds a large table directly therefore costs one
-  extra copy in live sessions: use `factory=`, or let the indicator reach the
-  table through the strategy (`self.owner.table`) instead of holding it. When
+  extra copy in live sessions; see "Declaration style and memory" below. When
   no initial state could be kept, the call raises `RuntimeError` before
   changing anything — declare the indicator with `self.I(factory=...)`
   instead. This happens when a custom indicator cannot be copied (for example
@@ -1263,6 +1262,29 @@ Usage notes and limits:
   to the window history, but do not advance `freq=` indicators.
 - With out-of-order data (an old bar arriving after a later backfilled bar),
   the late bar enters the history but does not advance indicators.
+
+**Declaration style and memory**
+
+A rebuild needs indicators in a fresh state. When the framework is handed an
+already-built instance it cannot know how that instance was constructed, so
+it copies the whole instance at declaration time and keeps the copy as the
+initial state; `copy.deepcopy` copies the data the instance holds directly as
+well. When it is handed a `factory`, it simply calls the factory again on
+rebuild and keeps no copy. Extra memory therefore only appears when all three
+hold — a **user-written Python indicator**, **declared by passing an
+instance**, that **holds a large block of data itself** — and only in live
+sessions:
+
+| Declaration | Extra memory in live sessions | Why |
+|---|---|---|
+| Built-in indicator, any style (`self.I(aq.SMA(20))`) | Negligible | A built-in's state is just the few dozen numbers in its window |
+| `self.I(factory=lambda: MyInd(self.table))` | None | No copy is kept; the factory is called again on rebuild, and all instances share the one table through the closure |
+| `self.I(MyInd(self))`, reading the table as `self.owner.table` | None | The strategy itself is not copied, so the table exists once, on the strategy |
+| `self.I(MyInd(table))`, the indicator holds the table | One more copy of the table per such indicator at declaration, and another after the first replace | The table is copied along with the initial state; on replace the fresh instance is copied from that state again and carries its own table |
+
+When the indicator holds no large data of its own (only its window buffer and
+running totals), the difference between the three custom styles is
+negligible.
 
 A runnable example is `examples/80_live_replace_history.py`: under replay
 market data it replaces history in `on_pre_open` on the ex-dividend day and
