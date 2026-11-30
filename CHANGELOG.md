@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-11-30
+
 ### Added
 - **实盘会话运行中替换历史 `Strategy.replace_history(data)`**（#484）：前复权口径下，除权除息后整段历史被重算，常驻的实盘进程里历史缓冲与 `self.I()` 指标停在旧口径，此前只能重启。现在在策略回调里（推荐 `on_pre_open`）调用它即可换成新口径，`data` 的形态与规范化同 `run_live(preload_history=)`。
     - 对 `data` 里出现的每个标的：基础周期历史清空后重灌，`subscribe_bars` 的窗口历史与正在形成的窗口由新数据重新聚合，历史容量不够时加长（只增不减）；会话内所有策略实例（主策略、各槽位、`indicators=` 的指标脚本）里与它有关的 `self.I()` 指标换成全新状态的实例后按新历史逐根推进，`warmup_period` 的计数改为新基础 bar 的根数。其余标的与 tick 历史不变。
