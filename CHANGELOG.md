@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **期权卖方保证金改为模型接口**：四种保证金模型（`RATIO`、`CHINA_SINGLE_LEG`、`US_BROKER_SINGLE_LEG`、`US_BROKER_SINGLE_LEG_VOL_ADJUSTED`）由引擎里的一段分支改写为四个独立的内置模型，计算时模型还能拿到标的合约。计算结果不变，`option_margin_model` 的取值与缺省值不变；这是为后续加入交易所口径的模型做准备。
+
 ## [0.4.10] - 2026-12-01
 
 ### Fixed

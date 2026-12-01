@@ -1,60 +1,21 @@
-use crate::model::{Instrument, OptionMarginModel, OptionType};
+use super::option_model::{
+    OptionMarginContext, OptionShortMarginModel, RATIO, short_margin_model_for,
+};
+use crate::model::Instrument;
 use rust_decimal::Decimal;
 
-fn checked_mul_or_cap(lhs: Decimal, rhs: Decimal) -> Decimal {
+pub(super) fn checked_mul_or_cap(lhs: Decimal, rhs: Decimal) -> Decimal {
     lhs.checked_mul(rhs).unwrap_or(Decimal::MAX)
 }
 
-fn checked_add_or_cap(lhs: Decimal, rhs: Decimal) -> Decimal {
+pub(super) fn checked_add_or_cap(lhs: Decimal, rhs: Decimal) -> Decimal {
     lhs.checked_add(rhs).unwrap_or(Decimal::MAX)
 }
 
-fn checked_sub_or_zero(lhs: Decimal, rhs: Decimal) -> Decimal {
+pub(super) fn checked_sub_or_zero(lhs: Decimal, rhs: Decimal) -> Decimal {
     lhs.checked_sub(rhs)
         .unwrap_or(Decimal::ZERO)
         .max(Decimal::ZERO)
-}
-
-fn legacy_option_margin(
-    abs_qty: Decimal,
-    option_price: Decimal,
-    underlying_price: Option<Decimal>,
-    instrument: &Instrument,
-) -> Decimal {
-    let multiplier = instrument.multiplier().abs();
-    let margin_ratio = instrument.margin_ratio().abs();
-    let underlying_price = underlying_price.unwrap_or(Decimal::ZERO).abs();
-    let margin_per_unit = if underlying_price > Decimal::ZERO {
-        checked_add_or_cap(
-            option_price,
-            checked_mul_or_cap(underlying_price, margin_ratio),
-        )
-    } else {
-        checked_mul_or_cap(option_price, checked_add_or_cap(Decimal::ONE, margin_ratio))
-    };
-    checked_mul_or_cap(checked_mul_or_cap(margin_per_unit, multiplier), abs_qty)
-}
-
-fn calculate_single_leg_margin_per_unit(
-    option_type: OptionType,
-    option_price: Decimal,
-    strike_price: Decimal,
-    underlying_price: Decimal,
-    exposure_ratio: Decimal,
-    floor_ratio: Decimal,
-) -> Decimal {
-    let otm = match option_type {
-        OptionType::Call => checked_sub_or_zero(strike_price, underlying_price),
-        OptionType::Put => checked_sub_or_zero(underlying_price, strike_price),
-    };
-    let exposure_component =
-        checked_sub_or_zero(checked_mul_or_cap(underlying_price, exposure_ratio), otm);
-    let floor_base = match option_type {
-        OptionType::Call => underlying_price,
-        OptionType::Put => strike_price,
-    };
-    let floor_component = checked_mul_or_cap(floor_base, floor_ratio);
-    checked_add_or_cap(option_price, exposure_component.max(floor_component))
 }
 
 /// Trait for calculating margin requirements for a position.
@@ -126,9 +87,44 @@ impl MarginCalculator for FuturesMarginCalculator {
 ///   buyer pays it up front, so it is held exactly like a stock bought in a cash
 ///   account: opening a long needs the premium in available funds, a resting buy
 ///   freezes it, and a held long's market value is not free funds for new orders.
-/// - Short (the writer): the margin model below.
+/// - Short (the writer): the per-contract margin of the instrument's
+///   [`OptionShortMarginModel`], times the quantity. When the instrument is not an
+///   option or the underlying has no price, the `RATIO` model is used whatever
+///   model the instrument selects.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OptionMarginCalculator;
+
+impl OptionMarginCalculator {
+    /// Same as [`MarginCalculator::calculate_margin`], with the underlying
+    /// instrument (if it is known) handed on to the short margin model.
+    pub fn calculate_margin_with_underlying(
+        &self,
+        quantity: Decimal,
+        price: Decimal,
+        instrument: &Instrument,
+        underlying_price: Option<Decimal>,
+        underlying: Option<&Instrument>,
+    ) -> Decimal {
+        if quantity > Decimal::ZERO {
+            let premium = checked_mul_or_cap(quantity, price.abs());
+            return checked_mul_or_cap(premium, instrument.multiplier().abs());
+        }
+
+        let ctx = OptionMarginContext {
+            option: instrument,
+            option_price: price.abs(),
+            underlying_price: underlying_price.map(|value| value.abs()),
+            underlying,
+        };
+        let model: &dyn OptionShortMarginModel =
+            if instrument.option_type().is_none() || ctx.underlying_price.is_none() {
+                &RATIO
+            } else {
+                short_margin_model_for(instrument)
+            };
+        checked_mul_or_cap(model.margin_per_contract(&ctx), quantity.abs())
+    }
+}
 
 impl MarginCalculator for OptionMarginCalculator {
     fn calculate_margin(
@@ -138,84 +134,7 @@ impl MarginCalculator for OptionMarginCalculator {
         instrument: &Instrument,
         underlying_price: Option<Decimal>,
     ) -> Decimal {
-        if quantity > Decimal::ZERO {
-            let premium = checked_mul_or_cap(quantity, price.abs());
-            return checked_mul_or_cap(premium, instrument.multiplier().abs());
-        }
-
-        let abs_qty = quantity.abs();
-        let option_price = price.abs();
-        let Some(option_type) = instrument.option_type() else {
-            return legacy_option_margin(abs_qty, option_price, underlying_price, instrument);
-        };
-        let strike_price = instrument.strike_price().unwrap_or(Decimal::ZERO).abs();
-        let maybe_underlying = underlying_price.map(|value| value.abs());
-
-        let margin = match (
-            instrument.option_margin_model().unwrap_or_default(),
-            maybe_underlying,
-        ) {
-            (OptionMarginModel::Ratio, _) | (_, None) => {
-                legacy_option_margin(abs_qty, option_price, maybe_underlying, instrument)
-            }
-            (OptionMarginModel::ChinaSingleLeg, Some(underlying)) => {
-                let margin_per_unit = calculate_single_leg_margin_per_unit(
-                    option_type,
-                    option_price,
-                    strike_price,
-                    underlying,
-                    Decimal::new(12, 2),
-                    Decimal::new(7, 2),
-                );
-                checked_mul_or_cap(
-                    checked_mul_or_cap(margin_per_unit, instrument.multiplier().abs()),
-                    abs_qty,
-                )
-            }
-            (OptionMarginModel::USBrokerSingleLeg, Some(underlying)) => {
-                let margin_per_unit = calculate_single_leg_margin_per_unit(
-                    option_type,
-                    option_price,
-                    strike_price,
-                    underlying,
-                    Decimal::new(20, 2),
-                    Decimal::new(10, 2),
-                );
-                checked_mul_or_cap(
-                    checked_mul_or_cap(margin_per_unit, instrument.multiplier().abs()),
-                    abs_qty,
-                )
-            }
-            (OptionMarginModel::USBrokerSingleLegVolAdjusted, Some(underlying)) => {
-                let base_margin = calculate_single_leg_margin_per_unit(
-                    option_type,
-                    option_price,
-                    strike_price,
-                    underlying,
-                    Decimal::new(20, 2),
-                    Decimal::new(10, 2),
-                );
-                let volatility_factor = match (
-                    instrument.implied_volatility(),
-                    instrument.reference_volatility(),
-                ) {
-                    (Some(implied), Some(reference)) if reference > Decimal::ZERO => {
-                        checked_add_or_cap(
-                            Decimal::ONE,
-                            checked_mul_or_cap(implied.abs(), Decimal::ONE / reference.abs()),
-                        )
-                    }
-                    _ => Decimal::ONE,
-                };
-                let adjusted_margin = checked_mul_or_cap(base_margin, volatility_factor);
-                checked_mul_or_cap(
-                    checked_mul_or_cap(adjusted_margin, instrument.multiplier().abs()),
-                    abs_qty,
-                )
-            }
-        };
-
-        margin
+        self.calculate_margin_with_underlying(quantity, price, instrument, underlying_price, None)
     }
 }
 

@@ -60,7 +60,6 @@ const BASE: Row = Row {
     expected: ["", "", "", ""],
 };
 
-const CALL: OptionType = OptionType::Call;
 const PUT: OptionType = OptionType::Put;
 
 #[rustfmt::skip]
