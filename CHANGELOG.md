@@ -13,6 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - 策略类的 `__init__` 里为 `False`；`run_live` 返回后（含会话没能启动的情况）恢复为 `False`；不随 pickle 保存，恢复出来的实例为 `False`。
     - 只读：赋值抛 `AttributeError`，`context` 里带 `is_live` 键同样报错。**此前在策略里用 `self.is_live = ...` 存自己的标记、又没有在类里定义 `is_live` 的代码会因此报错**，请换一个属性名；策略类（含 mixin）自己定义了 `is_live` 属性或方法的不受影响，仍以策略的定义为准。
     - 只想在除权后自动换历史口径的，用 `run_live(history_refresh="pre_open")` 更省事：它只是 `run_live` 的参数，策略里不需要判断。
+- **指标定义与指标流带上驱动周期 `freq`，复盘可按周期过滤**（#497）：`self.I(..., freq="1d")` 声明的窗口周期指标此前在 `indicator_definitions` 与指标流里看不出周期，日线复盘会把 1min 指标每天的点折叠成当天最后一个值一并画出。现在同一次回测可以分别出只含日线口径、只含基础周期指标的复盘页。
+    - `indicator_definitions` 末尾新增一列 `freq`（原有列的顺序不变，`export_indicators()` 的导出同）：`None` 表示基础行情周期，否则是 `subscribe_bars` 的标签（如 `"1d"`、`"5min"`）。
+    - `Strategy.record_indicator(..., freq=...)` 可给手写的点标注周期。标签只做去首尾空白、转小写（`"1D"` 存为 `"1d"`），空串等同 `None`，非字符串抛 `TypeError`；不做等价换算：`"60min"` 与 `"1h"`、`"1440min"` 与 `"1d"` 是不同的标签，`"1M"` 会变成 `"1m"`（月线请写 `"1mon"`）。
+    - 同一个 `(owner, key)` 的周期以首个非空值为准，之后的点都带它；再给出不同的周期时忽略并记一条 WARNING（每个键一次）。回测与实盘口径一致，`replace_history` 重建前后不变。
+    - 流协议升到 1.9：indicator 通道的 point 与 snapshot item 新增 `freq`，空串表示基础行情周期，更早的消息按空串处理；`akquant.lwc.to_lwc_update()` 一并带出（基础周期为 `None`）。
+    - `result.viz.review()`、`plot_kline_review()`、`build_review_payload()` 新增 `indicator_freqs=`（如 `("1d",)`；`(None,)` 表示只留基础周期指标，`()` 一条都不留，传裸字符串抛 `TypeError`）与 `indicator_filter=`（收到定义行、返回是否保留的谓词）；`to_lwc_indicator_series()` 对应为 `freqs=` / `keep=`。过滤不改变 `series_key`。不传时每条 series 多一个 `freq` 键，其余不变。
+    - 第三方 `IndicatorSink`：`record` 新增可选关键字 `freq`；签名里没有它的 sink 不会收到该参数，其定义的 `freq` 为 `None`。
 
 ## [0.4.8] - 2026-11-30
 

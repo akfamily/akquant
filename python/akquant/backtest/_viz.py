@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Optional, Union
 
 import pandas as pd
@@ -204,6 +205,8 @@ class VizNamespace:
         include_indicators: bool = True,
         hide_price: bool = False,
         include_drawings: bool = True,
+        indicator_freqs: Optional[Sequence[Optional[str]]] = None,
+        indicator_filter: Optional[Callable[[Mapping[str, Any]], bool]] = None,
     ) -> str:
         """LWC 交互式 K 线交易复盘(离线自包含 HTML).
 
@@ -223,6 +226,12 @@ class VizNamespace:
         :param hide_price: 初始是否隐藏价格 K 线(买卖点照常显示);只对带 candle
             指标(如平均 K 线)的标的生效,页面上的「隐藏 K 线」按钮可随时切换。
         :param include_drawings: 是否画出策略 self.draw 的绘图对象与表格;默认开。
+        :param indicator_freqs: 可选, 只画驱动周期在该集合里的指标;默认 `None` 全画。
+            元素是 `indicator_definitions` 的 `freq` 值, `None` 表示基础行情周期:
+            日线复盘传 `("1d",)`、1min 复盘传 `(None,)`, 两张页面各画各的口径。
+            与 `plot_kline_review` 的同名参数一致。
+        :param indicator_filter: 可选, 自定义谓词(收到指标定义行 dict, 返回是否画),
+            给"周期不短于图周期"这类比枚举更细的规则用。
         :return: 写出的 HTML 文件绝对路径.
         :raises ValueError: ``market_data`` 为空或无有效行情可复盘.
         """
@@ -240,4 +249,6 @@ class VizNamespace:
             include_indicators=include_indicators,
             hide_price=hide_price,
             include_drawings=include_drawings,
+            indicator_freqs=indicator_freqs,
+            indicator_filter=indicator_filter,
         )

@@ -21,7 +21,9 @@ from ..chart import (
     timestamp_ms_from_ns,
     timestamp_to_ms_and_ns,
 )
+from ..indicator_identity import normalize_freq_label
 from ..indicator_recording import (
+    SeriesFreqRegistry,
     SeriesKeyRegistry,
     all_items_confirmed,
     drawing_event_payload,
@@ -50,6 +52,8 @@ class StreamingIndicatorSink:
         self._pending: Dict[Tuple[str, str, int, int], List[Dict[str, Any]]] = {}
         # 只存 (owner, key) 登记表, 规模与声明数同阶, 不随点数增长
         self._series_registry = SeriesKeyRegistry()
+        # 每个 (owner, key) 已定的驱动周期, 同样只随声明数增长; 重建标记不清它
+        self._freq_registry = SeriesFreqRegistry()
 
     def declare(self, owner_strategy_id: str, indicator_key: str) -> None:
         """登记一个将要上报的 ``(owner, key)``, 供流消息提前算出 series_key."""
@@ -92,9 +96,15 @@ class StreamingIndicatorSink:
         phase: str = "run",
         group: str = "",
         role: str = "",
+        freq: Optional[str] = None,
         interval_start: Optional[int] = None,
     ) -> None:
-        """Emit one ``indicator_point`` and buffer it for the next snapshot."""
+        """Emit one ``indicator_point`` and buffer it for the next snapshot.
+
+        ``freq`` 是驱动周期(1.9): ``None`` 表示基础行情周期。与回测录制器同一
+        口径: 每个 ``(owner, key)`` 以首个非空周期为准, 之后的点与快照 item 都带
+        它; 再给出不同的周期时忽略并告警一次。
+        """
         indicator_key = str(name or "").strip()
         if not indicator_key:
             raise ValueError("indicator name cannot be empty")
@@ -109,6 +119,9 @@ class StreamingIndicatorSink:
         _, timestamp_ns = timestamp_to_ms_and_ns(timestamp)
         timestamp_ms = timestamp_ms_from_ns(bar_end_ns(timestamp_ns, interval_start))
         phase_text = str(phase or "").strip() or "run"
+        freq_text = self._freq_registry.settle(
+            strategy_id, indicator_key, normalize_freq_label(freq)
+        )
         try:
             numeric_value = float(value)
         except (TypeError, ValueError):
@@ -137,6 +150,7 @@ class StreamingIndicatorSink:
                 "scale_group": scale_group_norm,
                 "group": group_text,
                 "role": role_text,
+                "freq": freq_text,
                 "meta_json": meta_json,
             },
             timestamp_ns,
@@ -154,6 +168,7 @@ class StreamingIndicatorSink:
                 "phase": phase_text,
                 "group": group_text,
                 "role": role_text,
+                "freq": freq_text,
                 "meta_json": meta_json,
             }
         )
