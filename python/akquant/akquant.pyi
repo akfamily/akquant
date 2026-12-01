@@ -3245,6 +3245,18 @@ class StrategyContext:
         """
         ...
 
+    def bar_history_timestamps(self, symbol: str) -> typing.Optional[list[int]]:
+        r"""
+        某个标的基础周期 K 线历史的全部时间戳(纳秒, 升序).
+
+        与 ``history(symbol, field, count, None, "bar")`` 取到的行一一对应(同为当前
+        序列、不做可见性截断), 供实盘会话按时间戳把内存里的历史与重新拉取的历史对齐。
+
+        :param symbol: 标的代码
+        :return: 时间戳列表; 该标的没有基础周期 K 线历史(或上下文未绑定历史缓冲)时为 None
+        """
+        ...
+
     def history(
         self,
         symbol: str,

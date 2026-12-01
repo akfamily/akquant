@@ -60,6 +60,7 @@ from ..strategy_framework_hooks import (
     configure_engine_lifecycle_dispatch,
     normalize_dual_stream_declaration,
 )
+from ..strategy_history_refresh import HistoryRefresher, validate_history_refresh
 from ..strategy_loader import resolve_strategy_input
 from ..strategy_replace_history import LiveSession, capture_pristine_indicators
 from ..strategy_run_info import (
@@ -480,6 +481,7 @@ class LiveRunner:
         slippage: Optional[Dict[str, Any]] = None,
         volume_limit_pct: Optional[float] = None,
         run_info: Optional[Mapping[str, Any]] = None,
+        history_refresh: Optional[str] = None,
     ):
         """
         Initialize the LiveRunner.
@@ -561,6 +563,9 @@ class LiveRunner:
         :param min_commission: paper 撮合的最低佣金（股票与基金）。见 ``run_live``
         :param slippage: paper 撮合的滑点，与 ``run_backtest`` 同格式。见 ``run_live``
         :param volume_limit_pct: paper 撮合的成交量限制，0 表示不限制。见 ``run_live``
+        :param history_refresh: 开盘前自动刷新历史: ``None`` / ``"off"`` 关闭（默认），
+            ``"pre_open"`` 每个交易日盘前经行情源的 ``history_provider`` 重拉、比对，
+            有差异才替换。其他取值抛 ``ValueError``。见 ``run_live``
         """
         self.strategy_cls = strategy_cls
         self.strategy_source = strategy_source
@@ -645,6 +650,7 @@ class LiveRunner:
         self.session_tag = session_tag
         self.preload_history = preload_history
         self.preload_bars = validate_preload_bars(preload_bars)
+        self.history_refresh = validate_history_refresh(history_refresh)
         # 交易时段表与交易日历: 构造时归一(类型错、空日历立即报错), 模板名与
         # 自定义段的取值由 run() 里 engine.configure_sessions 校验。
         self.sessions: Optional[SessionsMap] = normalize_sessions(sessions)
@@ -952,8 +958,13 @@ class LiveRunner:
                 [strategy_instance, *slot_strategy_instances.values()],
             )
 
+        # 开盘前自动刷新历史(缺省关闭): 开启时盘前事件无条件派发 —— 刷新不该取决于
+        # 策略有没有重写生命周期钩子。未开启时与此前完全相同。
+        history_refresher = self._build_history_refresher(bundle, symbols)
         configure_engine_lifecycle_dispatch(
-            self.engine, [strategy_instance, *slot_strategy_instances.values()]
+            self.engine,
+            [strategy_instance, *slot_strategy_instances.values()],
+            force_pre_open=history_refresher is not None,
         )
 
         logger.info(
@@ -969,6 +980,7 @@ class LiveRunner:
         live_session = LiveSession(
             strategies=[strategy_instance, *slot_strategy_instances.values()],
             allowed_symbols=set(self._subscribed_symbol_set()),
+            history_refresh=history_refresher,
         )
         for current_strategy in live_session.strategies:
             current_strategy._framework_live_session = live_session
@@ -1142,6 +1154,29 @@ class LiveRunner:
                 slot_input
             )
         return strategy_instance, slot_strategy_instances, self.strategy_id
+
+    def _build_history_refresher(
+        self, bundle: Any, symbols: list[str]
+    ) -> Optional[HistoryRefresher]:
+        """按 ``history_refresh`` 开关建开盘前自动刷新历史的执行者.
+
+        未开启(缺省)返回 ``None``: 会话与此前完全相同。开启但行情源没有
+        ``history_provider`` 时告警一次, 同样返回 ``None``。tick 驱动且没有 K 线
+        历史的会话照常建: 到盘前时发现没有可比对的历史, 不会去调 provider。
+        """
+        if getattr(self, "history_refresh", None) is None:
+            return None
+        provider = getattr(bundle, "history_provider", None)
+        if provider is None:
+            logger.warning(
+                "history_refresh=%r 已开启, 但行情源没有提供 history_provider: 本次"
+                "会话不会自动刷新历史。需要时请在策略的 on_pre_open 里自行调用 "
+                "replace_history",
+                self.history_refresh,
+                extra=self._runner_log_extra(phase="live"),
+            )
+            return None
+        return HistoryRefresher(provider=provider, symbols=list(symbols))
 
     def _resolve_auto_preload(
         self,

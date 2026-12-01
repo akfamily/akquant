@@ -109,6 +109,7 @@ def run_live(
     slippage: Optional[Dict[str, Any]] = None,
     volume_limit_pct: Optional[float] = None,
     run_info: Optional[Mapping[str, Any]] = None,
+    history_refresh: Optional[str] = None,
 ) -> None:
     """Run a live/paper trading session, symmetric with ``run_backtest``.
 
@@ -333,6 +334,26 @@ def run_live(
                      str/int/float/bool/None 及由它们组成的 list/tuple/dict，
                      否则在连接网关之前抛 ``TypeError``/``ValueError``。
                      框架不解释其中的键
+    :param history_refresh: 开盘前自动刷新历史（前复权口径下除权除息后整段历史被
+                            重算，常驻会话里的历史与指标停在旧口径）。``None`` 或
+                            ``"off"`` 关闭（默认）；``"pre_open"`` 开启：每个交易日
+                            的盘前时点（先于 ``on_pre_open``）经行情源的
+                            ``history_provider`` 重拉各标的的基础周期历史，与内存里
+                            的历史按时间戳比对开高低收（相对差超过 1e-4 即口径
+                            已变，成交量不比），只对变了的标的执行与
+                            ``Strategy.replace_history`` 相同的替换与指标重建
+                            （指标流重建标记的 ``reason`` 为 ``"history_refresh"``）。
+                            口径已变但新拉取的历史末尾早于内存里最近一根 K 线的
+                            标的当天不替换（告警，等行情源补齐后的交易日再替换）。
+                            ``history_provider`` 在工作线程里执行，会话最多等 20 秒，
+                            超时当天不刷新；等待期间 Ctrl+C / SIGTERM 约半秒内
+                            生效，``duration`` 到点要等拉取返回或超时。
+                            不依赖策略是否重写了生命周期钩子，指标脚本同样生效。
+                            行情源没有 ``history_provider`` 时启动告警、不刷新；
+                            拉取失败或数据不可用只告警，下一个交易日再试；盘中
+                            启动的会话当天不补做；除权因子在盘前时点之后才发布
+                            则当天不会刷新。其他取值抛 ``ValueError``。回测入口
+                            没有这个参数
     """
     if instruments is None:
         raise ValueError("run_live requires instruments")
@@ -405,6 +426,7 @@ def run_live(
         slippage=slippage,
         volume_limit_pct=volume_limit_pct,
         run_info=run_info,
+        history_refresh=history_refresh,
     )
     runner.set_indicator_stream(
         indicator_recorder=indicator_recorder, on_event=on_event

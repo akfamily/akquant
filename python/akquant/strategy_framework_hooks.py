@@ -358,23 +358,29 @@ def is_lifecycle_payload(payload: str) -> bool:
 LIFECYCLE_HOOK_NAMES = ("on_pre_open", "on_before_trading", "on_after_trading")
 
 
-def configure_engine_lifecycle_dispatch(engine: Any, strategies: Iterable[Any]) -> None:
+def configure_engine_lifecycle_dispatch(
+    engine: Any, strategies: Iterable[Any], force_pre_open: bool = False
+) -> None:
     """按钩子告知引擎是否有策略（含槽位）重写了交易日生命周期钩子.
 
     没人重写的钩子，引擎不把对应的盘前/开始交易事件派发给 Python；收盘后事件
     没人重写时只在有过期单或到期事件要送达时派发——只写 ``on_bar`` 的策略不再为
     每个交易日多付三次派发。必须在 ``engine.run()`` 之前调用。
+
+    :param force_pre_open: 盘前事件无条件派发（实盘会话开启了开盘前自动刷新历史时：
+        刷新挂在盘前事件上，不取决于策略有没有重写钩子）
     """
     setter = getattr(engine, "set_lifecycle_hooks_dispatch", None)
     if setter is None:
         return
     strategy_list = list(strategies)
-    setter(
-        *(
-            any(_strategy_overrides_callback(s, name) for s in strategy_list)
-            for name in LIFECYCLE_HOOK_NAMES
-        )
-    )
+    flags = [
+        any(_strategy_overrides_callback(s, name) for s in strategy_list)
+        for name in LIFECYCLE_HOOK_NAMES
+    ]
+    if force_pre_open:
+        flags[LIFECYCLE_HOOK_NAMES.index("on_pre_open")] = True
+    setter(*flags)
 
 
 def dispatch_lifecycle_timer(strategy: Any, payload: str) -> bool:
@@ -396,6 +402,11 @@ def dispatch_lifecycle_timer(strategy: Any, payload: str) -> bool:
         return True
     ts = int(getattr(strategy.ctx, "current_time", 0))
     if kind == "pre_open":
+        # 实盘会话开启了开盘前自动刷新历史: 盘前事件到达的第一个策略实例在这里做
+        # 一次(按交易日去重), 先于任何实例的 on_pre_open。未开启时只多这一次判断。
+        session = getattr(strategy, "_framework_live_session", None)
+        if session is not None and session.history_refresh is not None:
+            session.history_refresh.on_pre_open(strategy, session, day)
         if getattr(strategy, "_framework_pre_open_done_date", None) != day:
             strategy._framework_pre_open_done_date = day
             if _strategy_overrides_callback(strategy, "on_pre_open"):

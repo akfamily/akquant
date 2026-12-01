@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.8] - 2026-11-30
+
+### Added
+- **实盘会话开盘前自动刷新历史 `run_live(history_refresh="pre_open")`**（#484 的后续）：0.4.7 的 `Strategy.replace_history` 要求策略自己在 `on_pre_open` 里拉数据并调用，指标脚本与容易忘写的策略用不上。现在行情源提供 `GatewayBundle.history_provider` 时，由框架在每个交易日的盘前时点重拉、比对，有差异才替换。缺省关闭（`None` / `"off"`），关闭时行为与此前完全相同；其他取值在入口抛 `ValueError`。回测入口没有这个参数。
+    - 每个交易日一次，先于会话内所有策略实例的 `on_pre_open`，不取决于策略是否重写了生命周期钩子（只声明指标的策略、`aq.Indicator` 指标脚本、多槽位会话都只触发一次）。盘中启动的会话当天不补做。
+    - 对会话里已有基础周期 K 线历史的标的调用 `history_provider(symbols, count)`（`count` 取各标的当前历史根数的最大值，上限 10000），逐标的取与内存历史时间戳重叠的行比较开、高、低、收：任一价格相对差超过 `1e-4` 即判定口径已变，不比成交量；没有重叠行的标的不判定、不替换（`history_provider` 返回的 K 线的标的写法与时间戳口径须与实时 K 线一致）。口径已变但新数据末尾早于内存里最近一根 K 线的标的当天不替换并记 WARNING，等行情源补齐后的交易日再替换（手动 `replace_history` 不做这项检查）。只替换其余口径已变的标的，走与 `replace_history` 相同的路径，指标流重建标记的 `reason` 为 `"history_refresh"`（流协议版本不变，仍是 1.8）。
+    - 每个交易日记一条 INFO（比对了几个标的、替换了哪几个、各多少根；口径已变的标的附重叠行数、有差异的行数、最大相对差、首个差异行的时间与字段），一个标的都没比对上时升为 WARNING 并区分“没有返回”与“没有相同时间戳”。行情源没有 `history_provider` 时启动告警一次；`history_provider` 抛异常、返回空、数据无法使用（含带 `freq` 的 K 线）或 20 秒内没有返回时记 WARNING，当天不刷新，下一个交易日再试（每日日志带拉取的标的数、每标的根数与耗时）；直接传实例声明的指标留不下初始状态时记 WARNING 并跳过当天——都不会让会话中止。tick 驱动且没有 K 线历史的会话不刷新。
+    - 限制：只在盘前时点检查一次，除权因子在此之后才发布则当天不刷新，需要时自行调用 `replace_history`；刷新期间会话不处理事件（`history_provider` 在工作线程里执行，最多等 20 秒；等待期间 Ctrl+C / SIGTERM 约半秒内生效，`duration` 到点最多推迟到拉取返回或超时）；开启后盘前事件每个交易日都派发，`on_start` 里登记的 `schedule_daily` 等定时任务因此在盘前事件上完成首次登记，`on_portfolio_update`、订单与到期回调也多一个送达时点；`on_start` 里才订阅的标的不在刷新名单里。
+    - `StrategyContext` 新增只读方法 `bar_history_timestamps(symbol)`（某标的基础周期 K 线历史的全部时间戳），供框架内部按时间戳对齐历史使用。
+    - 示例：`examples/80_live_replace_history.py` 增加自动刷新的对照。
+
 ## [0.4.7] - 2026-11-30
 
 ### Added
