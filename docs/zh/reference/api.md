@@ -1088,6 +1088,7 @@ def on_pre_open(self, event: Dict[str, Any]) -> None:
     *   回测中让 `on_bar` 与 `on_tick` 同时触发：`run_backtest(data=[Tick, ...], freq="1min")`（含 `Tick` 的列表下 `freq` 是聚合周期；bar 数据也可传 `freq` 声明周期，含 `"1d"`，只用来填 bar 区间起点，不产生 tick）。实盘中的等价开关是 `gateway_options={"emit_ticks": True, "emit_bars": True}`（klinedata、CTP 网关均支持，`use_aggregator` 保留为兼容别名）：两个网关对 `emit_ticks`/`emit_bars` 本身的处理规则一致——按参数逐个回退（只显式传其一不会静默关掉另一路），若回退后 `emit_ticks` 与 `emit_bars` 都为 `False` 则报错而非静默不推送任何数据。`broker="ctp"` 走的是 `run_live(..., gateway_options=...)` → builder 转发这条链路，此前该链路会把这两个键静默丢弃（`on_tick` 永不触发且无任何报错），现已修复为原样转发到底层 `CTPMarketGateway`。**klinedata 有一个前置条件 CTP 没有**：klinedata 另有一个 `drive` 参数，一般不用填：要推 Tick 时自动取 `"tick"`，否则取 `"bar"`；显式写 `drive="bar"` 又要推 Tick 会**报错**（bar 驱动不推 Tick）。双流下 bar 由网关用 tick 在本地合成，klinedata 的 `period` 为 `D1` / `W1` 时报错——日线配逐笔请用 `period="M1"` 加策略里的 `self.subscribe_bars("1d")`。CTP 没有 `drive` 这一层。
 *   `get_position(symbol) -> float`: 获取当前持仓量。返回值仍为数量，不返回对象。
 *   `get_available_position(symbol) -> float`: 获取可用持仓量。
+*   `get_projected_position(symbol=None) -> float`: 获取投影持仓（已结算持仓叠加在途委托与本次回调刚提交的委托）。详见[期权读取](#strategy-option)。
 *   `positions -> Dict[str, float]`: 获取所有标的持仓（只读属性）。
 *   `self.position.entry_price -> float`: 通过 `Position` helper 获取当前标的持仓均价。
 *   `self.position.avg_price -> float`: `entry_price` 的别名。
@@ -1830,6 +1831,35 @@ print(result.orders_df[["status", "quantity", "reject_reason"]])
 *   同一次回调里，被拒的委托在回调返回之前仍计入在途量（与内置风控拒单相同）：紧接着调用的 `order_target*` 会把它当作在途量。需要在同一次回调里补单的，请在 `on_reject` 或下一次回调里处理。
 *   检查列表属于“这一次运行”：不入存档，运行结束后也不留在策略实例上。`run_from_checkpoint` 续跑时需重新传入 `pre_trade_checks`，不传则续跑段没有检查。`run_grid_search` / `run_walk_forward` 经 `**kwargs` 原样转给每一次回测；多进程（`max_workers > 1`）时检查必须可 pickle（模块级函数，不能是 lambda 或闭包），否则在派发任务之前抛 `TypeError`。
 *   用 lambda 写的检查在拒单原因里的名字是 `<lambda>`，建议用具名函数。
+
+### 期权读取：`self.option` {: #strategy-option }
+
+`self.option` 是策略上的只读入口，首次访问时才创建，不访问时没有任何开销。本版只提供合约与持仓的读取，不含定价、隐含波动率与 Greeks。回测、模拟盘、实盘柜台三种运行方式口径一致。
+
+*   `option.expiries(underlying) -> List[int]`：该标的下已登记期权的到期日（YYYYMMDD），升序去重。
+*   `option.contracts(underlying, expiry=None, option_type=None) -> List[InstrumentSnapshot]`：按标的列出已登记的期权合约，可按到期日、`"CALL"` / `"PUT"`（大小写不敏感）过滤；按到期日、行权价、认购在前排序。标的没有期权时返回空列表；`option_type` 取值非法抛 `ValueError`。
+*   `option.chain(underlying, expiry=None) -> pandas.DataFrame`：一行一个合约，列固定为 `symbol`、`option_type`、`strike`、`expiry`、`days_to_expiry`、`multiplier`、`last_price`、`position`、`projected_position`。没有行情或没有当前交易日时对应列为 NaN；空结果也带这些列。
+*   `option.positions(underlying=None) -> Dict[str, float]`：当前持有的期权持仓（数量不为 0），可只看某个标的。
+*   `option.days_to_expiry(symbol) -> int`：当前交易日到到期日的自然日数，已过期为负；回测按回测时间计算。合约未登记抛 `KeyError`，不是期权抛 `ValueError`。
+
+同时新增 `Strategy.get_projected_position(symbol=None) -> float`：已结算持仓叠加在途委托与本次回调里刚提交的委托，读到的是“仓位最终会落在哪”，对股票、期货同样可用。
+
+```python
+from akquant import Strategy
+
+
+class OptionChainDemo(Strategy):
+    def on_bar(self, bar):
+        for underlying in {s.underlying_symbol for s in self.option.contracts(bar.symbol)}:
+            chain = self.option.chain(underlying)
+            print(chain[["symbol", "strike", "days_to_expiry", "position"]])
+        print(self.option.positions(), self.get_projected_position(bar.symbol))
+```
+
+注意：
+
+*   回测的 `on_start` 里登记表还是入口的预备快照，期权合约要到第一根行情回调才读得全。
+*   实盘的合约快照来自 `run_live(instruments=[...])`，期权的类型、行权价、到期日、标的都取自传入的 `Instrument`。
 
 ## 6. 结果分析 (Analysis)
 

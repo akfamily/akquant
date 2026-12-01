@@ -212,6 +212,7 @@ if TYPE_CHECKING:
     from .ml.model import QuantModel
     from .precomputed import PrecomputedIndicator
     from .strategy_drawing import DrawingApi
+    from .strategy_option import OptionApi
     from .strategy_stats import StrategyStats
 
 # 实盘 subscribe() 告警用: 与 strategy_logging 的 "strategy" 通道同源。
@@ -792,6 +793,8 @@ class Strategy:
         # 下单前检查同样属于"这一次运行"(且可能是不可 pickle 的闭包): 续跑与子进程里
         # 回到类上的缺省值(没有检查), 由运行入口按本次传入的值重新写入。
         state.pop("_framework_pre_trade_checks", None)
+        # 期权访问器只是绑着策略的读取入口, 不是策略状态: 不入存档, 用到时再惰性创建。
+        state.pop("_option_api", None)
         if "current_bar" in state:
             del state["current_bar"]
         if "current_tick" in state:
@@ -3361,6 +3364,22 @@ class Strategy:
         """
         return _get_available_position_impl(self, symbol)
 
+    def get_projected_position(self, symbol: Optional[str] = None) -> float:
+        """
+        获取指定标的的投影持仓: 已结算持仓叠加在途委托的预期效果.
+
+        含已报未成的委托, 以及本次回调里刚提交的委托, 所以同一回调内连续下单后
+        读到的是"仓位最终会落在哪"。回测、模拟盘与实盘柜台口径一致; 实盘柜台下只
+        计本策略经本会话报出的委托。
+
+        Args:
+            symbol: 标的代码 (如果不填, 默认使用当前 Bar/Tick 的 symbol)
+
+        Returns:
+            float: 投影持仓数量 (正数为多头, 负数为空头)
+        """
+        return float(self.execution.get_projected_position(symbol))
+
     def get_position_detail(self, symbol: Optional[str] = None) -> PositionDetail:
         """
         获取指定标的的持仓明细.
@@ -4063,6 +4082,17 @@ class Strategy:
 
             api = DrawingApi(self)
             self._drawing_api = api
+        return api
+
+    @property
+    def option(self) -> "OptionApi":
+        """期权读取入口(合约、期权链、持仓、距到期天数), 见 ``strategy_option``."""
+        api = getattr(self, "_option_api", None)
+        if api is None:
+            from .strategy_option import OptionApi
+
+            api = OptionApi(self)
+            self._option_api = api
         return api
 
     def _inject_cost_config(

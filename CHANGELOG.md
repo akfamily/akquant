@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **策略上的期权对象 `self.option` 与公开的 `Strategy.get_projected_position`**：`self.option` 提供 `expiries`、`contracts`、`chain`、`positions`、`days_to_expiry`，按标的列出已登记的期权合约、到期日、期权链（含最新价、持仓、投影持仓）与期权持仓，回测、模拟盘、实盘柜台口径一致；首次访问时才创建，不访问时行为与开销不变，访问器不入存档。`Strategy.get_projected_position(symbol=None)` 公开已有的投影持仓读数（已结算持仓叠加在途委托与本次回调刚提交的委托），对股票、期货同样可用。本版不含定价、隐含波动率与 Greeks。`Instrument` 新增只读属性 `option_type`、`strike_price`、`expiry_date`，`run_live` 的合约快照因此能读到期权的类型、行权价、到期日与标的。
 - **下单前检查 `pre_trade_checks`**：`run_backtest(pre_trade_checks=[...])` 与 `run_live(pre_trade_checks=[...])` 可以注册自己的下单前检查（单笔数量上限、报单频率、自成交、开仓次数等），不需要改引擎。一条检查是一个可调用对象 `check(order, strategy)`，`order` 是只读的 `akquant.PreTradeOrder`（标的、买卖、已定出的数量、限价、参考价、委托类型、开平、只减仓、标签、策略 id），返回 `None` 放行、返回字符串拒单。
     - 回测、模拟盘、实盘柜台三种运行方式走同一套逻辑，对本次运行的全部策略（含各槽位）生效：在数量已定、拆开平腿之前按列表顺序执行，第一条拒单即停；先于策略级限额与内置风控，被拒的委托不再进入它们。一笔会拆成平仓加开仓两条腿的反手单只检查一次。
     - 拒单的呈现与内置风控拒单相同：回测与模拟盘里委托记为 Rejected（`reject_reason` 为 `"<检查名>: <原因>"`）、触发 `on_order` + `on_reject`、发 `risk` 流事件；实盘柜台下不向柜台报单，触发 `on_order` + `on_reject`，下单回执为空且 `failure="rejected"`。

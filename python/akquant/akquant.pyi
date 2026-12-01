@@ -1478,6 +1478,9 @@ class Instrument:
     reference_volatility: typing.Optional[float]
     sellable_after_days: int
     underlying_symbol: typing.Optional[str]
+    option_type: typing.Optional[OptionType]
+    strike_price: typing.Optional[float]
+    expiry_date: typing.Optional[int]
     def __new__(
         cls,
         symbol: str,

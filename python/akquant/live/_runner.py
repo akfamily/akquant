@@ -311,6 +311,7 @@ def _instruments_to_snapshots(
     from ..backtest.engine import (
         _asset_type_to_upper_name,
         _option_margin_model_to_upper_name,
+        _option_type_to_upper_name,
     )
 
     snapshots: Dict[str, InstrumentSnapshot] = {}
@@ -326,6 +327,12 @@ def _instruments_to_snapshots(
             option_margin_model=_option_margin_model_to_upper_name(
                 inst.option_margin_model
             ),
+            option_type=_option_type_to_upper_name(inst.option_type),
+            strike_price=(
+                float(inst.strike_price) if inst.strike_price is not None else None
+            ),
+            expiry_date=inst.expiry_date,
+            underlying_symbol=inst.underlying_symbol,
             implied_volatility=(
                 float(inst.implied_volatility)
                 if inst.implied_volatility is not None

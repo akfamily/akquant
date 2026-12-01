@@ -1024,6 +1024,7 @@ Note: if you do not pass an explicit `fill_mode` here, the framework defaults to
     *   To make `on_bar` and `on_tick` both fire in a backtest: `run_backtest(data=[Tick, ...], freq="1min")` (with a list containing `Tick`, `freq` is the aggregation period; bar data may also pass `freq`, including `"1d"`, to declare its period — it only fills the bar interval start and produces no ticks). The live-trading equivalent is `gateway_options={"emit_ticks": True, "emit_bars": True}` (supported by both the klinedata and CTP gateways; `use_aggregator` is kept as a compatibility alias). Both gateways handle `emit_ticks`/`emit_bars` the same way — falling back per-parameter (passing only one explicitly does not silently turn off the other), and raising rather than silently emitting nothing if both end up `False` after fallback. `broker="ctp"` goes through `run_live(..., gateway_options=...)` → builder forwarding; this path used to silently drop both keys (`on_tick` never fired, with no error at all) and has since been fixed to forward them as-is to the underlying `CTPMarketGateway`. klinedata has one more parameter, `drive`, that you normally leave unset: it becomes `"tick"` when ticks are requested and `"bar"` otherwise; an explicit `drive="bar"` together with ticks **raises** (bar drive never emits ticks). In dual-stream mode the gateway builds bars locally from ticks, so klinedata rejects `period` `D1` / `W1` — for daily bars plus ticks use `period="M1"` and `self.subscribe_bars("1d")` in the strategy. CTP has no `drive` layer.
 *   `get_position(symbol) -> float`: Get current position size. This still returns a numeric quantity, not an object.
 *   `get_available_position(symbol) -> float`: Get available position size.
+*   `get_projected_position(symbol=None) -> float`: Get the projected position (settled position plus open orders and the orders just submitted in the current callback). See [Options access](#strategy-option).
 *   `get_position_detail(symbol) -> PositionDetail`: Get position detail. `quantity` and `available` are signed, same as `get_position()` and `get_available_position()`; it also carries `avg_price`, `market_value`, `unrealized_pnl`, `margin`, plus the long and short sides as `detail.long` and `detail.short` (non-negative quantities, available, cost, today/yesterday split, frozen quantity, last price). Items that are not available are `None`: backtests have no today/yesterday split, frozen quantity or per-symbol margin; in live trading it depends on what the broker reports.
 *   `positions -> Dict[str, float]`: Get all positions by symbol (read-only property).
 *   `self.position.entry_price -> float`: Get the current symbol's average entry price via the `Position` helper.
@@ -1684,6 +1685,35 @@ print(result.orders_df[["status", "quantity", "reject_reason"]])
 *   Within the same callback, a rejected order still counts as pending until the callback returns (same as a built-in risk rejection): an `order_target*` call right after it treats it as pending quantity. To place a replacement order, do it in `on_reject` or in the next callback.
 *   The checks belong to "this run": they are not checkpointed and do not stay on the strategy instance after the run ends. When resuming with `run_from_checkpoint`, pass `pre_trade_checks` again; without it the resumed segment has no checks. `run_grid_search` / `run_walk_forward` forward it through `**kwargs` to every backtest; with multiple processes (`max_workers > 1`) the checks must be picklable (module-level functions, not lambdas or closures), otherwise a `TypeError` is raised before any task is dispatched.
 *   A check written as a lambda shows up as `<lambda>` in the reject reason; prefer a named function.
+
+### Options access: `self.option` {: #strategy-option }
+
+`self.option` is a read-only entry point on the strategy. It is created on first access and costs nothing when unused. This version only reads contracts and positions; it does not include pricing, implied volatility or Greeks. Backtests, paper sessions and broker-live sessions behave the same way.
+
+*   `option.expiries(underlying) -> List[int]`: expiry dates (YYYYMMDD) of the registered options on that underlying, ascending and de-duplicated.
+*   `option.contracts(underlying, expiry=None, option_type=None) -> List[InstrumentSnapshot]`: registered option contracts of the underlying, optionally filtered by expiry and by `"CALL"` / `"PUT"` (case-insensitive). Sorted by expiry, strike, calls first. Returns an empty list when the underlying has no options; an invalid `option_type` raises `ValueError`.
+*   `option.chain(underlying, expiry=None) -> pandas.DataFrame`: one row per contract with the fixed columns `symbol`, `option_type`, `strike`, `expiry`, `days_to_expiry`, `multiplier`, `last_price`, `position`, `projected_position`. Columns are NaN when there is no quote or no current trading day; an empty result still has the columns.
+*   `option.positions(underlying=None) -> Dict[str, float]`: option positions currently held (non-zero quantity), optionally for one underlying.
+*   `option.days_to_expiry(symbol) -> int`: calendar days from the current trading day to expiry, negative once expired; in backtests it follows backtest time. Raises `KeyError` for an unregistered contract and `ValueError` for a non-option.
+
+Also new: `Strategy.get_projected_position(symbol=None) -> float`, the settled position plus open orders and the orders just submitted in the current callback, i.e. where the position will end up. It works for stocks and futures too.
+
+```python
+from akquant import Strategy
+
+
+class OptionChainDemo(Strategy):
+    def on_bar(self, bar):
+        for underlying in {s.underlying_symbol for s in self.option.contracts(bar.symbol)}:
+            chain = self.option.chain(underlying)
+            print(chain[["symbol", "strike", "days_to_expiry", "position"]])
+        print(self.option.positions(), self.get_projected_position(bar.symbol))
+```
+
+Notes:
+
+*   In a backtest the registry inside `on_start` is still the preliminary snapshot, so option contracts are only fully readable from the first market callback.
+*   In live sessions the contract snapshots come from `run_live(instruments=[...])`; option type, strike, expiry and underlying are read from the `Instrument` objects you pass.
 
 ## 6. Analysis
 
