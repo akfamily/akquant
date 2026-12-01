@@ -3076,6 +3076,7 @@ class FunctionalStrategy(Strategy):
         context: Optional[Dict[str, Any]] = None,
         on_bars: Optional[Callable[[Any, Any], None]] = None,
         run_info: Optional[Mapping[str, Any]] = None,
+        _is_live: bool = False,
     ):
         """Initialize the FunctionalStrategy."""
         super().__init__()
@@ -3093,6 +3094,8 @@ class FunctionalStrategy(Strategy):
         # 函数式策略的 initialize 相当于策略类的 on_start 之前的准备: 在它之前写入,
         # 让 initialize(ctx) 里也能读 ctx.run_info(运行入口开跑前还会再写一次同值)。
         self._framework_run_info = freeze_run_info(run_info)
+        # 同理: 实盘入口构造时传 True, initialize(ctx) 里读到的 ctx.is_live 才对
+        self._framework_is_live = bool(_is_live)
         self._initialize = initialize
         self._on_bar_func = on_bar
         self._on_start_func = on_start
@@ -4067,6 +4070,8 @@ def run_backtest(
     for current_strategy in all_strategy_instances:
         ensure_run_info_untampered(current_strategy)
         current_strategy._framework_run_info = frozen_run_info
+        # 回测里 is_live 恒为 False: 实例上残留的实盘标记不带进回测
+        current_strategy._framework_is_live = False
     indicator_recorder = _attach_indicator_recorder(
         stream_emitter=indicator_stream_emitter,
         strategy_instance=strategy_instance,
@@ -6838,6 +6843,7 @@ def run_from_checkpoint(
         # 运行信息以本次调用为准(存档里本就没有, 见 Strategy.__getstate__)
         ensure_run_info_untampered(current_strategy)
         current_strategy._framework_run_info = frozen_run_info
+        current_strategy._framework_is_live = False
         setattr(
             current_strategy,
             "_strategy_fill_policy_map",

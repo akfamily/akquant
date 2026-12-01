@@ -1027,6 +1027,20 @@ class MyStrategy(Strategy):
         self.replace_history(history)                   # 形态同 run_live(preload_history=)
 ```
 
+`replace_history` 只能在实盘会话里调用。回测与实盘共用同一份策略代码时，用只读属性 `self.is_live`
+包住手动的调用（`run_live` 的会话里为 `True`，模拟盘也算；回测里为 `False`）：
+
+```python
+class MyStrategy(Strategy):
+    def on_pre_open(self, event):
+        if not self.is_live:                            # 回测：历史由传入的数据决定
+            return
+        self.replace_history(fetch_my_history())
+```
+
+更省事的做法是交给框架：[`run_live(history_refresh="pre_open")`](#history-refresh) 只是 `run_live`
+的参数，策略里不写替换代码，也就不需要判断。
+
 对 `data` 里出现的每个标的：
 
 - 基础周期历史清空后按新数据重灌；`subscribe_bars` 订阅的窗口历史与正在形成的窗口由新数据重新

@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import functools
 import math
 import numbers
 import random
@@ -403,6 +404,23 @@ class _StrategyCallbackFanout:
             self._safe_callback(strategy, "on_portfolio_update", snapshot)
 
 
+def _clears_live_mark(run: Callable[..., None]) -> Callable[..., None]:
+    """包住 ``LiveRunner.run``: 无论怎样退出, 都把各策略实例的 ``is_live`` 复位.
+
+    标记在任何 ``on_start`` 之前就写上了, 之后的装配步骤(槽位策略的 ``on_start``、
+    等柜台就绪等)都可能抛错使会话起不来, 所以复位不能只放在主循环的 ``finally`` 里。
+    """
+
+    @functools.wraps(run)
+    def wrapper(self: "LiveRunner", *args: Any, **kwargs: Any) -> None:
+        try:
+            run(self, *args, **kwargs)
+        finally:
+            self._clear_live_mark()
+
+    return wrapper
+
+
 class LiveRunner:
     """
     Live/Paper Trading Runner.
@@ -725,6 +743,7 @@ class LiveRunner:
             for inst in instruments
         )
 
+    @_clears_live_mark
     def run(
         self,
         cash: float = 1_000_000.0,
@@ -845,6 +864,10 @@ class LiveRunner:
             current_strategy._framework_run_info = getattr(
                 self, "_run_info", EMPTY_RUN_INFO
             )
+            # 实盘标记(self.is_live): 早于任何 on_start —— 槽位策略的 on_start 由
+            # _dispatch_slot_strategy_start 触发, 那时会话句柄还没挂上, 不能拿句柄
+            # 当判据。复位见 _clears_live_mark。
+            current_strategy._framework_is_live = True
         # 运行时配置下发放在最前: error_mode 等字段影响 on_start 自身的异常
         # 处理与指标声明(self.I 在 on_start 里调用) —— 主策略的 on_start 由
         # Rust 在 engine.run() 内触发, 槽位由 _dispatch_slot_strategy_start
@@ -1128,8 +1151,25 @@ class LiveRunner:
                 on_bars=getattr(self, "on_bars", None),
                 context=getattr(self, "context", {}),
                 run_info=getattr(self, "_run_info", EMPTY_RUN_INFO),
+                # initialize 在构造函数里执行: 让它读到的 ctx.is_live 已是 True
+                _is_live=True,
             )
         raise TypeError("strategy must be Strategy type/instance or callable")
+
+    def _clear_live_mark(self) -> None:
+        """会话结束(含起不来): 主策略与各槽位策略的 ``is_live`` 恢复为 ``False``.
+
+        排在 ``on_stop`` 之后(``on_stop`` 在 ``run`` 自己的 ``finally`` 里派发), 所以
+        ``on_stop`` 里读到的仍是 ``True``。按 getattr 取: 允许绕过 ``__init__`` 的
+        调用方。
+        """
+        targets = [
+            getattr(self, "_stop_target_strategy", None),
+            *(getattr(self, "_stop_target_slot_strategies", None) or {}).values(),
+        ]
+        for target in targets:
+            if target is not None:
+                target._framework_is_live = False
 
     def _build_strategy_topology(self) -> tuple[Strategy, Dict[str, Strategy], str]:
         strategy_instance = self._build_strategy_instance(self.strategy_cls)

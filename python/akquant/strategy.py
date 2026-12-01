@@ -443,6 +443,9 @@ class Strategy:
     # 实盘会话句柄(同会话的全部策略实例与订阅标的): 只在 run_live 运行期间非空,
     # replace_history 靠它判断"在实盘会话里"并找到要一起重建的其他实例。
     _framework_live_session: Any
+    # is_live 的内容: run_live 在任何 on_start 之前写 True、会话结束时写回 False。
+    # 与上面的会话句柄分开: 句柄紧贴主循环才挂上(晚于槽位策略的 on_start)。
+    _framework_is_live: bool
     _framework_emit_previous_portfolio_snapshot: bool
     _framework_current_callback: Optional[str]
     _framework_current_order: Optional[Any]
@@ -718,6 +721,7 @@ class Strategy:
         instance._framework_use_previous_account_snapshot = False
         instance._framework_prestart_ctx = None
         instance._framework_live_session = None
+        instance._framework_is_live = False
         instance._framework_previous_account_details = None
         instance._framework_emit_previous_portfolio_snapshot = False
         instance._framework_current_callback = None
@@ -776,6 +780,7 @@ class Strategy:
         state.pop("_framework_prestart_ctx", None)
         # 实盘会话句柄与"替换历史已覆盖到哪"都只属于那一次会话。
         state.pop("_framework_live_session", None)
+        state.pop("_framework_is_live", None)
         state.pop("_replaced_history_tails", None)
         # 运行信息属于"这一次运行", 不是策略状态: 不入存档, 也不随 pickle 带到别处;
         # 续跑与子进程里由运行入口按本次传入的值重新写入。
@@ -846,6 +851,8 @@ class Strategy:
         self.__dict__.update(state)
         # 不入存档(见 __getstate__); 即使旧对象的 state 里带着也丢弃
         self._framework_run_info = EMPTY_RUN_INFO
+        # 恢复出来的实例不在任何实盘会话里, 直到再次交给 run_live
+        self._framework_is_live = False
         # 注意判 state 而非 self.__dict__: __new__ 已预置 _cost_config 默认,
         # 故必须看"传入 snapshot 是否带 _cost_config"来区分新旧格式。
         if "_cost_config" not in state:
@@ -4205,6 +4212,38 @@ class Strategy:
             "run_info 是只读属性: 内容由运行入口传入, 请用 run_backtest(run_info=...) "
             "或 run_live(run_info=...) 设置; 策略里要改动请先复制, "
             "如 info = dict(self.run_info)"
+        )
+
+    @property
+    def is_live(self) -> bool:
+        """当前是否处在实盘会话里(只读), 供回测与实盘共用的策略代码分支.
+
+        ``run_live`` 启动的会话里为 ``True``: 模拟盘(``trading_mode="paper"``, 含回放
+        行情 ``broker="replay"``)与经柜台交易(``trading_mode="broker_live"``)都算, 不
+        区分两者。``run_backtest``、``run_grid_search``、``run_walk_forward``、
+        ``run_from_checkpoint`` 里为 ``False``。
+
+        - 从 ``on_start`` 起就是本次运行的值, 直到 ``on_stop`` 结束(实盘会话的
+          ``on_stop`` 里仍为 ``True``); 主策略、各槽位策略与指标脚本一致。函数式策略用
+          ``ctx.is_live``, ``initialize`` 里也可读。
+        - 策略类的 ``__init__`` 里还没交给运行入口, 为 ``False``; ``run_live`` 返回后
+          恢复为 ``False``。
+        - 不随 pickle 保存: 恢复出来的实例为 ``False``, 直到再次交给 ``run_live``。
+
+        典型用法是包住只能在实盘会话里调用的接口, 如 ``replace_history``::
+
+            if self.is_live:
+                self.replace_history(new_history)
+
+        :return: 实盘会话里为 ``True``, 否则为 ``False``
+        """
+        return bool(getattr(self, "_framework_is_live", False))
+
+    @is_live.setter
+    def is_live(self, value: Any) -> None:
+        raise AttributeError(
+            "is_live 是只读属性: 由运行入口决定(run_live 的会话里为 True, 回测为 "
+            "False), 不能赋值; 策略自己的标记请换一个属性名"
         )
 
     def order_target(

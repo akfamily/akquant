@@ -1161,6 +1161,24 @@ class MyStrategy(Strategy):
         self.replace_history(history)                   # same shapes as run_live(preload_history=)
 ```
 
+`replace_history` may only be called in a live session. When the same strategy
+code runs in backtests and live sessions, guard the manual call with the
+read-only property `self.is_live` (`True` in a `run_live` session, paper
+trading included; `False` in a backtest):
+
+```python
+class MyStrategy(Strategy):
+    def on_pre_open(self, event):
+        if not self.is_live:                            # backtest: history comes from the data passed in
+            return
+        self.replace_history(fetch_my_history())
+```
+
+Letting the framework do it is simpler still:
+[`run_live(history_refresh="pre_open")`](#history-refresh) is a `run_live`
+argument only, so the strategy contains no replacement code and needs no
+check.
+
 For every symbol present in `data`:
 
 - the base-period history is cleared and refilled; window history
