@@ -8,6 +8,7 @@ nullable 语义、流字段(1.9), 以及复盘出口的按周期过滤。
 """
 
 import json
+import logging
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -250,8 +251,10 @@ def test_plot_kline_review_accepts_freq_filter(tmp_path: Path) -> None:
         filename=str(out),
         indicator_freqs=("1d",),
     )
-    assert Path(path).exists()
-    assert Path(path).read_text(encoding="utf-8")
+    html = Path(path).read_text(encoding="utf-8")
+    # 过滤确实生效: 页面里只剩被选中的周期的指标
+    assert "ma_day" in html
+    assert "ma_min" not in html
 
 
 # --------------------------------------------------------------- 适配层
@@ -519,3 +522,384 @@ def test_empty_freq_filter_is_allowed() -> None:
     result = _run()
     payload = build_review_payload(result, _daily_market_data(), indicator_freqs=())
     assert payload["symbols"][0]["indicators"] == []
+
+
+# --------------------------------------------------------------- 维护者补充
+
+
+def test_definition_freq_first_value_wins_and_points_follow_definition() -> None:
+    """同一键先后给出不同周期: 定义保留首个非空值, 之后的点都带定义的周期."""
+    payloads: List[Dict[str, str]] = []
+    recorder = IndicatorRecorder(
+        stream_emitter=lambda event_type, symbol, level, payload: payloads.append(
+            payload
+        )
+    )
+    for index, freq in enumerate(("1d", "5min", None)):
+        recorder.record(
+            name="x",
+            value=1.0,
+            symbol=SYMBOL,
+            timestamp=(index + 1) * 60_000_000_000,
+            owner_strategy_id="_default",
+            freq=freq,
+        )
+    assert recorder.build_payload()["definitions"][0]["freq"] == "1d"
+    assert [payload["freq"] for payload in payloads] == ["1d", "1d", "1d"]
+
+
+def test_streaming_sink_point_and_snapshot_carry_freq() -> None:
+    """实盘的流式采集器: point 与 snapshot item 同样带 ``freq``."""
+    from akquant.live._stream_sink import StreamingIndicatorSink
+
+    events: List[Any] = []
+    sink = StreamingIndicatorSink(events.append)
+    sink.record(
+        name="ma_day",
+        value=1.0,
+        symbol=SYMBOL,
+        timestamp=1,
+        owner_strategy_id="a",
+        freq="1D",
+    )
+    sink.record(
+        name="ma_min", value=2.0, symbol=SYMBOL, timestamp=1, owner_strategy_id="a"
+    )
+    sink.flush_stream_snapshot()
+
+    messages = [aq.to_indicator_message(event) for event in events]
+    points = {
+        message["indicator"]["indicator_key"]: message["indicator"]["freq"]
+        for message in messages
+        if message is not None and message["type"] == "point"
+    }
+    assert points == {"ma_day": "1d", "ma_min": ""}
+    snapshots = [
+        message
+        for message in messages
+        if message is not None and message["type"] == "snapshot"
+    ]
+    assert len(snapshots) == 1
+    assert {
+        item["indicator_key"]: item["freq"]
+        for item in snapshots[0]["snapshot"]["items"]
+    } == {"ma_day": "1d", "ma_min": ""}
+
+
+def test_backtest_stream_freq_matches_definitions() -> None:
+    """回测里流事件的 ``freq`` 与定义行一致(空串对应 None)."""
+    events: List[Any] = []
+    result = _run(on_event=events.append)
+    defs = result.indicator_definitions
+    expected = {
+        key: (freq or "") for key, freq in zip(defs["indicator_key"], defs["freq"])
+    }
+    seen: Dict[str, set[str]] = {}
+    for event in events:
+        if not aq.is_indicator_stream_event(event):
+            continue
+        message = aq.to_indicator_message(event)
+        if message is None or message["type"] != "point":
+            continue
+        point = message["indicator"]
+        seen.setdefault(point["indicator_key"], set()).add(point["freq"])
+    assert seen == {key: {freq} for key, freq in expected.items()}
+    assert expected == {"ma_day": "1d", "ma_min": ""}
+
+
+def test_definitions_fold_blank_freq_to_none() -> None:
+    """外部采集器给出的空白 ``freq`` 在定义表里是 None, 列为 object."""
+    result = _run()
+    rows = [dict(row) for row in result.indicator_outputs["definitions"]]
+    for row in rows:
+        if row["indicator_key"] == "ma_min":
+            row["freq"] = "  "
+    result.indicator_outputs = dict(result.indicator_outputs, definitions=rows)
+    result.__dict__.pop("indicator_definitions", None)
+    defs = result.indicator_definitions
+    assert defs["freq"].dtype == object
+    assert dict(zip(defs["indicator_key"], defs["freq"]))["ma_min"] is None
+
+
+def test_plain_series_carries_window_freq() -> None:
+    """非 candle 的 series 也带各自的 ``freq``."""
+    result = _run()
+    segment = build_review_payload(result, _daily_market_data())["symbols"][0]
+    assert {item["indicator_key"]: item["freq"] for item in segment["indicators"]} == {
+        "ma_day": "1d",
+        "ma_min": None,
+    }
+
+
+def test_review_entries_forward_indicator_filter(tmp_path: Path) -> None:
+    """``plot_kline_review`` 与 ``result.viz.review()`` 都把谓词传到 payload."""
+    from akquant.lwc import plot_kline_review
+
+    result = _run()
+
+    def only_base(definition: Any) -> bool:
+        return definition.get("freq") is None
+
+    for name, render in (
+        ("plot", plot_kline_review),
+        ("viz", lambda *args, **kwargs: result.viz.review(*args[1:], **kwargs)),
+    ):
+        path = render(
+            result,
+            _daily_market_data(),
+            filename=str(tmp_path / f"{name}.html"),
+            indicator_filter=only_base,
+        )
+        html = Path(path).read_text(encoding="utf-8")
+        assert "ma_min" in html, name
+        assert "ma_day" not in html, name
+
+
+# ------------------------------------------- 同一键先后给不同周期: 两个采集器同口径
+
+FREQ_SEQUENCE = (None, "1d", "5min", None)
+
+
+def _point_freqs(kind: str, freqs: Any = FREQ_SEQUENCE) -> List[str]:
+    """同一键依次以 ``freqs`` 上报, 返回各个点的流事件里的 ``freq``."""
+    from akquant.live._stream_sink import StreamingIndicatorSink
+
+    payloads: List[Dict[str, str]] = []
+    sink: Any
+    if kind == "backtest":
+        sink = IndicatorRecorder(
+            stream_emitter=lambda event_type, symbol, level, payload: payloads.append(
+                payload
+            )
+        )
+    else:
+        sink = StreamingIndicatorSink(
+            lambda event: payloads.append(dict(event["payload"]))
+        )
+    for index, freq in enumerate(freqs):
+        sink.record(
+            name="x",
+            value=1.0,
+            symbol=SYMBOL,
+            timestamp=(index + 1) * 60_000_000_000,
+            owner_strategy_id="_default",
+            freq=freq,
+        )
+    return [payload["freq"] for payload in payloads]
+
+
+def _freq_warnings(caplog: pytest.LogCaptureFixture) -> List[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.WARNING and "周期" in record.getMessage()
+    ]
+
+
+@pytest.mark.parametrize("kind", ["backtest", "live"])
+def test_both_sinks_keep_first_freq_and_warn_once(
+    kind: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """回测与实盘采集器: 首个非空周期定下后不再变, 不同的周期只告警一次."""
+    with caplog.at_level(logging.WARNING):
+        freqs = _point_freqs(kind, (None, "1d", "5min", None, "5min", "1h", "1D"))
+    assert freqs == ["", "1d", "1d", "1d", "1d", "1d", "1d"]
+    warned = _freq_warnings(caplog)
+    assert len(warned) == 1, warned
+    # 写明键、已定的周期与被忽略的周期
+    assert "'x'" in warned[0] and "'1d'" in warned[0] and "'5min'" in warned[0]
+
+
+def test_backtest_and_live_sinks_agree_on_freq_sequence() -> None:
+    """同一序列在两个采集器上发出的点逐个相同."""
+    assert _point_freqs("backtest") == _point_freqs("live") == ["", "1d", "1d", "1d"]
+
+
+@pytest.mark.parametrize("kind", ["backtest", "live"])
+def test_consistent_freq_does_not_warn(
+    kind: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """周期前后一致(含空值与大小写不同的同一标签)不告警."""
+    with caplog.at_level(logging.WARNING):
+        assert _point_freqs(kind, (None, "1d", None, "1D")) == ["", "1d", "1d", "1d"]
+    assert not _freq_warnings(caplog)
+
+
+def test_live_sink_freq_is_per_owner_and_key() -> None:
+    """实盘采集器按 ``(owner, key)`` 记周期: 不同 owner 的同名键互不影响."""
+    from akquant.live._stream_sink import StreamingIndicatorSink
+
+    events: List[Any] = []
+    sink = StreamingIndicatorSink(events.append)
+    for owner, name, freq in (
+        ("a", "x", "1d"),
+        ("b", "x", None),
+        ("a", "y", "5min"),
+        ("a", "x", None),
+        ("b", "x", None),
+    ):
+        sink.record(
+            name=name,
+            value=1.0,
+            symbol=SYMBOL,
+            timestamp=1,
+            owner_strategy_id=owner,
+            freq=freq,
+        )
+    seen = [
+        (
+            event["payload"]["owner_strategy_id"],
+            event["payload"]["indicator_key"],
+            event["payload"]["freq"],
+        )
+        for event in events
+    ]
+    assert seen == [
+        ("a", "x", "1d"),
+        ("b", "x", ""),
+        ("a", "y", "5min"),
+        ("a", "x", "1d"),
+        ("b", "x", ""),
+    ]
+    sink.flush_stream_snapshot()
+    snapshot = aq.to_indicator_message(events[-1])
+    assert snapshot is not None and snapshot["type"] == "snapshot"
+
+
+@pytest.mark.parametrize("kind", ["backtest", "live"])
+def test_freq_survives_reset_series(kind: str) -> None:
+    """重建标记不清掉已定的周期: 重建前后同一条线的 ``freq`` 一致."""
+    from akquant.live._stream_sink import StreamingIndicatorSink
+
+    payloads: List[Dict[str, str]] = []
+    sink: Any
+    if kind == "backtest":
+        sink = IndicatorRecorder(
+            stream_emitter=lambda event_type, symbol, level, payload: payloads.append(
+                payload
+            )
+        )
+    else:
+        sink = StreamingIndicatorSink(
+            lambda event: payloads.append(dict(event["payload"]))
+        )
+
+    def record(index: int, freq: Any) -> None:
+        sink.record(
+            name="x",
+            value=1.0,
+            symbol=SYMBOL,
+            timestamp=(index + 1) * 60_000_000_000,
+            owner_strategy_id="_default",
+            freq=freq,
+            phase="preload" if index == 1 else "run",
+        )
+
+    record(0, "1d")
+    sink.reset_series(
+        symbol=SYMBOL,
+        series=[("_default", "x")],
+        reason="replace_history",
+        timestamp=120_000_000_000,
+    )
+    record(1, None)
+    record(2, "1d")
+    assert [payload["freq"] for payload in payloads if "freq" in payload] == [
+        "1d",
+        "1d",
+        "1d",
+    ]
+
+
+def test_live_window_indicator_keeps_freq_through_preload_and_rebuild() -> None:
+    """实盘: ``self.I(freq=)`` 的点在预热回放、实时与重建回放阶段都带同一周期."""
+    from akquant import AssetType, Instrument, run_live
+
+    base = pd.Timestamp("2024-01-02 10:01:00", tz="Asia/Shanghai")
+
+    def bar(close: float, minute: int) -> Bar:
+        return Bar(
+            timestamp=int((base + pd.Timedelta(minutes=minute)).value),
+            open=close,
+            high=close + 0.5,
+            low=close - 0.5,
+            close=close,
+            volume=1000.0,
+            symbol=SYMBOL,
+        )
+
+    class Live(Strategy):
+        def __init__(self) -> None:
+            super().__init__()
+            self.subscribe_bars("2min")
+
+        def on_start(self) -> None:
+            self.base_ma = self.I(aq.SMA(2), name="base_ma", plot=True)
+            self.win_ma = self.I(aq.SMA(2), name="win_ma", freq="2min", plot=True)
+
+        def on_bar(self, bar_: Bar) -> None:
+            if int(bar_.timestamp) == int((base + pd.Timedelta(minutes=7)).value):
+                self.replace_history([bar(100.0 + m, m) for m in range(8)])
+
+    events: List[Any] = []
+    run_live(
+        strategy_cls=Live,
+        instruments=[
+            Instrument(
+                symbol=SYMBOL,
+                asset_type=AssetType.Stock,
+                multiplier=1.0,
+                margin_ratio=1.0,
+                tick_size=0.01,
+                lot_size=1,
+                option_type=None,
+                strike_price=None,
+                expiry_date=None,
+            )
+        ],
+        broker="replay",
+        trading_mode="paper",
+        gateway_options={
+            "bars": [bar(10.0 + m, m) for m in range(12)],
+            "freq": "1min",
+        },
+        cash=1_000_000.0,
+        show_progress=False,
+        duration="60s",
+        on_event=events.append,
+        preload_history=[bar(5.0 + m, m - 10) for m in range(10)],
+    )
+    messages = aq.to_indicator_messages(events)
+    # 三段: 启动时的预热回放 -> 实时 -> 重建标记之后的回放与实时
+    seen: Dict[str, Dict[tuple[str, str], set[str]]] = {}
+    stage = "before_reset"
+    for message in messages:
+        if message["type"] == "reset":
+            stage = "after_reset"
+        if message["type"] != "point":
+            continue
+        point = message["indicator"]
+        seen.setdefault(point["indicator_key"], {}).setdefault(
+            (stage, point["phase"]), set()
+        ).add(point["freq"])
+    stages = {
+        ("before_reset", "preload"),
+        ("before_reset", "run"),
+        ("after_reset", "preload"),
+        ("after_reset", "run"),
+    }
+    assert seen["win_ma"] == {key: {"2min"} for key in stages}
+    assert seen["base_ma"] == {key: {""} for key in stages}
+
+
+def test_declared_indicator_freq_is_untouched_by_first_freq_rule(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """``self.I(freq=)`` 声明的指标不受影响: 周期照旧, 也不告警."""
+    with caplog.at_level(logging.WARNING):
+        defs = _run().indicator_definitions
+    assert dict(zip(defs["indicator_key"], defs["freq"])) == {
+        "ma_day": "1d",
+        "ma_min": None,
+    }
+    assert not _freq_warnings(caplog)

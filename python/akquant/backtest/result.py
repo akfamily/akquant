@@ -1671,14 +1671,19 @@ class BacktestResult:
         # (是一个有意义的取值, 不是"未知")。外部 sink 的旧定义行、1.7 版协议的
         # sink 与不带 freq 的手写点都落在这里。NaN 一并归一成 None, 免得 JSON 与
         # parquet 两个出口一个给 null 一个给 NaN。
-        frame["freq"] = [
-            (
-                None
-                if value is None or value != value or not str(value).strip()
-                else str(value)
-            )
-            for value in frame["freq"]
-        ]
+        # 显式 object: pandas 3 会把 [None, "1d"] 推断成 str 列, None 随之变成 NaN。
+        frame["freq"] = pd.Series(
+            [
+                (
+                    None
+                    if value is None or value != value or not str(value).strip()
+                    else str(value)
+                )
+                for value in frame["freq"]
+            ],
+            index=frame.index,
+            dtype=object,
+        )
         # 身份是 (owner, key); 外部 sink 未带 owner(None/NaN/空串)时按 "_default" 补齐
         frame["owner_strategy_id"] = [
             identity_of({"owner_strategy_id": owner})[0]

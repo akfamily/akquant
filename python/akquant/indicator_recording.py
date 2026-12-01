@@ -230,6 +230,47 @@ class SeriesKeyRegistry:
         return resolved
 
 
+class SeriesFreqRegistry:
+    """会话级登记表: 每个 ``(owner, key)`` 的驱动周期以首个非空值为准.
+
+    回测录制器与实盘 sink 共用, 两边口径必须一致: 周期属于定义而不是某个点,
+    定下之后该键的所有点都带它(包括之后不带周期的点)。之后再给出不同的非空
+    周期时忽略并告警, 每个键只告警一次。规模与声明数同阶, 不随点数增长。
+
+    重建标记(``reset_series``)不清这张表: 重建后回放的点仍属于同一条声明,
+    周期与重建前一致。
+    """
+
+    def __init__(self) -> None:
+        """初始化空登记表."""
+        self._freq_by_series: Dict[Tuple[str, str], str] = {}
+        self._warned: set[Tuple[str, str]] = set()
+
+    def settle(self, owner: str, key: str, freq: Optional[str]) -> str:
+        """登记本次给出的周期(已归一), 返回该键此刻应带的周期; 未定为空串."""
+        identity = (owner, key)
+        settled = self._freq_by_series.get(identity)
+        if not freq:
+            return settled or ""
+        if settled is None:
+            self._freq_by_series[identity] = freq
+            return freq
+        if settled != freq and identity not in self._warned:
+            self._warned.add(identity)
+            from .log import get_logger
+
+            get_logger("indicator").warning(
+                "指标键 %r(owner %s)的驱动周期已定为 %r, 之后给出的周期 %r 被"
+                "忽略: 同一个键的所有点只带一个周期。不同周期的指标请用不同的 "
+                "name",
+                key,
+                owner,
+                settled,
+                freq,
+            )
+        return settled
+
+
 def declare_plotted_indicators(
     strategy: Any, recorder: Any, names: Optional[list[str]] = None
 ) -> None:
@@ -334,6 +375,7 @@ class IndicatorRecorder:
             Tuple[str, str, int, int], list[Dict[str, Any]]
         ] = {}
         self._series_registry = SeriesKeyRegistry()
+        self._freq_registry = SeriesFreqRegistry()
         # 绘图对象只留最新状态, 身份是 (owner, symbol, drawing_id)
         self._drawings: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
 
@@ -455,11 +497,13 @@ class IndicatorRecorder:
             if not definition.get("group") and group_text:
                 definition["group"] = group_text
                 definition["role"] = role_text
-            if not definition.get("freq") and freq_text:
-                definition["freq"] = freq_text
         # 一个定义的所有点用同一个 freq: 先到的不带 freq 的点不能挡住后到的窗口
-        # 周期定义, 后到的缺 freq 的点也与定义保持一致(流里不至于一半有值一半空)。
-        effective_freq = _normalize_text(definition.get("freq"))
+        # 周期定义, 后到的缺 freq 或周期不同的点也与定义保持一致(与实盘 sink
+        # 共用同一张登记表的口径, 不同的周期在登记表里告警)。
+        effective_freq = self._freq_registry.settle(
+            strategy_id, indicator_key, freq_text
+        )
+        definition["freq"] = effective_freq or None
 
         instance_key = (strategy_id, symbol_text, indicator_key, meta_json)
         instance = self._instances.get(instance_key)
