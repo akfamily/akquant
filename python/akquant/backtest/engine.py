@@ -4070,6 +4070,8 @@ def run_backtest(
     for current_strategy in all_strategy_instances:
         ensure_run_info_untampered(current_strategy)
         current_strategy._framework_run_info = frozen_run_info
+        # 回测里 is_live 恒为 False: 实例上残留的实盘标记不带进回测
+        current_strategy._framework_is_live = False
     indicator_recorder = _attach_indicator_recorder(
         stream_emitter=indicator_stream_emitter,
         strategy_instance=strategy_instance,
@@ -6841,6 +6843,7 @@ def run_from_checkpoint(
         # 运行信息以本次调用为准(存档里本就没有, 见 Strategy.__getstate__)
         ensure_run_info_untampered(current_strategy)
         current_strategy._framework_run_info = frozen_run_info
+        current_strategy._framework_is_live = False
         setattr(
             current_strategy,
             "_strategy_fill_policy_map",

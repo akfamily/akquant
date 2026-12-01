@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **策略只读属性 `Strategy.is_live`**（#484 的后续）：回测与实盘共用同一份策略代码时，此前没有公开接口判断“当前是不是实盘会话”，而 `replace_history` 这类接口只能在实盘会话里调用。现在 `self.is_live` 在 `run_live` 启动的会话里为 `True`（模拟盘 `trading_mode="paper"`、回放行情 `broker="replay"` 与经柜台交易 `trading_mode="broker_live"` 都算，不区分两者），`run_backtest` / `run_grid_search` / `run_walk_forward` / `run_from_checkpoint` 里为 `False`。
+- **策略只读属性 `Strategy.is_live`**（#484 的后续）：回测与实盘共用同一份策略代码时，此前没有公开接口判断“当前是不是实盘会话”，而 `replace_history` 这类接口只能在实盘会话里调用。现在 `self.is_live` 在 `run_live` 启动的会话里为 `True`（模拟盘 `trading_mode="paper"`、回放行情 `broker="replay"` 与经柜台交易 `trading_mode="broker_live"` 都算，不加区分），`run_backtest` / `run_grid_search` / `run_walk_forward` / `run_from_checkpoint` 里为 `False`。
     - 从 `on_start` 起即为本次运行的值，直到 `on_stop` 结束（实盘会话的 `on_stop` 里仍为 `True`）；主策略、各槽位策略与 `indicators=` 的指标脚本一致。函数式策略用 `ctx.is_live`，`initialize` 里也可读。
     - 策略类的 `__init__` 里为 `False`；`run_live` 返回后（含会话没能启动的情况）恢复为 `False`；不随 pickle 保存，恢复出来的实例为 `False`。
     - 只读：赋值抛 `AttributeError`，`context` 里带 `is_live` 键同样报错。**此前在策略里用 `self.is_live = ...` 存自己的标记、又没有在类里定义 `is_live` 的代码会因此报错**，请换一个属性名；策略类（含 mixin）自己定义了 `is_live` 属性或方法的不受影响，仍以策略的定义为准。

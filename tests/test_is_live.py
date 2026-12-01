@@ -232,7 +232,8 @@ def test_same_instance_live_then_backtest_sees_false() -> None:
     strategy.pre_open.clear()
     _backtest(strategy)
     assert strategy.seen["stop"] is False
-    assert strategy.seen.get("start", False) is False
+    # 复用的实例不再执行 on_start(框架的既有行为), 所以这里没有 start 记录
+    assert "start" not in strategy.seen
     assert strategy.bars == [False] * 4
     assert strategy.pre_open and not any(strategy.pre_open)
 
@@ -450,3 +451,23 @@ def test_replace_history_in_slot_on_start_still_raises() -> None:
     assert slot.live_at_start is True
     assert isinstance(slot.error, RuntimeError), repr(slot.error)
     assert "回调" in str(slot.error)
+
+
+def test_backtest_entry_resets_a_stale_mark() -> None:
+    """回测里恒为 False 由回测入口自己保证: 实例上残留的标记不带进回测."""
+    probe = _Probe()
+    probe._framework_is_live = True
+    _backtest(probe)
+    assert probe.seen["start"] is False
+    assert probe.bars == [False] * 4
+    assert probe.is_live is False
+
+
+def test_pickle_state_never_carries_the_mark() -> None:
+    """存档状态里不带标记; 即便旧状态里带着, 恢复后也是 False."""
+    probe = _Probe()
+    probe._framework_is_live = True
+    assert "_framework_is_live" not in probe.__getstate__()
+    restored = _Probe.__new__(_Probe)
+    restored.__setstate__({"_framework_is_live": True})
+    assert restored.is_live is False
