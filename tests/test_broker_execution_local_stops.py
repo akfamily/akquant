@@ -166,3 +166,78 @@ def test_check_triggers_without_time_in_force_omits_key() -> None:
     ex.check_stop_triggers("X", last=9.4, high=9.6, low=9.3)
     sub = ex._submitter.orders[0]
     assert sub.get("time_in_force") is None
+
+
+class _SizingSubmitter(_Submitter):
+    """带数量推断的下单器: 记录推断时收到的参数, 返回预设的数量."""
+
+    def __init__(self, resolved: float) -> None:
+        super().__init__()
+        self.resolved = resolved
+        self.resolve_calls: list[dict[str, Any]] = []
+
+    def _resolve_quantity(self, **kw: Any) -> float:
+        self.resolve_calls.append(kw)
+        return self.resolved
+
+
+def _sizing_exec(resolved: float) -> BrokerExecution:
+    return BrokerExecution(
+        _S(), _Gw(), cast(BrokerStateCache, _Cache()), _SizingSubmitter(resolved)
+    )
+
+
+def test_stop_without_quantity_is_registered_with_the_resolved_quantity() -> None:
+    """没给数量的止损单按普通单的口径定出数量再登记, 触发时按该数量报出.
+
+    此前这类单以数量 0 登记, 触发时报不出任何委托, 等于没有止损。
+    """
+    ex = _sizing_exec(300.0)
+    receipt = ex.submit_order(
+        symbol="X", side="Sell", order_type="StopMarket", trigger_price=9.5
+    )
+    assert receipt.primary.startswith("LSTOP-")
+    assert ex._submitter.resolve_calls == [
+        {"symbol": "X", "side": "Sell", "price": None, "quantity": None}
+    ]
+    ex.check_stop_triggers("X", last=9.4, high=9.6, low=9.3)
+    assert [o["quantity"] for o in ex._submitter.orders] == [300.0]
+
+
+def test_stop_with_explicit_quantity_does_not_consult_the_resolver() -> None:
+    """给了数量的止损单照旧: 不推断, 按给出的数量登记."""
+    ex = _sizing_exec(300.0)
+    ex.submit_order(
+        symbol="X",
+        side="Sell",
+        quantity=100,
+        order_type="StopMarket",
+        trigger_price=9.5,
+    )
+    assert ex._submitter.resolve_calls == []
+    ex.check_stop_triggers("X", last=9.4, high=9.6, low=9.3)
+    assert [o["quantity"] for o in ex._submitter.orders] == [100]
+
+
+def test_stop_resolving_to_zero_is_not_registered() -> None:
+    """推断出的数量为 0(没有可卖持仓): 返回空回执, 不留一张永不报单的止损."""
+    ex = _sizing_exec(0.0)
+    receipt = ex.submit_order(
+        symbol="X", side="Sell", order_type="StopMarket", trigger_price=9.5
+    )
+    assert receipt.order_ids == () and not receipt.failure
+    assert ex.get_open_orders("X") == []
+
+
+def test_stop_with_non_positive_quantity_is_not_registered() -> None:
+    """明确给了 0 的止损单同样不登记."""
+    ex = _exec()
+    receipt = ex.submit_order(
+        symbol="X",
+        side="Sell",
+        quantity=0,
+        order_type="StopMarket",
+        trigger_price=9.5,
+    )
+    assert receipt.order_ids == ()
+    assert ex.get_open_orders("X") == []

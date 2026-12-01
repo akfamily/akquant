@@ -249,6 +249,8 @@ class BrokerExecution:
             or kwargs.get("trail_offset") is not None
             or is_stop_order_type(kwargs.get("order_type"))
         ):
+            if not self._resolve_local_stop_quantity(kwargs):
+                return OrderReceipt(group_id="", order_ids=(), legs=())
             # 止损单在提交(登记进本地簿)时过一次下单前检查, 触发转报时不再检查;
             # 框架代为提交的 bracket 止损子单不检查。
             if not take_pre_trade_exemption():
@@ -268,12 +270,41 @@ class BrokerExecution:
         self._track_pending_legs(receipt, kwargs)
         return receipt
 
+    def _resolve_local_stop_quantity(self, kwargs: dict[str, Any]) -> bool:
+        """登记前把止损单的数量定下来(写回 kwargs), 返回这张单是否值得登记.
+
+        没给数量时与普通单同口径推断(卖出取可用持仓, 买入走 sizer), 对齐回测里
+        “不给数量的卖出止损按持仓挂出”的行为; 此前这类单以数量 0 登记, 触发时
+        报不出任何委托, 等于没有止损。数量不为正的单不登记(回测同样返回空单)。
+        """
+        quantity = kwargs.get("quantity")
+        if quantity is None:
+            resolver = getattr(self._submitter, "_resolve_quantity", None)
+            if callable(resolver):
+                quantity = resolver(
+                    symbol=_resolve_symbol(self._s, kwargs.get("symbol")),
+                    side=str(kwargs.get("side", "Buy")),
+                    price=kwargs.get("price"),
+                    quantity=None,
+                )
+                kwargs["quantity"] = quantity
+        if float(quantity or 0.0) > 0:
+            return True
+        logger.warning(
+            "止损单数量不为正, 未登记: symbol=%s side=%s quantity=%s"
+            "(未指定数量的卖出止损按可用持仓推断, 当前可用持仓为 0)",
+            kwargs.get("symbol"),
+            kwargs.get("side", "Buy"),
+            quantity,
+        )
+        return False
+
     def _reject_local_stop_by_pre_trade_checks(
         self, kwargs: dict[str, Any]
     ) -> OrderReceipt | None:
         """本地止损单登记之前跑下单前检查: 被拒返回拒单回执(不登记), 否则 None.
 
-        没给数量(或数量不为正)的止损单触发时本来就不会报出任何委托, 不检查。
+        数量已由 :meth:`_resolve_local_stop_quantity` 定下, 到这里一定为正。
         """
         checker = getattr(
             self._submitter, "reject_stop_order_by_pre_trade_checks", None

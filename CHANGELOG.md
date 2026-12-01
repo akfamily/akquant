@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - 检查应当无状态：同一个检查对象被本次运行的全部策略共用。它针对经策略公开下单接口提交的委托，不是防范策略代码本身的安全边界。
     - 不传或传空列表时行为与结果同之前完全一致。检查列表不入存档，运行结束后也不留在策略实例上；`run_from_checkpoint` 同样接受 `pre_trade_checks`，续跑时需重新传入，不传则续跑段没有检查；`run_grid_search` 多进程时检查须可 pickle。
 
+### Fixed
+- **实盘柜台下没给数量的止损单不生效**：`sell(trigger_price=...)` 这类不给数量的止损单在回测里按持仓挂出，实盘柜台（`broker_live`）下却以数量 0 登记进本地止损簿，触发时报不出任何委托，等于没有止损，也没有任何提示。现在登记前先按普通单的口径定出数量（卖出取可用持仓，买入走 sizer）；定出的数量不为正时不登记、返回空回执并记一条告警。给了数量的止损单不受影响。
+
 ### Changed
 - **期权卖方保证金改为模型接口**：四种保证金模型（`RATIO`、`CHINA_SINGLE_LEG`、`US_BROKER_SINGLE_LEG`、`US_BROKER_SINGLE_LEG_VOL_ADJUSTED`）由引擎里的一段分支改写为四个独立的内置模型，计算时模型还能拿到标的合约。计算结果不变，`option_margin_model` 的取值与缺省值不变；这是为后续加入交易所口径的模型做准备。
 
