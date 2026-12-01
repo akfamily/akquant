@@ -417,6 +417,7 @@ def _clears_live_mark(run: Callable[..., None]) -> Callable[..., None]:
             run(self, *args, **kwargs)
         finally:
             self._clear_live_mark()
+            self._restore_wrapped_callbacks()
 
     return wrapper
 
@@ -1156,6 +1157,37 @@ class LiveRunner:
             )
         raise TypeError("strategy must be Strategy type/instance or callable")
 
+    def _wrap_callback(self, target: Any, name: str, wrapper: Any) -> None:
+        """把 ``target`` 实例上的回调 ``name`` 换成 ``wrapper``, 并登记原状.
+
+        会话期间装到策略实例上的包装(到点停下、数满停下、回调后冲刷指标快照、
+        信号源的拒单钩子)只属于这一次会话, 一律经这里装, 由
+        ``_restore_wrapped_callbacks`` 在会话结束时按相反顺序摘掉。留在实例上的话,
+        同一个实例再交给 ``run_live`` 会被上次的计数器或时限立刻中断, 交给
+        ``run_backtest`` 则直接抛 ``KeyboardInterrupt``。
+
+        登记的是"实例自己的 ``__dict__`` 里原先有没有这个名字、值是什么": 没有就
+        在还原时删掉(回调重新解析到策略类的方法), 有就放回原值(用户自己挂在实例上
+        的回调不受影响)。按 ``__dict__`` 取登记表: 允许绕过 ``__init__`` 的调用方。
+        """
+        state = vars(target)
+        records = self.__dict__.setdefault("_wrapped_callbacks", [])
+        records.append((target, name, name in state, state.get(name)))
+        setattr(target, name, wrapper)
+
+    def _restore_wrapped_callbacks(self) -> None:
+        """摘掉本次会话装到各策略实例上的回调包装(见 ``_wrap_callback``).
+
+        排在 ``on_stop`` 之后(同 ``_clear_live_mark``); 会话起不来时同样执行。
+        """
+        records = self.__dict__.pop("_wrapped_callbacks", None) or []
+        for target, name, had, previous in reversed(records):
+            state = vars(target)
+            if had:
+                state[name] = previous
+            else:
+                state.pop(name, None)
+
     def _clear_live_mark(self) -> None:
         """会话结束(含起不来): 主策略与各槽位策略的 ``is_live`` 恢复为 ``False``.
 
@@ -1744,9 +1776,8 @@ class LiveRunner:
             if hasattr(target, "on_tick"):
                 self._wrap_callback_with_flush(target, "on_tick", flush)
 
-    @staticmethod
     def _wrap_callback_with_flush(
-        strategy: Strategy, method_name: str, flush: Callable[[], None]
+        self, strategy: Strategy, method_name: str, flush: Callable[[], None]
     ) -> None:
         """Wrap a strategy callback so the indicator snapshot flushes after it."""
         original = getattr(strategy, method_name, None)
@@ -1757,7 +1788,7 @@ class LiveRunner:
             _original(event)
             flush()
 
-        setattr(strategy, method_name, wrapped)
+        self._wrap_callback(strategy, method_name, wrapped)
 
     def _normalize_strategy_float_map(
         self, values: Optional[Dict[str, float]]
@@ -2246,7 +2277,7 @@ class LiveRunner:
                 if callable(_original):
                     _original(order)
 
-            setattr(strategy, "on_reject", wrapped)
+            self._wrap_callback(strategy, "on_reject", wrapped)
 
     def _stop_signal_source(self) -> None:
         """停掉信号源(会话结束时调用, 异常隔离)."""
@@ -3392,7 +3423,7 @@ class LiveRunner:
         for method_name in method_names:
             original = getattr(strategy, method_name, None)
             if original is not None:
-                setattr(strategy, method_name, _counting(original))
+                self._wrap_callback(strategy, method_name, _counting(original))
             # 最后一个有该入口的目标负责中断(只有主策略时就是它自己)。
             targets = [strategy, *slot_strategies]
             last = next(
@@ -3400,7 +3431,9 @@ class LiveRunner:
                 None,
             )
             if last is not None:
-                setattr(last, method_name, _stopping(getattr(last, method_name)))
+                self._wrap_callback(
+                    last, method_name, _stopping(getattr(last, method_name))
+                )
 
     def _apply_time_limit(self, strategy: Strategy, duration_str: str) -> None:
         """Inject time check into strategy methods."""
@@ -3448,8 +3481,7 @@ class LiveRunner:
                 raise KeyboardInterrupt(f"Duration {duration_str} reached")
             original_on_bar(bar)
 
-        # Use setattr to bypass mypy method assignment check
-        setattr(strategy, "on_bar", wrapped_on_bar)
+        self._wrap_callback(strategy, "on_bar", wrapped_on_bar)
 
         # Patch on_tick if it exists/is overridden
         if hasattr(strategy, "on_tick"):
@@ -3460,7 +3492,7 @@ class LiveRunner:
                     raise KeyboardInterrupt(f"Duration {duration_str} reached")
                 original_on_tick(tick)
 
-            setattr(strategy, "on_tick", wrapped_on_tick)
+            self._wrap_callback(strategy, "on_tick", wrapped_on_tick)
 
     def _print_summary(self, stop_reason: str = "Manual Stop") -> None:
         try:

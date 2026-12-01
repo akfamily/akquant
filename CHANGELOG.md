@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **同一个策略实例在实盘会话结束后不能再用**：`run_live` 会把策略实例上的若干回调换成包装函数（回放行情数满即停、`duration` 到点即停、回调后冲刷指标快照、信号源的拒单钩子），会话结束后没有摘掉。同一个实例再交给 `run_live` 时被上次的计数器或时限立刻中断，只处理一根 bar 就结束；交给 `run_backtest` 则直接抛 `KeyboardInterrupt`；接了指标流的实例每多跑一次就多包一层。现在这些包装在会话结束时（含会话起不来的情形）全部摘掉，用户自己挂在实例上的回调原样保留。传策略类、或每次新建实例的用法不受影响。
+
 ## [0.4.9] - 2026-12-01
 
 ### Added
