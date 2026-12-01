@@ -10,7 +10,9 @@ from akquant.option import (
     baw_price,
     black76_greeks,
     black76_price,
+    implied_forward,
     implied_vol,
+    parse_option_symbol,
 )
 
 
@@ -197,3 +199,82 @@ def test_implied_vol_converges_on_vol_step_for_tiny_vega(
     f, t, r = 3000.0, days / 365, 0.02
     iv = implied_vol(_ref(f, k, t, r, s, True), f, k, t, r, "C")
     assert iv == pytest.approx(s, abs=1e-6)
+
+
+@pytest.mark.parametrize("idx", range(5))
+def test_nan_input_gives_nan_price_and_greeks(idx: int) -> None:
+    """任一输入为 NaN 时价格与五个 Greeks 都是 NaN."""
+    args = [3000.0, 3100.0, 0.25, 0.02, 0.22]
+    args[idx] = float("nan")
+    f, k, t, r, s = args
+    for kind in ("C", "P"):
+        assert math.isnan(black76_price(f, k, t, r, s, kind))
+        greeks = black76_greeks(f, k, t, r, s, kind)
+        assert all(math.isnan(v) for v in greeks.values())
+
+
+@pytest.mark.parametrize(
+    "name, want",
+    [
+        ("CALL", 89.22377780951221),
+        ("call", 89.22377780951221),
+        ("Call", 89.22377780951221),
+        ("C", 89.22377780951221),
+        ("c", 89.22377780951221),
+        ("PUT", 188.72502572878022),
+        ("put", 188.72502572878022),
+        ("Put", 188.72502572878022),
+        ("P", 188.72502572878022),
+        ("p", 188.72502572878022),
+    ],
+)
+def test_option_type_spellings(name: str, want: float) -> None:
+    """全称与大小写写法对独立字面量."""
+    got = black76_price(3000.0, 3100.0, 0.25, 0.02, 0.22, name)
+    assert got == pytest.approx(want, abs=1e-8)
+    assert want == pytest.approx(
+        _ref(3000.0, 3100.0, 0.25, 0.02, 0.22, name[0] in "Cc")
+    )
+
+
+def test_implied_forward_picks_smallest_call_put_gap() -> None:
+    """远离平值的行权价报价有噪声时, 仍取认购认沽价差最小的行权价."""
+    f, t, r = 3987.5, 0.25, 0.02
+    strikes = [3800.0, 3850.0, 3900.0, 3950.0, 4000.0, 4050.0, 4100.0]
+    calls = [_ref(f, k, t, r, 0.2, True) for k in strikes]
+    puts = [_ref(f, k, t, r, 0.2, False) for k in strikes]
+    calls[0] += 50.0
+    got = implied_forward(strikes, calls, puts, t, r)
+    assert got == pytest.approx(f, abs=1e-9)
+
+
+def test_implied_forward_skips_non_positive_prices() -> None:
+    """认购价或认沽价不大于 0 的行权价不参与, 全部排除时报错."""
+    t, r = 0.25, 0.02
+    got = implied_forward([3000.0, 4000.0], [0.0, 20.0], [0.5, 30.0], t, r)
+    assert got == pytest.approx(4000.0 + math.exp(r * t) * -10.0, abs=1e-9)
+    with pytest.raises(ValueError):
+        implied_forward([3000.0, 4000.0], [0.0, 5.0], [1.0, 0.0], t, r)
+
+
+@pytest.mark.parametrize("bad", [0, -1, 1.5, True])
+@pytest.mark.parametrize("model", ["black76", "baw"])
+def test_implied_vol_rejects_invalid_max_iter(bad: object, model: str) -> None:
+    """max_iter 必须是正整数."""
+    with pytest.raises(ValueError, match="max_iter"):
+        implied_vol(
+            10.0,
+            3000.0,
+            3100.0,
+            0.25,
+            0.02,
+            "C",
+            model=model,  # type: ignore[arg-type]
+            max_iter=bad,  # type: ignore[arg-type]
+        )
+
+
+@pytest.mark.parametrize("symbol", ["a2701-C-0", "SR701C0", "cu2612P0"])
+def test_parse_option_symbol_rejects_non_positive_strike(symbol: str) -> None:
+    """行权价不大于 0 的代码无法解析."""
+    assert parse_option_symbol(symbol) is None
