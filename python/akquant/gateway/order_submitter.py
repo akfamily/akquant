@@ -3,6 +3,7 @@ from typing import Any, Callable, Optional, cast
 
 from ..akquant import OrderStatus, check_strategy_limits
 from ..log import build_log_extra, get_logger
+from ..pre_trade import evaluate_pre_trade_checks
 from ..utils.price import round_to_tick
 from .broker_event_adapter import StrategyOrder
 from .broker_models import (
@@ -607,6 +608,46 @@ class BrokerOrderSubmitter:
             )
             return None
 
+    def _run_pre_trade_checks(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        quantity: float,
+        price: float | None,
+        order_type: str,
+        position_effect: str,
+        reduce_only: bool,
+        tag: str | None,
+    ) -> str | None:
+        """执行本次会话的下单前检查, 返回拒单原因(None 表示通过或没有检查).
+
+        检查列表由 ``run_live(pre_trade_checks=)`` 写在策略实例上。与回测、模拟盘
+        共用 ``pre_trade.evaluate_pre_trade_checks``; 实盘里检查抛异常或返回值类型
+        不对时按拒单处理(原因写明是哪条检查出错), 不放行。
+        """
+        checks = getattr(self._strategy, "_framework_pre_trade_checks", None)
+        if not checks:
+            return None
+        # 策略下单不写 order_type 时这里收到的是缺省的 "Market"; 同时给了价格的
+        # 委托按限价报给柜台, 交给检查时与回测同口径按 price 推断为限价单。
+        if price is not None and str(order_type).strip().lower() == "market":
+            order_type = ""
+        return evaluate_pre_trade_checks(
+            self._strategy,
+            checks,
+            symbol=symbol,
+            side=side,
+            quantity=quantity,
+            price=price,
+            trigger_price=None,
+            order_type=order_type or None,
+            position_effect=position_effect,
+            reduce_only=reduce_only,
+            tag=tag,
+            raise_on_error=False,
+        )
+
     def _emit_risk_reject(
         self,
         *,
@@ -799,7 +840,7 @@ class BrokerOrderSubmitter:
                 "broker 尚未就绪，请在 broker_ready=True"
                 "(on_broker_connected 之后)再下单"
             )
-        _ = tag  # 元数据，收下忽略
+        # tag 是元数据: 不报给柜台, 只交给下单前检查
         _ = trail_reference_price  # 仅随 trail_offset 生效；下方已拦截追踪单
         order_type = order_type or "Market"  # buy()/sell() 缺省传 None → 用签名默认
         if trigger_price is not None:
@@ -871,13 +912,26 @@ class BrokerOrderSubmitter:
         # 前置风控: 在拆腿与报单之前。放这里而非拆腿之后, 是因为限额语义针对的是
         # 用户提交的那一笔逻辑委托(名义/数量), 而非拆出的每条腿——按腿校验会让
         # 一笔超限单因拆成两腿而各自"合规"从而整体漏过。
-        reject_reason = self._check_risk(
+        # 自定义的下单前检查(run_live(pre_trade_checks=))先于内置限额; 被它拒掉的
+        # 委托不再进内置限额。
+        reject_reason = self._run_pre_trade_checks(
             symbol=symbol,
             side=side,
             quantity=quantity,
             price=price,
-            owner_strategy_id=owner_strategy_id,
+            order_type=order_type,
+            position_effect=normalized_position_effect,
+            reduce_only=reduce_only,
+            tag=tag,
         )
+        if reject_reason is None:
+            reject_reason = self._check_risk(
+                symbol=symbol,
+                side=side,
+                quantity=quantity,
+                price=price,
+                owner_strategy_id=owner_strategy_id,
+            )
         if reject_reason is not None:
             record_reject(
                 strategy_id=owner_strategy_id,

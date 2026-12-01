@@ -26,6 +26,7 @@ from ..akquant import Bar, Instrument
 from ..backtest import BacktestStreamEvent
 from ..indicator_recording import IndicatorSink
 from ..indicator_script import Indicator, merge_indicators_into_slots
+from ..pre_trade import PreTradeCheck
 from ..sessions_config import SessionsArg
 from ..strategy import Strategy, StrategyRuntimeConfig, reconcile_strategy_id
 from ._runner import LiveRunner
@@ -110,6 +111,7 @@ def run_live(
     volume_limit_pct: Optional[float] = None,
     run_info: Optional[Mapping[str, Any]] = None,
     history_refresh: Optional[str] = None,
+    pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
 ) -> None:
     """Run a live/paper trading session, symmetric with ``run_backtest``.
 
@@ -348,6 +350,19 @@ def run_live(
                             ``history_provider`` 在工作线程里执行，会话最多等 20 秒，
                             超时当天不刷新；等待期间 Ctrl+C / SIGTERM 约半秒内
                             生效，``duration`` 到点要等拉取返回或超时。
+    :param pre_trade_checks: 下单前检查，与 ``run_backtest`` 同名同义：可调用对象的
+                             序列，每个形如 ``check(order, strategy)``，``order`` 是
+                             只读的 ``PreTradeOrder``，返回 ``None`` 放行、返回字符串
+                             拒单。对本次会话的全部策略（含各槽位）生效，在数量
+                             已定、拆开平腿之前按列表顺序执行，第一条拒单即停，
+                             先于策略级限额。被拒的委托触发 ``on_order`` +
+                             ``on_reject``（``broker_live`` 下不向柜台报单，下单
+                             回执为空且 ``failure="rejected"``）。与回测不同：检查
+                             抛异常或返回值不是 ``None`` / 字符串时不终止会话，
+                             该笔委托按拒单处理并记日志。止损止盈子单、强平、到期
+                             处理、``paper`` 模式下外部信号通道送入的委托与撤单
+                             不经过检查。元素不可调用时在连接网关之前抛
+                             ``TypeError``
                             不依赖策略是否重写了生命周期钩子，指标脚本同样生效。
                             行情源没有 ``history_provider`` 时启动告警、不刷新；
                             拉取失败或数据不可用只告警，下一个交易日再试；盘中
@@ -427,6 +442,7 @@ def run_live(
         volume_limit_pct=volume_limit_pct,
         run_info=run_info,
         history_refresh=history_refresh,
+        pre_trade_checks=pre_trade_checks,
     )
     runner.set_indicator_stream(
         indicator_recorder=indicator_recorder, on_event=on_event

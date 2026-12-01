@@ -68,6 +68,7 @@ from ..normalize import (
     to_indicator_frame,
 )
 from ..params import unknown_param_message
+from ..pre_trade import PreTradeCheck, validate_pre_trade_checks
 from ..risk import apply_risk_config
 from ..schema import COLUMN_ALIASES
 from ..sessions_config import (
@@ -3515,6 +3516,7 @@ def run_backtest(
     strict_strategy_params: bool = True,
     simulate_ticks: bool = False,
     run_info: Optional[Mapping[str, Any]] = None,
+    pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
     **kwargs: Any,
 ) -> BacktestResult:
     """
@@ -3581,6 +3583,14 @@ def run_backtest(
         值为 str/int/float/bool/None 及由它们组成的 list/tuple/dict; 其他类型报
         ``TypeError``, NaN/无穷大报 ``ValueError``。框架不解释其中的键, 深拷贝后
         冻结交给主策略、各槽位与指标脚本, 不入存档。与 ``context`` 互不影响
+    :param pre_trade_checks: 下单前检查(可选): 可调用对象的序列, 每个形如
+        ``check(order, strategy)``, ``order`` 是只读的 ``PreTradeOrder``, 返回
+        ``None`` 放行、返回字符串拒单(字符串即原因)。对本次运行的全部策略(含各
+        槽位)生效, 在数量已定、拆开平腿之前按列表顺序执行, 第一条拒单即停, 先于
+        策略级限额与内置风控; 被拒的委托记为 Rejected 并触发 ``on_order`` +
+        ``on_reject``。检查抛异常或返回值不是 ``None`` / 字符串时回测终止并抛出。
+        引擎生成的委托(止损止盈子单、强平、到期处理)与撤单不经过检查。元素不可
+        调用时报 ``TypeError``。不入存档
     :param timezone: 时区名称 (默认 "Asia/Shanghai")
     :param sessions: 代码前缀 → 时段模板名或自定义时段表（"default" 为全局默认）；
                      不传时中国时区按资产类型取默认（股票 CN_STOCK、
@@ -3698,6 +3708,7 @@ def run_backtest(
     )
     # 最先校验: 取值不合规时在加载数据、构造策略之前报错
     frozen_run_info = freeze_run_info(run_info)
+    checked_pre_trade_checks = validate_pre_trade_checks(pre_trade_checks)
     reject_framework_context_keys(context)
     strategy_config = config.strategy_config if config is not None else None
     (
@@ -5296,6 +5307,9 @@ def run_backtest(
             setattr(current_strategy, "_framework_dual_stream", True)
         # 每次回测都写: 策略实例复用时, 关闭开关的后一次要把上一次的 True 复位。
         setattr(current_strategy, "_framework_simulated_ticks", simulate_ticks)
+        # 下单前检查同样每次都写(不传为空元组): 实例上一次运行(回测或实盘)留下的
+        # 检查不沿用。写在 context 注入之后, context 里的键换不掉它。
+        current_strategy._framework_pre_trade_checks = checked_pre_trade_checks
         # "收到过 tick"每次回测复位(实例复用时不带上一次的); 上一次中途失败
         # 留下的待还原最新价一并丢掉。
         current_strategy._framework_tick_seen = False
@@ -6303,7 +6317,9 @@ def run_from_checkpoint(
         ``t_plus_one`` 不传时沿用存档的已解析配置；存档未带配置时，快照中有
         T+1 冻结持仓即视为开启。已冻结的持仓无论本段开关如何都在日终解冻。
         不接受 ``simulate_ticks``：模拟 tick 不支持存档续跑，传入（无论真假）
-        或存档来自 ``simulate_ticks=True`` 的回测时报 ``ValueError``
+        或存档来自 ``simulate_ticks=True`` 的回测时报 ``ValueError``。
+        同样不接受 ``pre_trade_checks``（传入即报 ``ValueError``）：下单前检查
+        不入存档，续跑段没有检查
     """
     import os
 
@@ -6313,6 +6329,12 @@ def run_from_checkpoint(
         raise ValueError(
             "run_from_checkpoint 不接受 simulate_ticks: 模拟 tick 不支持存档续跑"
             "(只用于 run_backtest)"
+        )
+    if "pre_trade_checks" in kwargs:
+        # 其余未知关键字在这里会被忽略; 检查被悄悄忽略等于风控失效, 所以明确报错。
+        raise ValueError(
+            "run_from_checkpoint 不接受 pre_trade_checks: 下单前检查只用于 "
+            "run_backtest 与 run_live, 续跑段没有下单前检查"
         )
     frozen_run_info = freeze_run_info(run_info)
 
@@ -6840,6 +6862,8 @@ def run_from_checkpoint(
         # 每段续跑重新判断。
         setattr(current_strategy, "_framework_simulated_ticks", False)
         current_strategy._framework_tick_seen = False
+        # 续跑入口不接受下单前检查: 传入实例上残留的检查不带进续跑段
+        current_strategy._framework_pre_trade_checks = ()
         # 运行信息以本次调用为准(存档里本就没有, 见 Strategy.__getstate__)
         ensure_run_info_untampered(current_strategy)
         current_strategy._framework_run_info = frozen_run_info

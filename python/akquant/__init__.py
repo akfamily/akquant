@@ -97,6 +97,7 @@ from .params_adapter import (
     validate_strategy_params,
 )
 from .plot import plot_indicators, plot_result
+from .pre_trade import PreTradeCheck, PreTradeOrder
 from .precomputed import PrecomputedIndicator
 from .sizer import AllInSizer, FixedSize, PercentSizer, Sizer
 from .strategy import InstrumentSnapshot, Strategy, StrategyRuntimeConfig
@@ -248,6 +249,8 @@ if hasattr(_akquant, "__all__"):  # noqa: F405
         "OrderReceipt",
         "PositionDetail",
         "PositionLeg",
+        "PreTradeCheck",
+        "PreTradeOrder",
         "talib",
     ]
 else:
@@ -359,6 +362,8 @@ else:
         "OrderReceipt",
         "PositionDetail",
         "PositionLeg",
+        "PreTradeCheck",
+        "PreTradeOrder",
         "talib",
     ]
 

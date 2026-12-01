@@ -432,6 +432,9 @@ class Strategy:
     #: simulate_ticks 是否打开(回测入口每次写实例属性); 其余入口(实盘、续跑)取这里的
     #: 缺省值, 热路径只读一个布尔属性
     _framework_simulated_ticks: bool = False
+    #: 本次运行的下单前检查(run_backtest / run_live 的 pre_trade_checks, 每次运行都
+    #: 写实例属性); 不传时为空元组, 下单路径只读这一个属性。不入存档、不随 pickle 带走
+    _framework_pre_trade_checks: Tuple[Any, ...] = ()
     #: 本次运行是否收到过 tick(真实与模拟都算), 供回测结束时判断 on_tick 是否从未
     #: 触发; 收到第一个 tick 时写一次 True, 每次回测开始时复位
     _framework_tick_seen: bool = False
@@ -785,6 +788,9 @@ class Strategy:
         # 运行信息属于"这一次运行", 不是策略状态: 不入存档, 也不随 pickle 带到别处;
         # 续跑与子进程里由运行入口按本次传入的值重新写入。
         state.pop("_framework_run_info", None)
+        # 下单前检查同样属于"这一次运行"(且可能是不可 pickle 的闭包): 续跑与子进程里
+        # 回到类上的缺省值(没有检查), 由运行入口按本次传入的值重新写入。
+        state.pop("_framework_pre_trade_checks", None)
         if "current_bar" in state:
             del state["current_bar"]
         if "current_tick" in state:
@@ -853,6 +859,8 @@ class Strategy:
         self._framework_run_info = EMPTY_RUN_INFO
         # 恢复出来的实例不在任何实盘会话里, 直到再次交给 run_live
         self._framework_is_live = False
+        # 不入存档(见 __getstate__); 即使旧对象的 state 里带着也丢弃
+        self.__dict__.pop("_framework_pre_trade_checks", None)
         # 注意判 state 而非 self.__dict__: __new__ 已预置 _cost_config 默认,
         # 故必须看"传入 snapshot 是否带 _cost_config"来区分新旧格式。
         if "_cost_config" not in state:

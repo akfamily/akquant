@@ -19,6 +19,7 @@ from .execution.asset_type import normalize_asset_type
 from .execution.base import AccountSnapshot, PositionDetail, PositionLeg
 from .execution.receipt import OrderLeg, OrderReceipt
 from .log import get_logger
+from .pre_trade import evaluate_pre_trade_checks
 
 logger = get_logger("trading")
 
@@ -407,6 +408,7 @@ def _submit_buy_side_orders(
     position_effect: str = "auto",
     reduce_only: bool = False,
     allow_quantity_auto_resize: Optional[bool] = None,
+    pre_trade_checked: bool = False,
 ) -> List[str]:
     if strategy.ctx is None:
         raise RuntimeError("Context not ready")
@@ -430,6 +432,40 @@ def _submit_buy_side_orders(
         quantity = _sim_sizer_quantity(strategy, symbol, ref_price)
     if quantity <= 0:
         return []
+
+    # 下单前检查: 数量已定、尚未拆腿; 拆腿递归带 pre_trade_checked=True 不再检查。
+    if not pre_trade_checked:
+        pre_reject_reason = _sim_pre_trade_reject_reason(
+            strategy,
+            "buy",
+            symbol,
+            quantity,
+            price,
+            trigger_price,
+            order_type,
+            position_effect,
+            reduce_only,
+            tag,
+        )
+        if pre_reject_reason is not None:
+            return [
+                _sim_submit_pre_rejected_order(
+                    strategy,
+                    "buy",
+                    symbol,
+                    quantity,
+                    price,
+                    time_in_force,
+                    trigger_price,
+                    tag,
+                    order_type,
+                    trail_offset,
+                    trail_reference_price,
+                    position_effect,
+                    reduce_only,
+                    pre_reject_reason,
+                )
+            ]
 
     if position_effect == "auto":
         # 用可平持仓而非结算仓：同一 on_bar 内已提交未成交的平仓单必须扣除，
@@ -465,6 +501,7 @@ def _submit_buy_side_orders(
                     allow_quantity_auto_resize=(
                         allow_quantity_auto_resize and leg_effect == "open"
                     ),
+                    pre_trade_checked=True,
                 )
             )
         return order_ids
@@ -592,6 +629,7 @@ def _submit_sell_side_orders(
     commission: Optional[OrderCommission] = None,
     position_effect: str = "auto",
     reduce_only: bool = False,
+    pre_trade_checked: bool = False,
 ) -> List[str]:
     if strategy.ctx is None:
         raise RuntimeError("Context not ready")
@@ -606,6 +644,40 @@ def _submit_sell_side_orders(
             return []
     if quantity <= 0:
         return []
+
+    # 下单前检查: 与 buy 侧对称(数量已定、尚未拆腿, 拆腿递归不再检查)。
+    if not pre_trade_checked:
+        pre_reject_reason = _sim_pre_trade_reject_reason(
+            strategy,
+            "sell",
+            symbol,
+            quantity,
+            price,
+            trigger_price,
+            order_type,
+            position_effect,
+            reduce_only,
+            tag,
+        )
+        if pre_reject_reason is not None:
+            return [
+                _sim_submit_pre_rejected_order(
+                    strategy,
+                    "sell",
+                    symbol,
+                    quantity,
+                    price,
+                    time_in_force,
+                    trigger_price,
+                    tag,
+                    order_type,
+                    trail_offset,
+                    trail_reference_price,
+                    position_effect,
+                    reduce_only,
+                    pre_reject_reason,
+                )
+            ]
 
     if position_effect == "auto":
         # 与 buy 侧对称：可平持仓已扣除在途平仓单，避免反手第二腿误判（#361）。
@@ -634,6 +706,7 @@ def _submit_sell_side_orders(
                     commission=commission,
                     position_effect=leg_effect,
                     reduce_only=leg_reduce_only,
+                    pre_trade_checked=True,
                 )
             )
         return order_ids
@@ -702,6 +775,84 @@ def _submit_sell_side_orders(
             ),
         )
     ]
+
+
+def _sim_pre_trade_reject_reason(
+    strategy: Any,
+    side: str,
+    symbol: str,
+    quantity: float,
+    price: Optional[float],
+    trigger_price: Optional[float],
+    order_type: Optional[Any],
+    position_effect: str,
+    reduce_only: bool,
+    tag: Optional[str],
+) -> Optional[str]:
+    """回测与模拟盘路径的下单前检查: 返回拒单原因, 放行或没有检查时为 ``None``.
+
+    没有检查(不传 ``pre_trade_checks`` 或传空列表)时只读一次属性就返回。检查出错时
+    回测抛出、模拟盘按拒单处理(见 ``pre_trade.run_pre_trade_checks``)。
+    """
+    checks = getattr(strategy, "_framework_pre_trade_checks", None)
+    if not checks:
+        return None
+    return evaluate_pre_trade_checks(
+        strategy,
+        checks,
+        symbol=symbol,
+        side=side,
+        quantity=quantity,
+        price=price,
+        trigger_price=trigger_price,
+        order_type=order_type,
+        position_effect=position_effect,
+        reduce_only=reduce_only,
+        tag=tag,
+        raise_on_error=not bool(getattr(strategy, "_framework_is_live", False)),
+    )
+
+
+def _sim_submit_pre_rejected_order(
+    strategy: Any,
+    side: str,
+    symbol: str,
+    quantity: float,
+    price: Optional[float],
+    time_in_force: Optional[TimeInForce],
+    trigger_price: Optional[float],
+    tag: Optional[str],
+    order_type: Optional[Any],
+    trail_offset: Optional[float],
+    trail_reference_price: Optional[float],
+    position_effect: str,
+    reduce_only: bool,
+    reason: str,
+) -> str:
+    """把被下单前检查拒掉的那一笔逻辑委托整笔登记为拒单(不拆腿), 返回订单号.
+
+    带着拒单原因提交: 引擎直接按拒单处理(不过策略级限额与内置风控、不撮合), 之后
+    与内置风控拒单走同一条链路(``risk`` 流事件、``on_order`` + ``on_reject``、
+    委托表状态 Rejected)。
+    """
+    submit = strategy.ctx.buy if side == "buy" else strategy.ctx.sell
+    return cast(
+        str,
+        submit(
+            symbol,
+            quantity,
+            price,
+            time_in_force,
+            trigger_price,
+            tag or "",
+            order_type,
+            trail_offset,
+            trail_reference_price,
+            position_effect=_position_effect_enum(position_effect),
+            reduce_only=reduce_only,
+            pre_reject_reason=reason,
+        ),
+    )
 
 
 def get_execution_capabilities(strategy: Any) -> Dict[str, Any]:
