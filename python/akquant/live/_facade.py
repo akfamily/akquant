@@ -350,6 +350,12 @@ def run_live(
                             ``history_provider`` 在工作线程里执行，会话最多等 20 秒，
                             超时当天不刷新；等待期间 Ctrl+C / SIGTERM 约半秒内
                             生效，``duration`` 到点要等拉取返回或超时。
+                            不依赖策略是否重写了生命周期钩子，指标脚本同样生效。
+                            行情源没有 ``history_provider`` 时启动告警、不刷新；
+                            拉取失败或数据不可用只告警，下一个交易日再试；盘中
+                            启动的会话当天不补做；除权因子在盘前时点之后才发布
+                            则当天不会刷新。其他取值抛 ``ValueError``。回测入口
+                            没有这个参数
     :param pre_trade_checks: 下单前检查，与 ``run_backtest`` 同名同义：可调用对象的
                              序列，每个形如 ``check(order, strategy)``，``order`` 是
                              只读的 ``PreTradeOrder``，返回 ``None`` 放行、返回字符串
@@ -363,12 +369,6 @@ def run_live(
                              处理、``paper`` 模式下外部信号通道送入的委托与撤单
                              不经过检查。元素不可调用时在连接网关之前抛
                              ``TypeError``
-                            不依赖策略是否重写了生命周期钩子，指标脚本同样生效。
-                            行情源没有 ``history_provider`` 时启动告警、不刷新；
-                            拉取失败或数据不可用只告警，下一个交易日再试；盘中
-                            启动的会话当天不补做；除权因子在盘前时点之后才发布
-                            则当天不会刷新。其他取值抛 ``ValueError``。回测入口
-                            没有这个参数
     """
     if instruments is None:
         raise ValueError("run_live requires instruments")

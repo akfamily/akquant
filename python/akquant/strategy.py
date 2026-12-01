@@ -55,6 +55,7 @@ from .indicator_identity import normalize_freq_label
 from .indicator_recording import IndicatorRecorder, declare_plotted_indicators
 from .log import get_logger as _get_logger
 from .params import ParamModel, ParamSpec, legacy_init_warning_message
+from .pre_trade import exempt_next_order_from_pre_trade_checks
 from .sizer import FixedSize, Sizer
 from .strategy_events import (
     flush_pending_order_events as _flush_pending_order_events_impl,
@@ -3758,26 +3759,30 @@ class Strategy:
         take_profit_price = bracket["take_profit_price"]
         time_in_force = cast(Optional[TimeInForce], bracket["time_in_force"])
 
+        # 止损止盈子单由框架代为提交, 不经过下单前检查(与引擎生成子单的回测一致);
+        # 进场单在 place_bracket 里已经检查过。
         if stop_trigger_price is not None:
             # self.sell() 现返回 OrderReceipt；取其 .primary 落地为下方 place_oco
             # 使用的单一订单号字符串（与 place_bracket 的规整方式一致）。
-            stop_receipt = self.sell(
-                symbol=symbol,
-                quantity=quantity,
-                trigger_price=float(stop_trigger_price),
-                time_in_force=time_in_force,
-                tag=cast(Optional[str], bracket["stop_tag"]),
-            )
+            with exempt_next_order_from_pre_trade_checks():
+                stop_receipt = self.sell(
+                    symbol=symbol,
+                    quantity=quantity,
+                    trigger_price=float(stop_trigger_price),
+                    time_in_force=time_in_force,
+                    tag=cast(Optional[str], bracket["stop_tag"]),
+                )
             stop_order_id = str(getattr(stop_receipt, "primary", stop_receipt))
 
         if take_profit_price is not None:
-            take_receipt = self.sell(
-                symbol=symbol,
-                quantity=quantity,
-                price=float(take_profit_price),
-                time_in_force=time_in_force,
-                tag=cast(Optional[str], bracket["take_profit_tag"]),
-            )
+            with exempt_next_order_from_pre_trade_checks():
+                take_receipt = self.sell(
+                    symbol=symbol,
+                    quantity=quantity,
+                    price=float(take_profit_price),
+                    time_in_force=time_in_force,
+                    tag=cast(Optional[str], bracket["take_profit_tag"]),
+                )
             take_order_id = str(getattr(take_receipt, "primary", take_receipt))
 
         if stop_order_id and take_order_id:

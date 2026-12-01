@@ -19,7 +19,12 @@ from .execution.asset_type import normalize_asset_type
 from .execution.base import AccountSnapshot, PositionDetail, PositionLeg
 from .execution.receipt import OrderLeg, OrderReceipt
 from .log import get_logger
-from .pre_trade import evaluate_pre_trade_checks
+from .pre_trade import (
+    evaluate_pre_trade_checks,
+    pre_trade_verdict,
+    take_pre_trade_exemption,
+    take_pre_trade_verdict,
+)
 
 logger = get_logger("trading")
 
@@ -797,6 +802,13 @@ def _sim_pre_trade_reject_reason(
     checks = getattr(strategy, "_framework_pre_trade_checks", None)
     if not checks:
         return None
+    # 框架代为提交的委托(bracket 止损止盈子单)不经过检查
+    if take_pre_trade_exemption():
+        return None
+    # 这笔委托已经检查过(平仓前先检查、通过后才撤保护单): 直接采用那次的结论
+    decided, decided_reason = take_pre_trade_verdict(strategy, side, symbol, quantity)
+    if decided:
+        return decided_reason
     return evaluate_pre_trade_checks(
         strategy,
         checks,
@@ -1502,6 +1514,16 @@ def _cancel_bracket_exits_before_flatten(strategy: Any, symbol: str) -> None:
     ``place_bracket`` 生成的子单：普通在途单、手工 ``place_oco`` 的组、其他品种、
     其他策略槽位的订单都不动。柜台路径（broker_live）撤单要等回报，不在此处理。
     """
+    exits = _bracket_exits_before_flatten(strategy, symbol)
+    if not exits:
+        return
+    cancel_order_method = strategy.execution.cancel_order
+    for order in exits:
+        cancel_order_method(order.id)
+
+
+def _bracket_exits_before_flatten(strategy: Any, symbol: str) -> List[Any]:
+    """把仓位平到 0 之前要撤的 bracket 止损止盈子单(只挑出来, 不撤)."""
     execution = getattr(strategy, "execution", None)
     get_open_orders_method = getattr(execution, "get_open_orders", None)
     capabilities_method = getattr(execution, "capabilities", None)
@@ -1512,9 +1534,9 @@ def _cancel_bracket_exits_before_flatten(strategy: Any, symbol: str) -> None:
         and callable(capabilities_method)
         and callable(cancel_order_method)
     ):
-        return
+        return []
     if capabilities_method().get("broker_live"):
-        return
+        return []
     # 多头持仓当日还不能全部卖出(T+1 当日买入): 平仓单会被拒, 这时撤掉子单只会让
     # 持仓失去保护, 所以不撤——子单照旧占着这部分持仓, 可卖之后再平。
     get_position_method = getattr(execution, "get_position", None)
@@ -1522,8 +1544,9 @@ def _cancel_bracket_exits_before_flatten(strategy: Any, symbol: str) -> None:
     if callable(get_position_method) and callable(get_available_method):
         position = float(get_position_method(symbol))
         if position > 0 and float(get_available_method(symbol)) < position:
-            return
+            return []
     owner = str(getattr(strategy, "_owner_strategy_id", "") or "_default")
+    exits: List[Any] = []
     for order in get_open_orders_method(symbol=symbol):
         if getattr(order, "parent_order_id", None) is None:
             continue
@@ -1534,7 +1557,100 @@ def _cancel_bracket_exits_before_flatten(strategy: Any, symbol: str) -> None:
             continue
         if str(getattr(order, "owner_strategy_id", None) or "_default") != owner:
             continue
-        cancel_order_method(order.id)
+        exits.append(order)
+    return exits
+
+
+def _round_target_delta(
+    strategy: Any, symbol: str, target_qty: float, delta_qty: float, round_to_lot: bool
+) -> float:
+    """目标持仓的差额按手数取整(``round_to_lot`` 为假时原样返回)."""
+    if round_to_lot:
+        current_lot_size = _resolve_lot_size(strategy, symbol)
+        if current_lot_size > 0:
+            if delta_qty > 0:
+                delta_qty = (delta_qty // current_lot_size) * current_lot_size
+            elif delta_qty < 0:
+                if target_qty == 0:
+                    # A full liquidation may sell the remaining odd-lot shares.
+                    delta_qty = -abs(delta_qty)
+                else:
+                    delta_qty = -(
+                        (abs(delta_qty) // current_lot_size) * current_lot_size
+                    )
+    return delta_qty
+
+
+def _submit_target_delta(
+    strategy: Any,
+    symbol: str,
+    delta_qty: float,
+    price: Optional[float],
+    allow_auto_resize: Optional[bool],
+    kwargs: Dict[str, Any],
+) -> Optional[str]:
+    """按差额下单: 正数买入、负数卖出, 返回订单号(无需交易或空回执为 ``None``)."""
+    # buy()/sell() 现返回 OrderReceipt；order_target 系列对外仍以 str 订单号
+    # 为契约（不属于 Task 7 变更范围），故在此边界取 .primary 落地为字符串。
+    # 空回执(前置风控/柜台拒单/状态未知)返回 None。
+    if delta_qty > 0:
+        previous = getattr(strategy, "_target_buy_auto_resize", None)
+        strategy._target_buy_auto_resize = allow_auto_resize
+        try:
+            receipt = buy(strategy, symbol, delta_qty, price, **kwargs)
+        finally:
+            strategy._target_buy_auto_resize = previous
+        return str(getattr(receipt, "primary", receipt)) or None
+    elif delta_qty < 0:
+        receipt = sell(strategy, symbol, abs(delta_qty), price, **kwargs)
+        return str(getattr(receipt, "primary", receipt)) or None
+    return None
+
+
+def _pre_check_flatten_before_cancelling_exits(
+    strategy: Any,
+    symbol: str,
+    price: Optional[float],
+    round_to_lot: bool,
+    kwargs: Dict[str, Any],
+) -> Optional[Tuple[str, float, Optional[str]]]:
+    """有下单前检查时, 先对平仓委托跑检查, 再决定撤不撤 bracket 止损止盈子单.
+
+    平到 0 之前要先撤子单(见 ``_cancel_bracket_exits_before_flatten``); 检查若放在
+    撤单之后, 平仓委托被拒时子单已经撤了, 持仓既没平掉也失去保护。这里按"撤掉
+    这些子单之后"的投影持仓预估平仓委托并检查, 返回 ``(买卖, 数量, 结论)``: 结论为
+    拒单原因时调用方不撤子单、把这笔委托登记为拒单; 为 ``None`` 时照常撤单下单,
+    那一笔不再重复检查。没有要撤的子单、或无需交易时返回 ``None``(走原有路径)。
+    """
+    exits = _bracket_exits_before_flatten(strategy, symbol)
+    if not exits:
+        return None
+    projected_without = getattr(
+        getattr(strategy, "ctx", None), "get_projected_position_excluding", None
+    )
+    if not callable(projected_without):
+        return None
+    current_qty = float(projected_without(symbol, [str(order.id) for order in exits]))
+    delta_qty = _round_target_delta(
+        strategy, symbol, 0.0, 0.0 - current_qty, round_to_lot
+    )
+    if delta_qty == 0:
+        return None
+    side = "buy" if delta_qty > 0 else "sell"
+    quantity = abs(delta_qty)
+    reason = _sim_pre_trade_reject_reason(
+        strategy,
+        side,
+        symbol,
+        quantity,
+        price,
+        kwargs.get("trigger_price"),
+        _parse_order_type(kwargs.get("order_type"))[1],
+        _normalize_position_effect(kwargs.get("position_effect"), "auto"),
+        bool(kwargs.get("reduce_only", False)),
+        kwargs.get("tag"),
+    )
+    return side, quantity, reason
 
 
 def _target_to_orders(
@@ -1556,7 +1672,24 @@ def _target_to_orders(
     # 按金额换算数量的入口缺省传 True。不是 buy() 的参数, 在这里取走。
     allow_auto_resize = kwargs.pop("allow_quantity_auto_resize", None)
     symbol = resolve_symbol(strategy, symbol)
+    checked: Optional[Tuple[str, float, Optional[str]]] = None
     if target_qty == 0:
+        if getattr(strategy, "_framework_pre_trade_checks", None):
+            checked = _pre_check_flatten_before_cancelling_exits(
+                strategy, symbol, price, round_to_lot, kwargs
+            )
+            if checked is not None and checked[2] is not None:
+                # 平仓委托被检查拒掉: 不撤子单, 这笔委托整笔登记为拒单
+                side, quantity, _ = checked
+                with pre_trade_verdict(strategy, side, symbol, quantity, checked[2]):
+                    return _submit_target_delta(
+                        strategy,
+                        symbol,
+                        quantity if side == "buy" else -quantity,
+                        price,
+                        allow_auto_resize,
+                        kwargs,
+                    )
         _cancel_bracket_exits_before_flatten(strategy, symbol)
     # 目标仓位问的是"仓位最终会落在哪"，故按投影持仓（含全部在途单）算 delta。
     # 用结算仓会让同一 on_bar 内的连续调用按同一基准重复下单——例如先
@@ -1572,37 +1705,19 @@ def _target_to_orders(
             "broker_live"
         ):
             current_qty = float(base_getter(symbol))
-    delta_qty = target_qty - current_qty
-
-    if round_to_lot:
-        current_lot_size = _resolve_lot_size(strategy, symbol)
-        if current_lot_size > 0:
-            if delta_qty > 0:
-                delta_qty = (delta_qty // current_lot_size) * current_lot_size
-            elif delta_qty < 0:
-                if target_qty == 0:
-                    # A full liquidation may sell the remaining odd-lot shares.
-                    delta_qty = -abs(delta_qty)
-                else:
-                    delta_qty = -(
-                        (abs(delta_qty) // current_lot_size) * current_lot_size
-                    )
-
-    # buy()/sell() 现返回 OrderReceipt；order_target 系列对外仍以 str 订单号
-    # 为契约（不属于 Task 7 变更范围），故在此边界取 .primary 落地为字符串。
-    # 空回执(前置风控/柜台拒单/状态未知)返回 None。
-    if delta_qty > 0:
-        previous = getattr(strategy, "_target_buy_auto_resize", None)
-        strategy._target_buy_auto_resize = allow_auto_resize
-        try:
-            receipt = buy(strategy, symbol, delta_qty, price, **kwargs)
-        finally:
-            strategy._target_buy_auto_resize = previous
-        return str(getattr(receipt, "primary", receipt)) or None
-    elif delta_qty < 0:
-        receipt = sell(strategy, symbol, abs(delta_qty), price, **kwargs)
-        return str(getattr(receipt, "primary", receipt)) or None
-    return None
+    delta_qty = _round_target_delta(
+        strategy, symbol, target_qty, target_qty - current_qty, round_to_lot
+    )
+    if checked is None:
+        return _submit_target_delta(
+            strategy, symbol, delta_qty, price, allow_auto_resize, kwargs
+        )
+    # 这笔平仓委托在撤子单之前已经检查通过: 与当时预估的是同一笔时不再重复检查
+    # (买卖或数量对不上时照常检查)。
+    with pre_trade_verdict(strategy, checked[0], symbol, checked[1], None):
+        return _submit_target_delta(
+            strategy, symbol, delta_qty, price, allow_auto_resize, kwargs
+        )
 
 
 def _contract_multiplier(strategy: Any, symbol: str) -> float:

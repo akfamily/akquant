@@ -10,8 +10,10 @@
 
 from __future__ import annotations
 
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Callable, Optional, Sequence, Tuple
+from typing import Any, Callable, Iterator, Optional, Sequence, Tuple
 
 from .log import get_logger
 
@@ -41,7 +43,8 @@ class PreTradeOrder:
 
     :param symbol: 标的代码
     :param side: ``"buy"`` 或 ``"sell"``
-    :param quantity: 已定出的数量(正数; 未指定数量时是 sizer 或可用持仓算出的值)
+    :param quantity: 已定出的数量(正数)。下单时没给数量的: 买入是 sizer 算出的值;
+        卖出在回测与模拟盘取当前持仓, 实盘柜台取可用持仓
     :param price: 下单时给出的限价; 没给(市价单、不带限价的止损单)为 ``None``
     :param reference_price: 参考价: 给了限价即 ``price``, 否则取该标的最新价;
         还没有收到过行情时为 ``None``
@@ -69,6 +72,72 @@ class PreTradeOrder:
 
 #: 一条下单前检查: ``check(order, strategy) -> Optional[str]``
 PreTradeCheck = Callable[[PreTradeOrder, Any], Optional[str]]
+
+# 框架内部在同一线程里向下单路径传话用(不经任何下单接口的参数, 策略代码传不进来):
+# - exempt: 框架代为提交的下一笔委托不经过检查(bracket 止损止盈子单、本地止损单
+#   触发后的转报);
+# - verdict: 这笔委托已经检查过, 下单路径直接采用给定的结论(平仓前先检查、通过后
+#   才撤保护单的场合)。
+_handoff = threading.local()
+
+
+@contextmanager
+def exempt_next_order_from_pre_trade_checks() -> Iterator[None]:
+    """在此上下文里由本线程提交的下一笔委托不经过下单前检查(只免一笔).
+
+    下单路径一进来就取走这个标记, 所以这笔委托在处理过程中同步触发的策略回调
+    (例如拒单回调)里再下的单照常检查。
+    """
+    _handoff.exempt = True
+    try:
+        yield
+    finally:
+        _handoff.exempt = False
+
+
+def take_pre_trade_exemption() -> bool:
+    """取走"下一笔委托免检"的标记(有则返回 ``True`` 并清除)."""
+    if getattr(_handoff, "exempt", False):
+        _handoff.exempt = False
+        return True
+    return False
+
+
+@contextmanager
+def pre_trade_verdict(
+    strategy: Any, side: str, symbol: str, quantity: float, reason: Optional[str]
+) -> Iterator[None]:
+    """在此上下文里, 该策略这一笔(买卖、标的、数量都相同的)委托直接采用给定结论.
+
+    :param reason: 已得出的检查结论: ``None`` 为放行, 字符串为拒单原因
+    """
+    _handoff.verdict = (strategy, side, symbol, float(quantity), reason)
+    try:
+        yield
+    finally:
+        _handoff.verdict = None
+
+
+def take_pre_trade_verdict(
+    strategy: Any, side: str, symbol: str, quantity: float
+) -> Tuple[bool, Optional[str]]:
+    """取走与这笔委托对得上的已有结论: 返回 ``(是否对上, 拒单原因或 None)``.
+
+    对不上(不同策略、买卖、标的或数量)时结论原样留着, 这笔委托照常检查。
+    """
+    verdict = getattr(_handoff, "verdict", None)
+    if verdict is None:
+        return False, None
+    owner, v_side, v_symbol, v_quantity, reason = verdict
+    if (
+        owner is strategy
+        and v_side == side
+        and v_symbol == symbol
+        and v_quantity == float(quantity)
+    ):
+        _handoff.verdict = None
+        return True, reason
+    return False, None
 
 
 def validate_pre_trade_checks(checks: Any) -> Tuple[PreTradeCheck, ...]:

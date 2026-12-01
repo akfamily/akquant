@@ -3425,6 +3425,18 @@ class StrategyContext:
         """
         ...
 
+    def get_projected_position_excluding(
+        self, symbol: str, order_ids: typing.Sequence[str]
+    ) -> float:
+        r"""
+        投影持仓, 但不计给定订单号的在途单: 等于"先撤掉这些单"之后的投影持仓.
+
+        :param symbol: 标的代码
+        :param order_ids: 不计入的在途单订单号
+        :return: 投影后的持仓数量 (Long为正, Short为负)
+        """
+        ...
+
     def get_target_base_position(self, symbol: str) -> float:
         r"""
         目标仓位(目标不为 0)算差额用的持仓: 投影持仓, 但不计 bracket 止损止盈子单.

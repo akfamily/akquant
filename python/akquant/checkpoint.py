@@ -152,12 +152,6 @@ def save_checkpoint(
             if hasattr(current_strategy, attr_name):
                 attr_backup[attr_name] = getattr(current_strategy, attr_name)
                 delattr(current_strategy, attr_name)
-        # 下单前检查同样属于这一次运行(还可能是不可 pickle 的闭包)。类上有缺省值,
-        # 只摘实例属性。
-        checks_attr = "_framework_pre_trade_checks"
-        if checks_attr in getattr(current_strategy, "__dict__", {}):
-            attr_backup[checks_attr] = getattr(current_strategy, checks_attr)
-            delattr(current_strategy, checks_attr)
         transient_backups.append((current_strategy, attr_backup))
     try:
         with open(filepath, "wb") as f:

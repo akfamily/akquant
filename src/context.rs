@@ -733,6 +733,18 @@ impl StrategyContext {
         reducing_only: bool,
         skip_bracket_exits: bool,
     ) -> Decimal {
+        self.project_pending_position_excluding(symbol, reducing_only, skip_bracket_exits, &[])
+    }
+
+    /// 同 `project_pending_position`, 另外不计 `excluded` 里列出的在途单(按订单号):
+    /// 用来在真正撤单之前预估"撤掉这些单之后"的投影持仓。
+    fn project_pending_position_excluding(
+        &self,
+        symbol: &str,
+        reducing_only: bool,
+        skip_bracket_exits: bool,
+        excluded: &[String],
+    ) -> Decimal {
         let mut projected = self.positions.get(symbol).copied().unwrap_or(Decimal::ZERO);
         let pending: Vec<&Order> = self
             .active_orders
@@ -752,6 +764,7 @@ impl StrategyContext {
                     // 撤单在回调返回后、新订单过风控之前生效, 先撤后下才能按撤单后的
                     // 仓位算差额。
                     && !self.canceled_order_ids.contains(&order.id)
+                    && !excluded.contains(&order.id)
                     && !(skip_bracket_exits && order.is_bracket_exit())
             })
             .collect();
@@ -1803,6 +1816,19 @@ impl StrategyContext {
     /// :return: 投影后的持仓数量 (Long为正, Short为负)
     fn get_projected_position(&self, symbol: String) -> f64 {
         self.project_pending_position(&symbol, false, false)
+            .to_f64()
+            .unwrap_or_default()
+    }
+
+    /// 投影持仓, 但不计给定订单号的在途单: 等于"先撤掉这些单"之后的投影持仓.
+    ///
+    /// 供框架在撤单之前预估平仓数量(先过下单前检查, 通过后才撤保护单)。
+    ///
+    /// :param symbol: 标的代码
+    /// :param order_ids: 不计入的在途单订单号
+    /// :return: 投影后的持仓数量 (Long为正, Short为负)
+    fn get_projected_position_excluding(&self, symbol: String, order_ids: Vec<String>) -> f64 {
+        self.project_pending_position_excluding(&symbol, false, false, &order_ids)
             .to_f64()
             .unwrap_or_default()
     }

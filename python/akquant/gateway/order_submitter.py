@@ -3,7 +3,7 @@ from typing import Any, Callable, Optional, cast
 
 from ..akquant import OrderStatus, check_strategy_limits
 from ..log import build_log_extra, get_logger
-from ..pre_trade import evaluate_pre_trade_checks
+from ..pre_trade import evaluate_pre_trade_checks, take_pre_trade_exemption
 from ..utils.price import round_to_tick
 from .broker_event_adapter import StrategyOrder
 from .broker_models import (
@@ -615,7 +615,8 @@ class BrokerOrderSubmitter:
         side: str,
         quantity: float,
         price: float | None,
-        order_type: str,
+        trigger_price: float | None,
+        order_type: str | None,
         position_effect: str,
         reduce_only: bool,
         tag: str | None,
@@ -625,14 +626,13 @@ class BrokerOrderSubmitter:
         检查列表由 ``run_live(pre_trade_checks=)`` 写在策略实例上。与回测、模拟盘
         共用 ``pre_trade.evaluate_pre_trade_checks``; 实盘里检查抛异常或返回值类型
         不对时按拒单处理(原因写明是哪条检查出错), 不放行。
+
+        ``order_type`` 是策略下单时写的委托类型(没写为 ``None``): 与回测同口径,
+        没写时按是否给了 ``price`` / ``trigger_price`` 推断, 写了就照写的报给检查。
         """
         checks = getattr(self._strategy, "_framework_pre_trade_checks", None)
         if not checks:
             return None
-        # 策略下单不写 order_type 时这里收到的是缺省的 "Market"; 同时给了价格的
-        # 委托按限价报给柜台, 交给检查时与回测同口径按 price 推断为限价单。
-        if price is not None and str(order_type).strip().lower() == "market":
-            order_type = ""
         return evaluate_pre_trade_checks(
             self._strategy,
             checks,
@@ -640,13 +640,66 @@ class BrokerOrderSubmitter:
             side=side,
             quantity=quantity,
             price=price,
-            trigger_price=None,
+            trigger_price=trigger_price,
             order_type=order_type or None,
             position_effect=position_effect,
             reduce_only=reduce_only,
             tag=tag,
             raise_on_error=False,
         )
+
+    def reject_stop_order_by_pre_trade_checks(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        quantity: float,
+        price: float | None,
+        trigger_price: float | None,
+        order_type: str | None,
+        position_effect: str,
+        reduce_only: bool,
+        tag: str | None,
+    ) -> OrderReceipt | None:
+        """止损单登记进本地簿之前跑下单前检查: 被拒返回拒单回执, 通过返回 None.
+
+        与回测同口径: 止损单在提交时检查一次(检查看到的是止损单本身的委托类型与
+        触发前的价格), 触发后转成市价或限价单报给柜台时不再检查。被拒时与其他
+        本地拒单一样记审计、回给策略 ``on_order`` + ``on_reject``。
+        """
+        reason = self._run_pre_trade_checks(
+            symbol=symbol,
+            side=side,
+            quantity=quantity,
+            price=price,
+            trigger_price=trigger_price,
+            order_type=order_type,
+            position_effect=position_effect,
+            reduce_only=reduce_only,
+            tag=tag,
+        )
+        if reason is None:
+            return None
+        owner_strategy_id = str(
+            getattr(self._strategy, "_owner_strategy_id", "_default")
+        )
+        record_reject(
+            strategy_id=owner_strategy_id,
+            symbol=symbol,
+            side=side,
+            quantity=quantity,
+            client_order_id="",
+            reason=reason,
+        )
+        self._emit_risk_reject(
+            symbol=symbol,
+            side=side,
+            quantity=quantity,
+            price=price,
+            owner_strategy_id=owner_strategy_id,
+            reason=reason,
+        )
+        return OrderReceipt(group_id="", order_ids=(), legs=(), failure="rejected")
 
     def _emit_risk_reject(
         self,
@@ -835,6 +888,11 @@ class BrokerOrderSubmitter:
         `strategy.sizer`, 卖出量取可用持仓。解析后 `quantity <= 0` 返回空回执,
         不向柜台报单。
         """
+        # 框架代为提交的委托(bracket 止盈子单、本地止损单触发后的转报)不经过下单前
+        # 检查。标记一进来就取走: 本笔处理过程中同步触发的策略回调里再下的单照常检查。
+        pre_trade_exempt = take_pre_trade_exemption()
+        # 策略下单时写的委托类型(没写为 None), 交给下单前检查用
+        requested_order_type = order_type
         if not getattr(self._strategy, "broker_ready", True):
             raise RuntimeError(
                 "broker 尚未就绪，请在 broker_ready=True"
@@ -914,15 +972,20 @@ class BrokerOrderSubmitter:
         # 一笔超限单因拆成两腿而各自"合规"从而整体漏过。
         # 自定义的下单前检查(run_live(pre_trade_checks=))先于内置限额; 被它拒掉的
         # 委托不再进内置限额。
-        reject_reason = self._run_pre_trade_checks(
-            symbol=symbol,
-            side=side,
-            quantity=quantity,
-            price=price,
-            order_type=order_type,
-            position_effect=normalized_position_effect,
-            reduce_only=reduce_only,
-            tag=tag,
+        reject_reason = (
+            None
+            if pre_trade_exempt
+            else self._run_pre_trade_checks(
+                symbol=symbol,
+                side=side,
+                quantity=quantity,
+                price=price,
+                trigger_price=None,
+                order_type=requested_order_type,
+                position_effect=normalized_position_effect,
+                reduce_only=reduce_only,
+                tag=tag,
+            )
         )
         if reject_reason is None:
             reject_reason = self._check_risk(

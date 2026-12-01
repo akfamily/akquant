@@ -3435,6 +3435,12 @@ def _reject_simulated_tick_checkpoint(strategy_instance: Any) -> None:
         )
 
 
+def _clear_pre_trade_checks(strategies: Iterable[Any]) -> None:
+    """运行结束(含异常退出): 本次的下单前检查不留在策略实例上."""
+    for current_strategy in strategies:
+        current_strategy._framework_pre_trade_checks = ()
+
+
 def run_backtest(
     data: Optional[BacktestDataInput] = None,
     freq: Optional[str] = None,
@@ -3589,8 +3595,8 @@ def run_backtest(
         槽位)生效, 在数量已定、拆开平腿之前按列表顺序执行, 第一条拒单即停, 先于
         策略级限额与内置风控; 被拒的委托记为 Rejected 并触发 ``on_order`` +
         ``on_reject``。检查抛异常或返回值不是 ``None`` / 字符串时回测终止并抛出。
-        引擎生成的委托(止损止盈子单、强平、到期处理)与撤单不经过检查。元素不可
-        调用时报 ``TypeError``。不入存档
+        止损止盈子单、强平、到期处理与撤单不经过检查。元素不可调用时报
+        ``TypeError``。不入存档, 回测结束后也不留在策略实例上
     :param timezone: 时区名称 (默认 "Asia/Shanghai")
     :param sessions: 代码前缀 → 时段模板名或自定义时段表（"default" 为全局默认）；
                      不传时中国时区按资产类型取默认（股票 CN_STOCK、
@@ -5307,9 +5313,8 @@ def run_backtest(
             setattr(current_strategy, "_framework_dual_stream", True)
         # 每次回测都写: 策略实例复用时, 关闭开关的后一次要把上一次的 True 复位。
         setattr(current_strategy, "_framework_simulated_ticks", simulate_ticks)
-        # 下单前检查同样每次都写(不传为空元组): 实例上一次运行(回测或实盘)留下的
-        # 检查不沿用。写在 context 注入之后, context 里的键换不掉它。
-        current_strategy._framework_pre_trade_checks = checked_pre_trade_checks
+        # 实例上一次运行留下的下单前检查不沿用; 本次的检查在开跑前才写上(见下)。
+        current_strategy._framework_pre_trade_checks = ()
         # "收到过 tick"每次回测复位(实例复用时不带上一次的); 上一次中途失败
         # 留下的待还原最新价一并丢掉。
         current_strategy._framework_tick_seen = False
@@ -6107,6 +6112,10 @@ def run_backtest(
                     data_map_for_indicators
                 )
 
+    # 下单前检查: 紧贴开跑才写到各策略实例上(不传为空元组; 在 context 注入之后,
+    # context 里的键换不掉它), 运行结束(含异常退出)即复位, 不留在实例上。
+    for current_strategy in all_strategy_instances:
+        current_strategy._framework_pre_trade_checks = checked_pre_trade_checks
     engine_summary: str = ""
     try:
         engine_summary = str(engine.run(strategy_instance, show_progress))
@@ -6122,6 +6131,7 @@ def run_backtest(
         )
         raise e
     finally:
+        _clear_pre_trade_checks(all_strategy_instances)
         if stream_on_event is not None and hasattr(engine, "clear_stream_callback"):
             try:
                 cast(Any, engine).clear_stream_callback()
@@ -6290,6 +6300,7 @@ def run_from_checkpoint(
     sessions: Optional[SessionsArg] = None,
     trading_calendar: Optional[Iterable[Any]] = None,
     run_info: Optional[Mapping[str, Any]] = None,
+    pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
     **kwargs: Any,
 ) -> BacktestResult:
     """
@@ -6317,9 +6328,9 @@ def run_from_checkpoint(
         ``t_plus_one`` 不传时沿用存档的已解析配置；存档未带配置时，快照中有
         T+1 冻结持仓即视为开启。已冻结的持仓无论本段开关如何都在日终解冻。
         不接受 ``simulate_ticks``：模拟 tick 不支持存档续跑，传入（无论真假）
-        或存档来自 ``simulate_ticks=True`` 的回测时报 ``ValueError``。
-        同样不接受 ``pre_trade_checks``（传入即报 ``ValueError``）：下单前检查
-        不入存档，续跑段没有检查
+        或存档来自 ``simulate_ticks=True`` 的回测时报 ``ValueError``
+    :param pre_trade_checks: 下单前检查，与 ``run_backtest`` 同义。存档里不保存：
+        续跑时需重新传入，不传则续跑段没有检查
     """
     import os
 
@@ -6330,13 +6341,8 @@ def run_from_checkpoint(
             "run_from_checkpoint 不接受 simulate_ticks: 模拟 tick 不支持存档续跑"
             "(只用于 run_backtest)"
         )
-    if "pre_trade_checks" in kwargs:
-        # 其余未知关键字在这里会被忽略; 检查被悄悄忽略等于风控失效, 所以明确报错。
-        raise ValueError(
-            "run_from_checkpoint 不接受 pre_trade_checks: 下单前检查只用于 "
-            "run_backtest 与 run_live, 续跑段没有下单前检查"
-        )
     frozen_run_info = freeze_run_info(run_info)
+    checked_pre_trade_checks = validate_pre_trade_checks(pre_trade_checks)
 
     logger = get_logger("backtest")
     if not has_configured_handler(logger.name, namespace_only=True):
@@ -6862,7 +6868,7 @@ def run_from_checkpoint(
         # 每段续跑重新判断。
         setattr(current_strategy, "_framework_simulated_ticks", False)
         current_strategy._framework_tick_seen = False
-        # 续跑入口不接受下单前检查: 传入实例上残留的检查不带进续跑段
+        # 存档里不保存下单前检查; 本次传入的在开跑前才写上(见下)
         current_strategy._framework_pre_trade_checks = ()
         # 运行信息以本次调用为准(存档里本就没有, 见 Strategy.__getstate__)
         ensure_run_info_untampered(current_strategy)
@@ -7956,6 +7962,9 @@ def run_from_checkpoint(
 
     # 4. 运行
 
+    # 下单前检查: 与 run_backtest 相同, 紧贴开跑才写上, 运行结束即复位。
+    for current_strategy in all_strategy_instances:
+        current_strategy._framework_pre_trade_checks = checked_pre_trade_checks
     engine_summary: str = ""
     try:
         engine_summary = str(engine.run(strategy_instance, show_progress))
@@ -7971,6 +7980,7 @@ def run_from_checkpoint(
         )
         raise e
     finally:
+        _clear_pre_trade_checks(all_strategy_instances)
         if stream_on_event is not None and hasattr(engine, "clear_stream_callback"):
             try:
                 cast(Any, engine).clear_stream_callback()

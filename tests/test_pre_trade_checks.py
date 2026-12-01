@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, cast
 
 import akquant as aq
 import pandas as pd
@@ -34,8 +34,10 @@ FUT = "RB2310"
 
 
 # --------------------------------------------------------------------------- 数据
-def _frame(count: int = 8, symbol: str = SYM) -> pd.DataFrame:
-    index = pd.date_range("2024-01-02", periods=count, freq="B")
+def _frame(
+    count: int = 8, symbol: str = SYM, start: str = "2024-01-02"
+) -> pd.DataFrame:
+    index = pd.date_range(start, periods=count, freq="B")
     return pd.DataFrame(
         {
             "date": index,
@@ -592,50 +594,184 @@ def test_backtest_function_style_strategy_is_checked() -> None:
     assert _order_rows(result) == [("buy", "rejected", 500.0, 0.0, "cap: no")]
 
 
-def test_checks_are_not_pickled_with_the_strategy() -> None:
-    """检查列表不随策略实例进存档或子进程."""
-    strategy = _scripted({1: _buy(100)})
-    _backtest(strategy, pre_trade_checks=[lambda order, strategy: None])
-    assert len(strategy._framework_pre_trade_checks) == 1
-
-    # 检查属于"这一次运行": 不进 pickle 的状态(存档、多进程都走它)
-    state = strategy.__getstate__()
-    assert "_framework_pre_trade_checks" not in state
-    # 旧对象的状态里即使带着也丢弃
-    restored = _Scripted.__new__(_Scripted)
-    restored.__setstate__({**state, "_framework_pre_trade_checks": (max_lots,)})
-    assert restored._framework_pre_trade_checks == ()
-
-
-def test_run_from_checkpoint_refuses_pre_trade_checks() -> None:
-    """续跑入口不接受检查: 明确报错, 而不是当成未知关键字悄悄忽略."""
-    with pytest.raises(ValueError, match="不接受 pre_trade_checks"):
-        aq.run_from_checkpoint("unused.ckpt", pre_trade_checks=[max_lots])
-
-
-def test_checkpoint_saved_during_a_checked_run_does_not_carry_the_checks(
-    tmp_path: Any,
-) -> None:
-    """带检查的回测中途存档: 不可 pickle 的检查不妨碍存档, 续跑段没有检查."""
+def test_checks_are_not_pickled_with_the_strategy(tmp_path: Any) -> None:
+    """检查列表不随策略实例进存档: 实例上带着不可 pickle 的检查也能存档."""
+    first = _backtest(_BuyOnFifthBar(), data=_frame(4))
+    strategy = first.strategy
+    assert strategy is not None
+    # 模拟"运行中途存档": 实例上挂着本次运行的检查(lambda 不可 pickle)
+    strategy._framework_pre_trade_checks = (lambda order, s: "blocked",)
+    assert "_framework_pre_trade_checks" not in strategy.__getstate__()
     path = str(tmp_path / "checked.ckpt")
-    strategy = _scripted({1: _buy(500)})
-    first = _backtest(
-        strategy, data=_frame(4), pre_trade_checks=[lambda order, s: "blocked"]
-    )
-    assert len(strategy.rejected) == 1
-    # 回测结束后实例上仍是本次的检查(不可 pickle 的 lambda)
-    assert len(strategy._framework_pre_trade_checks) == 1
-    strategy.actions = {}  # 动作表里的 lambda 与本用例无关
-    aq.save_checkpoint(first.engine, first.strategy, path)
+    aq.save_checkpoint(first.engine, strategy, path)
     # 存档不改动内存里的实例
     assert len(strategy._framework_pre_trade_checks) == 1
 
     resumed = aq.run_from_checkpoint(
-        path, data=_frame(8), symbols=SYM, show_progress=False
+        path, data=_frame(4, start="2024-02-01"), symbols=SYM, show_progress=False
     )
     restored = resumed.strategy
     assert restored is not None
-    assert restored._framework_pre_trade_checks == ()
+    # 存档里没有检查: 续跑段第一根 bar 的 500 股买单没有被拒
+    assert restored.rejections == []
+    # 旧对象的状态里即使带着也丢弃
+    revived = _BuyOnFifthBar.__new__(_BuyOnFifthBar)
+    revived.__setstate__(
+        {**strategy.__getstate__(), "_framework_pre_trade_checks": (max_lots,)}
+    )
+    assert revived._framework_pre_trade_checks == ()
+
+
+class _BuyOnFifthBar(Strategy):
+    """第 5 根 bar 买 500 股(实例可 pickle: 前 4 根跑完存档, 续跑段第一根下单)."""
+
+    def __init__(self) -> None:
+        self.bars = 0
+        self.rejections: List[str] = []
+        self.filled = 0
+
+    def on_bar(self, bar: Bar) -> None:
+        self.bars += 1
+        if self.bars == 5:
+            self.buy(bar.symbol, 500)
+
+    def on_reject(self, order: Any) -> None:
+        self.rejections.append(str(order.reject_reason))
+
+    def on_trade(self, trade: Any) -> None:
+        self.filled += 1
+
+
+def _resume_after_four_bars(tmp_path: Any, first_kwargs: Any, **kwargs: Any) -> Any:
+    first = _backtest(_BuyOnFifthBar(), data=_frame(4), **first_kwargs)
+    path = str(tmp_path / "run.ckpt")
+    aq.save_checkpoint(first.engine, first.strategy, path)
+    resumed = aq.run_from_checkpoint(
+        path,
+        data=_frame(4, start="2024-02-01"),
+        symbols=SYM,
+        show_progress=False,
+        **kwargs,
+    )
+    assert resumed.strategy is not None
+    return resumed.strategy
+
+
+def test_run_from_checkpoint_applies_the_checks_passed_to_it(tmp_path: Any) -> None:
+    """续跑时传入的检查在续跑段生效, 结束后同样不留在实例上."""
+    strategy = _resume_after_four_bars(tmp_path, {}, pre_trade_checks=[max_lots])
+    assert strategy.rejections == ["max_lots: single order above 100"]
+    assert strategy.filled == 0
+    assert strategy._framework_pre_trade_checks == ()
+
+
+def test_run_from_checkpoint_without_checks_has_none(tmp_path: Any) -> None:
+    """存档前那次回测带检查、续跑时不传: 续跑段没有检查."""
+    strategy = _resume_after_four_bars(tmp_path, {"pre_trade_checks": [max_lots]})
+    assert strategy.rejections == []
+    assert strategy.filled == 1
+
+
+def test_run_from_checkpoint_validates_pre_trade_checks() -> None:
+    """续跑入口同样校验参数(先于读存档)."""
+    with pytest.raises(TypeError, match="第 1 个"):
+        bad: Any = ["not callable"]
+        aq.run_from_checkpoint("unused.ckpt", pre_trade_checks=bad)
+
+
+@pytest.mark.parametrize("check", [max_lots, _boom], ids=["normal", "raising"])
+def test_backtest_clears_checks_from_the_instance_when_it_ends(check: Any) -> None:
+    """回测结束(含异常退出)后检查不留在策略实例上."""
+    strategy = _scripted({1: _buy(500)})
+    try:
+        _backtest(strategy, pre_trade_checks=[check])
+    except ZeroDivisionError:
+        pass
+    assert strategy._framework_pre_trade_checks == ()
+
+
+# ---------------------------------------------------- 平仓前先检查, 再撤保护单
+def _bracket_then_flatten(flatten: Action, **kwargs: Any) -> tuple[Any, Any, Any]:
+    """bar1 带止损止盈建仓 100 股, bar3 平仓, bar5 记下在途单数与持仓."""
+    seen: Dict[str, Any] = {}
+
+    def probe(strategy: Any, bar: Bar) -> None:
+        seen["open_orders"] = len(strategy.get_open_orders(bar.symbol))
+        seen["position"] = strategy.get_position(bar.symbol)
+
+    strategy = _scripted(
+        {
+            1: lambda s, bar: s.place_bracket(
+                bar.symbol, 100, stop_trigger_price=9.0, take_profit_price=11.0
+            ),
+            3: flatten,
+            5: probe,
+        }
+    )
+    return strategy, _backtest(strategy, **kwargs), seen
+
+
+_FLATTENS = {
+    "close_position": lambda s, bar: s.close_position(bar.symbol),
+    "order_target_0": lambda s, bar: s.order_target(bar.symbol, 0),
+    "order_target_percent_0": lambda s, bar: s.order_target_percent(bar.symbol, 0.0),
+    "order_target_value_0": lambda s, bar: s.order_target_value(bar.symbol, 0.0),
+}
+
+
+@pytest.mark.parametrize("name", list(_FLATTENS))
+def test_rejected_flatten_keeps_the_bracket_exits(name: str) -> None:
+    """平仓委托被检查拒掉: 止损止盈子单不撤, 持仓仍在, 检查只调用一次."""
+    log = _Log()
+    no_sell = log.check("no_sell", lambda o: "no" if o.side == "sell" else None)
+    strategy, result, seen = _bracket_then_flatten(
+        _FLATTENS[name], pre_trade_checks=[no_sell]
+    )
+
+    assert seen == {"open_orders": 2, "position": 100.0}
+    # 进场买单一次、平仓卖单一次; 止损止盈子单不经过检查
+    assert [(o.side, o.quantity) for o in log.orders] == [
+        ("buy", 100.0),
+        ("sell", 100.0),
+    ]
+    assert [o.reject_reason for o in strategy.rejected] == ["no_sell: no"]
+    assert float(strategy.rejected[0].quantity) == 100.0
+    # 返回值是被拒那张单的订单号(与内置风控拒单时相同)
+    assert strategy.returned[3] == strategy.rejected[0].id
+    rejected_rows = [row for row in _order_rows(result) if row[1] == "rejected"]
+    assert rejected_rows == [("sell", "rejected", 100.0, 0.0, "no_sell: no")]
+
+
+@pytest.mark.parametrize("name", list(_FLATTENS))
+def test_passed_flatten_behaves_as_without_checks(name: str) -> None:
+    """平仓委托通过检查: 结果与没有检查时相同, 这笔委托只检查一次."""
+    log = _Log()
+    checked, checked_result, checked_seen = _bracket_then_flatten(
+        _FLATTENS[name], pre_trade_checks=[log.check("spy", lambda o: None)]
+    )
+    plain, plain_result, plain_seen = _bracket_then_flatten(_FLATTENS[name])
+
+    assert plain_seen == {"open_orders": 0, "position": 0.0}
+    assert checked_seen == plain_seen
+    assert _order_rows(checked_result) == _order_rows(plain_result)
+    assert checked.events == plain.events
+    assert [(o.side, o.quantity) for o in log.orders] == [
+        ("buy", 100.0),
+        ("sell", 100.0),
+    ]
+
+
+def test_internal_markers_cannot_be_passed_through_public_order_calls() -> None:
+    """免检与"已检查"是框架内部的标记, 公开下单接口不接受同名参数."""
+    strategy: Any = Strategy()
+    for name in ("pre_trade_checked", "pre_reject_reason", "pre_trade_exempt"):
+        extra: Dict[str, Any] = {name: True}
+        with pytest.raises(TypeError, match=name):
+            strategy.buy(SYM, 100, **extra)
+        with pytest.raises(TypeError, match=name):
+            strategy.submit_order(symbol=SYM, quantity=100, **extra)
+        with pytest.raises(TypeError, match=name):
+            strategy.close_position(SYM, **extra)
 
 
 class _GridStrategy(Strategy):
@@ -648,6 +784,70 @@ class _GridStrategy(Strategy):
         if not self.done:
             self.done = True
             self.buy(bar.symbol, self.params.size)
+
+
+def test_parallel_grid_search_requires_picklable_checks() -> None:
+    """多进程参数优化: 不可 pickle 的检查在派发任务之前报错."""
+    with pytest.raises(TypeError, match="pre_trade_checks"):
+        aq.run_grid_search(
+            strategy=_GridStrategy,
+            param_grid={"size": [100, 500]},
+            data=_frame(),
+            symbols=SYM,
+            max_workers=2,
+            show_progress=False,
+            pre_trade_checks=[lambda order, strategy: None],
+        )
+
+
+def test_parallel_grid_search_runs_checks_in_the_workers(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """两个进程的参数优化: 模块级的检查函数在子进程里生效."""
+    (tmp_path / "pretrade_grid_module.py").write_text(
+        "\n".join(
+            [
+                "import akquant",
+                "",
+                "",
+                "def max_lots(order, strategy):",
+                "    return 'above 100' if order.quantity > 100 else None",
+                "",
+                "",
+                "class GridStrategy(akquant.Strategy):",
+                "    size = akquant.IntParam(100, ge=1)",
+                "",
+                "    def __init__(self):",
+                "        self.done = False",
+                "",
+                "    def on_bar(self, bar):",
+                "        if not self.done:",
+                "            self.done = True",
+                "            self.buy(bar.symbol, self.params.size)",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    import importlib
+
+    module = importlib.import_module("pretrade_grid_module")
+    results = aq.run_grid_search(
+        strategy=module.GridStrategy,
+        param_grid={"size": [100, 500]},
+        data=_frame(),
+        symbols=SYM,
+        initial_cash=1_000_000.0,
+        max_workers=2,
+        show_progress=False,
+        return_df=False,
+        pre_trade_checks=[module.max_lots],
+    )
+    assert isinstance(results, list)
+    assert [r.error for r in results] == [None, None]
+    opened = {r.params["size"]: r.metrics["open_position_count"] for r in results}
+    assert opened == {100: 1.0, 500: 0.0}
 
 
 def test_grid_search_forwards_checks_to_each_backtest() -> None:
@@ -684,19 +884,20 @@ def _instrument(symbol: str = SYM) -> Instrument:
     )
 
 
-def _minute_bars(count: int = 15) -> List[Bar]:
+def _minute_bars(count: int = 15, closes: Optional[List[float]] = None) -> List[Bar]:
     base = pd.Timestamp("2024-01-02 10:00", tz="Asia/Shanghai")
+    prices = closes if closes is not None else [10.0] * count
     return [
         Bar(
             timestamp=int((base + pd.Timedelta(minutes=i + 1)).value),
-            open=10.0,
-            high=10.0,
-            low=10.0,
-            close=10.0,
+            open=price,
+            high=price,
+            low=price,
+            close=price,
             volume=1000.0,
             symbol=SYM,
         )
-        for i in range(count)
+        for i, price in enumerate(prices)
     ]
 
 
@@ -815,7 +1016,9 @@ class _RecordingTraderGateway:
         return True
 
 
-def _broker_live(strategy: Any, **kwargs: Any) -> _RecordingTraderGateway:
+def _broker_live(
+    strategy: Any, bars: Optional[List[Bar]] = None, **kwargs: Any
+) -> _RecordingTraderGateway:
     from akquant.gateway.protocols import GatewayBundle
 
     gateway = _RecordingTraderGateway()
@@ -833,7 +1036,7 @@ def _broker_live(strategy: Any, **kwargs: Any) -> _RecordingTraderGateway:
             market_broker="replay",
             trader_broker="pretrade-fake",
             trading_mode="broker_live",
-            gateway_options={"bars": _minute_bars(4), "freq": "1min"},
+            gateway_options={"bars": bars or _minute_bars(4), "freq": "1min"},
             cash=1_000_000.0,
             show_progress=False,
             duration="60s",
@@ -917,6 +1120,176 @@ def test_broker_live_broken_check_rejects_instead_of_passing(check: Any) -> None
         f"{check.__name__}: 检查出错"
     )
     assert strategy.bar_no == 4
+
+
+def test_broker_live_stop_order_is_checked_once_when_submitted() -> None:
+    """柜台模式的止损单: 提交时被拒 → 一次 on_reject、不进本地簿、柜台零报单."""
+    log = _Log()
+    strategy = _scripted({1: _sell(100, trigger_price=9.0, tag="sl")})
+    gateway = _broker_live(
+        strategy,
+        bars=_minute_bars(closes=[10.0, 10.0, 8.5, 8.5]),
+        pre_trade_checks=[log.check("no_stop", lambda o: "no")],
+    )
+
+    assert log.orders == [
+        PreTradeOrder(
+            symbol=SYM,
+            side="sell",
+            quantity=100.0,
+            price=None,
+            reference_price=10.0,
+            order_type="stop_market",
+            position_effect="auto",
+            reduce_only=False,
+            tag="sl",
+            owner_strategy_id="_default",
+        )
+    ]
+    assert strategy.events == [
+        ("order", "Rejected", "no_stop: no"),
+        ("reject", "Rejected", "no_stop: no"),
+    ]
+    receipt = strategy.returned[1]
+    assert (receipt.order_ids, receipt.failure) == ((), "rejected")
+    assert strategy.execution._stop_book.open_orders() == []
+    assert gateway.placed == []
+
+
+def test_broker_live_stop_order_is_not_checked_again_when_triggered() -> None:
+    """柜台模式的止损单: 提交时通过 → 触发转报时不再调用检查, 照常报到柜台."""
+    log = _Log()
+    # 触发后转报的是市价卖单: 若转报时还检查, 这条检查会把它拒掉
+    no_market = log.check(
+        "no_market", lambda o: "no" if o.order_type == "market" else None
+    )
+    strategy = _scripted({1: _sell(100, trigger_price=9.0)})
+    gateway = _broker_live(
+        strategy,
+        bars=_minute_bars(closes=[10.0, 10.0, 8.5, 8.5]),
+        pre_trade_checks=[no_market],
+    )
+
+    assert [(o.order_type, o.quantity) for o in log.orders] == [("stop_market", 100.0)]
+    assert strategy.rejected == []
+    assert [(str(r.side).lower(), float(r.quantity)) for r in gateway.placed] == [
+        ("sell", 100.0)
+    ]
+    assert strategy.execution._stop_book.open_orders() == []
+
+
+class _EmptyCache:
+    """没有持仓、没有挂单的柜台状态缓存替身."""
+
+    def positions(self) -> Dict[str, float]:
+        return {}
+
+    def available_positions(self) -> Dict[str, float]:
+        return {}
+
+    def open_orders(self) -> List[Any]:
+        return []
+
+    def account(self) -> None:
+        return None
+
+    def track_pending_order(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+class _Fill:
+    def __init__(self, order_id: str, symbol: str, quantity: float) -> None:
+        self.order_id, self.symbol, self.quantity = order_id, symbol, quantity
+
+
+def _direct_broker_strategy(checks: List[Any]) -> tuple[Any, _RecordingTraderGateway]:
+    """不经 run_live, 直接把策略接到真的下单器与柜台执行器上(替身网关)."""
+    import itertools
+
+    from akquant.gateway.broker_execution import BrokerExecution
+    from akquant.gateway.order_submitter import BrokerOrderSubmitter
+
+    gateway = _RecordingTraderGateway()
+    strategy = _Scripted()
+    seq = itertools.count(1)
+    submitter = BrokerOrderSubmitter(
+        trader_gateway=gateway,
+        strategy=strategy,
+        resolve_trader_capabilities=lambda gw: gw.get_capabilities(),
+        next_client_order_id=lambda: f"cid-{next(seq)}",
+        can_submit_client_order=lambda cid: True,
+        sync_order_id_mapping=lambda cid, bid: None,
+        bind_order_owner=lambda cid, bid, owner: None,
+        notify_strategy_error=lambda *args: None,
+        payload_field=lambda payload, name: getattr(payload, name, None),
+        get_execution_capabilities=lambda: {"broker_live": True},
+        record_order_request=lambda cid, request: None,
+    )
+    strategy.execution = BrokerExecution(
+        strategy, gateway, cast(Any, _EmptyCache()), submitter
+    )
+    strategy._framework_pre_trade_checks = tuple(checks)
+    return strategy, gateway
+
+
+def test_broker_live_bracket_exits_are_not_checked() -> None:
+    """柜台模式的 bracket: 进场单检查, 框架代为提交的止损止盈子单不检查."""
+    log = _Log()
+    no_sell = log.check("no_sell", lambda o: "no" if o.side == "sell" else None)
+    strategy, gateway = _direct_broker_strategy([no_sell])
+
+    entry_id = strategy.place_bracket(
+        "X", 100, entry_price=10.0, stop_trigger_price=9.0, take_profit_price=11.0
+    )
+    assert [(str(r.side).lower(), r.price) for r in gateway.placed] == [("buy", 10.0)]
+    strategy._process_order_groups(_Fill(entry_id, "X", 100.0))
+
+    # 止盈腿照常报到柜台, 止损腿进本地簿, 两者绑成 OCO; 检查只见过进场买单
+    assert [(str(r.side).lower(), r.price) for r in gateway.placed] == [
+        ("buy", 10.0),
+        ("sell", 11.0),
+    ]
+    stops = strategy.execution._stop_book.open_orders("X")
+    assert [(s.side.lower(), s.trigger_price) for s in stops] == [("sell", 9.0)]
+    assert len(strategy._oco_groups) == 1
+    assert strategy.rejected == []
+    assert [(o.side, o.quantity) for o in log.orders] == [("buy", 100.0)]
+
+    # 止损触发: 照常转报柜台, 仍不经过检查
+    strategy.execution.check_stop_triggers("X", 8.9)
+    assert [(str(r.side).lower(), float(r.quantity)) for r in gateway.placed][2:] == [
+        ("sell", 100.0)
+    ]
+    assert strategy.rejected == []
+    assert len(log.calls) == 1
+
+    # 策略自己下的卖单照常检查(免检标记不残留)
+    receipt = strategy.sell("X", 100, price=10.5)
+    assert receipt.failure == "rejected"
+    assert len(gateway.placed) == 3
+    assert [o.reject_reason for o in strategy.rejected] == ["no_sell: no"]
+
+
+def test_explicit_market_order_with_a_price_reads_the_same_in_both_paths() -> None:
+    """写明 order_type="Market" 又给了价格: 回测与柜台都报 "market" 并带上价格."""
+
+    def action(strategy: Any, bar: Any) -> Any:
+        return strategy.submit_order(
+            symbol=SYM, side="Buy", quantity=100, price=10.0, order_type="Market"
+        )
+
+    backtest_log = _Log()
+    _backtest(
+        _scripted({1: action}),
+        pre_trade_checks=[backtest_log.check("spy", lambda o: None)],
+    )
+    live_log = _Log()
+    _broker_live(
+        _scripted({1: action}), pre_trade_checks=[live_log.check("spy", lambda o: None)]
+    )
+
+    assert backtest_log.orders == live_log.orders
+    assert (live_log.orders[0].order_type, live_log.orders[0].price) == ("market", 10.0)
 
 
 def test_broker_live_without_checks_places_the_order() -> None:

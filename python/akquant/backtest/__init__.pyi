@@ -206,6 +206,7 @@ def run_from_checkpoint(
     indicator_recorder: Optional[IndicatorSink] = ...,
     config: Optional[BacktestConfig] = ...,
     run_info: Optional[Mapping[str, Any]] = ...,
+    pre_trade_checks: Optional[Sequence[Callable[[Any, Any], Optional[str]]]] = ...,
     **kwargs: Any,
 ) -> BacktestResult: ...
 
