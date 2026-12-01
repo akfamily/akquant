@@ -38,7 +38,7 @@ _NO_CONTEXT_MESSAGE = (
 )
 _NOT_LIVE_MESSAGE = (
     "replace_history 只用于实盘会话(run_live, 含模拟盘): 回测的历史由传入的数据"
-    "决定, 不能在运行中替换"
+    "决定, 不能在运行中替换。回测与实盘共用的策略请先判断 self.is_live"
 )
 
 #: 一条待重建的声明: (指标名, 声明, 涉及的被替换标的)

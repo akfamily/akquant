@@ -69,6 +69,7 @@ class FunctionalStrategy(Strategy):
         context: Optional[Dict[str, Any]] = ...,
         on_bars: Optional[Callable[[Any, Any], None]] = ...,
         run_info: Optional[Mapping[str, Any]] = ...,
+        _is_live: bool = ...,
     ) -> None: ...
 
 class BacktestStreamEvent(TypedDict):

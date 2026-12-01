@@ -307,6 +307,8 @@ def test_single_owner_payload_only_adds_series_key(kind: str) -> None:
         # 1.6 新增; 非 candle 为空串
         "group": "",
         "role": "",
+        # 1.9 新增; 基础行情周期为空串
+        "freq": "",
         "meta_json": "",
     }
     item = json.loads(payloads[1]["items_json"])[0]
@@ -323,6 +325,7 @@ def test_single_owner_payload_only_adds_series_key(kind: str) -> None:
         "phase": "run",
         "group": "",
         "role": "",
+        "freq": "",
         "meta_json": "",
     }
 

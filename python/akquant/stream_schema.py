@@ -83,6 +83,16 @@ History:
   for 1.7 should ignore the unknown ``type`` — it then keeps the stale points
   for timestamps the new history no longer covers, and for the rest the
   supersede rule from ``1.3`` already replaces them with the replayed points.
+- ``1.9`` — added ``freq`` to the indicator channel's ``indicator`` (point) object and
+  to each snapshot item: the window period driving the indicator. ``""`` (absent)
+  means the indicator is driven by the base feed interval; otherwise it is the
+  ``subscribe_bars`` label the ``Strategy.I(freq=...)`` declaration carried (``"1d"``,
+  ``"5min"``, ...). It mirrors the new nullable ``freq`` column of
+  ``result.indicator_definitions``, so one run can feed both review pages: the
+  base-period indicators on a minute chart, the ``freq="1d"`` ones on a daily
+  chart, instead of letting a daily time axis collapse every intraday point of
+  a day onto that day's last value. Backward compatible: consumers built for
+  1.8 can ignore the field and keep drawing every series.
 """
 
-STREAM_SCHEMA_VERSION = "1.8"
+STREAM_SCHEMA_VERSION = "1.9"

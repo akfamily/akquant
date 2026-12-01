@@ -9,6 +9,7 @@ JSON 结构:每个标的一段 candles / volume / markers。时间轴按数据�
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Optional, Union, cast
 
 import pandas as pd
@@ -195,6 +196,8 @@ def build_review_payload(
     *,
     include_indicators: bool = True,
     include_drawings: bool = True,
+    indicator_freqs: Optional[Sequence[Optional[str]]] = None,
+    indicator_filter: Optional[Callable[[Mapping[str, Any]], bool]] = None,
 ) -> dict[str, Any]:
     """构建 LWC 复盘 payload(主题无关:颜色由前端按主题上色).
 
@@ -206,18 +209,27 @@ def build_review_payload(
         ``record_indicator``)按 pane 带进 payload;关掉时各段仍给空列表。
     :param include_drawings: 是否把策略 ``self.draw`` 的绘图对象与表格带进
         payload;关掉时各段的 ``drawings`` / ``tables`` 为空列表。
+    :param indicator_freqs: 可选, 只保留驱动周期在该集合里的指标;默认 ``None``
+        不过滤(全部画)。元素是 ``indicator_definitions`` 的 ``freq`` 值, ``None`` 表示
+        基础行情周期 —— 日线复盘传 ``("1d",)`` 就只留窗口周期指标, 1min 复盘传
+        ``(None,)`` 就只留基础周期指标, 同一份回测可以出两个互不污染的页面。
+    :param indicator_filter: 可选, 调用方自定义谓词(收到定义行 dict, 返回是否
+        保留)。周期口径需要比"等于某几个值"更细的规则(如"周期不短于图周期")
+        时用它;与 ``indicator_freqs`` 同时给时两者都要满足。
     :return: ``{"symbols": [...]}``, 每段含 ``symbol`` / ``candles`` / ``volume`` /
         ``markers`` / ``indicators`` / ``drawings`` / ``tables``.
     :raises ValueError: 无任何标的产出有效 K 线数据时.
     """
     # 局部导入: _indicators / _drawings 依赖本模块的 _bar_time, 顶层互相导入会成环。
     from ._drawings import to_lwc_drawings
-    from ._indicators import to_lwc_indicator_series
+    from ._indicators import normalize_freq_filter, to_lwc_indicator_series
 
     trades = result.trades_df if hasattr(result, "trades_df") else pd.DataFrame()
     outputs = getattr(result, "indicator_outputs", None) or {}
     ind_defs = list(outputs.get("definitions", [])) if include_indicators else []
     ind_points = list(outputs.get("points", [])) if include_indicators else []
+    # 早失败: 裸字符串会被逐字符拆开, 等到某个标的有 K 线才报错就太晚了。
+    freq_filter = normalize_freq_filter(indicator_freqs) if include_indicators else None
     drawings = list(outputs.get("drawings", [])) if include_drawings else []
     # 无时区行情按回测的策略时区解释(与引擎本地化无时区数据同一口径)。
     tz = getattr(result, "_timezone", None)
@@ -245,6 +257,8 @@ def build_review_payload(
                 sym,
                 intraday,
                 naive_tz=tz if index.tz is None else None,
+                freqs=freq_filter,
+                keep=indicator_filter,
             )
             if ind_defs
             else []

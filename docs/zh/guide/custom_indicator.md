@@ -859,8 +859,13 @@ def on_event(event):
     snapshot 的 owner，单 owner 场景键名与此前一致。
     `group` 与 `role`（point 与每个 snapshot item）自 `1.6` 起提供：candle 指标的四个分量
     带组名和 open/high/low/close，其余指标为空串；读到更早的消息时按空串处理。
+    `1.7` 起 indicator 通道多一种消息 `type="drawing"`（策略 `self.draw` 的绘图对象，
+    由 `is_drawing_stream_event()` / `to_drawing_message()` 转换），只认 point /
+    snapshot 的旧入口收不到它。
     `type="reset"` 的重建标记自 `1.8` 起提供（见下文[运行中替换历史](#replace-history)）：
     不认识它的消费方直接忽略即可。
+    `freq`（point 与每个 snapshot item）自 `1.9` 起提供：空串表示基础行情周期，否则是
+    `subscribe_bars` 的标签（如 `"1d"`、`"5min"`）；读到更早的消息时按空串处理。
 
 它不是新的传输层，只是把 AKQuant 的事件结构整理成更稳定的“前端消息对象”。
 
@@ -1022,6 +1027,20 @@ class MyStrategy(Strategy):
         self.replace_history(history)                   # 形态同 run_live(preload_history=)
 ```
 
+`replace_history` 只能在实盘会话里调用。回测与实盘共用同一份策略代码时，用只读属性 `self.is_live`
+包住手动的调用（`run_live` 的会话里为 `True`，模拟盘也算；回测里为 `False`）：
+
+```python
+class MyStrategy(Strategy):
+    def on_pre_open(self, event):
+        if not self.is_live:                            # 回测：历史由传入的数据决定
+            return
+        self.replace_history(fetch_my_history())
+```
+
+更省事的做法是交给框架：[`run_live(history_refresh="pre_open")`](#history-refresh) 只是 `run_live`
+的参数，策略里不写替换代码，也就不需要判断。
+
 对 `data` 里出现的每个标的：
 
 - 基础周期历史清空后按新数据重灌；`subscribe_bars` 订阅的窗口历史与正在形成的窗口由新数据重新
@@ -1043,7 +1062,7 @@ class MyStrategy(Strategy):
 ```python
 {"channel": "indicator", "type": "reset", "run_id": "_default", "seq": 128,
  "ts": 1704675600000000000, "symbol": "600000.SH", "level": "info",
- "schema_version": "1.8", "reason": "replace_history", "series_keys": ["ma20"],
+ "schema_version": "1.9", "reason": "replace_history", "series_keys": ["ma20"],
  "series": [{"owner_strategy_id": "_default", "indicator_key": "ma20",
              "series_key": "ma20"}]}
 ```
@@ -1173,7 +1192,7 @@ run_live(
 
 前端如果用 lightweight-charts，不必自己解析 `to_indicator_message()` 的字段：
 `akquant.lwc.to_lwc_update()` 把 point 消息转成 `series.update()` 可直接消费的增量
-（`{owner_strategy_id, indicator_key, series_key, pane, series_type, color, confirmed, phase, point:{time, value}}`）。
+（`{symbol, owner_strategy_id, indicator_key, series_key, display_name, pane, series_type, color, group, role, freq, confirmed, phase, point:{time, value}}`）。
 按 `series_key` 找线：它与 `to_lwc_indicator_series()` 历史 series 的 `series_key` 同规则，
 主策略与指标脚本同名时也不会合成一条。
 `confirmed` 原样带出——将来未闭合 bar 的临时点与确认点同 `time`，LWC 的 `update()`
@@ -1299,6 +1318,50 @@ candle 组在图上是一条 series，它的键由 `akquant.indicator_identity.c
 snapshot 为准。
 
 这三层结构的目的，是让 AKQuant 负责“生产标准化指标数据”，而不是直接耦合某个具体前端图表库。
+
+#### 驱动周期（`freq`）
+
+`self.I(..., freq="1d")` 声明的是「由日线窗口驱动」的指标，与基础行情周期的指标不是
+一回事。`result.indicator_definitions` 因此在最后一列带 `freq`（原有列的顺序不变）：
+`None` 表示基础行情周期，否则是 `subscribe_bars` 的标签（`"1d"`、`"5min"` 等）。实时流
+（1.9）的 point 与 snapshot item 同样带 `freq`，缺失按 `""`（基础周期）处理。
+
+手写的点用 `record_indicator(..., freq=...)` 标注。几条口径：
+
+- 标签只做去首尾空白、转小写：`"1D"` 存为 `"1d"`，空串等同 `None`；传非字符串抛
+  `TypeError`。
+- 不做等价换算，与 `subscribe_bars` 的标签口径一致：`"60min"` 与 `"1h"`、`"1440min"`
+  与 `"1d"` 是不同的标签，过滤时要写指标声明时用的那一个。
+- `"1M"` 转小写后是 `"1m"`，月线请写 `"1mon"`。
+- 同一个 `(owner, key)` 的周期以首个非空值为准，之后的点（包括不带 `freq` 的）都带它；
+  再给出不同的周期时忽略并记一条 WARNING（每个键一次）。回测与实盘同一口径，
+  `replace_history` 重建前后不变。不同周期的指标请用不同的 `name`。
+
+为什么需要它：LWC 的时间值与 K 线同一套（日频 `YYYY-MM-DD`、日内 UTC 秒），把 1min
+指标画到日线上时，当天几十个点会折叠成「当天最后一个值」——那既不是日线指标，也不再
+是分钟指标。按周期过滤之后，同一次回测可以出两张互不污染的复盘：
+
+```python
+from akquant.lwc import plot_kline_review
+
+plot_kline_review(result, minute_data, filename="review_1min.html")  # 默认全画
+plot_kline_review(
+    result,
+    daily_data,
+    filename="review_daily.html",
+    indicator_freqs=("1d",),                                         # 只留日线口径
+)
+```
+
+`None` 是 `indicator_freqs` 里的一个真实取值（基础周期），所以 `(None,)` 表示「只留
+基础周期指标」。需要比「等于某几个值」更细的规则（例如「周期不短于图周期」）时用
+`indicator_filter=`：它收到定义行 dict，返回是否保留。直接消费适配层时，
+`to_lwc_indicator_series(..., freqs=..., keep=...)` 提供同一组开关，且每条 series
+自带 `freq`，前端也可以自己决定画不画。这些参数默认都不传，全部指标照旧画出。
+
+过滤不会改变 `series_key`：它按**未过滤**的全集计算。实时流在发点那一刻按全集算键，
+若这里因过滤少算一个 owner，`"{owner}:{key}"` 会退化成 `"{key}"`，历史与实时两侧就
+对不上。
 
 ### 可选适配器：转成 d3Kline 的 `IndicatorOption`
 

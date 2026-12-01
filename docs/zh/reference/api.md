@@ -1095,6 +1095,10 @@ def on_pre_open(self, event: Dict[str, Any]) -> None:
     *   回测侧由 `run_backtest(freq=)` 注入（tick 聚合周期，或 bar 数据声明的周期）；实盘侧由行情网关声明（klinedata 把自己的 `period="M1"` 转换成 `"1min"`，`broker="replay"` 支持 `gateway_options={"freq": "1min"}`）。两侧统一到回测口径，故同一个策略在回测与实盘读到同一个值，无需按 broker 写兼容分支。
     *   **拿不到周期时为 `None`**：纯 bar 回测未传 `freq`、CTP 等只有逐笔源的网关、trader-only broker（无行情通道）、klinedata 周线（插件目前不声明周线周期）。框架**不从数据推断**周期——相邻 bar 的时间戳差会被停牌、跨日、午休误导，错误的周期比未知的周期更危险。请显式处理 `None`。
     *   只读，写入抛 `AttributeError`：数据粒度由数据源决定，改这个属性不会真的改变粒度。
+*   `is_live -> bool`: 当前是否处在实盘会话里（只读属性）。`run_live` 启动的会话里为 `True`：模拟盘（`trading_mode="paper"`，含回放行情 `broker="replay"`）与经柜台交易（`trading_mode="broker_live"`）都算，不区分两者；`run_backtest` / `run_grid_search` / `run_walk_forward` / `run_from_checkpoint` 里为 `False`。供回测与实盘共用的策略代码分支，例如包住只能在实盘会话里调用的 [`replace_history`](#replace-history)：`if self.is_live: self.replace_history(...)`。
+    *   从 `on_start` 起即为本次运行的值，直到 `on_stop` 结束（实盘会话的 `on_stop` 里仍为 `True`）；主策略、`strategies_by_slot` 的各槽位策略与 `indicators=` 的指标脚本一致。函数式策略用 `ctx.is_live`，`initialize` 里也可读。
+    *   策略类的 `__init__` 里还没交给运行入口，为 `False`；`run_live` 返回后恢复为 `False`；不随 pickle 保存，恢复出来的实例为 `False`，直到再次交给 `run_live`。
+    *   只读，赋值抛 `AttributeError`；`context` 里带 `is_live` 键同样报错。策略类（含 mixin）自己定义了同名属性或方法时以策略的定义为准，框架不改写它，此时读到的不再是框架的值。
 *   `run_info -> Mapping[str, Any]`: 本次运行的运行信息（只读属性），即 `run_backtest` / `run_live` / `run_grid_search` / `run_walk_forward` / `run_from_checkpoint` 的 `run_info=` 参数的深拷贝；没传时为空映射。整个结构只读（嵌套字典同样只读，列表变为 `tuple`），赋值抛 `AttributeError`。从 `on_start` 起可用，`__init__` 里为空映射。框架不解释其中的键。见[策略指南](../guide/strategy.md#run-info)。
 *   `get_account() -> AccountSnapshot`: 获取账户详情快照（字典），回测与实盘的键完全一致：`cash`、`equity`、`market_value`、`notional_value`、`margin`、`frozen_cash`、`available_cash`、`unrealized_pnl`、`borrowed_cash`、`short_market_value`、`maintenance_ratio`、`account_mode`、`accrued_interest`、`daily_interest`、`account_id`。
     *   `account_id`：柜台账号。经柜台交易（`trading_mode="broker_live"`）时取柜台账户回报里的账号（`UnifiedAccount.account_id`，如 CTP 的 AccountID）；它是柜台侧的账户标识，格式由交易网关决定，不一定是纯资金账号（有的网关给的是含柜台、账户类型的组合标识），需要与固定的账号比对时请用宿主经 `run_info` 传入的值。回测与模拟盘（`paper`）没有柜台，为空串。柜台首次回报账户之前（如 `on_start` 时）也可能是空串，需要在 `on_start` 就用账号的，请由启动运行的程序经 `run_info` 传入。
@@ -1147,6 +1151,7 @@ def on_pre_open(self, event: Dict[str, Any]) -> None:
 
 *   `class MyStrategy(aq.Strategy, title="趋势", id="trend")`：`title` 为显示名（省略为类名），`id` 为机器标识。写了 `id` 时它就是 `strategy_id`，与 `run_backtest/run_live(strategy_id=...)` 不一致报 `ValueError`；不写 `id` 时 `strategy_id` 仍默认 `"_default"`。策略不接受 `overlay=`（报 `TypeError`）。
 *   `self.I(...)` 在策略里**默认不画图**，要画写 `plot=True`；`pane` / `color` / `label` 等绘图参数不再隐含 `plot=True`。
+*   `record_indicator(name, value, ..., freq=None)`: 手写上报一个指标点。`freq` 是该指标的驱动周期：`None`（默认）表示基础行情周期，否则写 `subscribe_bars` 的标签（如 `"1d"`、`"5min"`），落到 `indicator_definitions` 的 `freq` 列与指标流的 `freq` 字段（`self.I(freq=)` 声明的指标自动带上）。标签只做去首尾空白、转小写，非字符串抛 `TypeError`；`"60min"` 与 `"1h"` 不等同，月线写 `"1mon"`（`"1M"` 会变成 `"1m"`）。同一个 `(owner, key)` 以首个非空周期为准，之后给出不同的周期会被忽略并告警一次。见[自定义指标指南](../guide/custom_indicator.md)的“驱动周期”一节。
 *   `self.I(...)` 返回的绑定对象：`ind[0]` / `ind[n]` 在 `on_bar` / `on_tick` / 窗口回调里取该回调的标的；`ind.of(symbol)` 返回固定到某个标的的视图，任何回调里都可用（支持 `[n]`、`len()`、多值分量与 `is_ready`），标的不在声明的 `symbols=` 之内时抛 `ValueError`。其他回调里多标的指标不写标的取值抛 `ValueError`。`factory=` 在声明时调用一次识别类型。见[自定义指标指南](../guide/custom_indicator.md#indicator-of-symbol)。
 
 ### `akquant.Indicator` {: #akquant-indicator }
@@ -1724,6 +1729,8 @@ class RiskConfig:
 
 *   `drawings`: 回测结束时仍存活的策略绘图对象列表（`list[dict]`，结构见[可视化指南](../guide/visualization.md#策略绘图与统计表)）。
 *   `drawings_df()`: 绘图对象表格；`points` / `style` / `table` 保留为嵌套结构，不展开。`export_indicators()` 的导出带 `drawings`，`viz.review(include_drawings=True)`（默认开）在复盘页渲染。
+*   `indicator_definitions`: 指标定义表，身份为 `(owner_strategy_id, indicator_key)`；最后一列 `freq` 是驱动周期，`None` 表示基础行情周期，否则是 `subscribe_bars` 的标签（如 `"1d"`）。
+*   `viz.review(market_data, ..., indicator_freqs=None, indicator_filter=None)`: 交互式 K 线复盘页。`indicator_freqs` 只画驱动周期在该集合里的指标，元素是定义表的 `freq` 值：日线复盘传 `("1d",)`，只画基础周期指标传 `(None,)`，`()` 表示一条都不画；必须是序列，传裸字符串（`"1d"`）抛 `TypeError`。`indicator_filter` 是谓词，收到定义行 dict、返回是否画，两者同时给时都要满足。默认都不传，全部画。`akquant.lwc.plot_kline_review` / `build_review_payload` 有同名参数。
 
 **分析方法:**
 
