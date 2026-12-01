@@ -1156,6 +1156,36 @@ Notes:
 - For futures, use `equity` for net account value, `margin` for margin usage, `available_cash` for how much more can be opened, and `notional_value` for leverage exposure.
 - If you only need one "current total equity" number, prefer `equity`, which is aligned with `get_account()["equity"]`.
 
+### 6.2 Pre-Trade Checks (`pre_trade_checks`) {: #pre-trade-checks }
+
+When the built-in rules are not enough (option Greeks limits, order rate, self-trade prevention, number of entries, ...), register your own checks at the run entry point instead of changing the engine. A check is a function `check(order, strategy)`: return `None` to let the order through, return a string to reject it.
+
+```python
+from typing import Optional
+
+from akquant import PreTradeOrder, Strategy, run_backtest
+
+
+def max_order_quantity(order: PreTradeOrder, strategy: Strategy) -> Optional[str]:
+    if order.quantity > 500:
+        return f"{order.quantity:g} shares in one order, above the 500 cap"
+    return None
+
+
+result = run_backtest(
+    strategy=MyStrategy,
+    data=data,
+    pre_trade_checks=[max_order_quantity],
+)
+```
+
+*   `run_backtest` and `run_live` take the same parameter, and backtests, paper trading and broker live trading behave the same way: checks run once the quantity is resolved and before the order is split into open/close legs, ahead of the strategy-level limits and the built-in risk rules; a rejected order is recorded as Rejected and the strategy receives `on_order` and `on_reject` (under broker live trading it is not sent to the broker).
+*   A check cannot modify the order; it can only let it through or reject it.
+*   When a check raises: a backtest re-raises and stops; paper and live sessions reject the order and log the error, and never let orders through while a check is broken.
+*   Engine-generated orders (stop-loss / take-profit child orders, forced liquidation, expiry handling), orders injected through the external signal channel in paper mode, and cancellations are not checked.
+
+See the [API Reference](../reference/api.md#pre-trade-checks) for the fields of `PreTradeOrder`, how a rejection shows up in each mode, and a complete runnable example.
+
 ## 6. Using High-Performance Indicators {: #indicatorset }
 
 AKQuant includes commonly used technical indicators built into the Rust layer. They use Incremental Calculation to avoid repeated full recalculations, resulting in extremely high performance.

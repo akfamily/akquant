@@ -94,6 +94,7 @@ def run_backtest(
     strict_strategy_params: bool = True,
     simulate_ticks: bool = False,
     run_info: Optional[Mapping[str, Any]] = None,
+    pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
     **kwargs: Any,
 ) -> BacktestResult
 ```
@@ -107,6 +108,7 @@ def run_backtest(
     *   从 `on_start` 起可用；策略类的 `__init__` 里还没交给引擎，读到空映射。函数式策略用 `ctx.run_info`，`initialize` 里也可读。主策略、`strategies_by_slot` 的各槽位与 `indicators` 的指标脚本读到同一份。
     *   与 `context` 互不影响：`context` 把每个键设成可写的策略属性，用于传策略参数；`run_info` 只读、单独一个命名空间。`context` 里不能有 `run_info` 键（抛 `AttributeError`），策略类（含它继承的 mixin）也不能自己定义 `run_info`（类定义时抛 `TypeError`）。
     *   不入存档：`save_checkpoint` 不保存它，`run_from_checkpoint` 以本次传入的为准，不传就是空映射。
+*   `pre_trade_checks`: 下单前检查，默认 `None`（没有检查，行为与不传完全相同）。可调用对象的序列，每个形如 `check(order, strategy)`：返回 `None` 放行，返回字符串拒单。对本次运行的全部策略（含 `strategies_by_slot` 的各槽位）生效，先于策略级限额与内置风控执行。元素不可调用时在加载数据之前抛 `TypeError`。用法、拒单的呈现与不经过检查的委托见[下单前检查](#pre-trade-checks)。
 
 ### `akquant.run_grid_search`
 
@@ -1396,6 +1398,17 @@ run_live(
 *   取值不合规时在连接网关之前抛 `TypeError` / `ValueError`。
 *   在 `on_start` 里抛异常时会话以错误中止：`run_live` 不向外抛出这个异常，而是记一条带异常堆栈的 CRITICAL 日志，`on_bar` 等不再触发，`on_stop` 照常调用。
 
+### `akquant.run_live(pre_trade_checks=...)`（下单前检查） {: #live-pre-trade-checks }
+
+```python
+run_live(..., pre_trade_checks=[max_order_quantity])
+```
+
+*   与 `run_backtest(pre_trade_checks=)` 同名同义，模拟盘（`trading_mode="paper"`）与经柜台交易（`trading_mode="broker_live"`）都生效，对主策略与各槽位一视同仁。完整说明见[下单前检查](#pre-trade-checks)。
+*   元素不可调用时在连接网关之前抛 `TypeError`。
+*   与回测的两处不同：检查抛异常或返回值类型不对时**不终止会话**，该笔委托按拒单处理并记 ERROR 日志；`broker_live` 下被拒的委托不向柜台报单，下单回执为空且 `failure="rejected"`。
+*   会话结束后检查不留在策略实例上；同一个实例再交给别的运行入口时，以那一次传入的为准。
+
 ## 3. 核心引擎 (Core)
 
 ### `akquant.Engine`
@@ -1695,6 +1708,110 @@ class RiskConfig:
 *   提交时闸门用**参考价**估算：限价单用限价，市价单用最新价。`fill_policy=NextOpen()` 时最新价就是上一根的收盘价，而真实成交价是下一根的开盘价，所以次日低开（开盘价低于前收盘）乃至平开时，按开盘价算好的满仓市价买单会在提交时被拒——参考价高于成交价，可用资金还要扣掉安全垫（拒单原因 `Insufficient margin`，其中 `Required = 数量 × 参考价 + 佣金`，`Available = 可用资金 × (1 − safety_margin)`）。成交时闸门再按真实成交价校验一次，不留安全垫。规避办法：用限价单，限价按你能接受的最高价给；或 `buy(symbol, quantity=None)` 交给仓位管理器按可用资金计算数量，资金不足时引擎会自动缩到买得起的整手数（提交时与成交时都会缩；显式给 `quantity` 的买单不缩量）；或用 `order_target_value` / `order_target_percent` / `rebalance_weights`，它们的买入单同样自动缩量，满仓调仓不会被整单拒掉；或者按 `参考价 × (1 + 预留比例)` 自己计算数量。
 
 这些拒单原因会体现在 `orders_df.reject_reason` 字段中。成交时闸门产生的拒单，原因里会带 `at execution` 标记。订单此前已部分成交（如开了 `volume_limit_pct` 跨多根 bar 成交）时，成交时被拒的只是剩余部分：状态为 `cancelled`，`filled_quantity` 与 `avg_price` 保留已成交部分，原因仍写在 `reject_reason`。
+
+### 下单前检查：`pre_trade_checks` 与 `akquant.PreTradeOrder` {: #pre-trade-checks }
+
+在委托进入内置风控之前插入自己的检查（单笔数量上限、报单频率、自成交、开仓次数等）。一条检查是一个可调用对象，经 `run_backtest(pre_trade_checks=[...])` 或 `run_live(pre_trade_checks=[...])` 注册，回测、模拟盘、实盘柜台三种运行方式走同一套逻辑。
+
+```python
+from typing import Optional
+
+import pandas as pd
+from akquant import PreTradeOrder, Strategy, run_backtest
+
+
+def max_order_quantity(order: PreTradeOrder, strategy: Strategy) -> Optional[str]:
+    """单笔不超过 500 股: 返回 None 放行, 返回字符串拒单(字符串即原因)."""
+    if order.quantity > 500:
+        return f"单笔 {order.quantity:g} 股, 超过 500 股上限"
+    return None
+
+
+class Demo(Strategy):
+    def on_bar(self, bar):
+        if self.get_position(bar.symbol) == 0 and not self.get_open_orders(bar.symbol):
+            self.buy(bar.symbol, 300)  # 放行
+            self.buy(bar.symbol, 1000)  # 被 max_order_quantity 拒掉
+
+    def on_reject(self, order):
+        print("拒单:", order.reject_reason)
+
+
+dates = pd.date_range("2024-01-02", periods=5, freq="B")
+data = pd.DataFrame(
+    {
+        "date": dates,
+        "open": 10.0,
+        "high": 10.2,
+        "low": 9.8,
+        "close": 10.0,
+        "volume": 1_000_000.0,
+        "symbol": "600000.SH",
+    }
+)
+result = run_backtest(
+    strategy=Demo,
+    data=data,
+    symbols="600000.SH",
+    pre_trade_checks=[max_order_quantity],
+    show_progress=False,
+)
+print(result.orders_df[["status", "quantity", "reject_reason"]])
+```
+
+**检查的签名**：`check(order, strategy) -> Optional[str]`。
+
+*   `order` 是只读的 `PreTradeOrder`（冻结的 dataclass，改字段抛异常）。**检查不能修改委托**，只能放行或拒绝；想把数量缩到限额内，请在 sizer 或策略里做。
+*   `strategy` 是下单的那个策略实例，可以用它的公开接口读持仓、资金、指标与在途委托（如 `strategy.get_position(order.symbol)`、`strategy.get_open_orders()`）。
+*   返回 `None` 放行；返回字符串拒单，委托的 `reject_reason` 为 `"<检查名>: <返回的字符串>"`，检查名取函数名（可调用对象取类名）。
+
+**`PreTradeOrder` 的字段**：
+
+| 字段 | 含义 |
+| :--- | :--- |
+| `symbol` | 标的代码 |
+| `side` | `"buy"` 或 `"sell"` |
+| `quantity` | 已定出的数量（正数）；下单时没给数量的，是 sizer 或可用持仓算出的值 |
+| `price` | 下单时给出的限价；没给（市价单、不带限价的止损单）为 `None` |
+| `reference_price` | 参考价：给了限价即 `price`，否则取该标的最新价；还没有收到过行情时为 `None` |
+| `order_type` | `"market"` / `"limit"` / `"stop_market"` / `"stop_limit"` / `"stop_trail"` / `"stop_trail_limit"` |
+| `position_effect` | `"auto"` / `"open"` / `"close"` / `"close_today"` / `"close_yesterday"` |
+| `reduce_only` | 是否只减仓 |
+| `tag` | 订单标签，没给时为空字符串 |
+| `owner_strategy_id` | 下单策略的 id：单策略为 `"_default"` 或显式传入的 `strategy_id`，多槽位为各自的槽位 id |
+
+**执行时机与顺序**：
+
+*   在数量已经定出、还没有拆成开平腿的那一刻执行，按用户提交的那一笔逻辑委托检查一次：一笔会拆成“平仓 + 开仓”两条腿的反手单，检查看到的是一笔、数量是整笔。`buy` / `sell` / `short` / `cover` / `submit_order` / `order_target*` / `close_position` / `rebalance_*` 以及 `place_bracket` 的进场单都经过检查。
+*   按列表顺序执行，第一条拒单即停，后面的检查不再执行。
+*   自定义检查先于策略级限额（`strategy_max_*`）与内置风控规则；被自定义检查拒掉的委托不再进入它们，放行的委托照常接受它们的检查。
+*   成交方式不影响检查时机：下一根开盘成交的委托、`simulate_ticks` 下 `on_tick` 里的委托，都在提交时检查。
+*   不传或传空列表时没有任何检查，行为与结果同未使用本功能时完全一致。
+
+**拒单的呈现**（与内置风控拒单相同）：
+
+| 运行方式 | 委托 | 回调 | 下单返回值 |
+| :--- | :--- | :--- | :--- |
+| 回测、模拟盘 | 进入委托表，状态 Rejected，`reject_reason` 为拒单原因；发 `risk` 流事件；整笔登记一条，不拆腿 | `on_order`（New）、`on_order`（Rejected）、`on_reject` | `buy` / `sell` / `submit_order` 返回带该订单号的回执；`order_target*` 返回该订单号 |
+| 实盘柜台（`broker_live`） | 不向柜台报单；写入委托审计日志 | `on_order`（Rejected）、`on_reject` | 空回执，`failure="rejected"`；`order_target*` 返回 `None` |
+
+**检查出错时**（抛异常，或返回值不是 `None` / 字符串）：
+
+*   回测：异常原样抛出（返回值类型不对抛 `TypeError`），回测终止——配置或代码错误应当尽早暴露。策略把 `error_mode` 设为 `"continue"` 时，回调里的异常按该设置处理，这笔委托不会下出去。
+*   模拟盘与实盘柜台：会话不终止，该笔委托按拒单处理，原因形如 `"<检查名>: 检查出错 (ZeroDivisionError: ...)"`，并记一条带堆栈的 ERROR 日志——宁可不下单，也不在检查失效时放行。
+
+**不经过检查的委托**：
+
+*   引擎自己生成的委托：`place_bracket` 的止损止盈子单、强制平仓、到期处理。
+*   模拟盘（`paper`）下经外部信号通道（`SignalPort`）直接送进引擎的委托。`broker_live` 下外部信号经柜台报单的那条路径会经过检查，检查拿到的 `strategy` 是信号通道报单所用的那个策略实例（单策略会话里即主策略）。
+*   撤单。
+
+**其他**：
+
+*   `broker_live` 下的本地止损单（带 `trigger_price` 的委托）登记时不检查，触发后转成市价或限价单报给柜台时检查；这时被拒按“柜台拒单”同样的方式重试有限次。
+*   同一次回调里，被拒的委托在回调返回之前仍计入在途量（与内置风控拒单相同）：紧接着调用的 `order_target*` 会把它当作在途量。需要在同一次回调里补单的，请在 `on_reject` 或下一次回调里处理。
+*   检查列表属于“这一次运行”：不入存档，`run_from_checkpoint` 不接受这个参数（传入抛 `ValueError`，续跑段没有检查）。`run_grid_search` / `run_walk_forward` 经 `**kwargs` 原样转给每一次回测；多进程（`max_workers > 1`）时检查必须可 pickle（模块级函数，不能是 lambda 或闭包）。
+*   检查在下单的调用栈里同步执行，耗时直接计入下单耗时；检查里不要再下单。
 
 ## 6. 结果分析 (Analysis)
 

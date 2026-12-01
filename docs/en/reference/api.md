@@ -94,6 +94,7 @@ def run_backtest(
     strict_strategy_params: bool = True,
     simulate_ticks: bool = False,
     run_info: Optional[Mapping[str, Any]] = None,
+    pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
     **kwargs: Any,
 ) -> BacktestResult
 ```
@@ -133,6 +134,7 @@ def run_backtest(
     *   Available from `on_start` on; in a strategy class's `__init__` the strategy has not been handed to the engine yet and sees an empty mapping. Function-style strategies use `ctx.run_info`, also inside `initialize`. The main strategy, every `strategies_by_slot` slot and every `indicators` script see the same mapping.
     *   Independent of `context`: `context` sets each key as a writable strategy attribute and is meant for strategy parameters; `run_info` is read-only and lives in its own namespace. `context` cannot contain a `run_info` key (raises `AttributeError`), and a strategy class (including mixins it inherits from) cannot define its own `run_info` (raises `TypeError` at class definition).
     *   Not checkpointed: `save_checkpoint` does not store it, and `run_from_checkpoint` uses the value passed to that call — an empty mapping when none is passed.
+*   `pre_trade_checks`: Pre-trade checks, default `None` (no checks; behaviour is exactly the same as not passing it). A sequence of callables, each of the form `check(order, strategy)`: return `None` to let the order through, return a string to reject it. Applies to every strategy of the run (including each `strategies_by_slot` slot) and runs before the strategy-level limits and the built-in risk rules. A non-callable element raises `TypeError` before any data is loaded. See [Pre-Trade Checks](#pre-trade-checks) for usage, how a rejection shows up, and which orders are not checked.
 *   `strict_strategy_params`: Whether to strictly validate strategy constructor parameters (default `True`).
     *   Raises immediately if unsupported constructor parameters are provided.
     *   Recommended to keep enabled to avoid silent parameter mismatch and distorted backtest results.
@@ -1327,6 +1329,17 @@ run_live(
 *   Invalid values raise `TypeError` / `ValueError` before any gateway connects.
 *   Raising in `on_start` aborts the session: `run_live` does not re-raise the exception but logs it at CRITICAL with its traceback; `on_bar` and the other callbacks no longer fire, and `on_stop` is still called.
 
+### `akquant.run_live(pre_trade_checks=...)` (pre-trade checks) {: #live-pre-trade-checks }
+
+```python
+run_live(..., pre_trade_checks=[max_order_quantity])
+```
+
+*   Same name and meaning as `run_backtest(pre_trade_checks=)`. It applies in paper trading (`trading_mode="paper"`) and when trading through a broker (`trading_mode="broker_live"`), to the main strategy and every slot alike. The full description is in [Pre-Trade Checks](#pre-trade-checks).
+*   A non-callable element raises `TypeError` before any gateway connects.
+*   Two differences from backtests: a check that raises or returns a value of the wrong type **does not abort the session** — that order is rejected and an ERROR is logged; and under `broker_live` a rejected order is never sent to the broker, the order receipt is empty with `failure="rejected"`.
+*   The checks do not stay on the strategy instance after the session ends; if the same instance is handed to another entry point, that call's checks apply.
+
 ## 3. Core Engine
 
 ### `akquant.Engine`
@@ -1549,6 +1562,110 @@ Funds-check fields:
 *   The submission gate prices the order at a **reference price**: the limit price for limit orders, the last price for market orders. Under `fill_policy=NextOpen()` the last price is the previous bar's close while the real fill is the next bar's open, so when the next bar opens below the previous close (or even flat), a full-size market buy sized at the open is rejected at submission, because the reference price is above the fill price and available funds are also reduced by the safety margin (`Insufficient margin`, with `Required = quantity × reference price + commission` and `Available = available funds × (1 − safety_margin)`). The execution gate checks again at the real fill price. Workarounds: use a limit order priced at the highest price you accept; call `buy(symbol, quantity=None)` so the sizer computes the quantity and the engine shrinks it to whole lots it can afford when funds are short (at both gates; buys with an explicit `quantity` are never resized); use `order_target_value` / `order_target_percent` / `rebalance_weights`, whose buys are resized the same way, so a fully invested rebalance is no longer rejected outright; or size with `reference price × (1 + headroom)` yourself.
 
 Rejection reasons are available in `orders_df.reject_reason`. Execution-time rejections carry an `at execution` marker. If the order was already partially filled (e.g. across several bars under `volume_limit_pct`), only the remainder is rejected: the status becomes `cancelled`, `filled_quantity` and `avg_price` keep the filled part, and the reason is still in `reject_reason`.
+
+### Pre-trade checks: `pre_trade_checks` and `akquant.PreTradeOrder` {: #pre-trade-checks }
+
+Insert your own checks before an order reaches the built-in risk rules (per-order size caps, order rate, self-trade prevention, number of entries, ...). A check is a callable registered through `run_backtest(pre_trade_checks=[...])` or `run_live(pre_trade_checks=[...])`; backtests, paper trading and broker live trading share the same logic.
+
+```python
+from typing import Optional
+
+import pandas as pd
+from akquant import PreTradeOrder, Strategy, run_backtest
+
+
+def max_order_quantity(order: PreTradeOrder, strategy: Strategy) -> Optional[str]:
+    """At most 500 shares per order: None lets it through, a string rejects it."""
+    if order.quantity > 500:
+        return f"{order.quantity:g} shares in one order, above the 500 cap"
+    return None
+
+
+class Demo(Strategy):
+    def on_bar(self, bar):
+        if self.get_position(bar.symbol) == 0 and not self.get_open_orders(bar.symbol):
+            self.buy(bar.symbol, 300)  # passes
+            self.buy(bar.symbol, 1000)  # rejected by max_order_quantity
+
+    def on_reject(self, order):
+        print("rejected:", order.reject_reason)
+
+
+dates = pd.date_range("2024-01-02", periods=5, freq="B")
+data = pd.DataFrame(
+    {
+        "date": dates,
+        "open": 10.0,
+        "high": 10.2,
+        "low": 9.8,
+        "close": 10.0,
+        "volume": 1_000_000.0,
+        "symbol": "600000.SH",
+    }
+)
+result = run_backtest(
+    strategy=Demo,
+    data=data,
+    symbols="600000.SH",
+    pre_trade_checks=[max_order_quantity],
+    show_progress=False,
+)
+print(result.orders_df[["status", "quantity", "reject_reason"]])
+```
+
+**Signature of a check**: `check(order, strategy) -> Optional[str]`.
+
+*   `order` is a read-only `PreTradeOrder` (a frozen dataclass; assigning to a field raises). **A check cannot modify the order** — it can only let it through or reject it. To shrink the quantity to fit a limit, do it in the sizer or in the strategy.
+*   `strategy` is the strategy instance that placed the order; use its public API to read positions, cash, indicators and open orders (e.g. `strategy.get_position(order.symbol)`, `strategy.get_open_orders()`).
+*   Return `None` to let the order through; return a string to reject it. The order's `reject_reason` becomes `"<check name>: <returned string>"`, where the check name is the function name (the class name for other callables).
+
+**Fields of `PreTradeOrder`**:
+
+| Field | Meaning |
+| :--- | :--- |
+| `symbol` | Symbol |
+| `side` | `"buy"` or `"sell"` |
+| `quantity` | The resolved quantity (positive); when the order was placed without a quantity, the value computed by the sizer or from the available position |
+| `price` | The limit price given with the order; `None` when none was given (market orders, stop orders without a limit price) |
+| `reference_price` | Reference price: `price` when a limit price was given, otherwise the latest price of the symbol; `None` before any market data has arrived |
+| `order_type` | `"market"` / `"limit"` / `"stop_market"` / `"stop_limit"` / `"stop_trail"` / `"stop_trail_limit"` |
+| `position_effect` | `"auto"` / `"open"` / `"close"` / `"close_today"` / `"close_yesterday"` |
+| `reduce_only` | Whether the order may only reduce the position |
+| `tag` | Order tag, an empty string when none was given |
+| `owner_strategy_id` | Id of the strategy placing the order: `"_default"` or the explicit `strategy_id` for a single strategy, the slot id for each slot |
+
+**When and in which order checks run**:
+
+*   At the point where the quantity has been resolved and the order has not yet been split into open/close legs, once per logical order as submitted by the user: a reversal that will be split into a close leg and an open leg is seen as one order with the whole quantity. `buy` / `sell` / `short` / `cover` / `submit_order` / `order_target*` / `close_position` / `rebalance_*` and the entry order of `place_bracket` all go through the checks.
+*   In list order, stopping at the first rejection; later checks are not called.
+*   Custom checks run before the strategy-level limits (`strategy_max_*`) and the built-in risk rules. An order rejected by a custom check never reaches them; an order that passes is still subject to them.
+*   The fill mode does not change the timing: orders that fill at the next open, and orders placed in `on_tick` under `simulate_ticks`, are checked when submitted.
+*   With no checks (not passed, or an empty list) nothing is checked, and behaviour and results are identical to not using the feature.
+
+**How a rejection shows up** (same as a built-in risk rejection):
+
+| Mode | Order | Callbacks | Return value of the order call |
+| :--- | :--- | :--- | :--- |
+| Backtest, paper | Recorded in the order table with status Rejected and `reject_reason` set to the reason; a `risk` stream event is emitted; one record for the whole order, not split into legs | `on_order` (New), `on_order` (Rejected), `on_reject` | `buy` / `sell` / `submit_order` return a receipt carrying that order id; `order_target*` return that order id |
+| Broker live (`broker_live`) | Not sent to the broker; written to the order audit log | `on_order` (Rejected), `on_reject` | An empty receipt with `failure="rejected"`; `order_target*` return `None` |
+
+**When a check fails** (raises, or returns something other than `None` / a string):
+
+*   Backtest: the exception propagates as is (a wrong return type raises `TypeError`) and the backtest stops — configuration and code errors should surface early. If the strategy sets `error_mode` to `"continue"`, exceptions in callbacks are handled per that setting and the order is not placed.
+*   Paper and broker live: the session keeps running and that order is rejected, with a reason such as `"<check name>: 检查出错 (ZeroDivisionError: ...)"`, and an ERROR with the traceback is logged — better not to trade than to let orders through while a check is broken.
+
+**Orders that are not checked**:
+
+*   Orders generated by the engine: the stop-loss / take-profit child orders of `place_bracket`, forced liquidation, and expiry handling.
+*   In paper mode, orders injected straight into the engine through the external signal channel (`SignalPort`). Under `broker_live`, external signals that are sent to the broker are checked, and the `strategy` the check receives is the strategy instance the signal channel submits through (the main strategy in a single-strategy session).
+*   Cancellations.
+
+**Notes**:
+
+*   Under `broker_live`, a local stop order (an order with `trigger_price`) is not checked when registered; it is checked when it triggers and is sent to the broker as a market or limit order. A rejection at that point is retried a limited number of times, the same way a broker rejection is.
+*   Within the same callback, a rejected order still counts as pending until the callback returns (same as a built-in risk rejection): an `order_target*` call right after it treats it as pending quantity. To place a replacement order, do it in `on_reject` or in the next callback.
+*   The checks belong to "this run": they are not checkpointed, and `run_from_checkpoint` does not accept the parameter (passing it raises `ValueError`; the resumed segment has no checks). `run_grid_search` / `run_walk_forward` forward it through `**kwargs` to every backtest; with multiple processes (`max_workers > 1`) the checks must be picklable (module-level functions, not lambdas or closures).
+*   Checks run synchronously in the call stack of the order call, so their run time adds to it; do not place orders from inside a check.
 
 ## 6. Analysis
 

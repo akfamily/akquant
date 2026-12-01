@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **下单前检查 `pre_trade_checks`**：`run_backtest(pre_trade_checks=[...])` 与 `run_live(pre_trade_checks=[...])` 可以注册自己的下单前检查（单笔数量上限、报单频率、自成交、开仓次数等），不需要改引擎。一条检查是一个可调用对象 `check(order, strategy)`，`order` 是只读的 `akquant.PreTradeOrder`（标的、买卖、已定出的数量、限价、参考价、委托类型、开平、只减仓、标签、策略 id），返回 `None` 放行、返回字符串拒单。
+    - 回测、模拟盘、实盘柜台三种运行方式走同一套逻辑，对本次运行的全部策略（含各槽位）生效：在数量已定、拆开平腿之前按列表顺序执行，第一条拒单即停；先于策略级限额与内置风控，被拒的委托不再进入它们。一笔会拆成平仓加开仓两条腿的反手单只检查一次。
+    - 拒单的呈现与内置风控拒单相同：回测与模拟盘里委托记为 Rejected（`reject_reason` 为 `"<检查名>: <原因>"`）、触发 `on_order` + `on_reject`、发 `risk` 流事件；实盘柜台下不向柜台报单，触发 `on_order` + `on_reject`，下单回执为空且 `failure="rejected"`。
+    - 检查抛异常或返回值不是 `None` / 字符串时：回测抛出并终止；模拟盘与实盘按拒单处理并记日志，不在检查失效时放行。
+    - 检查不能修改委托。引擎生成的委托（止损止盈子单、强制平仓、到期处理）、模拟盘下外部信号通道送入的委托与撤单不经过检查。
+    - 不传或传空列表时行为与结果同之前完全一致。检查列表不入存档，`run_from_checkpoint` 不接受这个参数（传入抛 `ValueError`）；`run_grid_search` 多进程时检查须可 pickle。
+
 ### Changed
 - **期权卖方保证金改为模型接口**：四种保证金模型（`RATIO`、`CHINA_SINGLE_LEG`、`US_BROKER_SINGLE_LEG`、`US_BROKER_SINGLE_LEG_VOL_ADJUSTED`）由引擎里的一段分支改写为四个独立的内置模型，计算时模型还能拿到标的合约。计算结果不变，`option_margin_model` 的取值与缺省值不变；这是为后续加入交易所口径的模型做准备。
 
