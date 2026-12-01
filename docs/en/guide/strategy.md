@@ -1182,7 +1182,8 @@ result = run_backtest(
 *   `run_backtest` and `run_live` take the same parameter, and backtests, paper trading and broker live trading behave the same way: checks run once the quantity is resolved and before the order is split into open/close legs, ahead of the strategy-level limits and the built-in risk rules; a rejected order is recorded as Rejected and the strategy receives `on_order` and `on_reject` (under broker live trading it is not sent to the broker).
 *   A check cannot modify the order; it can only let it through or reject it.
 *   When a check raises: a backtest re-raises and stops; paper and live sessions reject the order and log the error, and never let orders through while a check is broken.
-*   Engine-generated orders (stop-loss / take-profit child orders, forced liquidation, expiry handling), orders injected through the external signal channel in paper mode, and cancellations are not checked.
+*   The stop-loss / take-profit child orders of `place_bracket`, forced liquidation, expiry handling, orders injected through the external signal channel in paper mode, and cancellations are not checked. Stop orders are checked once when submitted and not again when they trigger.
+*   Reducing and closing orders are checked too, and a rejection means the position is not closed: a check meant to limit entries should let reducing orders through itself. Checks should be stateless (the same check object is shared by every strategy of the run); they cover orders submitted through the strategy's public order API and are not a security boundary against the strategy code itself.
 
 See the [API Reference](../reference/api.md#pre-trade-checks) for the fields of `PreTradeOrder`, how a rejection shows up in each mode, and a complete runnable example.
 

@@ -215,6 +215,7 @@ def run_from_checkpoint(
     sessions: Optional[SessionsArg] = None,
     trading_calendar: Optional[Iterable[Any]] = None,
     run_info: Optional[Mapping[str, Any]] = None,
+    pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
     **kwargs: Any,
 ) -> BacktestResult
 ```
@@ -227,6 +228,8 @@ def run_from_checkpoint(
 `run_from_checkpoint` 不接受 `simulate_ticks`：模拟 tick 不支持存档续跑。传入这个参数（无论真假），或存档来自 `simulate_ticks=True` 的回测时，报 `ValueError`。
 
 `run_info` 与 `run_backtest` 同义，但存档里不保存：续跑以本次传入的为准，不传则策略读到空映射，不会沿用存档前那次运行的值。
+
+`pre_trade_checks`（[下单前检查](#pre-trade-checks)）与 `run_backtest` 同义，存档里同样不保存：续跑时需重新传入，不传则续跑段没有检查。
 
 **通用行为说明（主要对应 `run_backtest`，`run_from_checkpoint` 共享其中的成交/风控/策略映射规则）:**
 
@@ -1406,8 +1409,8 @@ run_live(..., pre_trade_checks=[max_order_quantity])
 
 *   与 `run_backtest(pre_trade_checks=)` 同名同义，模拟盘（`trading_mode="paper"`）与经柜台交易（`trading_mode="broker_live"`）都生效，对主策略与各槽位一视同仁。完整说明见[下单前检查](#pre-trade-checks)。
 *   元素不可调用时在连接网关之前抛 `TypeError`。
-*   与回测的两处不同：检查抛异常或返回值类型不对时**不终止会话**，该笔委托按拒单处理并记 ERROR 日志；`broker_live` 下被拒的委托不向柜台报单，下单回执为空且 `failure="rejected"`。
-*   会话结束后检查不留在策略实例上；同一个实例再交给别的运行入口时，以那一次传入的为准。
+*   与回测的两处不同：检查抛异常或返回值类型不对时**不终止会话**，该笔委托按拒单处理并记 ERROR 日志；`broker_live` 下被拒的委托不向柜台报单，下单回执为空且 `failure="rejected"`。止损单（带 `trigger_price`）与回测一样在提交时检查一次，`place_bracket` 的止损止盈子单不检查。
+*   会话结束后检查不留在策略实例上（回测结束后同样如此）；同一个实例再交给别的运行入口时，以那一次传入的为准。
 
 ## 3. 核心引擎 (Core)
 
@@ -1771,7 +1774,7 @@ print(result.orders_df[["status", "quantity", "reject_reason"]])
 | :--- | :--- |
 | `symbol` | 标的代码 |
 | `side` | `"buy"` 或 `"sell"` |
-| `quantity` | 已定出的数量（正数）；下单时没给数量的，是 sizer 或可用持仓算出的值 |
+| `quantity` | 已定出的数量（正数）。下单时没给数量的：买入是 sizer 算出的值；卖出在回测与模拟盘取当前持仓，实盘柜台取可用持仓 |
 | `price` | 下单时给出的限价；没给（市价单、不带限价的止损单）为 `None` |
 | `reference_price` | 参考价：给了限价即 `price`，否则取该标的最新价；还没有收到过行情时为 `None` |
 | `order_type` | `"market"` / `"limit"` / `"stop_market"` / `"stop_limit"` / `"stop_trail"` / `"stop_trail_limit"` |
@@ -1782,7 +1785,7 @@ print(result.orders_df[["status", "quantity", "reject_reason"]])
 
 **执行时机与顺序**：
 
-*   在数量已经定出、还没有拆成开平腿的那一刻执行，按用户提交的那一笔逻辑委托检查一次：一笔会拆成“平仓 + 开仓”两条腿的反手单，检查看到的是一笔、数量是整笔。`buy` / `sell` / `short` / `cover` / `submit_order` / `order_target*` / `close_position` / `rebalance_*` 以及 `place_bracket` 的进场单都经过检查。
+*   在数量已经定出、还没有拆成开平腿的那一刻执行，按用户提交的那一笔逻辑委托检查一次：一笔会拆成“平仓 + 开仓”两条腿的反手单，检查看到的是一笔、数量是整笔（被拒时委托表里也只有一行）。`buy` / `sell` / `short` / `cover` / `submit_order` / `order_target*` / `close_position` / `rebalance_*` 以及 `place_bracket` 的进场单都经过检查。
 *   按列表顺序执行，第一条拒单即停，后面的检查不再执行。
 *   自定义检查先于策略级限额（`strategy_max_*`）与内置风控规则；被自定义检查拒掉的委托不再进入它们，放行的委托照常接受它们的检查。
 *   成交方式不影响检查时机：下一根开盘成交的委托、`simulate_ticks` 下 `on_tick` 里的委托，都在提交时检查。
@@ -1800,18 +1803,33 @@ print(result.orders_df[["status", "quantity", "reject_reason"]])
 *   回测：异常原样抛出（返回值类型不对抛 `TypeError`），回测终止——配置或代码错误应当尽早暴露。策略把 `error_mode` 设为 `"continue"` 时，回调里的异常按该设置处理，这笔委托不会下出去。
 *   模拟盘与实盘柜台：会话不终止，该笔委托按拒单处理，原因形如 `"<检查名>: 检查出错 (ZeroDivisionError: ...)"`，并记一条带堆栈的 ERROR 日志——宁可不下单，也不在检查失效时放行。
 
-**不经过检查的委托**：
+**不经过检查的委托**（三种运行方式相同，另有说明的除外）：
 
-*   引擎自己生成的委托：`place_bracket` 的止损止盈子单、强制平仓、到期处理。
-*   模拟盘（`paper`）下经外部信号通道（`SignalPort`）直接送进引擎的委托。`broker_live` 下外部信号经柜台报单的那条路径会经过检查，检查拿到的 `strategy` 是信号通道报单所用的那个策略实例（单策略会话里即主策略）。
+*   `place_bracket` 的止损止盈子单：回测与模拟盘里由引擎在进场成交后生成，实盘柜台下由框架在进场成交后代为提交，都不经过检查。进场单经过检查。
+*   强制平仓、到期处理（回测与模拟盘里由引擎生成）。
+*   实盘柜台下本地止损单触发后转报柜台的那一笔：止损单本身在提交时已经检查过（见下），触发后的转报不再检查。
+*   模拟盘（`paper`）下经外部信号通道（`SignalPort`）直接送进引擎的委托。`broker_live` 下外部信号经柜台报单的那条路径会经过检查：检查在信号线程里调用，拿到的 `strategy` 是信号通道报单所用的那个策略实例（单策略会话里即主策略）。
 *   撤单。
+
+**止损单**（带 `trigger_price` 的委托、追踪止损）：三种运行方式都在**提交时**检查一次，检查看到的是止损单本身（`order_type` 为 `"stop_market"` / `"stop_limit"` 等，`price` 为下单时给的限价）；触发之后不再检查。实盘柜台下止损单登记在本地、触发后才报给柜台：提交时被拒则不登记，策略收到一次 `on_order` + `on_reject`，回执为空且 `failure="rejected"`。
+
+**减仓、平仓委托同样经过检查**：
+
+*   检查对所有方向一视同仁，`close_position`、卖出平仓、买入平空都会被检查；被拒则仓位平不掉。限制开仓的检查应当自行放行减仓单，例如先读 `strategy.get_position(order.symbol)`：卖出且持有多头、买入且持有空头时返回 `None`（`position_effect` 为 `"auto"` 时看不出开平，要靠持仓判断）。
+*   `close_position` / `order_target*(…, 0)` 把仓位平到 0 之前会先撤该标的的 bracket 止损止盈子单。有检查时先检查这笔平仓委托：被拒则子单不撤、仍然保护着持仓；通过后才撤子单并下单，这笔委托只检查一次。
+
+**写检查时要注意**：
+
+*   检查应当无状态。同一个检查对象会被本次运行的全部策略（含各槽位）共用；`run_grid_search` / `run_walk_forward` 单进程时还会被各次回测共用，多进程时每个进程各有一份副本。确实需要计数的，按 `order.owner_strategy_id` 自行区分，并留意上述共用范围。
+*   检查在下单的调用栈里同步执行，耗时直接计入下单耗时；检查里不要再下单。实盘柜台下外部信号的委托在信号线程里调用检查，带状态的检查要自己保证线程安全。
+*   这是运行入口注入的检查，针对的是经策略公开下单接口（`buy` / `sell` / `submit_order` / `order_target*` 等）提交的委托；它不是防范策略代码本身的安全边界，策略代码绕过公开接口时不受约束。
+*   写明 `order_type="Market"` 又给了 `price` 的委托，检查看到的 `order_type` 是 `"market"`、`price` 是给出的价格（各运行方式相同）；没写 `order_type` 时按是否给了 `price` / `trigger_price` 推断。
 
 **其他**：
 
-*   `broker_live` 下的本地止损单（带 `trigger_price` 的委托）登记时不检查，触发后转成市价或限价单报给柜台时检查；这时被拒按“柜台拒单”同样的方式重试有限次。
 *   同一次回调里，被拒的委托在回调返回之前仍计入在途量（与内置风控拒单相同）：紧接着调用的 `order_target*` 会把它当作在途量。需要在同一次回调里补单的，请在 `on_reject` 或下一次回调里处理。
-*   检查列表属于“这一次运行”：不入存档，`run_from_checkpoint` 不接受这个参数（传入抛 `ValueError`，续跑段没有检查）。`run_grid_search` / `run_walk_forward` 经 `**kwargs` 原样转给每一次回测；多进程（`max_workers > 1`）时检查必须可 pickle（模块级函数，不能是 lambda 或闭包）。
-*   检查在下单的调用栈里同步执行，耗时直接计入下单耗时；检查里不要再下单。
+*   检查列表属于“这一次运行”：不入存档，运行结束后也不留在策略实例上。`run_from_checkpoint` 续跑时需重新传入 `pre_trade_checks`，不传则续跑段没有检查。`run_grid_search` / `run_walk_forward` 经 `**kwargs` 原样转给每一次回测；多进程（`max_workers > 1`）时检查必须可 pickle（模块级函数，不能是 lambda 或闭包），否则在派发任务之前抛 `TypeError`。
+*   用 lambda 写的检查在拒单原因里的名字是 `<lambda>`，建议用具名函数。
 
 ## 6. 结果分析 (Analysis)
 

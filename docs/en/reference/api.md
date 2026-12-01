@@ -325,6 +325,7 @@ def run_from_checkpoint(
     sessions: Optional[SessionsArg] = None,
     trading_calendar: Optional[Iterable[Any]] = None,
     run_info: Optional[Mapping[str, Any]] = None,
+    pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
     **kwargs: Any,
 ) -> BacktestResult
 ```
@@ -341,6 +342,8 @@ For these fields, priority is:
 `run_from_checkpoint` does not accept `simulate_ticks`: simulated ticks do not support checkpoint resume. Passing the parameter (whether true or false), or resuming a checkpoint taken from a `simulate_ticks=True` backtest, raises `ValueError`.
 
 `run_info` means the same as in `run_backtest`, but the checkpoint does not store it: a resumed run uses the value passed to this call, and the strategy sees an empty mapping when none is passed — never the value from the run before the checkpoint.
+
+`pre_trade_checks` ([Pre-Trade Checks](#pre-trade-checks)) means the same as in `run_backtest` and is not stored in the checkpoint either: pass it again when resuming; without it the resumed segment has no checks.
 
 **DataFeedAdapter Usage (Multi-Timeframe):**
 
@@ -1337,8 +1340,8 @@ run_live(..., pre_trade_checks=[max_order_quantity])
 
 *   Same name and meaning as `run_backtest(pre_trade_checks=)`. It applies in paper trading (`trading_mode="paper"`) and when trading through a broker (`trading_mode="broker_live"`), to the main strategy and every slot alike. The full description is in [Pre-Trade Checks](#pre-trade-checks).
 *   A non-callable element raises `TypeError` before any gateway connects.
-*   Two differences from backtests: a check that raises or returns a value of the wrong type **does not abort the session** — that order is rejected and an ERROR is logged; and under `broker_live` a rejected order is never sent to the broker, the order receipt is empty with `failure="rejected"`.
-*   The checks do not stay on the strategy instance after the session ends; if the same instance is handed to another entry point, that call's checks apply.
+*   Two differences from backtests: a check that raises or returns a value of the wrong type **does not abort the session** — that order is rejected and an ERROR is logged; and under `broker_live` a rejected order is never sent to the broker, the order receipt is empty with `failure="rejected"`. Stop orders (with `trigger_price`) are checked once at submission as in backtests, and the stop-loss / take-profit child orders of `place_bracket` are not checked.
+*   The checks do not stay on the strategy instance after the session ends (the same holds after a backtest); if the same instance is handed to another entry point, that call's checks apply.
 
 ## 3. Core Engine
 
@@ -1625,7 +1628,7 @@ print(result.orders_df[["status", "quantity", "reject_reason"]])
 | :--- | :--- |
 | `symbol` | Symbol |
 | `side` | `"buy"` or `"sell"` |
-| `quantity` | The resolved quantity (positive); when the order was placed without a quantity, the value computed by the sizer or from the available position |
+| `quantity` | The resolved quantity (positive). When the order was placed without a quantity: a buy uses the value computed by the sizer; a sell uses the current position in backtests and paper trading, and the available position under broker live trading |
 | `price` | The limit price given with the order; `None` when none was given (market orders, stop orders without a limit price) |
 | `reference_price` | Reference price: `price` when a limit price was given, otherwise the latest price of the symbol; `None` before any market data has arrived |
 | `order_type` | `"market"` / `"limit"` / `"stop_market"` / `"stop_limit"` / `"stop_trail"` / `"stop_trail_limit"` |
@@ -1636,7 +1639,7 @@ print(result.orders_df[["status", "quantity", "reject_reason"]])
 
 **When and in which order checks run**:
 
-*   At the point where the quantity has been resolved and the order has not yet been split into open/close legs, once per logical order as submitted by the user: a reversal that will be split into a close leg and an open leg is seen as one order with the whole quantity. `buy` / `sell` / `short` / `cover` / `submit_order` / `order_target*` / `close_position` / `rebalance_*` and the entry order of `place_bracket` all go through the checks.
+*   At the point where the quantity has been resolved and the order has not yet been split into open/close legs, once per logical order as submitted by the user: a reversal that will be split into a close leg and an open leg is seen as one order with the whole quantity (and is a single row in the order table when rejected). `buy` / `sell` / `short` / `cover` / `submit_order` / `order_target*` / `close_position` / `rebalance_*` and the entry order of `place_bracket` all go through the checks.
 *   In list order, stopping at the first rejection; later checks are not called.
 *   Custom checks run before the strategy-level limits (`strategy_max_*`) and the built-in risk rules. An order rejected by a custom check never reaches them; an order that passes is still subject to them.
 *   The fill mode does not change the timing: orders that fill at the next open, and orders placed in `on_tick` under `simulate_ticks`, are checked when submitted.
@@ -1654,18 +1657,33 @@ print(result.orders_df[["status", "quantity", "reject_reason"]])
 *   Backtest: the exception propagates as is (a wrong return type raises `TypeError`) and the backtest stops — configuration and code errors should surface early. If the strategy sets `error_mode` to `"continue"`, exceptions in callbacks are handled per that setting and the order is not placed.
 *   Paper and broker live: the session keeps running and that order is rejected, with a reason such as `"<check name>: 检查出错 (ZeroDivisionError: ...)"`, and an ERROR with the traceback is logged — better not to trade than to let orders through while a check is broken.
 
-**Orders that are not checked**:
+**Orders that are not checked** (the same in all three modes unless noted):
 
-*   Orders generated by the engine: the stop-loss / take-profit child orders of `place_bracket`, forced liquidation, and expiry handling.
-*   In paper mode, orders injected straight into the engine through the external signal channel (`SignalPort`). Under `broker_live`, external signals that are sent to the broker are checked, and the `strategy` the check receives is the strategy instance the signal channel submits through (the main strategy in a single-strategy session).
+*   The stop-loss / take-profit child orders of `place_bracket`: in backtests and paper trading the engine generates them after the entry fills; under broker live trading the framework submits them on your behalf after the entry fills. Neither is checked. The entry order is checked.
+*   Forced liquidation and expiry handling (generated by the engine in backtests and paper trading).
+*   Under broker live trading, the order sent to the broker when a local stop order triggers: the stop order itself was already checked when submitted (see below), so the triggered order is not checked again.
+*   In paper mode, orders injected straight into the engine through the external signal channel (`SignalPort`). Under `broker_live`, external signals that are sent to the broker are checked: the check is called on the signal thread, and the `strategy` it receives is the strategy instance the signal channel submits through (the main strategy in a single-strategy session).
 *   Cancellations.
+
+**Stop orders** (orders with `trigger_price`, trailing stops): in all three modes they are checked once, **when submitted**, and the check sees the stop order itself (`order_type` is `"stop_market"` / `"stop_limit"` etc., `price` is the limit price given with the order); nothing is checked when the stop triggers. Under broker live trading stop orders are kept locally and only sent to the broker when triggered: if rejected at submission the stop is not registered, the strategy receives `on_order` + `on_reject` once, and the receipt is empty with `failure="rejected"`.
+
+**Reducing and closing orders are checked too**:
+
+*   Checks apply to every direction: `close_position`, selling to close and buying to cover are all checked, and a rejection means the position is not closed. A check meant to limit entries should let reducing orders through itself, for example by reading `strategy.get_position(order.symbol)` first and returning `None` for a sell while long or a buy while short (with `position_effect` `"auto"` the order does not say whether it opens or closes, so use the position).
+*   Before flattening a position, `close_position` / `order_target*(…, 0)` cancel the symbol's bracket stop-loss / take-profit child orders. With checks registered, the closing order is checked first: if it is rejected the child orders are not cancelled and keep protecting the position; only after it passes are they cancelled and the order placed, and that order is checked only once.
+
+**When writing a check**:
+
+*   Checks should be stateless. The same check object is shared by every strategy of the run (including each slot); with `run_grid_search` / `run_walk_forward` it is also shared across the backtests in single-process mode, while each process has its own copy in multi-process mode. If you do need counters, key them by `order.owner_strategy_id` and keep that sharing in mind.
+*   Checks run synchronously in the call stack of the order call, so their run time adds to it; do not place orders from inside a check. Under broker live trading, orders from external signals call the checks on the signal thread, so a stateful check must be thread-safe.
+*   These are checks injected at the run entry point for orders submitted through the strategy's public order API (`buy` / `sell` / `submit_order` / `order_target*` and so on); they are not a security boundary against the strategy code itself, and code that bypasses the public API is not constrained.
+*   For an order that states `order_type="Market"` and also gives a `price`, the check sees `order_type` `"market"` and `price` set to the given price (the same in every mode); when `order_type` is not given it is inferred from whether `price` / `trigger_price` were given.
 
 **Notes**:
 
-*   Under `broker_live`, a local stop order (an order with `trigger_price`) is not checked when registered; it is checked when it triggers and is sent to the broker as a market or limit order. A rejection at that point is retried a limited number of times, the same way a broker rejection is.
 *   Within the same callback, a rejected order still counts as pending until the callback returns (same as a built-in risk rejection): an `order_target*` call right after it treats it as pending quantity. To place a replacement order, do it in `on_reject` or in the next callback.
-*   The checks belong to "this run": they are not checkpointed, and `run_from_checkpoint` does not accept the parameter (passing it raises `ValueError`; the resumed segment has no checks). `run_grid_search` / `run_walk_forward` forward it through `**kwargs` to every backtest; with multiple processes (`max_workers > 1`) the checks must be picklable (module-level functions, not lambdas or closures).
-*   Checks run synchronously in the call stack of the order call, so their run time adds to it; do not place orders from inside a check.
+*   The checks belong to "this run": they are not checkpointed and do not stay on the strategy instance after the run ends. When resuming with `run_from_checkpoint`, pass `pre_trade_checks` again; without it the resumed segment has no checks. `run_grid_search` / `run_walk_forward` forward it through `**kwargs` to every backtest; with multiple processes (`max_workers > 1`) the checks must be picklable (module-level functions, not lambdas or closures), otherwise a `TypeError` is raised before any task is dispatched.
+*   A check written as a lambda shows up as `<lambda>` in the reject reason; prefer a named function.
 
 ## 6. Analysis
 
