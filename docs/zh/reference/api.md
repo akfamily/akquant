@@ -1808,7 +1808,7 @@ print(result.orders_df[["status", "quantity", "reject_reason"]])
 *   `place_bracket` 的止损止盈子单：回测与模拟盘里由引擎在进场成交后生成，实盘柜台下由框架在进场成交后代为提交，都不经过检查。进场单经过检查。
 *   强制平仓、到期处理（回测与模拟盘里由引擎生成）。
 *   实盘柜台下本地止损单触发后转报柜台的那一笔：止损单本身在提交时已经检查过（见下），触发后的转报不再检查。
-*   模拟盘（`paper`）下经外部信号通道（`SignalPort`）直接送进引擎的委托。`broker_live` 下外部信号经柜台报单的那条路径会经过检查：检查在信号线程里调用，拿到的 `strategy` 是信号通道报单所用的那个策略实例（单策略会话里即主策略）。
+*   模拟盘（`paper`）下经外部信号通道（`SignalPort`）直接送进引擎的委托。`broker_live` 下外部信号经柜台报单的那条路径会经过检查：检查在信号线程里调用，拿到的 `strategy` 是信号通道报单所用的那个策略实例（单策略会话里即主策略）；`order_type` 按信号给出的类型报告，信号没写时为 `"market"`（即使带了价格，也不按价格推断）。
 *   撤单。
 
 **止损单**（带 `trigger_price` 的委托、追踪止损）：三种运行方式都在**提交时**检查一次，检查看到的是止损单本身（`order_type` 为 `"stop_market"` / `"stop_limit"` 等，`price` 为下单时给的限价）；触发之后不再检查。实盘柜台下止损单登记在本地、触发后才报给柜台：提交时被拒则不登记，策略收到一次 `on_order` + `on_reject`，回执为空且 `failure="rejected"`。
@@ -1823,7 +1823,7 @@ print(result.orders_df[["status", "quantity", "reject_reason"]])
 *   检查应当无状态。同一个检查对象会被本次运行的全部策略（含各槽位）共用；`run_grid_search` / `run_walk_forward` 单进程时还会被各次回测共用，多进程时每个进程各有一份副本。确实需要计数的，按 `order.owner_strategy_id` 自行区分，并留意上述共用范围。
 *   检查在下单的调用栈里同步执行，耗时直接计入下单耗时；检查里不要再下单。实盘柜台下外部信号的委托在信号线程里调用检查，带状态的检查要自己保证线程安全。
 *   这是运行入口注入的检查，针对的是经策略公开下单接口（`buy` / `sell` / `submit_order` / `order_target*` 等）提交的委托；它不是防范策略代码本身的安全边界，策略代码绕过公开接口时不受约束。
-*   写明 `order_type="Market"` 又给了 `price` 的委托，检查看到的 `order_type` 是 `"market"`、`price` 是给出的价格（各运行方式相同）；没写 `order_type` 时按是否给了 `price` / `trigger_price` 推断。
+*   写明 `order_type="Market"` 又给了 `price` 的委托，检查看到的 `order_type` 是 `"market"`、`price` 是给出的价格（各运行方式相同）；策略下单没写 `order_type` 时按是否给了 `price` / `trigger_price` 推断（外部信号的委托例外，见上）。
 
 **其他**：
 

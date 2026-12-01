@@ -6131,69 +6131,73 @@ def run_backtest(
         )
         raise e
     finally:
-        _clear_pre_trade_checks(all_strategy_instances)
         if stream_on_event is not None and hasattr(engine, "clear_stream_callback"):
             try:
                 cast(Any, engine).clear_stream_callback()
             except Exception as e:
                 logger.debug(f"Failed to clear stream callback: {e}")
-        if hasattr(strategy_instance, "_on_stop_internal"):
-            try:
-                strategy_instance._on_stop_internal()
-            except StrategyConfigurationError:
-                # 框架配置校验失败必须让调用方看到: 吞掉它会让用户拿到静默失效的结果
-                # (例如 H/L 指标全程未更新、ATR 恒为 0)。用户 on_stop 的 bug 仍按下面
-                # 的分支容忍。
-                raise
-            except Exception as e:
-                logger.error(
-                    "Error in on_stop: %s",
-                    e,
-                    extra=_build_backtest_log_extra(
-                        phase="strategy",
-                        strategy=strategy_instance,
-                    ),
-                )
-        elif hasattr(strategy_instance, "on_stop"):
-            try:
-                strategy_instance.on_stop()
-            except Exception as e:
-                logger.error(
-                    "Error in on_stop: %s",
-                    e,
-                    extra=_build_backtest_log_extra(
-                        phase="strategy",
-                        strategy=strategy_instance,
-                    ),
-                )
-        for slot_strategy in slot_strategy_instances.values():
-            if hasattr(slot_strategy, "_on_stop_internal"):
+        # 下单前检查在 on_stop 之后才复位(on_stop 里下的单仍经过检查); on_stop 抛出
+        # 框架配置错误时同样复位。
+        try:
+            if hasattr(strategy_instance, "_on_stop_internal"):
                 try:
-                    slot_strategy._on_stop_internal()
+                    strategy_instance._on_stop_internal()
                 except StrategyConfigurationError:
-                    # 框架配置校验失败必须让调用方看到, 理由同主策略分支。
+                    # 框架配置校验失败必须让调用方看到: 吞掉它会让用户拿到静默失效的
+                    # 结果(例如 H/L 指标全程未更新、ATR 恒为 0)。用户 on_stop 的 bug
+                    # 仍按下面的分支容忍。
                     raise
                 except Exception as e:
                     logger.error(
-                        "Error in slot on_stop: %s",
+                        "Error in on_stop: %s",
                         e,
                         extra=_build_backtest_log_extra(
                             phase="strategy",
-                            strategy=slot_strategy,
+                            strategy=strategy_instance,
                         ),
                     )
-            elif hasattr(slot_strategy, "on_stop"):
+            elif hasattr(strategy_instance, "on_stop"):
                 try:
-                    slot_strategy.on_stop()
+                    strategy_instance.on_stop()
                 except Exception as e:
                     logger.error(
-                        "Error in slot on_stop: %s",
+                        "Error in on_stop: %s",
                         e,
                         extra=_build_backtest_log_extra(
                             phase="strategy",
-                            strategy=slot_strategy,
+                            strategy=strategy_instance,
                         ),
                     )
+            for slot_strategy in slot_strategy_instances.values():
+                if hasattr(slot_strategy, "_on_stop_internal"):
+                    try:
+                        slot_strategy._on_stop_internal()
+                    except StrategyConfigurationError:
+                        # 框架配置校验失败必须让调用方看到, 理由同主策略分支。
+                        raise
+                    except Exception as e:
+                        logger.error(
+                            "Error in slot on_stop: %s",
+                            e,
+                            extra=_build_backtest_log_extra(
+                                phase="strategy",
+                                strategy=slot_strategy,
+                            ),
+                        )
+                elif hasattr(slot_strategy, "on_stop"):
+                    try:
+                        slot_strategy.on_stop()
+                    except Exception as e:
+                        logger.error(
+                            "Error in slot on_stop: %s",
+                            e,
+                            extra=_build_backtest_log_extra(
+                                phase="strategy",
+                                strategy=slot_strategy,
+                            ),
+                        )
+        finally:
+            _clear_pre_trade_checks(all_strategy_instances)
 
     if not simulate_ticks:
         _warn_on_tick_never_fired(all_strategy_instances, logger)
@@ -7980,69 +7984,73 @@ def run_from_checkpoint(
         )
         raise e
     finally:
-        _clear_pre_trade_checks(all_strategy_instances)
         if stream_on_event is not None and hasattr(engine, "clear_stream_callback"):
             try:
                 cast(Any, engine).clear_stream_callback()
             except Exception as e:
                 logger.debug(f"Failed to clear stream callback: {e}")
-        if hasattr(strategy_instance, "_on_stop_internal"):
-            try:
-                strategy_instance._on_stop_internal()
-            except StrategyConfigurationError:
-                # 框架配置校验失败必须让调用方看到: 吞掉它会让用户拿到静默失效的结果
-                # (例如 H/L 指标全程未更新、ATR 恒为 0)。用户 on_stop 的 bug 仍按下面
-                # 的分支容忍。
-                raise
-            except Exception as e:
-                logger.error(
-                    "Error in on_stop: %s",
-                    e,
-                    extra=_build_backtest_log_extra(
-                        phase="strategy",
-                        strategy=strategy_instance,
-                    ),
-                )
-        elif hasattr(strategy_instance, "on_stop"):
-            try:
-                strategy_instance.on_stop()
-            except Exception as e:
-                logger.error(
-                    "Error in on_stop: %s",
-                    e,
-                    extra=_build_backtest_log_extra(
-                        phase="strategy",
-                        strategy=strategy_instance,
-                    ),
-                )
-        for slot_strategy in slot_strategy_instances.values():
-            if hasattr(slot_strategy, "_on_stop_internal"):
+        # 下单前检查在 on_stop 之后才复位(on_stop 里下的单仍经过检查); on_stop 抛出
+        # 框架配置错误时同样复位。
+        try:
+            if hasattr(strategy_instance, "_on_stop_internal"):
                 try:
-                    slot_strategy._on_stop_internal()
+                    strategy_instance._on_stop_internal()
                 except StrategyConfigurationError:
-                    # 框架配置校验失败必须让调用方看到, 理由同主策略分支。
+                    # 框架配置校验失败必须让调用方看到: 吞掉它会让用户拿到静默失效的
+                    # 结果(例如 H/L 指标全程未更新、ATR 恒为 0)。用户 on_stop 的 bug
+                    # 仍按下面的分支容忍。
                     raise
                 except Exception as e:
                     logger.error(
-                        "Error in slot on_stop: %s",
+                        "Error in on_stop: %s",
                         e,
                         extra=_build_backtest_log_extra(
                             phase="strategy",
-                            strategy=slot_strategy,
+                            strategy=strategy_instance,
                         ),
                     )
-            elif hasattr(slot_strategy, "on_stop"):
+            elif hasattr(strategy_instance, "on_stop"):
                 try:
-                    slot_strategy.on_stop()
+                    strategy_instance.on_stop()
                 except Exception as e:
                     logger.error(
-                        "Error in slot on_stop: %s",
+                        "Error in on_stop: %s",
                         e,
                         extra=_build_backtest_log_extra(
                             phase="strategy",
-                            strategy=slot_strategy,
+                            strategy=strategy_instance,
                         ),
                     )
+            for slot_strategy in slot_strategy_instances.values():
+                if hasattr(slot_strategy, "_on_stop_internal"):
+                    try:
+                        slot_strategy._on_stop_internal()
+                    except StrategyConfigurationError:
+                        # 框架配置校验失败必须让调用方看到, 理由同主策略分支。
+                        raise
+                    except Exception as e:
+                        logger.error(
+                            "Error in slot on_stop: %s",
+                            e,
+                            extra=_build_backtest_log_extra(
+                                phase="strategy",
+                                strategy=slot_strategy,
+                            ),
+                        )
+                elif hasattr(slot_strategy, "on_stop"):
+                    try:
+                        slot_strategy.on_stop()
+                    except Exception as e:
+                        logger.error(
+                            "Error in slot on_stop: %s",
+                            e,
+                            extra=_build_backtest_log_extra(
+                                phase="strategy",
+                                strategy=slot_strategy,
+                            ),
+                        )
+        finally:
+            _clear_pre_trade_checks(all_strategy_instances)
 
     _warn_on_tick_never_fired(
         [strategy_instance, *slot_strategy_instances.values()], logger

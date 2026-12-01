@@ -761,6 +761,117 @@ def test_passed_flatten_behaves_as_without_checks(name: str) -> None:
     ]
 
 
+# ------------------------------------------------ 框架内部的两个线程局部标记
+def _marker_run(action: Action) -> _Log:
+    """第一根 bar 上执行 action; 检查一律拒单, 返回检查的调用记录."""
+    log = _Log()
+    _backtest(
+        _scripted({1: action}), pre_trade_checks=[log.check("deny", lambda o: "no")]
+    )
+    return log
+
+
+def test_exemption_is_cleared_when_no_order_consumed_it() -> None:
+    """免检上下文里只有一笔数量为 0 的单(早退): 退出后下的单照常检查."""
+    from akquant.pre_trade import exempt_next_order_from_pre_trade_checks
+
+    def action(strategy: Any, bar: Bar) -> None:
+        with exempt_next_order_from_pre_trade_checks():
+            strategy.buy(bar.symbol, 0)
+        strategy.buy(bar.symbol, 100)
+
+    assert [o.quantity for o in _marker_run(action).orders] == [100.0]
+
+
+def test_exemption_covers_only_the_first_order() -> None:
+    """免检上下文里连下两笔: 只免第一笔."""
+    from akquant.pre_trade import exempt_next_order_from_pre_trade_checks
+
+    def action(strategy: Any, bar: Bar) -> None:
+        with exempt_next_order_from_pre_trade_checks():
+            strategy.buy(bar.symbol, 100)
+            strategy.buy(bar.symbol, 200)
+
+    assert [o.quantity for o in _marker_run(action).orders] == [200.0]
+
+
+@pytest.mark.parametrize("differs", ["quantity", "side", "symbol", "strategy"])
+def test_verdict_applies_only_to_the_matching_order(differs: str) -> None:
+    """已有结论只用于策略、买卖、标的、数量都对得上的那一笔, 其余照常检查."""
+    from akquant.pre_trade import pre_trade_verdict
+
+    def action(strategy: Any, bar: Bar) -> None:
+        owner = object() if differs == "strategy" else strategy
+        symbol = "OTHER" if differs == "symbol" else bar.symbol
+        with pre_trade_verdict(owner, "buy", symbol, 100, None):
+            if differs == "quantity":
+                strategy.buy(bar.symbol, 50)
+            elif differs == "side":
+                strategy.sell(bar.symbol, 100)
+            else:
+                strategy.buy(bar.symbol, 100)
+
+    assert len(_marker_run(action).calls) == 1
+
+
+def test_verdict_is_used_for_one_order_only() -> None:
+    """同一结论上下文里连下两笔相同的单: 第二笔照常检查."""
+    from akquant.pre_trade import pre_trade_verdict
+
+    def action(strategy: Any, bar: Bar) -> None:
+        with pre_trade_verdict(strategy, "buy", bar.symbol, 100, None):
+            strategy.buy(bar.symbol, 100)
+            strategy.buy(bar.symbol, 100)
+
+    assert len(_marker_run(action).calls) == 1
+
+
+def test_verdict_is_cleared_when_no_order_consumed_it() -> None:
+    """结论上下文里只发生早退: 退出后下相同形状的单照常检查."""
+    from akquant.pre_trade import pre_trade_verdict
+
+    def action(strategy: Any, bar: Bar) -> None:
+        with pre_trade_verdict(strategy, "buy", bar.symbol, 100, None):
+            strategy.buy(bar.symbol, 0)
+        strategy.buy(bar.symbol, 100)
+
+    assert len(_marker_run(action).calls) == 1
+
+
+def test_orders_after_a_passed_flatten_are_each_checked_once() -> None:
+    """close_position 通过检查后, 同一回调里再下的买单、卖单各检查一次."""
+    log = _Log()
+
+    def flatten_then_trade(strategy: Any, bar: Bar) -> None:
+        strategy.close_position(bar.symbol)
+        strategy.buy(bar.symbol, 100)
+        strategy.sell(bar.symbol, 100)
+
+    _bracket_then_flatten(
+        flatten_then_trade, pre_trade_checks=[log.check("spy", lambda o: None)]
+    )
+    assert [(o.side, o.quantity) for o in log.orders] == [
+        ("buy", 100.0),  # 进场
+        ("sell", 100.0),  # close_position
+        ("buy", 100.0),
+        ("sell", 100.0),
+    ]
+
+
+def test_orders_placed_in_on_stop_are_still_checked() -> None:
+    """on_stop 里下的单仍经过检查: 检查在 on_stop 之后才从实例上复位."""
+    log = _Log()
+
+    class _BuysOnStop(_Scripted):
+        def on_stop(self) -> None:
+            self.buy(SYM, 700)
+
+    strategy = _scripted(cls=_BuysOnStop)
+    _backtest(strategy, pre_trade_checks=[log.check("spy", lambda o: "no")])
+    assert [o.quantity for o in log.orders] == [700.0]
+    assert strategy._framework_pre_trade_checks == ()
+
+
 def test_internal_markers_cannot_be_passed_through_public_order_calls() -> None:
     """免检与"已检查"是框架内部的标记, 公开下单接口不接受同名参数."""
     strategy: Any = Strategy()

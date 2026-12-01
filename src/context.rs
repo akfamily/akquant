@@ -2342,4 +2342,40 @@ mod tests {
                 .is_err()
         );
     }
+
+    #[test]
+    fn projected_position_excluding_ignores_only_the_listed_orders() {
+        use rust_decimal_macros::dec;
+        let sell = |id: &str, qty: Decimal| {
+            Order::test_new(id, "X", OrderSide::Sell, OrderType::Market, qty)
+        };
+        let ctx_holding = |orders: Vec<Order>| {
+            let mut ctx = ctx_with(ContextSessions::default(), 0);
+            ctx.positions = Arc::new(HashMap::from([("X".to_string(), dec!(100))]));
+            ctx.active_orders = orders;
+            ctx
+        };
+        let x = || "X".to_string();
+
+        let both = ctx_holding(vec![sell("a", dec!(30)), sell("b", dec!(50))]);
+        let only_b = ctx_holding(vec![sell("b", dec!(50))]);
+        assert_eq!(both.get_projected_position(x()), 20.0);
+        assert_eq!(only_b.get_projected_position(x()), 50.0);
+
+        // 不排除: 与 get_projected_position 相同
+        assert_eq!(
+            both.get_projected_position_excluding(x(), Vec::new()),
+            both.get_projected_position(x())
+        );
+        // 排除 a: 等于 a 不存在时的投影持仓
+        assert_eq!(
+            both.get_projected_position_excluding(x(), vec!["a".to_string()]),
+            only_b.get_projected_position(x())
+        );
+        // 不认识的订单号不影响结果
+        assert_eq!(
+            both.get_projected_position_excluding(x(), vec!["zzz".to_string()]),
+            both.get_projected_position(x())
+        );
+    }
 }
