@@ -958,12 +958,13 @@ derives the millisecond value.
     From `1.7` the indicator channel also carries messages of type `"drawing"`
     (strategy `self.draw` objects, converted by `is_drawing_stream_event()` /
     `to_drawing_message()`); the older point / snapshot entry points never see
-    them. `freq` (on points and every snapshot item) ships from `1.9`: an empty
-    string means the base feed interval, otherwise it is the `subscribe_bars`
-    label (`"1d"`, `"5min"`, ...); older messages decode to the empty string.
+    them.
     The `type="reset"` marker ships from `1.8` onward (see
     [Replacing history in a running session](#replace-history)); a consumer
     that does not know it can simply ignore it.
+    `freq` (on points and every snapshot item) ships from `1.9`: an empty
+    string means the base feed interval, otherwise it is the `subscribe_bars`
+    label (`"1d"`, `"5min"`, ...); older messages decode to the empty string.
 
 This is not a new transport layer. It is just a normalization layer that turns AKQuant stream events into steadier frontend message objects.
 
@@ -1555,12 +1556,24 @@ This keeps AKQuant focused on producing stable indicator data instead of couplin
 #### Driving period (`freq`)
 
 `self.I(..., freq="1d")` declares an indicator driven by a daily window, which is not the
-same thing as an indicator driven by the base feed interval. Definitions therefore carry a
-`freq` column: `None` means the base interval, anything else is the `subscribe_bars` label
-(`"1d"`, `"5min"`, ...), normalized to lower case. The realtime stream (1.9) puts `freq` on
-the point object and on every snapshot item, absent meaning `""` (base interval); a
-hand-written `record_indicator(..., freq=...)` can annotate its points too, and one
-`(owner, key)` keeps the first non-empty value.
+same thing as an indicator driven by the base feed interval. `result.indicator_definitions`
+therefore carries `freq` as its last column (the existing columns keep their order): `None`
+means the base interval, anything else is the `subscribe_bars` label (`"1d"`, `"5min"`,
+...). The realtime stream (1.9) puts `freq` on the point object and on every snapshot item,
+absent meaning `""` (base interval).
+
+Hand-written points are annotated with `record_indicator(..., freq=...)`. The rules:
+
+- A label is only stripped and lower-cased: `"1D"` is stored as `"1d"`, the empty string
+  equals `None`, and a non-string raises `TypeError`.
+- No equivalence is applied, matching the `subscribe_bars` labels: `"60min"` and `"1h"`,
+  `"1440min"` and `"1d"` are different labels, so filter by the one the indicator was
+  declared with.
+- `"1M"` lower-cases to `"1m"`; write `"1mon"` for monthly bars.
+- One `(owner, key)` keeps its first non-empty period and every later point (including
+  ones without `freq`) carries it; a different period given later is ignored with one
+  WARNING per key. Backtests and live sessions behave the same, and `replace_history`
+  does not change it. Use different `name`s for indicators of different periods.
 
 Why it is needed: LWC time values are the same ones the candles use (``YYYY-MM-DD`` on a
 daily axis, UTC seconds intraday), so drawing a 1min indicator on a daily chart collapses
@@ -1585,7 +1598,7 @@ not shorter than the chart period") pass `indicator_filter=`: a predicate receiv
 definition row and returning whether to keep it. Consuming the adapter directly,
 `to_lwc_indicator_series(..., freqs=..., keep=...)` offers the same switches, and every
 series carries its own `freq` so a frontend can decide for itself. None of these arguments
-is passed by default; the previous behaviour is unchanged.
+is passed by default, and every indicator is drawn as before.
 
 Filtering never changes `series_key`: keys are computed on the **unfiltered** set. The live
 stream computes them on the full set at emit time, so counting one owner too few here would

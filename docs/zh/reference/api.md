@@ -1147,6 +1147,7 @@ def on_pre_open(self, event: Dict[str, Any]) -> None:
 
 *   `class MyStrategy(aq.Strategy, title="趋势", id="trend")`：`title` 为显示名（省略为类名），`id` 为机器标识。写了 `id` 时它就是 `strategy_id`，与 `run_backtest/run_live(strategy_id=...)` 不一致报 `ValueError`；不写 `id` 时 `strategy_id` 仍默认 `"_default"`。策略不接受 `overlay=`（报 `TypeError`）。
 *   `self.I(...)` 在策略里**默认不画图**，要画写 `plot=True`；`pane` / `color` / `label` 等绘图参数不再隐含 `plot=True`。
+*   `record_indicator(name, value, ..., freq=None)`: 手写上报一个指标点。`freq` 是该指标的驱动周期：`None`（默认）表示基础行情周期，否则写 `subscribe_bars` 的标签（如 `"1d"`、`"5min"`），落到 `indicator_definitions` 的 `freq` 列与指标流的 `freq` 字段（`self.I(freq=)` 声明的指标自动带上）。标签只做去首尾空白、转小写，非字符串抛 `TypeError`；`"60min"` 与 `"1h"` 不等同，月线写 `"1mon"`（`"1M"` 会变成 `"1m"`）。同一个 `(owner, key)` 以首个非空周期为准，之后给出不同的周期会被忽略并告警一次。见[自定义指标指南](../guide/custom_indicator.md)的“驱动周期”一节。
 *   `self.I(...)` 返回的绑定对象：`ind[0]` / `ind[n]` 在 `on_bar` / `on_tick` / 窗口回调里取该回调的标的；`ind.of(symbol)` 返回固定到某个标的的视图，任何回调里都可用（支持 `[n]`、`len()`、多值分量与 `is_ready`），标的不在声明的 `symbols=` 之内时抛 `ValueError`。其他回调里多标的指标不写标的取值抛 `ValueError`。`factory=` 在声明时调用一次识别类型。见[自定义指标指南](../guide/custom_indicator.md#indicator-of-symbol)。
 
 ### `akquant.Indicator` {: #akquant-indicator }
@@ -1724,6 +1725,8 @@ class RiskConfig:
 
 *   `drawings`: 回测结束时仍存活的策略绘图对象列表（`list[dict]`，结构见[可视化指南](../guide/visualization.md#策略绘图与统计表)）。
 *   `drawings_df()`: 绘图对象表格；`points` / `style` / `table` 保留为嵌套结构，不展开。`export_indicators()` 的导出带 `drawings`，`viz.review(include_drawings=True)`（默认开）在复盘页渲染。
+*   `indicator_definitions`: 指标定义表，身份为 `(owner_strategy_id, indicator_key)`；最后一列 `freq` 是驱动周期，`None` 表示基础行情周期，否则是 `subscribe_bars` 的标签（如 `"1d"`）。
+*   `viz.review(market_data, ..., indicator_freqs=None, indicator_filter=None)`: 交互式 K 线复盘页。`indicator_freqs` 只画驱动周期在该集合里的指标，元素是定义表的 `freq` 值：日线复盘传 `("1d",)`，只画基础周期指标传 `(None,)`，`()` 表示一条都不画；必须是序列，传裸字符串（`"1d"`）抛 `TypeError`。`indicator_filter` 是谓词，收到定义行 dict、返回是否画，两者同时给时都要满足。默认都不传，全部画。`akquant.lwc.plot_kline_review` / `build_review_payload` 有同名参数。
 
 **分析方法:**
 
