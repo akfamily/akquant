@@ -176,3 +176,24 @@ def test_degenerate_inputs() -> None:
     assert black76_greeks(3000.0, 3100.0, 0.0, 0.02, 0.2, "P")["delta"] == -1.0
     assert baw_price(3200.0, 3100.0, 0.0, 0.02, 0.2, "C") == 100.0
     assert baw_price(3000.0, 3100.0, 0.5, 0.02, 0.0, "P") == pytest.approx(100.0)
+
+
+@pytest.mark.parametrize(
+    "k, days, s",
+    [
+        (1800.0, 7, 0.6),
+        (2000.0, 5, 0.6),
+        (2000.0, 10, 0.4),
+        (2200.0, 3, 0.6),
+        (2200.0, 7, 0.4),
+        (2400.0, 10, 0.25),
+        (2600.0, 10, 0.15),
+    ],
+)
+def test_implied_vol_converges_on_vol_step_for_tiny_vega(
+    k: float, days: int, s: float
+) -> None:
+    """深度实值且 vega 极小的认购须按波动率步长收敛."""
+    f, t, r = 3000.0, days / 365, 0.02
+    iv = implied_vol(_ref(f, k, t, r, s, True), f, k, t, r, "C")
+    assert iv == pytest.approx(s, abs=1e-6)
