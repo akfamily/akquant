@@ -5,16 +5,22 @@
 //! 比例口径”都由 [`OptionMarginCalculator`](super::OptionMarginCalculator)
 //! 统一处理, 不经过模型。
 //!
-//! # 新增一个模型要改的三处
+//! # 新增一个模型要改哪些地方
 //!
 //! 1. **实现**: 在本文件写一个单元结构体并实现 [`OptionShortMarginModel`]
 //!    (`name` 用全大写下划线写法; `margin_per_contract` 返回一张的金额)。
 //! 2. **登记**: 把它的静态实例加进本文件的 [`BUILTIN_MODELS`]。
 //! 3. **枚举与名字的映射**: 给 `crate::model::types::OptionMarginModel` 加一个
 //!    枚举值, 并在本文件的 `OptionMarginModel::short_margin_model` 里映射到第 1
-//!    步的实例。合约上存的是这个枚举, 所以 Python 侧把名字解析成枚举的地方
-//!    (`config.py` 的取值校验、`backtest/engine.py` 的 `_parse_option_margin_model`
-//!    与 `_option_margin_model_to_upper_name`、`akquant.pyi`)要同步加上新名字。
+//!    步的实例。
+//! 4. **Python 侧的名字**: 合约上存的是这个枚举, 所以把名字解析成枚举的地方都要
+//!    同步加上新名字——在 `python/akquant` 下搜索一个已有的名字(例如
+//!    `CHINA_SINGLE_LEG`)即可找全:
+//!    - `config.py`: 类型标注里的取值、同名的字符串枚举、取值校验集合;
+//!    - `backtest/engine.py`: `_option_margin_model_to_upper_name` 与两处同名的
+//!      `_parse_option_margin_model`;
+//!    - `strategy.py` 里的名字列表、`akquant.pyi`。
+//! 5. **文档**: 中英文 `reference/api.md` 的取值说明。
 //!
 //! 模型的结果一旦对外发布就属于回测规则: 改动已有模型的公式、系数或回退方式
 //! 都要升规则版本。

@@ -81,6 +81,11 @@ const ROWS: &[Row] = &[
     Row { name: "put_underlying_zero", option_type: PUT, underlying: Some("0"), expected: ["720.0", "2000.00", "2600.00", "2600.00"], ..BASE },
     // 负的价格按绝对值处理
     Row { name: "call_negative_prices", price: "-3", underlying: Some("-110"), expected: ["5000.0", "3240.00", "5000.00", "5000.00"], ..BASE },
+    // 负的行权价、乘数、保证金率同样按绝对值处理
+    Row { name: "put_negative_strike", option_type: PUT, strike: "-100", underlying: Some("110"), expected: ["5000.0", "2000.00", "3000.00", "3000.00"], ..BASE },
+    Row { name: "call_negative_multiplier", multiplier: "-100", underlying: Some("90"), expected: ["4200.0", "1860.00", "2400.00", "2400.00"], ..BASE },
+    Row { name: "call_negative_margin_ratio", margin_ratio: "-0.2", underlying: Some("90"), expected: ["4200.0", "1860.00", "2400.00", "2400.00"], ..BASE },
+    Row { name: "call_negative_margin_ratio_underlying_missing", margin_ratio: "-0.2", underlying: None, expected: ["720.0", "720.0", "720.0", "720.0"], ..BASE },
     // 买方(数量为正): 全额权利金, 与模型、标的价格无关
     Row { name: "buyer", quantity: "3", underlying: Some("110"), expected: ["900", "900", "900", "900"], ..BASE },
     Row { name: "buyer_underlying_missing", quantity: "3", underlying: None, expected: ["900", "900", "900", "900"], ..BASE },
