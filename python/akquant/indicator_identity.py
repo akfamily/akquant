@@ -14,13 +14,16 @@ LWC、d3kline、plotly 等所有出口都必须经由 :func:`series_keys` 取键
 分量 ``series_key`` 仍按分量键(:func:`series_keys`)计算, 消费方按
 ``(owner_strategy_id, group, symbol, timestamp)`` 把四个分量拼成一根 K 线。
 
+驱动周期标签(``freq``)的归一也只在这里(:func:`normalize_freq_label` 与读回存档
+定义用的 :func:`stored_freq_label`), 各出口不得各自处理大小写与空值。
+
 本模块是纯函数、零依赖(不导入 ``akquant`` 其他模块), 以便任何出口都能安全导入。
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any, Collection, Iterable, Mapping, NamedTuple
+from typing import Any, Collection, Iterable, Mapping, NamedTuple, Optional
 
 DEFAULT_OWNER = "_default"
 
@@ -40,8 +43,10 @@ __all__ = [
     "display_label",
     "group_display_label",
     "identity_of",
+    "normalize_freq_label",
     "resolve_series_key",
     "series_keys",
+    "stored_freq_label",
 ]
 
 
@@ -53,6 +58,44 @@ def _text(value: Any, default: str = "") -> str:
         return default
     text = str(value).strip()
     return text or default
+
+
+def normalize_freq_label(value: Optional[str]) -> Optional[str]:
+    """归一指标驱动周期标签: 去首尾空白、转小写; ``None`` 与空串返回 ``None``.
+
+    ``None`` 表示基础行情周期。这是周期标签归一的唯一实现: 写入(``I(freq=)``、
+    ``record_indicator(freq=)``、各采集器)、定义表、复盘过滤与增量更新都经由它,
+    于是 ``"1D"`` 与 ``"1d"`` 在任何出口都是同一个标签。
+
+    只做文本归一, 不做等价换算, 与 ``subscribe_bars`` 的标签口径一致:
+    ``"60min"`` 与 ``"1h"``、``"1440min"`` 与 ``"1d"`` 是不同的标签; ``"1M"`` 转
+    小写后是 ``"1m"``, 月线请写 ``"1mon"``。
+
+    :raises TypeError: 入参既不是 ``str`` 也不是 ``None``(不把 ``5`` 存成 ``"5"``)
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise TypeError(
+            f"freq 需要字符串标签(如 '1d'、'5min')或 None, 收到 "
+            f"{type(value).__name__}: {value!r}"
+        )
+    return value.strip().lower() or None
+
+
+def stored_freq_label(value: Any) -> Optional[str]:
+    """读回存档定义行的 ``freq``: 缺失值视为 ``None``, 其余同 ``normalize_freq_label``.
+
+    定义表经 parquet 往返、或 ``DataFrame.to_dict("records")`` 补缺列之后, 空值
+    不再是 ``None`` 而是 ``NaN``(或 ``pd.NA`` / ``NaT``); 只有读回路径放宽这一点。
+
+    :raises TypeError: 非字符串且不是缺失值
+    """
+    if isinstance(value, float) and value != value:
+        return None
+    if type(value).__name__ in ("NAType", "NaTType"):
+        return None
+    return normalize_freq_label(value)
 
 
 def identity_of(definition: Mapping[str, Any]) -> tuple[str, str]:

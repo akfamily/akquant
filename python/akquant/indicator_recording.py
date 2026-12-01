@@ -14,7 +14,12 @@ from .chart import (
 from .chart import (
     normalize_meta_json as _normalize_meta_json,
 )
-from .indicator_identity import DEFAULT_OWNER, identity_of, resolve_series_key
+from .indicator_identity import (
+    DEFAULT_OWNER,
+    identity_of,
+    normalize_freq_label,
+    resolve_series_key,
+)
 
 
 @runtime_checkable
@@ -128,26 +133,6 @@ class IndicatorSink(Protocol):
 def _normalize_text(value: Any, default: str = "") -> str:
     text = str(value or "").strip()
     return text or default
-
-
-def normalize_freq_label(value: Any) -> Optional[str]:
-    """把指标驱动周期标签归一, ``None``/空串表示基础行情周期.
-
-    能按 ``subscribe_bars`` 语法解析的(``"Nmin"``/``"Nh"``/``"1d"``)取解析器的规范
-    写法, 于是手写的 ``record_indicator(freq="1D")`` 与 ``I(freq="1d")`` 存下的
-    标签逐字相同, 复盘端的 ``indicator_freqs`` 过滤不会因为大小写或空白漏掉指标;
-    解析不了的(如 ``run_backtest(freq=)`` 新支持的 ``"1w"``/``"1mon"``)原样小写
-    保留 —— 标注这些基础周期仍然合法, 只是它们不能用来声明窗口订阅.
-    """
-    text = str(value or "").strip()
-    if not text:
-        return None
-    from .strategy_window import parse_window_freq
-
-    try:
-        return parse_window_freq(text)[0]
-    except ValueError:
-        return text.lower()
 
 
 def all_items_confirmed(items: list[Dict[str, Any]]) -> str:

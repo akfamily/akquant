@@ -51,11 +51,8 @@ from .indicator_declaration import (
     peek_indicator,
     resolve_plot_defaults,
 )
-from .indicator_recording import (
-    IndicatorRecorder,
-    declare_plotted_indicators,
-    normalize_freq_label,
-)
+from .indicator_identity import normalize_freq_label
+from .indicator_recording import IndicatorRecorder, declare_plotted_indicators
 from .log import get_logger as _get_logger
 from .params import ParamModel, ParamSpec, legacy_init_warning_message
 from .sizer import FixedSize, Sizer

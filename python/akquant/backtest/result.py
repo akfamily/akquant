@@ -23,7 +23,7 @@ import pandas as pd
 from ..akquant import BacktestResult as RustBacktestResult
 from ..akquant import ClosedTrade, Order, Trade
 from ..analysis.benchmark import daily_last_by_trading_day
-from ..indicator_identity import identity_of
+from ..indicator_identity import identity_of, stored_freq_label
 
 _POSITION_EFFECT_TEXT = {
     "auto": "auto",
@@ -1641,8 +1641,6 @@ class BacktestResult:
         columns = [
             "owner_strategy_id",
             "indicator_key",
-            # 驱动周期: None 表示基础行情周期, 否则是 subscribe_bars 的标签(如 "1d")
-            "freq",
             "display_name",
             "pane",
             "render_type",
@@ -1654,6 +1652,9 @@ class BacktestResult:
             # candle 分量的组名与分量名(stream schema 1.6); 其余指标为空串
             "group",
             "role",
+            # 驱动周期: None 表示基础行情周期, 否则是 subscribe_bars 的标签(如 "1d")。
+            # 新列一律追加在末尾, 不改动已有列的位置。
+            "freq",
         ]
         if not rows:
             return pd.DataFrame(columns=columns)
@@ -1668,19 +1669,12 @@ class BacktestResult:
                 for value in frame[column]
             ]
         # freq 是 nullable 列, 与 group/role 的"空串"不同: None 表示基础行情周期
-        # (是一个有意义的取值, 不是"未知")。外部 sink 的旧定义行、1.7 版协议的
+        # (是一个有意义的取值, 不是"未知")。外部 sink 的旧定义行、1.8 及更早协议的
         # sink 与不带 freq 的手写点都落在这里。NaN 一并归一成 None, 免得 JSON 与
         # parquet 两个出口一个给 null 一个给 NaN。
         # 显式 object: pandas 3 会把 [None, "1d"] 推断成 str 列, None 随之变成 NaN。
         frame["freq"] = pd.Series(
-            [
-                (
-                    None
-                    if value is None or value != value or not str(value).strip()
-                    else str(value)
-                )
-                for value in frame["freq"]
-            ],
+            [stored_freq_label(value) for value in frame["freq"]],
             index=frame.index,
             dtype=object,
         )

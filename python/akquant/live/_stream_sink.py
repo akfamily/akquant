@@ -21,12 +21,12 @@ from ..chart import (
     timestamp_ms_from_ns,
     timestamp_to_ms_and_ns,
 )
+from ..indicator_identity import normalize_freq_label
 from ..indicator_recording import (
     SeriesFreqRegistry,
     SeriesKeyRegistry,
     all_items_confirmed,
     drawing_event_payload,
-    normalize_freq_label,
     reset_event_payload,
     snapshot_phase,
     stamp_snapshot_items,

@@ -35,6 +35,8 @@ from ..indicator_identity import (
     display_label,
     group_display_label,
     identity_of,
+    normalize_freq_label,
+    stored_freq_label,
 )
 from ._payload import _bar_time
 
@@ -117,18 +119,11 @@ def definition_freq(definition: Mapping[str, Any]) -> Optional[str]:
     """指标定义行的驱动周期: ``None`` 表示基础行情周期.
 
     ``BacktestResult.indicator_definitions`` 的 ``freq`` 列是 nullable 的, 经 parquet
-    或 JSON 往返后可能变成 ``NaN`` / ``"null"`` / 空串, 这里一并归一成 ``None``, 于是
+    往返后空值会变成 ``NaN``; 归一规则见
+    :func:`akquant.indicator_identity.stored_freq_label`, 于是
     ``indicator_freqs=[None]`` 在任何来源上都选得中基础周期指标.
     """
-    raw = definition.get("freq")
-    if raw is None:
-        return None
-    if isinstance(raw, float) and raw != raw:  # NaN
-        return None
-    text = str(raw).strip().lower()
-    if not text or text == "null":
-        return None
-    return text
+    return stored_freq_label(definition.get("freq"))
 
 
 def normalize_freq_filter(
@@ -139,6 +134,8 @@ def normalize_freq_filter(
     `str` 本身也是 `Sequence[str]`: 传 `freqs="1d"` 会被逐字符拆成 `{"1", "d"}`,
     所有指标都被过滤掉, 画出来是一张**没有指标的空图** —— 静默的错误比报错难查,
     所以这里直接拒掉并说明该写的形状。`freqs=()` 是合法的("一条都不留"), 不在此列。
+    元素与定义行的 ``freq`` 用同一个归一(``normalize_freq_label``): 空串等同
+    ``None``, 非字符串元素抛 ``TypeError``。
     """
     if freqs is None:
         return None
@@ -147,9 +144,7 @@ def normalize_freq_filter(
             'freqs= 需要一组周期标签(序列), 例如 freqs=("1d",) 或 freqs=(None,); '
             f"收到字符串 {freqs!r}: 它会被逐字符拆开, 结果是静默的空图"
         )
-    return frozenset(
-        None if item is None else (str(item).strip().lower() or None) for item in freqs
-    )
+    return frozenset(normalize_freq_label(item) for item in freqs)
 
 
 def to_lwc_indicator_series(
@@ -382,7 +377,7 @@ def to_lwc_update(message: Mapping[str, Any]) -> Optional[dict[str, Any]]:
         "role": str(indicator.get("role") or "").strip().lower(),
         # 驱动周期(1.9, 缺失为空串 -> None): 增量更新也带上, 前端才能对同一条线
         # 保持"日线页只画 1d 口径"的判断, 不必等一次全量 payload。
-        "freq": str(indicator.get("freq") or "").strip().lower() or None,
+        "freq": stored_freq_label(indicator.get("freq")),
         "confirmed": confirmed,
         "phase": str(indicator.get("phase") or "run"),
         "point": {

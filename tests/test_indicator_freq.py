@@ -16,7 +16,8 @@ import akquant as aq
 import pandas as pd
 import pytest
 from akquant import Bar, Strategy, run_backtest
-from akquant.indicator_recording import IndicatorRecorder, normalize_freq_label
+from akquant.indicator_identity import normalize_freq_label, stored_freq_label
+from akquant.indicator_recording import IndicatorRecorder
 from akquant.lwc._indicators import to_lwc_indicator_series, to_lwc_update
 from akquant.lwc._payload import build_review_payload
 
@@ -94,23 +95,186 @@ def _run(strategy_cls: type = MTF, **kwargs: Any) -> Any:
 # --------------------------------------------------------------- 标签归一
 
 
-@pytest.mark.parametrize(
-    ("raw", "expected"),
-    [
-        (None, None),
-        ("", None),
-        ("   ", None),
-        ("1D", "1d"),
-        (" 5MIN ", "5min"),
-        ("2h", "2h"),
-        # 基础行情本身是周线时, 手写标注仍然合法(只是不能用来声明窗口订阅)
-        ("1W", "1w"),
-        ("1mon", "1mon"),
-    ],
-)
+#: 归一规则只有"去空白、转小写", 空值为 None; 不做等价换算。
+FREQ_LABEL_CASES = [
+    (None, None),
+    ("", None),
+    ("   ", None),
+    ("1D", "1d"),
+    (" 5min ", "5min"),
+    (" 5MIN ", "5min"),
+    ("1H", "1h"),
+    ("2h", "2h"),
+    # 基础行情本身是周线/月线时, 手写标注仍然合法(只是不能用来声明窗口订阅)
+    ("1W", "1w"),
+    ("1mon", "1mon"),
+    # 已知且保留的口径: 不做等价换算, 与 subscribe_bars 的标签一致
+    ("60min", "60min"),
+    ("1440min", "1440min"),
+    # "1M" 转小写后是 "1m"; 月线请写 "1mon"
+    ("1M", "1m"),
+]
+
+NON_STRING_FREQS = [5, True, 1.5, b"1d", ("1d",), pd.Timedelta("1D")]
+
+
+@pytest.mark.parametrize(("raw", "expected"), FREQ_LABEL_CASES)
 def test_normalize_freq_label(raw: Any, expected: Any) -> None:
     """``I(freq=)`` 与手写 ``record_indicator(freq=)`` 存下的标签必须逐字相同."""
     assert normalize_freq_label(raw) == expected
+    # 读回存档定义的宽松包装对字符串与 None 的结果相同
+    assert stored_freq_label(raw) == expected
+
+
+@pytest.mark.parametrize("bad", NON_STRING_FREQS + [float("nan")])
+def test_normalize_freq_label_rejects_non_string(bad: Any) -> None:
+    """非字符串不再被悄悄转成字符串(``5`` -> ``"5"``、``True`` -> ``"true"``)."""
+    with pytest.raises(TypeError, match="freq"):
+        normalize_freq_label(bad)
+
+
+@pytest.mark.parametrize("missing", [None, float("nan"), pd.NA, pd.NaT])
+def test_stored_freq_label_folds_missing_values(missing: Any) -> None:
+    """读回 parquet 的定义里空值是 NaN(或 NA): 读回路径归一成 None."""
+    assert stored_freq_label(missing) is None
+
+
+@pytest.mark.parametrize("bad", NON_STRING_FREQS)
+def test_stored_freq_label_rejects_non_string(bad: Any) -> None:
+    """读回路径只放宽缺失值, 其他非字符串照样报错."""
+    with pytest.raises(TypeError, match="freq"):
+        stored_freq_label(bad)
+
+
+@pytest.mark.parametrize("kind", ["backtest", "live", "strategy"])
+def test_record_entry_points_reject_non_string_freq(kind: str) -> None:
+    """三个写入入口对非字符串周期都报错, 不落成 ``"5"`` 这样的标签."""
+    from akquant.live._stream_sink import StreamingIndicatorSink
+
+    if kind == "strategy":
+
+        class Bad(Strategy):
+            def on_bar(self, bar: Bar) -> None:
+                self.record_indicator("bad", 1.0, freq=5)  # type: ignore[arg-type]
+
+        with pytest.raises(TypeError, match="freq"):
+            _run(Bad)
+        return
+    sink: Any = (
+        IndicatorRecorder()
+        if kind == "backtest"
+        else StreamingIndicatorSink(lambda event: None)
+    )
+    with pytest.raises(TypeError, match="freq"):
+        sink.record(
+            name="x",
+            value=1.0,
+            symbol=SYMBOL,
+            timestamp=1,
+            owner_strategy_id="_default",
+            freq=5,
+        )
+
+
+def test_every_reader_applies_the_same_freq_rule() -> None:
+    """定义表、适配层、过滤集合与增量更新读到的周期是同一个归一结果."""
+    nan = float("nan")
+    result = _run()
+    rows = [dict(row) for row in result.indicator_outputs["definitions"]]
+    for row in rows:
+        row["freq"] = " 1D " if row["indicator_key"] == "ma_day" else nan
+    result.indicator_outputs = dict(result.indicator_outputs, definitions=rows)
+    result.__dict__.pop("indicator_definitions", None)
+
+    # 定义表: 外部采集器给的大写标签与 NaN
+    defs = result.indicator_definitions
+    assert dict(zip(defs["indicator_key"], defs["freq"])) == {
+        "ma_day": "1d",
+        "ma_min": None,
+    }
+    # 适配层的 series 与过滤集合(集合元素同样归一)
+    segment = build_review_payload(
+        result, _daily_market_data(), indicator_freqs=(" 1D ",)
+    )["symbols"][0]
+    assert [
+        (item["indicator_key"], item["freq"]) for item in segment["indicators"]
+    ] == [("ma_day", "1d")]
+    segment = build_review_payload(
+        result, _daily_market_data(), indicator_freqs=("", None)
+    )["symbols"][0]
+    assert [
+        (item["indicator_key"], item["freq"]) for item in segment["indicators"]
+    ] == [("ma_min", None)]
+    # 增量更新
+    for raw, expected in ((" 1D ", "1d"), ("", None), (None, None), (nan, None)):
+        update = to_lwc_update(
+            {
+                "type": "point",
+                "indicator": {
+                    "indicator_key": "ma_day",
+                    "timestamp_ms": 1000,
+                    "value": 1.0,
+                    "freq": raw,
+                },
+            }
+        )
+        assert update is not None and update["freq"] == expected, raw
+
+
+def test_freq_filter_rejects_non_string_items() -> None:
+    """过滤集合的元素只能是字符串或 None."""
+    with pytest.raises(TypeError, match="freq"):
+        to_lwc_indicator_series([], [], SYMBOL, True, freqs=(5,))  # type: ignore[arg-type]
+
+
+# --------------------------------------------------------------- 列序
+
+
+#: 加 ``freq`` 之前的定义列, 顺序不得变动
+DEFINITION_COLUMNS_BEFORE_FREQ = [
+    "owner_strategy_id",
+    "indicator_key",
+    "display_name",
+    "pane",
+    "render_type",
+    "unit",
+    "precision",
+    "color",
+    "reference_lines",
+    "scale_group",
+    "group",
+    "role",
+]
+
+
+def test_freq_is_appended_as_last_definition_column(tmp_path: Path) -> None:
+    """``freq`` 追加在最后一列, 原有列的顺序不变; 空表与导出同."""
+    expected = DEFINITION_COLUMNS_BEFORE_FREQ + ["freq"]
+    result = _run()
+    assert list(result.indicator_definitions.columns) == expected
+
+    empty = _run(Strategy)
+    assert list(empty.indicator_definitions.columns) == expected
+
+    result.export_indicators(str(tmp_path / "ind.json"))
+    exported = json.loads((tmp_path / "ind.json").read_text(encoding="utf-8"))
+    assert [list(row) for row in exported["definitions"]] == [expected, expected]
+
+    result.export_indicators(str(tmp_path / "bundle"), format="parquet")
+    loaded = pd.read_parquet(tmp_path / "bundle" / "definitions.parquet")
+    assert list(loaded.columns) == expected
+    rows = loaded.to_dict("records")
+    # parquet 读回的空值不是 None: 读回路径照样认作基础周期
+    series = to_lwc_indicator_series(
+        [{str(key): value for key, value in row.items()} for row in rows],
+        result.indicator_outputs["points"],
+        SYMBOL,
+        intraday=True,
+    )
+    assert {item["indicator_key"]: item["freq"] for item in series} == {
+        "ma_day": "1d",
+        "ma_min": None,
+    }
 
 
 # --------------------------------------------------------------- 定义列
