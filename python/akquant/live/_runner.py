@@ -302,11 +302,11 @@ def _instruments_to_snapshots(
     ``get_instrument_field()`` 在实盘对**任何** symbol 都抛 KeyError。
 
     覆盖范围受 live 入口形态限制: ``run_live`` 只接 ``Instrument``(Rust 对象)，
-    而它仅暴露 symbol/asset_type/multiplier/margin_ratio/tick_size/lot_size/
-    option_margin_model/implied_volatility/reference_volatility 九个可读字段。
-    option_type/strike_price/expiry_date/underlying_symbol/settlement_* 只在
-    构造入参上存在、不可回读，故实盘快照里保持 None——期权策略若依赖这些字段，
-    仍需自行传入，不能指望 ``get_instrument()``。
+    快照取自它可回读的 symbol/asset_type/multiplier/margin_ratio/tick_size/
+    lot_size/option_margin_model/option_type/strike_price/expiry_date/
+    underlying_symbol/implied_volatility/reference_volatility。
+    settlement_type/settlement_price/static_attrs 在实盘快照里仍为 None(或空
+    dict)——期权策略若依赖这几项，仍需自行传入。
     """
     from ..backtest.engine import (
         _asset_type_to_upper_name,

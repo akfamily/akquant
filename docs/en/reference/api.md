@@ -681,7 +681,7 @@ Notes:
 *   `expiry_date` uses `int(YYYYMMDD)` semantics.
 *   Snapshot data is available in `on_start`.
 *   Prefer `get_instrument` / `get_instrument_config` / `get_instrument_field` in strategy code.
-*   **Field coverage differs between backtest and live.** Backtest snapshots are populated from `InstrumentConfig` and carry every field. Live (`run_live`) only accepts `Instrument` objects, which expose just `symbol` / `asset_type` / `multiplier` / `margin_ratio` / `tick_size` / `lot_size` / `option_margin_model` / `implied_volatility` / `reference_volatility` for read-back, so `option_type` / `strike_price` / `expiry_date` / `underlying_symbol` / `settlement_type` / `settlement_price` / `static_attrs` are `None` (or empty) in live snapshots. Option strategies that depend on those fields must pass them in via strategy params or `context`.
+*   **Field coverage differs between backtest and live.** Backtest snapshots are populated from `InstrumentConfig` and carry every field. Live (`run_live`) only accepts `Instrument` objects, whose readable fields fill the snapshot: `symbol` / `asset_type` / `multiplier` / `margin_ratio` / `tick_size` / `lot_size` / `option_margin_model` / `option_type` / `strike_price` / `expiry_date` / `underlying_symbol` / `implied_volatility` / `reference_volatility`. `settlement_type` / `settlement_price` / `static_attrs` are still `None` (or empty) in live snapshots. Option strategies that depend on those three must pass them in via strategy params or `context`.
 
 ### Configuration System Explained
 
@@ -1691,8 +1691,8 @@ print(result.orders_df[["status", "quantity", "reject_reason"]])
 `self.option` is a read-only entry point on the strategy. It is created on first access and costs nothing when unused. This version only reads contracts and positions; it does not include pricing, implied volatility or Greeks. Backtests, paper sessions and broker-live sessions behave the same way.
 
 *   `option.expiries(underlying) -> List[int]`: expiry dates (YYYYMMDD) of the registered options on that underlying, ascending and de-duplicated.
-*   `option.contracts(underlying, expiry=None, option_type=None) -> List[InstrumentSnapshot]`: registered option contracts of the underlying, optionally filtered by expiry and by `"CALL"` / `"PUT"` (case-insensitive). Sorted by expiry, strike, calls first. Returns an empty list when the underlying has no options; an invalid `option_type` raises `ValueError`.
-*   `option.chain(underlying, expiry=None) -> pandas.DataFrame`: one row per contract with the fixed columns `symbol`, `option_type`, `strike`, `expiry`, `days_to_expiry`, `multiplier`, `last_price`, `position`, `projected_position`. Columns are NaN when there is no quote or no current trading day; an empty result still has the columns.
+*   `option.contracts(underlying, expiry=None, option_type=None) -> List[InstrumentSnapshot]`: registered option contracts of the underlying, optionally filtered by expiry and by `"CALL"` / `"PUT"` (case-insensitive). Sorted by expiry, strike, calls first. Returns an empty list when the underlying has no options; an invalid `option_type` raises `ValueError`. The underlying code is matched exactly as given (case-sensitive, suffix included).
+*   `option.chain(underlying, expiry=None) -> pandas.DataFrame`: one row per contract with the fixed columns `symbol`, `option_type`, `strike`, `expiry`, `days_to_expiry`, `multiplier`, `last_price`, `position`, `projected_position`. Columns are NaN when there is no quote or no current trading day (a price of 0 counts as no quote); an empty result still has the columns.
 *   `option.positions(underlying=None) -> Dict[str, float]`: option positions currently held (non-zero quantity), optionally for one underlying.
 *   `option.days_to_expiry(symbol) -> int`: calendar days from the current trading day to expiry, negative once expired; in backtests it follows backtest time. Raises `KeyError` for an unregistered contract and `ValueError` for a non-option.
 
@@ -1713,7 +1713,7 @@ class OptionChainDemo(Strategy):
 Notes:
 
 *   In a backtest the registry inside `on_start` is still the preliminary snapshot, so option contracts are only fully readable from the first market callback.
-*   In live sessions the contract snapshots come from `run_live(instruments=[...])`; option type, strike, expiry and underlying are read from the `Instrument` objects you pass.
+*   In live sessions the contract snapshots come from `run_live(instruments=[...])`; option type, strike, expiry and underlying are read from the `Instrument` objects you pass. The accessor reads the contract snapshots afresh on every call and caches nothing.
 
 ## 6. Analysis
 

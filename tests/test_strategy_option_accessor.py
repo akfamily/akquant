@@ -282,6 +282,10 @@ def test_paper_session_reads_options_positions_and_projection() -> None:
                     self.get_position(call),
                     chain["days_to_expiry"].tolist(),
                     chain["projected_position"].tolist(),
+                    chain["option_type"].tolist(),
+                    chain["last_price"].tolist(),
+                    _symbols(self.option.contracts(ul, option_type="call")),
+                    _symbols(self.option.contracts(ul, option_type="put")),
                 )
             )
             self.n += 1
@@ -330,6 +334,10 @@ def test_paper_session_reads_options_positions_and_projection() -> None:
     assert last[2] == {call: 2.0}
     assert last[3] == 2.0 and last[4] == 2.0
     assert last[5] == [28, 28]  # 回放时间推进到 12-02
+    assert first[7] == ["PUT", "CALL"] and None not in first[7]
+    assert first[9] == [call] and first[10] == [put]
+    assert pd.isna(first[8]).all()  # 还没有行情: NaN
+    assert all(v > 0 for v in last[8])  # 有行情: 正数
 
 
 def test_broker_live_backend_reads_options_and_projection() -> None:
@@ -402,6 +410,9 @@ def test_broker_live_backend_reads_options_and_projection() -> None:
     chain = strategy.option.chain(ul)
     assert chain["position"].tolist() == [0.0, 3.0]
     assert chain["projected_position"].tolist() == [0.0, 5.0]
+    assert chain["option_type"].tolist() == ["PUT", "CALL"]
+    assert _symbols(strategy.option.contracts(ul, option_type="call")) == [call]
+    assert _symbols(strategy.option.contracts(ul, option_type="put")) == [put]
     assert all(math.isnan(v) for v in chain["last_price"])
     # 运行中新登记合约: 重新灌入快照后立即读到, 排序仍按行权价
     insts.append(option(late, OptionType.Call, 2.5))

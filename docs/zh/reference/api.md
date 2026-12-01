@@ -651,7 +651,7 @@ class InstrumentSnapshot:
 *   `expiry_date` 使用 `int(YYYYMMDD)` 语义。
 *   快照在 `on_start` 即可访问。
 *   建议在策略中通过 `get_instrument` / `get_instrument_config` / `get_instrument_field` 访问。
-*   **回测与实盘的字段覆盖不同**：回测快照由 `InstrumentConfig` 灌入，字段齐全；实盘（`run_live`）只接 `Instrument` 对象，它仅能回读 `symbol` / `asset_type` / `multiplier` / `margin_ratio` / `tick_size` / `lot_size` / `option_margin_model` / `implied_volatility` / `reference_volatility`，因此 `option_type` / `strike_price` / `expiry_date` / `underlying_symbol` / `settlement_type` / `settlement_price` / `static_attrs` 在实盘快照里为 `None`（或空 dict）。期权策略若依赖这些字段，需自行通过策略参数或 `context` 传入。
+*   **回测与实盘的字段覆盖不同**：回测快照由 `InstrumentConfig` 灌入，字段齐全；实盘（`run_live`）只接 `Instrument` 对象，快照取自它可回读的 `symbol` / `asset_type` / `multiplier` / `margin_ratio` / `tick_size` / `lot_size` / `option_margin_model` / `option_type` / `strike_price` / `expiry_date` / `underlying_symbol` / `implied_volatility` / `reference_volatility`，`settlement_type` / `settlement_price` / `static_attrs` 在实盘快照里仍为 `None`（或空 dict）。期权策略若依赖这几项，需自行通过策略参数或 `context` 传入。
 
 ### 配置系统详解 (Configuration System)
 
@@ -1837,8 +1837,8 @@ print(result.orders_df[["status", "quantity", "reject_reason"]])
 `self.option` 是策略上的只读入口，首次访问时才创建，不访问时没有任何开销。本版只提供合约与持仓的读取，不含定价、隐含波动率与 Greeks。回测、模拟盘、实盘柜台三种运行方式口径一致。
 
 *   `option.expiries(underlying) -> List[int]`：该标的下已登记期权的到期日（YYYYMMDD），升序去重。
-*   `option.contracts(underlying, expiry=None, option_type=None) -> List[InstrumentSnapshot]`：按标的列出已登记的期权合约，可按到期日、`"CALL"` / `"PUT"`（大小写不敏感）过滤；按到期日、行权价、认购在前排序。标的没有期权时返回空列表；`option_type` 取值非法抛 `ValueError`。
-*   `option.chain(underlying, expiry=None) -> pandas.DataFrame`：一行一个合约，列固定为 `symbol`、`option_type`、`strike`、`expiry`、`days_to_expiry`、`multiplier`、`last_price`、`position`、`projected_position`。没有行情或没有当前交易日时对应列为 NaN；空结果也带这些列。
+*   `option.contracts(underlying, expiry=None, option_type=None) -> List[InstrumentSnapshot]`：按标的列出已登记的期权合约，可按到期日、`"CALL"` / `"PUT"`（大小写不敏感）过滤；按到期日、行权价、认购在前排序。标的没有期权时返回空列表；`option_type` 取值非法抛 `ValueError`。标的代码按原样精确匹配（区分大小写、含后缀）。
+*   `option.chain(underlying, expiry=None) -> pandas.DataFrame`：一行一个合约，列固定为 `symbol`、`option_type`、`strike`、`expiry`、`days_to_expiry`、`multiplier`、`last_price`、`position`、`projected_position`。没有行情或没有当前交易日时对应列为 NaN（价格为 0 视同没有行情）；空结果也带这些列。
 *   `option.positions(underlying=None) -> Dict[str, float]`：当前持有的期权持仓（数量不为 0），可只看某个标的。
 *   `option.days_to_expiry(symbol) -> int`：当前交易日到到期日的自然日数，已过期为负；回测按回测时间计算。合约未登记抛 `KeyError`，不是期权抛 `ValueError`。
 
@@ -1859,7 +1859,7 @@ class OptionChainDemo(Strategy):
 注意：
 
 *   回测的 `on_start` 里登记表还是入口的预备快照，期权合约要到第一根行情回调才读得全。
-*   实盘的合约快照来自 `run_live(instruments=[...])`，期权的类型、行权价、到期日、标的都取自传入的 `Instrument`。
+*   实盘的合约快照来自 `run_live(instruments=[...])`，期权的类型、行权价、到期日、标的都取自传入的 `Instrument`。访问器每次现取合约快照、不缓存。
 
 ## 6. 结果分析 (Analysis)
 
