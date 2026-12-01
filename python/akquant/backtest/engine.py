@@ -3076,6 +3076,7 @@ class FunctionalStrategy(Strategy):
         context: Optional[Dict[str, Any]] = None,
         on_bars: Optional[Callable[[Any, Any], None]] = None,
         run_info: Optional[Mapping[str, Any]] = None,
+        _is_live: bool = False,
     ):
         """Initialize the FunctionalStrategy."""
         super().__init__()
@@ -3093,6 +3094,8 @@ class FunctionalStrategy(Strategy):
         # 函数式策略的 initialize 相当于策略类的 on_start 之前的准备: 在它之前写入,
         # 让 initialize(ctx) 里也能读 ctx.run_info(运行入口开跑前还会再写一次同值)。
         self._framework_run_info = freeze_run_info(run_info)
+        # 同理: 实盘入口构造时传 True, initialize(ctx) 里读到的 ctx.is_live 才对
+        self._framework_is_live = bool(_is_live)
         self._initialize = initialize
         self._on_bar_func = on_bar
         self._on_start_func = on_start
