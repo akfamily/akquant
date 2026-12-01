@@ -2755,6 +2755,7 @@ mod tests {
             price: Decimal::new(105, 1),
             volume: Decimal::from(1000),
             symbol: "AAPL".to_string(),
+            book: Default::default(),
         })
     }
 

@@ -2188,6 +2188,7 @@ mod tests {
             price: Decimal::from(9),
             volume: Decimal::from(1),
             symbol: "X".to_string(),
+            book: Default::default(),
         });
         ctx.history_buffer = Some(Arc::new(RwLock::new(buffer)));
         ctx.window_aggregator = Some(Arc::new(RwLock::new(aggregator)));
