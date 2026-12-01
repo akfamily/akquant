@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.9] - 2026-12-01
+
 ### Added
 - **策略只读属性 `Strategy.is_live`**（#484 的后续）：回测与实盘共用同一份策略代码时，此前没有公开接口判断“当前是不是实盘会话”，而 `replace_history` 这类接口只能在实盘会话里调用。现在 `self.is_live` 在 `run_live` 启动的会话里为 `True`（模拟盘 `trading_mode="paper"`、回放行情 `broker="replay"` 与经柜台交易 `trading_mode="broker_live"` 都算，不加区分），`run_backtest` / `run_grid_search` / `run_walk_forward` / `run_from_checkpoint` 里为 `False`。
     - 从 `on_start` 起即为本次运行的值，直到 `on_stop` 结束（实盘会话的 `on_stop` 里仍为 `True`）；主策略、各槽位策略与 `indicators=` 的指标脚本一致。函数式策略用 `ctx.is_live`，`initialize` 里也可读。
