@@ -36,8 +36,11 @@ def parse_option_symbol(symbol: str) -> Optional[OptionSymbol]:
     if match is None:
         return None
     underlying, flag, strike = match.groups()
+    strike_value = float(strike)
+    if strike_value <= 0:
+        return None
     return OptionSymbol(
         underlying=underlying,
         option_type="CALL" if flag == "C" else "PUT",
-        strike=float(strike),
+        strike=strike_value,
     )

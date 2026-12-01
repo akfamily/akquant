@@ -22,6 +22,9 @@ fn norm_pdf(x: f64) -> f64 {
 
 /// Black-76 价格; `t<=0` 或 `sigma<=0` 时为贴现内在价值.
 fn price(f: f64, k: f64, t: f64, r: f64, sigma: f64, call: bool) -> f64 {
+    if f.is_nan() || k.is_nan() || t.is_nan() || r.is_nan() || sigma.is_nan() {
+        return f64::NAN;
+    }
     let df = (-r * t).exp();
     if !(t > 0.0 && sigma > 0.0) {
         let intrinsic = if call { f - k } else { k - f };
@@ -39,6 +42,9 @@ fn price(f: f64, k: f64, t: f64, r: f64, sigma: f64, call: bool) -> f64 {
 
 /// `[delta, gamma, vega, theta, rho]`, 单位为原始偏导数, theta 为自然时间流逝方向.
 fn greeks(f: f64, k: f64, t: f64, r: f64, sigma: f64, call: bool) -> [f64; 5] {
+    if f.is_nan() || k.is_nan() || t.is_nan() || r.is_nan() || sigma.is_nan() {
+        return [f64::NAN; 5];
+    }
     let df = (-r * t).exp();
     let value = price(f, k, t, r, sigma, call);
     let rho = -t * value;
@@ -328,5 +334,28 @@ mod tests {
         assert!((g[0] - delta).abs() < 1e-6);
         assert!((g[2] - vega).abs() / vega < 1e-6);
         assert!((g[3] - theta).abs() / theta.abs() < 1e-5);
+    }
+
+    #[test]
+    fn nan_inputs_give_nan_price_and_greeks() {
+        let base = [3000.0, 3100.0, 0.25, 0.02, 0.22];
+        for i in 0..5 {
+            for call in [true, false] {
+                let mut a = base;
+                a[i] = f64::NAN;
+                let p = price(a[0], a[1], a[2], a[3], a[4], call);
+                assert!(p.is_nan(), "price i={i}");
+                let g = greeks(a[0], a[1], a[2], a[3], a[4], call);
+                assert!(g.iter().all(|x| x.is_nan()), "greeks i={i}");
+            }
+        }
+    }
+
+    #[test]
+    fn finite_degenerate_inputs_keep_intrinsic_value() {
+        assert_eq!(price(3200.0, 3100.0, 0.0, 0.0, 0.2, true), 100.0);
+        assert_eq!(price(3200.0, 3100.0, 0.5, 0.0, 0.0, true), 100.0);
+        assert_eq!(price(3000.0, 3100.0, 0.5, 0.0, -0.1, true), 0.0);
+        assert_eq!(greeks(3200.0, 3100.0, 0.5, 0.0, -0.1, true)[0], 1.0);
     }
 }

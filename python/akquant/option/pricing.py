@@ -214,7 +214,8 @@ def baw_price(
     美式期货期权价格(Barone-Adesi-Whaley 近似).
 
     适用于美式商品期权。参数含义同 :func:`black76_price`; 结果不低于同参数的
-    Black-76 价格与内在价值。逐个合约在 Python 中计算, 远慢于 Black-76。
+    Black-76 价格与内在价值。BAW 是近似, 相对高步数二叉树的偏差实测约在 -0.1%
+    到 +1.6%。逐个合约在 Python 中计算, 远慢于 Black-76。
     """
     scalar = _all_scalar(forward, strike, t, rate, sigma, option_type)
     shape, (f, k, tt, r, s), c = _flatten(
@@ -281,6 +282,12 @@ def implied_vol(
     """
     if model not in ("black76", "baw"):
         raise ValueError(f"model 只接受 black76/baw, 实际: {model!r}")
+    if (
+        isinstance(max_iter, bool)
+        or not isinstance(max_iter, (int, np.integer))
+        or max_iter <= 0
+    ):
+        raise ValueError(f"max_iter 必须是正整数, 实际: {max_iter!r}")
     scalar = _all_scalar(price, forward, strike, t, rate, option_type)
     shape, (p, f, k, tt, r), c = _flatten(
         (price, forward, strike, t, rate), option_type
@@ -306,6 +313,7 @@ def implied_forward(
 
     取认购、认沽价差绝对值最小(最接近平值)的行权价 K, 远期
     ``F = K + exp(r*t) * (C - P)``。用于股指 / ETF 期权, 远期中已含基差与分红。
+    认购价或认沽价不大于 0 的行权价不参与选择。
 
     :param strikes: 行权价
     :param call_prices: 各行权价的认购价格
@@ -320,7 +328,7 @@ def implied_forward(
         np.asarray(call_prices, dtype=float),
         np.asarray(put_prices, dtype=float),
     )
-    mask = np.isfinite(k) & np.isfinite(c) & np.isfinite(p)
+    mask = np.isfinite(k) & np.isfinite(c) & np.isfinite(p) & (c > 0) & (p > 0)
     if not mask.any():
         raise ValueError("implied_forward 需要至少一对有效的认购、认沽价格")
     k, c, p = k[mask], c[mask], p[mask]
@@ -331,6 +339,8 @@ def implied_forward(
 def year_fraction(start: dt.datetime, end: dt.datetime) -> float:
     """
     两个时刻之间的年化期限, 按自然日 365 天计, 不足 0 时取 0.
+
+    naive 与 aware 的 datetime 不能混用, 否则相减抛 ``TypeError``。
 
     :param start: 起始时刻(通常为当前时间)
     :param end: 结束时刻(通常为到期时刻)
