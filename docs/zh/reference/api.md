@@ -1866,12 +1866,12 @@ class OptionChainDemo(Strategy):
 
 `akquant.option` 提供与策略无关的期权定价计算，策略内外都可以直接调用。定价一律以远期价格 `forward` 为输入：商品期权取标的期货价格；股指、ETF 期权用同一到期的认购、认沽价格按平价关系反推（`implied_forward`）。参数支持标量或可广播的数组，全部输入为标量时返回 `float`，否则返回 `ndarray`。`option_type` 接受 `"CALL"` / `"PUT"` / `"C"` / `"P"`（大小写不敏感），其他取值抛 `ValueError`。
 
-*   `black76_price(forward, strike, t, rate, sigma, option_type)`：Black-76 欧式期权价格。`t` 为剩余期限（年），`rate` 为连续复利年化利率，`sigma` 为年化波动率（0.2 表示 20%）。`t<=0` 或 `sigma<=0` 时为贴现内在价值。
-*   `black76_greeks(forward, strike, t, rate, sigma, option_type) -> Dict[str, ...]`：返回 `delta`、`gamma`、`vega`、`theta`、`rho`，对远期价格求导，均为原始偏导数，不做按 1% 或按天的缩放：`vega` 是 σ 变化 1.0 的价格变化（按 1% 计请除以 100），`theta` 按自然时间流逝、单位为每年（按天计请除以 365）。`t<=0` 或 `sigma<=0` 时只给出到期时的 `delta`（实值为 ±贴现因子，否则为 0），其余为 0。
-*   `implied_vol(price, forward, strike, t, rate, option_type, model="black76", tol=1e-8, max_iter=100)`：由期权价格反推隐含波动率，在 `[1e-6, 5.0]` 内求解。以下情况返回 `nan`：`t<=0`、远期或行权价不为正、价格不是有限值、时间价值（价格减去波动率 1e-6 时的价格）不超过 `tol`、价格不低于波动率 500% 时的价格、`max_iter` 次内不收敛。`model="baw"` 时按美式近似反推。
-*   `baw_price(forward, strike, t, rate, sigma, option_type)`：美式期货期权价格（Barone-Adesi-Whaley 近似），结果不低于同参数的 Black-76 价格与内在价值；`rate<=0` 时提前行权没有价值，等于 `max(Black-76 价格, 内在价值)`。**它在 Python 中逐合约计算，远慢于 Black-76**；`implied_vol(model="baw")` 还要对每个合约反复定价，数组较大时请先评估耗时。
-*   `implied_forward(strikes, call_prices, put_prices, t, rate) -> float`：取认购、认沽价差绝对值最小的行权价 K，按 `F = K + exp(rate*t) * (C - P)` 反推远期。没有任何一对有效报价时抛 `ValueError`。
-*   `year_fraction(start, end) -> float`：两个 `datetime` 之间的年化期限，按自然日 365 天计，不足 0 时取 0。
+*   `black76_price(forward, strike, t, rate, sigma, option_type)`：Black-76 欧式期权价格。`t` 为剩余期限（年），`rate` 为连续复利年化利率，`sigma` 为年化波动率（0.2 表示 20%）。`t<=0` 或 `sigma<=0` 时为贴现内在价值；任一输入为 NaN 时结果为 NaN。
+*   `black76_greeks(forward, strike, t, rate, sigma, option_type) -> Dict[str, ...]`：返回 `delta`、`gamma`、`vega`、`theta`、`rho`，对远期价格求导，均为原始偏导数，不做按 1% 或按天的缩放：`vega` 是 σ 变化 1.0 的价格变化（按 1% 计请除以 100），`theta` 按自然时间流逝、单位为每年（按天计请除以 365）。`t<=0` 或 `sigma<=0` 时只给出到期时的 `delta`（实值为 ±贴现因子，否则为 0），其余为 0；任一输入为 NaN 时五个值都是 NaN。
+*   `implied_vol(price, forward, strike, t, rate, option_type, model="black76", tol=1e-8, max_iter=100)`：由期权价格反推隐含波动率，在 `[1e-6, 5.0]` 内求解。以下情况返回 `nan`：`t<=0`、远期或行权价不为正、价格不是有限值、时间价值（价格减去波动率 1e-6 时的价格）不超过 `tol`、价格不低于波动率 500% 时的价格、`max_iter` 次内不收敛。`model="baw"` 时按美式近似反推。`max_iter` 必须是正整数，否则抛 `ValueError`。
+*   `baw_price(forward, strike, t, rate, sigma, option_type)`：美式期货期权价格（Barone-Adesi-Whaley 近似），结果不低于同参数的 Black-76 价格与内在价值；`rate<=0` 时提前行权没有价值，等于 `max(Black-76 价格, 内在价值)`。BAW 是近似，相对高步数二叉树的偏差实测约在 -0.1% 到 +1.6%。**它在 Python 中逐合约计算，远慢于 Black-76**；`implied_vol(model="baw")` 还要对每个合约反复定价，数组较大时请先评估耗时。
+*   `implied_forward(strikes, call_prices, put_prices, t, rate) -> float`：取认购、认沽价差绝对值最小的行权价 K，按 `F = K + exp(rate*t) * (C - P)` 反推远期。认购价或认沽价不大于 0 的行权价不参与选择；没有任何一对有效报价时抛 `ValueError`。
+*   `year_fraction(start, end) -> float`：两个 `datetime` 之间的年化期限，按自然日 365 天计，不足 0 时取 0。naive 与 aware 的 `datetime` 不能混用。
 *   `parse_option_symbol(symbol) -> Optional[OptionSymbol]`：解析期货交易所期权代码，覆盖大商所、郑商所、上期所、能源中心、广期所、中金所，如 `m2701-C-3100`、`SR701C5700`、`cu2612P94000`。返回 `OptionSymbol(underlying, option_type, strike)`，无法识别（ETF 期权的数字代码、期货代码等）返回 `None`。代码里不含到期日，到期日要取自合约信息。
 
 Black-76 的价格、Greeks、隐含波动率在 Rust 中批量计算，计算期间释放 GIL，数组较长时多线程。
