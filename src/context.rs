@@ -21,6 +21,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use uuid::Uuid;
 
+/// 下单前检查拒单却没给出原因时登记的原因文字。
+const PRE_REJECT_DEFAULT_REASON: &str = "Rejected by pre-trade check";
+
 /// 引擎上下文 (Engine Context)
 /// 用于在 Rust 内部组件之间传递共享状态
 pub struct EngineContext<'a> {
@@ -678,6 +681,30 @@ impl StrategyContext {
             let _ = tx.send(Event::OrderRequest(order));
         } else if let Ok(mut orders) = self.orders_arc.write() {
             orders.push(order);
+        }
+    }
+
+    /// 提交一张下单前检查已经拒掉的订单: 交给引擎的那一份带着拒单原因, 引擎见到
+    /// 即按拒单处理、不再跑风控规则(见 `ChannelProcessor`)。记入本回调 `orders`
+    /// 的那一份不带原因, 与随后被内置风控拒掉的订单在本回调内的样子相同。
+    pub fn submit_pre_rejected_order(&mut self, mut order: Order, reason: String) {
+        self.orders.push(order.clone());
+        order.reject_reason = if reason.is_empty() {
+            PRE_REJECT_DEFAULT_REASON.to_string()
+        } else {
+            reason
+        };
+        if let Some(tx) = &self.event_tx {
+            let _ = tx.send(Event::OrderRequest(order));
+        } else if let Ok(mut orders) = self.orders_arc.write() {
+            orders.push(order);
+        }
+    }
+
+    fn submit_new_order(&mut self, order: Order, pre_reject_reason: Option<String>) {
+        match pre_reject_reason {
+            Some(reason) => self.submit_pre_rejected_order(order, reason),
+            None => self.submit_order(order),
         }
     }
 
@@ -1528,8 +1555,10 @@ impl StrategyContext {
     /// :param time_in_force: 订单有效期 (可选, 默认 GTC)
     /// :param trigger_price: 触发价格 (可选, 用于止损/止盈单)
     /// :param tag: 订单标签 (可选)
+    /// :param pre_reject_reason: 下单前检查给出的拒单原因 (可选); 给了则这张订单
+    ///     直接登记为拒单, 不过风控、不撮合
     /// :return: 订单 ID
-    #[pyo3(signature = (symbol, quantity, price=None, time_in_force=None, trigger_price=None, tag=None, order_type=None, trail_offset=None, trail_reference_price=None, fill_mode=None, fill_timer_timing=None, fill_slippage_type=None, fill_slippage_value=None, fill_commission_type=None, fill_commission_value=None, allow_quantity_auto_resize=false, position_effect=None, reduce_only=false))]
+    #[pyo3(signature = (symbol, quantity, price=None, time_in_force=None, trigger_price=None, tag=None, order_type=None, trail_offset=None, trail_reference_price=None, fill_mode=None, fill_timer_timing=None, fill_slippage_type=None, fill_slippage_value=None, fill_commission_type=None, fill_commission_value=None, allow_quantity_auto_resize=false, position_effect=None, reduce_only=false, pre_reject_reason=None))]
     #[allow(clippy::too_many_arguments)]
     fn buy(
         &mut self,
@@ -1551,6 +1580,7 @@ impl StrategyContext {
         allow_quantity_auto_resize: bool,
         position_effect: Option<PositionEffect>,
         reduce_only: bool,
+        pre_reject_reason: Option<String>,
     ) -> PyResult<String> {
         let qty_decimal = extract_decimal(quantity)?;
         let price_decimal = if let Some(p) = price {
@@ -1619,7 +1649,7 @@ impl StrategyContext {
             allow_quantity_auto_resize,
             reduce_only,
         };
-        self.submit_order(order);
+        self.submit_new_order(order, pre_reject_reason);
         Ok(id)
     }
 
@@ -1631,8 +1661,10 @@ impl StrategyContext {
     /// :param time_in_force: 订单有效期 (可选, 默认 GTC)
     /// :param trigger_price: 触发价格 (可选, 用于止损/止盈单)
     /// :param tag: 订单标签 (可选)
+    /// :param pre_reject_reason: 下单前检查给出的拒单原因 (可选); 给了则这张订单
+    ///     直接登记为拒单, 不过风控、不撮合
     /// :return: 订单 ID
-    #[pyo3(signature = (symbol, quantity, price=None, time_in_force=None, trigger_price=None, tag=None, order_type=None, trail_offset=None, trail_reference_price=None, fill_mode=None, fill_timer_timing=None, fill_slippage_type=None, fill_slippage_value=None, fill_commission_type=None, fill_commission_value=None, position_effect=None, reduce_only=false))]
+    #[pyo3(signature = (symbol, quantity, price=None, time_in_force=None, trigger_price=None, tag=None, order_type=None, trail_offset=None, trail_reference_price=None, fill_mode=None, fill_timer_timing=None, fill_slippage_type=None, fill_slippage_value=None, fill_commission_type=None, fill_commission_value=None, position_effect=None, reduce_only=false, pre_reject_reason=None))]
     #[allow(clippy::too_many_arguments)]
     fn sell(
         &mut self,
@@ -1653,6 +1685,7 @@ impl StrategyContext {
         fill_commission_value: Option<&Bound<'_, PyAny>>,
         position_effect: Option<PositionEffect>,
         reduce_only: bool,
+        pre_reject_reason: Option<String>,
     ) -> PyResult<String> {
         let qty_decimal = extract_decimal(quantity)?;
         let price_decimal = if let Some(p) = price {
@@ -1721,7 +1754,7 @@ impl StrategyContext {
             allow_quantity_auto_resize: false,
             reduce_only,
         };
-        self.submit_order(order);
+        self.submit_new_order(order, pre_reject_reason);
         Ok(id)
     }
 

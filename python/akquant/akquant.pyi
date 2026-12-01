@@ -3343,6 +3343,9 @@ class StrategyContext:
         fill_commission_type: typing.Optional[str] = ...,
         fill_commission_value: typing.Optional[float] = ...,
         allow_quantity_auto_resize: bool = ...,
+        position_effect: typing.Optional[akquant.PositionEffect] = ...,
+        reduce_only: bool = ...,
+        pre_reject_reason: typing.Optional[str] = ...,
     ) -> str:
         r"""
         买入下单.
@@ -3374,6 +3377,9 @@ class StrategyContext:
         fill_slippage_value: typing.Optional[float] = ...,
         fill_commission_type: typing.Optional[str] = ...,
         fill_commission_value: typing.Optional[float] = ...,
+        position_effect: typing.Optional[akquant.PositionEffect] = ...,
+        reduce_only: bool = ...,
+        pre_reject_reason: typing.Optional[str] = ...,
     ) -> str:
         r"""
         卖出下单.
