@@ -1716,6 +1716,39 @@ Notes:
 *   In a backtest the registry inside `on_start` is still the preliminary snapshot, so option contracts are only fully readable from the first market callback.
 *   In live sessions the contract snapshots come from `run_live(instruments=[...])`; option type, strike, expiry and underlying are read from the `Instrument` objects you pass. The accessor reads the contract snapshots afresh on every call and caches nothing.
 
+### Option pricing: `akquant.option` {: #option-pricing }
+
+`akquant.option` provides strategy-independent option pricing that can be called from inside or outside a strategy. Every price takes the forward price `forward` as input: for commodity options use the underlying futures price; for index and ETF options back it out of same-expiry call and put prices through put-call parity (`implied_forward`). Arguments accept scalars or broadcastable arrays; all-scalar input returns a `float`, otherwise an `ndarray`. `option_type` accepts `"CALL"` / `"PUT"` / `"C"` / `"P"` (case-insensitive); anything else raises `ValueError`.
+
+*   `black76_price(forward, strike, t, rate, sigma, option_type)`: Black-76 European option price. `t` is the time to expiry in years, `rate` the continuously compounded annual rate, `sigma` the annualised volatility (0.2 means 20%). With `t<=0` or `sigma<=0` it is the discounted intrinsic value.
+*   `black76_greeks(forward, strike, t, rate, sigma, option_type) -> Dict[str, ...]`: returns `delta`, `gamma`, `vega`, `theta`, `rho`, differentiated with respect to the forward price. All are raw partial derivatives with no per-1% or per-day scaling: `vega` is the price change for a σ change of 1.0 (divide by 100 for per 1%), `theta` runs in natural time, per year (divide by 365 for per day). With `t<=0` or `sigma<=0` only the expiry `delta` is given (±discount factor when in the money, otherwise 0) and the rest are 0.
+*   `implied_vol(price, forward, strike, t, rate, option_type, model="black76", tol=1e-8, max_iter=100)`: implied volatility from an option price, solved within `[1e-6, 5.0]`. It returns `nan` when `t<=0`, forward or strike is not positive, the price is not finite, the time value (price minus the price at volatility 1e-6) does not exceed `tol`, the price is not below the price at 500% volatility, or the solver does not converge within `max_iter`. `model="baw"` inverts the American approximation instead.
+*   `baw_price(forward, strike, t, rate, sigma, option_type)`: American futures option price (Barone-Adesi-Whaley approximation), never below the Black-76 price or the intrinsic value of the same inputs; with `rate<=0` early exercise has no value and it equals `max(Black-76 price, intrinsic value)`. **It is computed contract by contract in Python and is far slower than Black-76**; `implied_vol(model="baw")` prices every contract repeatedly, so estimate the cost before passing large arrays.
+*   `implied_forward(strikes, call_prices, put_prices, t, rate) -> float`: takes the strike K where the absolute call-put difference is smallest and returns `F = K + exp(rate*t) * (C - P)`. Raises `ValueError` when there is no valid call/put pair.
+*   `year_fraction(start, end) -> float`: time between two `datetime` values in years on a 365-day calendar basis, floored at 0.
+*   `parse_option_symbol(symbol) -> Optional[OptionSymbol]`: parses futures-exchange option codes (DCE, CZCE, SHFE, INE, GFEX, CFFEX), such as `m2701-C-3100`, `SR701C5700`, `cu2612P94000`. Returns `OptionSymbol(underlying, option_type, strike)`, or `None` when the code is not recognised (numeric ETF option codes, futures codes, and so on). The code carries no expiry date; take it from the contract information.
+
+Black-76 prices, Greeks and implied volatilities are computed in batches in Rust, releasing the GIL, with multiple threads for long arrays.
+
+```python
+import datetime as dt
+
+from akquant.option import (
+    black76_greeks,
+    black76_price,
+    implied_vol,
+    parse_option_symbol,
+    year_fraction,
+)
+
+t = year_fraction(dt.datetime(2026, 12, 1, 15), dt.datetime(2027, 1, 15, 15))
+price = black76_price(3000.0, 3100.0, t, 0.02, 0.22, "CALL")
+iv = implied_vol(price, 3000.0, 3100.0, t, 0.02, "CALL")
+greeks = black76_greeks(3000.0, 3100.0, t, 0.02, iv, "CALL")
+print(round(iv, 6), round(greeks["delta"], 4))
+print(parse_option_symbol("m2701-C-3100"))
+```
+
 ## 6. Analysis
 
 ### `akquant.BacktestResult`
