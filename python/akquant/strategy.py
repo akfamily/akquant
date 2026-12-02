@@ -4107,7 +4107,10 @@ class Strategy:
 
     @property
     def option(self) -> "OptionApi":
-        """期权读取入口(合约、期权链、持仓、距到期天数), 见 ``strategy_option``."""
+        """期权入口(合约、期权链、持仓、距到期天数、定价与对冲).
+
+        实现见 ``strategy_option``.
+        """
         api = getattr(self, "_option_api", None)
         if api is None:
             from .strategy_option import OptionApi
