@@ -2,6 +2,7 @@
 
 import datetime as dt
 import math
+import pickle
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 import akquant as aq
@@ -440,17 +441,18 @@ def _ticks(
             continue
         strike = float(cfg.symbol.rsplit("-", 1)[1])
         kind = "CALL" if cfg.symbol.split("-")[1] == "C" else "PUT"
-        price = float(
+        model = float(
             black76_price(fut_price, strike, _t(_stamp(day_index)), RATE, SIGMA, kind)
         )
+        # 最新价刻意偏离盘口中点 5.0: mid 与 last 取到的价格必须可区分
         ticks.append(
             Tick(
                 timestamp=int(_stamp(day_index, option_index).value),
-                price=price,
+                price=model + 5.0,
                 volume=1.0,
                 symbol=cfg.symbol,
-                bid_price=price - 0.5,
-                ask_price=price + 0.5,
+                bid_price=model - 0.5,
+                ask_price=model + 0.5,
             )
         )
         option_index += 1
@@ -487,7 +489,9 @@ def test_mid_price_source_uses_bid_ask_midpoint() -> None:
     assert chain["implied_vol"].tolist() == pytest.approx([SIGMA] * len(chain))
     assert greeks["implied_vol"] == pytest.approx(SIGMA)
     row = chain[chain["symbol"] == _symbol(FUT_CONTRACT, "CALL", 3000.0)].iloc[0]
-    assert greeks["price"] == pytest.approx(float(row["last_price"]))
+    # 定价用的是盘口中点, 不是最新价: 最新价被刻意挪开了 5.0
+    assert greeks["price"] == pytest.approx(float(row["last_price"]) - 5.0)
+    assert greeks["price"] != pytest.approx(float(row["last_price"]))
 
 
 def test_mid_price_missing_quotes_fail_with_reason() -> None:
@@ -622,6 +626,23 @@ def test_price_below_intrinsic_reports_reason() -> None:
     assert "不高于内在价值" in message
 
 
+def test_baw_failure_reports_american_intrinsic() -> None:
+    """BAW 无解时按美式内在价值(不贴现)判定, 不输出负的时间价值."""
+    instruments, data = _futures_chain()
+    symbol = _symbol(FUT_CONTRACT, "CALL", 2900.0)
+    data[symbol] = data[symbol].copy()
+    data[symbol].loc[:, ["open", "high", "low", "close"]] = 90.0
+
+    def hook(s: Any, _n: int) -> str:
+        s.option.model = "baw"
+        with pytest.raises(ValueError) as info:
+            s.option.greeks(symbol)
+        return str(info.value)
+
+    message = _probe_run(FUT, hook, data, instruments)[-1]
+    assert "不高于美式内在价值 100.0" in message
+
+
 def test_multiple_failures_list_first_five() -> None:
     """多个合约算不出: 列出前 5 个, 其余汇总为个数."""
     instruments = [
@@ -698,6 +719,23 @@ def test_select_by_delta_and_atm_offset() -> None:
     assert atm0.strike_price == 3000.0
     assert atm_up.strike_price == 3100.0
     assert atm_down.strike_price == 2900.0
+
+
+def test_select_filters_option_type() -> None:
+    """option_type 限定候选: 平值档可分别取认购或认沽, 按 delta 选也只在该类型里挑."""
+    instruments, data = _futures_chain()
+
+    def hook(s: Any, _n: int) -> Any:
+        return (
+            s.option.select(FUT, EXPIRY, atm=0, option_type="put"),
+            s.option.select(FUT, EXPIRY, atm=0, option_type="CALL"),
+            s.option.select(FUT, EXPIRY, delta=0.3, option_type="PUT"),
+        )
+
+    put_atm, call_atm, put_delta = _probe_run(FUT, hook, data, instruments)[-1]
+    assert put_atm.symbol == _symbol(FUT_CONTRACT, "PUT", 3000.0)
+    assert call_atm.symbol == _symbol(FUT_CONTRACT, "CALL", 3000.0)
+    assert put_delta.option_type == "PUT"
 
 
 def test_select_out_of_range_and_empty() -> None:
@@ -880,6 +918,141 @@ def test_hedge_delta_requires_registered_hedge_and_option() -> None:
     assert _probe_run(FUT, hook, data, instruments)[-1] == "ok"
 
 
+def _etf_chain(
+    days: int = 3,
+) -> Tuple[List[aq.InstrumentConfig], Dict[str, pd.DataFrame]]:
+    """ETF 现货与期权 + 股指期货: 期权标的与对冲标的报价单位差三个数量级."""
+    etf = "510050.SH"
+    hedge = "IF2406"
+    instruments = [
+        aq.InstrumentConfig(symbol=etf, asset_type="STOCK"),
+        aq.InstrumentConfig(symbol=hedge, asset_type="FUTURES", multiplier=300.0),
+    ]
+    for kind in ("CALL", "PUT"):
+        instruments.append(
+            aq.InstrumentConfig(
+                symbol=f"10004321-{kind[0]}-2500",
+                asset_type="OPTION",
+                multiplier=10000.0,
+                option_type=cast(Any, kind),
+                strike_price=2.5,
+                expiry_date=EXPIRY,
+                underlying_symbol=etf,
+            )
+        )
+
+    def price_at(symbol: str) -> Callable[[int], float]:
+        if symbol == etf:
+            return lambda _i: 2.5
+        if symbol == hedge:
+            return lambda _i: 3900.0
+        kind = "CALL" if symbol.split("-")[1] == "C" else "PUT"
+        return lambda i: float(
+            black76_price(2.5, 2.5, _t(_stamp(i)), RATE, SIGMA, kind)
+        )
+
+    price_map = {cfg.symbol: price_at(cfg.symbol) for cfg in instruments}
+    return instruments, _frames(instruments, price_map, days=days)
+
+
+def test_hedge_delta_cross_underlying_needs_ratio() -> None:
+    """ETF 期权用股指期货对冲: 缺 hedge_ratio 报错, 给了按比例换算后再取整."""
+    instruments, data = _etf_chain()
+    call = "10004321-C-2500"
+    ratio = 2.5 / 3900.0
+
+    def hook(s: Any, _n: int) -> Any:
+        greeks = s.option.greeks(call)
+        with pytest.raises(ValueError) as info:
+            s.option.hedge_delta(call, hedge_symbol="IF2406")
+        lots = s.option.hedge_delta(call, hedge_symbol="IF2406", hedge_ratio=ratio)
+        naive = round(-2 * 10000.0 * greeks["delta"] / 300.0)
+        return str(info.value), lots, greeks["delta"], naive
+
+    message, lots, delta, naive = _trade_run(
+        {call: 2}, "IF2406", hook, data, instruments
+    )[-1]
+    assert "510050.SH" in message and "IF2406" in message
+    assert "hedge_ratio" in message
+    assert "0.00064" in message
+    # 独立手算: 期权 Delta(标的报价单位) × hedge_ratio 换算到对冲标的报价单位
+    expected = round(-2 * 10000.0 * delta / (300.0 * ratio))
+    assert lots == expected
+    # 不换算直接相除会差几个数量级
+    assert lots != naive
+
+
+# ---- 失败不进缓存 -----------------------------------------------------------
+
+
+def test_failed_batch_not_cached_same_timestamp() -> None:
+    """同一时点先到标的、后到期权: 第一次算不出不进缓存, 第二次数值正常."""
+    underlying = "am2701"
+    instruments = [
+        aq.InstrumentConfig(symbol=underlying, asset_type="FUTURES", multiplier=10.0)
+    ]
+    for strike in STRIKES:
+        for kind in ("CALL", "PUT"):
+            instruments.append(_option(underlying, kind, strike, prefix=underlying))
+
+    def price_at(symbol: str) -> Callable[[int], float]:
+        if symbol == underlying:
+            return lambda _i: 3000.0
+        strike = float(symbol.rsplit("-", 1)[1])
+        kind = "CALL" if symbol.split("-")[1] == "C" else "PUT"
+        return lambda i: float(
+            black76_price(3000.0, strike, _t(_stamp(i)), RATE, SIGMA, kind)
+        )
+
+    data = _frames(
+        instruments, {cfg.symbol: price_at(cfg.symbol) for cfg in instruments}, days=2
+    )
+    last = f"{underlying}-P-{int(STRIKES[-1])}"
+
+    class _SameStamp(Strategy):
+        def __init__(self) -> None:
+            self.rows: List[List[float]] = []
+
+        def on_start(self) -> None:
+            self.option.rate = RATE
+
+        def on_bar(self, bar: Bar) -> None:
+            if bar.symbol not in (underlying, last):
+                return
+            chain = self.option.chain(underlying)
+            self.rows.append([float(value) for value in chain["implied_vol"]])
+
+    probe = _SameStamp()
+    _run(probe, data, instruments)
+    first, second = probe.rows[0], probe.rows[1]
+    assert all(math.isnan(value) for value in first)
+    assert second == pytest.approx([SIGMA] * len(second))
+
+
+# ---- 投影持仓 ---------------------------------------------------------------
+
+
+def test_hedge_delta_uses_projected_positions() -> None:
+    """同一回调里连续两次对冲: 第一次的单计入投影持仓, 第二次返回 0."""
+    instruments, data = _futures_chain()
+    call = _symbol(FUT_CONTRACT, "CALL", 3000.0)
+
+    def hook(s: Any, n: int) -> Any:
+        if n != 1:
+            return None
+        first = s.option.hedge_delta(call)
+        if first > 0:
+            s.buy(FUT, first)
+        elif first < 0:
+            s.short(FUT, -first)
+        return first, s.option.hedge_delta(call)
+
+    rows = [row for row in _trade_run({call: 5}, FUT, hook, data, instruments) if row]
+    first, second = rows[-1]
+    assert first != 0
+    assert second == 0
+
+
 # ---- 配置与缓存 -----------------------------------------------------------
 
 
@@ -898,6 +1071,10 @@ def test_config_defaults_and_validation() -> None:
         api.model = "heston"
     with pytest.raises(ValueError, match="refresh_interval"):
         api.refresh_interval = -1.0
+    with pytest.raises(ValueError, match="rate"):
+        api.rate = float("nan")
+    with pytest.raises(ValueError, match="rate"):
+        api.rate = float("inf")
     api.rate = 0.05
     api.price_source = "MID"
     api.model = "BAW"
@@ -951,17 +1128,38 @@ def test_refresh_interval_reuses_batch_within_interval(monkeypatch: Any) -> None
     calls = _count_implied_vol(monkeypatch)
 
     def hook(s: Any, _n: int) -> Any:
-        s.option.refresh_interval = 60.0
         s.option.chain(FUT)  # 第一次: 整批算两个标的
         s.option.greeks(_symbol(FUT_CONTRACT, "CALL", 3000.0))
         s.option.select(SPOT, EXPIRY, atm=0)
         return len(calls)
 
-    counts = _probe_run(FUT, hook, data, instruments)
+    counts = _probe_run(
+        FUT,
+        hook,
+        data,
+        instruments,
+        setup=lambda s: setattr(s.option, "refresh_interval", 60.0),
+    )
     # 一个标的、一个到期日各调用一次内核: 两个标的共 2 次
     assert counts[0] == 2
     # 下一根 bar 的行情时间推进一天, 超过间隔 -> 再算一次整批
     assert counts[1] == 4
+
+
+def test_cache_key_includes_rate() -> None:
+    """缓存按利率区分: 绕过设置器直接改利率, 下一次调用也会重算."""
+    instruments, data = _futures_chain()
+    symbol = _symbol(FUT_CONTRACT, "CALL", 3000.0)
+
+    def hook(s: Any, _n: int) -> Any:
+        first = s.option.greeks(symbol)["implied_vol"]
+        s.option._rate = 0.10  # 直接写私有字段, 不经过失效缓存的设置器
+        second = s.option.greeks(symbol)["implied_vol"]
+        return first, second
+
+    first, second = _probe_run(FUT, hook, data, instruments)[0]
+    assert first == pytest.approx(SIGMA, rel=1e-6)
+    assert second != pytest.approx(first, rel=1e-6)
 
 
 def test_refresh_interval_zero_computes_only_needed(monkeypatch: Any) -> None:
@@ -1128,3 +1326,132 @@ def test_simulated_ticks_do_not_write_quotes() -> None:
     )
     assert seen["tick_quotes"] == {}
     assert seen["bar_quotes"] == {}
+
+
+def test_simulated_tick_does_not_seed_quotes() -> None:
+    """模拟 tick 不含盘口: 首次读取也不补种 (None, None)."""
+    bar_time = int(pd.Timestamp("2024-01-02 15:00", tz=TZ).value)
+    seen: Dict[str, Any] = {}
+
+    class _Reader(Strategy):
+        def on_tick(self, tick: Tick) -> None:
+            if "quotes" not in seen:
+                seen["quotes"] = dict(self._last_quotes)
+
+    aq.run_backtest(
+        data=[Bar(bar_time, 10.0, 10.5, 9.5, 10.0, 1000.0, "X")],
+        strategy=_Reader(),
+        symbols=["X"],
+        initial_cash=100_000.0,
+        show_progress=False,
+        simulate_ticks=True,
+        freq="1d",
+    )
+    assert seen["quotes"] == {}
+
+
+def test_quote_store_and_option_api_not_pickled() -> None:
+    """存档不带期权访问器与盘口缓存, 恢复后按默认配置重新创建."""
+    strategy = Strategy()
+    strategy.option.rate = 0.05
+    strategy._last_quotes["X"] = (9.9, 10.1)
+    restored = pickle.loads(pickle.dumps(strategy))
+    assert "_option_api" not in restored.__dict__
+    assert "_last_quotes_store" not in restored.__dict__
+    assert restored.option.rate == pytest.approx(0.03)
+
+
+# ---- 实盘路径: replay + paper ----------------------------------------------
+
+
+def _bar_list(data: Dict[str, pd.DataFrame]) -> List[Bar]:
+    """把日线表展开成行情列表, 按时间与代码排序."""
+    bars: List[Bar] = []
+    for symbol, frame in data.items():
+        for stamp, row in frame.iterrows():
+            bars.append(
+                Bar(
+                    int(pd.Timestamp(cast(Any, stamp)).value),
+                    float(row["open"]),
+                    float(row["high"]),
+                    float(row["low"]),
+                    float(row["close"]),
+                    float(row["volume"]),
+                    symbol,
+                )
+            )
+    bars.sort(key=lambda bar: (bar.timestamp, bar.symbol))
+    return bars
+
+
+def _live_instruments(instruments: List[aq.InstrumentConfig]) -> List[Any]:
+    """把回测用的合约配置换成实盘入口要的 Instrument."""
+    found: List[Any] = []
+    for cfg in instruments:
+        if cfg.asset_type == "FUTURES":
+            found.append(
+                aq.Instrument(
+                    symbol=cfg.symbol,
+                    asset_type=aq.AssetType.Futures,
+                    multiplier=10.0,
+                    tick_size=0.2,
+                    lot_size=1,
+                    margin_ratio=0.1,
+                )
+            )
+            continue
+        kind = aq.OptionType.Call if cfg.option_type == "CALL" else aq.OptionType.Put
+        found.append(
+            aq.Instrument(
+                symbol=cfg.symbol,
+                asset_type=aq.AssetType.Option,
+                multiplier=10.0,
+                tick_size=0.1,
+                lot_size=1,
+                option_type=kind,
+                strike_price=cfg.strike_price,
+                expiry_date=cast(Any, cfg.expiry_date),
+                underlying_symbol=cfg.underlying_symbol,
+            )
+        )
+    return found
+
+
+def test_option_methods_in_replay_paper_session() -> None:
+    """Replay + paper 实盘路径: chain、greeks、hedge_delta 与回测同口径."""
+    instruments, data = _futures_chain(days=2)
+    call = _symbol(FUT_CONTRACT, "CALL", 3000.0)
+
+    class _Live(Strategy):
+        def __init__(self) -> None:
+            self.rows: List[Any] = []
+
+        def on_start(self) -> None:
+            self.option.rate = RATE
+
+        def on_bar(self, bar: Bar) -> None:
+            if bar.symbol != FUT:
+                return
+            chain = self.option.chain(FUT)
+            greeks = self.option.greeks(call)
+            lots = self.option.hedge_delta(call)
+            self.rows.append((chain["implied_vol"].tolist(), greeks, lots))
+
+    probe = _Live()
+    aq.run_live(
+        strategy_cls=probe,
+        instruments=_live_instruments(instruments),
+        broker="replay",
+        trading_mode="paper",
+        gateway_options={"bars": _bar_list(data), "freq": "1d"},
+        cash=1_000_000.0,
+        show_progress=False,
+        duration="60s",
+    )
+    assert probe.rows
+    ivs, greeks, lots = probe.rows[-1]
+    assert ivs == pytest.approx([SIGMA] * len(ivs))
+    assert greeks["implied_vol"] == pytest.approx(SIGMA)
+    assert "delta" in greeks
+    assert isinstance(lots, int)
+    assert lots == 0

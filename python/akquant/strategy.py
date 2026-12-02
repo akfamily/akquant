@@ -795,6 +795,8 @@ class Strategy:
         state.pop("_framework_pre_trade_checks", None)
         # 期权访问器只是绑着策略的读取入口, 不是策略状态: 不入存档, 用到时再惰性创建。
         state.pop("_option_api", None)
+        # 盘口缓存是行情派生态, 也不入存档: 恢复后首次读取时按当前 tick 重建。
+        state.pop("_last_quotes_store", None)
         if "current_bar" in state:
             del state["current_bar"]
         if "current_tick" in state:
@@ -1457,14 +1459,15 @@ class Strategy:
 
         首次读取时创建并开始逐笔记录: 不访问 ``self.option``、也不读本属性的
         策略, tick 路径不为它维护盘口缓存。在 tick 回调里第一次读取时, 以当前
-        tick 的报价作为起点。
+        tick 的报价作为起点; 模拟 tick 不含盘口, 不补种。
         """
         store = self.__dict__.get("_last_quotes_store")
         if store is None:
             store = {}
             self.__dict__["_last_quotes_store"] = store
             tick = self.current_tick
-            if tick is not None:
+            simulated = getattr(self, "_framework_simulated_ticks", False)
+            if tick is not None and not simulated:
                 store[tick.symbol] = (tick.bid_price, tick.ask_price)
         return store
 
