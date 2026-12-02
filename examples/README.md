@@ -76,7 +76,8 @@
 - [71_native_multi_timeframe_live.py](./71_native_multi_timeframe_live.py): 实盘（`broker="replay"`）多周期示例，行情网关声明 `metadata["freq"]` 后 `subscribe_bars("5min")` 零延迟闭合，`on_window_bar` 与 `run_backtest` 同一份策略代码不改一行。
 - [80_live_replace_history.py](./80_live_replace_history.py): 实盘（`broker="replay"`）运行中替换历史：除权日的 `on_pre_open` 里调用 `self.replace_history(...)` 把历史换成新的前复权口径，`self.I()` 指标随之重建；替换与不替换各跑一遍，对比除权日前后的 SMA；最后改用 `run_live(history_refresh="pre_open")`，策略里不写替换代码，由框架在开盘前自动重拉、比对并替换。
 
-- [80_option_chain_greeks.py](./80_option_chain_greeks.py): 策略侧期权方法：`self.option.select` 选平值做多跨式，`chain` 的隐含波动率与 Greeks 列（商品期权取标的期货价、指数期权按平价反推远期），每个交易日用 `portfolio_greeks` 与 `hedge_delta` 把组合 Delta 对冲回中性；合成数据，不联网。
+- [81_option_chain_greeks.py](./81_option_chain_greeks.py): 策略侧期权方法：`self.option.select` 选平值做多跨式，`chain` 的隐含波动率与 Greeks 列（商品期权取标的期货价、指数期权按平价反推远期），每个交易日用 `portfolio_greeks` 与 `hedge_delta` 把组合 Delta 对冲回中性；合成数据，不联网。
+
 ## 流式回测与实时报告
 
 - [25_streaming_backtest_demo.py](./25_streaming_backtest_demo.py): 流式回测回调错误模式示例。

@@ -241,8 +241,8 @@ def test_ch07_futures_example_reports_real_equity_and_flips() -> None:
 def test_option_chain_greeks_example_main(capsys: Any) -> None:
     """Option chain/greeks example should run and report hedged results."""
     module = _load_example_module(
-        "example_80_option_chain_greeks",
-        "examples/80_option_chain_greeks.py",
+        "example_81_option_chain_greeks",
+        "examples/81_option_chain_greeks.py",
     )
     module.main()
     output = capsys.readouterr().out
