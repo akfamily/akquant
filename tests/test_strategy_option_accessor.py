@@ -20,6 +20,11 @@ COLUMNS = [
     "last_price",
     "position",
     "projected_position",
+    "implied_vol",
+    "delta",
+    "gamma",
+    "vega",
+    "theta",
 ]
 
 

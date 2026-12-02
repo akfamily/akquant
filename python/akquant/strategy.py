@@ -357,8 +357,6 @@ class Strategy:
     _live_market_data_owner: bool
     _warned_live_subscriptions: set[str]
     _last_prices: Dict[str, float]
-    #: 各标的最近一笔 tick 的 (买一价, 卖一价), 无报价的一侧为 None
-    _last_quotes: Dict[str, Tuple[Optional[float], Optional[float]]]
     _rolling_train_window: int
     _rolling_step: int
     # 全局 bar 事件计数(不分 symbol), 供 ML 滚动训练节奏使用(见 strategy_ml.py)。
@@ -627,7 +625,6 @@ class Strategy:
         instance._live_market_data_owner = False
         instance._warned_live_subscriptions = set()
         instance._last_prices = {}
-        instance._last_quotes = {}
         # 撤单意图: 必须在此初始化。三处使用点都写作
         # ``getattr(strategy, "_pending_canceled_order_ids", set())``, 该惯用法在
         # 属性缺失时返回一个**临时** set, 其后的 isinstance 检查恒真 ⇒ setattr 永不
@@ -1453,6 +1450,23 @@ class Strategy:
         如果当前没有 Bar 或 Tick，则返回 None.
         """
         return _now_impl(self)
+
+    @property
+    def _last_quotes(self) -> Dict[str, Tuple[Optional[float], Optional[float]]]:
+        """各标的最近一笔 tick 的 (买一价, 卖一价), 无报价的一侧为 None.
+
+        首次读取时创建并开始逐笔记录: 不访问 ``self.option``、也不读本属性的
+        策略, tick 路径不为它维护盘口缓存。在 tick 回调里第一次读取时, 以当前
+        tick 的报价作为起点。
+        """
+        store = self.__dict__.get("_last_quotes_store")
+        if store is None:
+            store = {}
+            self.__dict__["_last_quotes_store"] = store
+            tick = self.current_tick
+            if tick is not None:
+                store[tick.symbol] = (tick.bid_price, tick.ask_price)
+        return store
 
     def set_history_depth(self, depth: int) -> None:
         """
@@ -3423,6 +3437,10 @@ class Strategy:
     ) -> None:
         """设置策略可访问的标的属性快照."""
         self._instrument_snapshots = dict(snapshots)
+        # 登记表变了(开跑、实盘运行中新登记合约): 期权定价缓存随之失效
+        api = self.__dict__.get("_option_api")
+        if api is not None:
+            api._invalidate()
 
     def get_instrument(self, symbol: str) -> InstrumentSnapshot:
         """返回单个标的属性快照."""
