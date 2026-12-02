@@ -8,7 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **策略上的期权对象 `self.option` 与公开的 `Strategy.get_projected_position`**：`self.option` 提供 `expiries`、`contracts`、`chain`、`positions`、`days_to_expiry`，按标的列出已登记的期权合约、到期日、期权链（含最新价、持仓、投影持仓）与期权持仓，回测、模拟盘、实盘柜台口径一致；首次访问时才创建，不访问时行为与开销不变，访问器不入存档。`Strategy.get_projected_position(symbol=None)` 公开已有的投影持仓读数（已结算持仓叠加在途委托与本次回调刚提交的委托），对股票、期货同样可用。本版不含定价、隐含波动率与 Greeks。`Instrument` 新增只读属性 `option_type`、`strike_price`、`expiry_date`，`run_live` 的合约快照因此能读到期权的类型、行权价、到期日与标的。
+- **策略侧期权方法：期权链扩列、`greeks`、`select`、`portfolio_greeks` 与 `hedge_delta`**：定价内核接上 `self.option`，期权策略可以直接按标的或合约取隐含波动率与 Greeks、选合约、汇总组合 Greeks 并用期货对冲 Delta。
+    - `option.chain` 在原有 9 列之后追加 `implied_vol`、`delta`、`gamma`、`vega`、`theta`。商品期权（标的登记为 `FUTURES`）取标的期货最新价作远期；股指、ETF 期权按同一到期的认购、认沽价格用平价关系反推远期，每个到期日单独反推。算不出的合约（没有行情、`"mid"` 取不到中间价、已到期、价格不高于内在价值等）对应列为 NaN。
+    - `option.greeks(symbol)` 返回 `delta`、`gamma`、`vega`、`theta`、`rho`、`price`、`implied_vol`；`option.select(underlying, expiry, delta=...)` 按目标 Delta、`atm=0/±1` 按平值档位选合约。
+    - `option.portfolio_greeks(underlying=None)` 返回 `delta`、`gamma`、`vega`、`theta`、`net_position_value`；Delta 含期货持仓（数量 × 合约乘数），`net_position_value` 为期权持仓净市值。`option.hedge_delta(symbol, target_delta=0, hedge_symbol=None)` 汇总该标的的期权 Delta 与对冲标的现有持仓，返回按 `lot_size` 取整的期货交易数量（负数为卖出），`target_delta=0` 对冲到 Delta 中性；对冲标的默认用期权的 `underlying_symbol`。
+    - 算不出 Greeks 时报错并写明原因（单个合约为 `<合约代码>: <原因>`，多个合约列出前 5 个并汇总其余个数），不按 0 计、不返回 NaN。
+    - 配置放在 `self.option` 上，可在 `on_start` 或任意回调里设置：`rate`（默认 0.03）、`price_source`（`"last"` 默认 / `"mid"` 买一卖一中间价）、`model`（`"black76"` 默认 / `"baw"` 美式近似）、`refresh_interval`（默认 1 秒）。间隔内首次调用时整批算出全部已登记标的的期权链并复用，缓存按（取价方式、利率、模型）区分；设为 0 则每次按当前报价只算所需标的。切换配置后缓存失效。
+    - 盘口缓存改为惰性维护：只有访问过 `self.option`（或直接读过 `_last_quotes`）的策略才逐 tick 记录买一卖一，其余策略每笔 tick 不再写入；模拟 tick 不含盘口，不写入。
+    - 新增示例 `examples/80_option_chain_greeks.py`：合成商品期货、期权与现货指数，做多平值跨式并每日用期货对冲 Delta，不联网。
+- **策略上的期权对象 `self.option` 与公开的 `Strategy.get_projected_position`**：`self.option` 提供 `expiries`、`contracts`、`chain`、`positions`、`days_to_expiry`，按标的列出已登记的期权合约、到期日、期权链（含最新价、持仓、投影持仓）与期权持仓，回测、模拟盘、实盘柜台口径一致；首次访问时才创建，不访问时行为与开销不变，访问器不入存档。`Strategy.get_projected_position(symbol=None)` 公开已有的投影持仓读数（已结算持仓叠加在途委托与本次回调刚提交的委托），对股票、期货同样可用。定价与 Greeks 见下一条。`Instrument` 新增只读属性 `option_type`、`strike_price`、`expiry_date`，`run_live` 的合约快照因此能读到期权的类型、行权价、到期日与标的。
 - **下单前检查 `pre_trade_checks`**：`run_backtest(pre_trade_checks=[...])` 与 `run_live(pre_trade_checks=[...])` 可以注册自己的下单前检查（单笔数量上限、报单频率、自成交、开仓次数等），不需要改引擎。一条检查是一个可调用对象 `check(order, strategy)`，`order` 是只读的 `akquant.PreTradeOrder`（标的、买卖、已定出的数量、限价、参考价、委托类型、开平、只减仓、标签、策略 id），返回 `None` 放行、返回字符串拒单。
     - 回测、模拟盘、实盘柜台三种运行方式走同一套逻辑，对本次运行的全部策略（含各槽位）生效：在数量已定、拆开平腿之前按列表顺序执行，第一条拒单即停；先于策略级限额与内置风控，被拒的委托不再进入它们。一笔会拆成平仓加开仓两条腿的反手单只检查一次。
     - 拒单的呈现与内置风控拒单相同：回测与模拟盘里委托记为 Rejected（`reject_reason` 为 `"<检查名>: <原因>"`）、触发 `on_order` + `on_reject`、发 `risk` 流事件；实盘柜台下不向柜台报单，触发 `on_order` + `on_reject`，下单回执为空且 `failure="rejected"`。

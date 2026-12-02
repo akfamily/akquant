@@ -1687,33 +1687,54 @@ print(result.orders_df[["status", "quantity", "reject_reason"]])
 *   The checks belong to "this run": they are not checkpointed and do not stay on the strategy instance after the run ends. When resuming with `run_from_checkpoint`, pass `pre_trade_checks` again; without it the resumed segment has no checks. `run_grid_search` / `run_walk_forward` forward it through `**kwargs` to every backtest; with multiple processes (`max_workers > 1`) the checks must be picklable (module-level functions, not lambdas or closures), otherwise a `TypeError` is raised before any task is dispatched.
 *   A check written as a lambda shows up as `<lambda>` in the reject reason; prefer a named function.
 
-### Options access: `self.option` {: #strategy-option }
+### Options access and pricing: `self.option` {: #strategy-option }
 
-`self.option` is a read-only entry point on the strategy. It is created on first access and costs nothing when unused. This version only reads contracts and positions; it does not include pricing, implied volatility or Greeks. Backtests, paper sessions and broker-live sessions behave the same way.
+`self.option` is the strategy's option entry point. It is created on first access and costs nothing when unused. Besides reading contracts and positions it provides implied volatility, Greeks, contract selection and delta hedging; backtests, paper sessions and broker-live sessions behave the same way.
+
+Pricing takes the forward price as input: when the underlying is registered with asset type `"FUTURES"` (commodity options) the futures last price is used; for index and ETF options the forward is backed out of same-expiry call and put prices through put-call parity, separately for each expiry. The configuration lives on `self.option`, can be set in `on_start` or any callback, only affects later calls, and invalidates the cache when changed:
+
+*   `self.option.rate`: risk-free rate (continuous compounding, annualised), default 0.03.
+*   `self.option.price_source`: `"last"` (default, last price) or `"mid"` (bid-ask midpoint; only computed when both the bid and the ask are positive and the bid is not above the ask).
+*   `self.option.model`: `"black76"` (default, European) or `"baw"` (American commodity option approximation; computed contract by contract in Python and therefore slow).
+*   `self.option.refresh_interval`: interval of the batch computation in seconds of market time, default 1. The first call within the interval prices every registered underlying's chain once and later calls reuse the result; set it to 0 to price only the requested underlyings from the current quotes on every call.
 
 *   `option.expiries(underlying) -> List[int]`: expiry dates (YYYYMMDD) of the registered options on that underlying, ascending and de-duplicated.
 *   `option.contracts(underlying, expiry=None, option_type=None) -> List[InstrumentSnapshot]`: registered option contracts of the underlying, optionally filtered by expiry and by `"CALL"` / `"PUT"` (case-insensitive). Sorted by expiry, strike, calls first. Returns an empty list when the underlying has no options; an invalid `option_type` raises `ValueError`. The underlying code is matched exactly as given (case-sensitive, suffix included).
-*   `option.chain(underlying, expiry=None) -> pandas.DataFrame`: one row per contract with the fixed columns `symbol`, `option_type`, `strike`, `expiry`, `days_to_expiry`, `multiplier`, `last_price`, `position`, `projected_position`. Columns are NaN when there is no quote or no current trading day (a price of 0 counts as no quote); an empty result still has the columns.
+*   `option.chain(underlying, expiry=None) -> pandas.DataFrame`: one row per contract. The original columns are `symbol`, `option_type`, `strike`, `expiry`, `days_to_expiry`, `multiplier`, `last_price`, `position`, `projected_position`, followed by `implied_vol`, `delta`, `gamma`, `vega`, `theta`. Contracts that cannot be priced (no quote, no midpoint under `"mid"`, expired, price not above intrinsic value and so on) have NaN in these columns; use `greeks` for the reason of a single contract.
+*   `option.greeks(symbol) -> Dict[str, float]`: returns `delta`, `gamma`, `vega`, `theta`, `rho`, `price`, `implied_vol`. `price` is the price used for pricing (see `price_source`); the Greeks are raw partial derivatives with the same convention as `akquant.option.black76_greeks`. Raises `ValueError` with `<symbol>: <reason>` when it cannot be computed.
+*   `option.select(underlying, expiry, delta=None, atm=None) -> InstrumentSnapshot`: exactly one of `delta` and `atm` must be given. With `delta` it picks the contract whose actual delta is closest in absolute difference; with `atm` it picks by strike: `atm=0` is the strike closest to the forward, `atm=1` / `atm=-1` the next higher / lower strike. When a strike has both a call and a put, the call is returned.
+*   `option.portfolio_greeks(underlying=None) -> Dict[str, float]`: returns `delta`, `gamma`, `vega`, `theta`, `net_position_value`. `delta` includes futures positions (quantity × multiplier) and option positions (quantity × multiplier × option delta); `gamma` / `vega` / `theta` come from options only; `net_position_value` is the net market value of the option positions (quantity × multiplier × pricing price). With `underlying` only that underlying is aggregated, otherwise every option and futures position. Raises `ValueError` listing the first five failing contracts when any held option cannot be priced.
+*   `option.hedge_delta(symbol, target_delta=0, hedge_symbol=None) -> int`: aggregates the delta of the option positions of the option's underlying plus the existing position of the hedge symbol and returns the futures quantity to trade (a multiple of `lot_size`, negative means sell); `target_delta=0` hedges to delta neutral. `hedge_symbol` defaults to the option's `underlying_symbol` (commodity options can use it directly; ETF options must pass the index futures code); an unregistered hedge symbol raises `KeyError`.
 *   `option.positions(underlying=None) -> Dict[str, float]`: option positions currently held (non-zero quantity), optionally for one underlying.
 *   `option.days_to_expiry(symbol) -> int`: calendar days from the current trading day to expiry, negative once expired; in backtests it follows backtest time. Raises `KeyError` for an unregistered contract and `ValueError` for a non-option.
 
-Also new: `Strategy.get_projected_position(symbol=None) -> float`, the settled position plus open orders and the orders just submitted in the current callback, i.e. where the position will end up. It works for stocks and futures too.
+Also available: `Strategy.get_projected_position(symbol=None) -> float`, the settled position plus open orders and the orders just submitted in the current callback, i.e. where the position will end up. It works for stocks and futures too.
 
 ```python
 from akquant import Strategy
 
 
 class OptionChainDemo(Strategy):
+    def on_start(self):
+        self.option.rate = 0.02
+        self.option.price_source = "last"
+
     def on_bar(self, bar):
-        for underlying in {s.underlying_symbol for s in self.option.contracts(bar.symbol)}:
-            chain = self.option.chain(underlying)
-            print(chain[["symbol", "strike", "days_to_expiry", "position"]])
-        print(self.option.positions(), self.get_projected_position(bar.symbol))
+        chain = self.option.chain("m2701", expiry=20240228)
+        print(chain[["symbol", "implied_vol", "delta", "gamma", "vega", "theta"]])
+        call = self.option.select("m2701", 20240228, atm=0)
+        print(self.option.greeks(call.symbol))
+        print(self.option.portfolio_greeks("m2701"))
+        lots = self.option.hedge_delta(call.symbol)
+        if lots > 0:
+            self.buy("m2701", lots)
+        elif lots < 0:
+            self.short("m2701", -lots)
 ```
 
 Notes:
 
-*   In a backtest the registry inside `on_start` is still the preliminary snapshot, so option contracts are only fully readable from the first market callback.
+*   In a backtest the registry inside `on_start` is still the preliminary snapshot, so option contracts are only fully readable from the first market callback; there is also no market time yet, so the new `chain` columns and `greeks` cannot be computed there.
 *   In live sessions the contract snapshots come from `run_live(instruments=[...])`; option type, strike, expiry and underlying are read from the `Instrument` objects you pass. The accessor reads the contract snapshots afresh on every call and caches nothing.
 
 ### Option pricing: `akquant.option` {: #option-pricing }

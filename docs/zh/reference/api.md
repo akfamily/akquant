@@ -1833,34 +1833,55 @@ print(result.orders_df[["status", "quantity", "reject_reason"]])
 *   检查列表属于“这一次运行”：不入存档，运行结束后也不留在策略实例上。`run_from_checkpoint` 续跑时需重新传入 `pre_trade_checks`，不传则续跑段没有检查。`run_grid_search` / `run_walk_forward` 经 `**kwargs` 原样转给每一次回测；多进程（`max_workers > 1`）时检查必须可 pickle（模块级函数，不能是 lambda 或闭包），否则在派发任务之前抛 `TypeError`。
 *   用 lambda 写的检查在拒单原因里的名字是 `<lambda>`，建议用具名函数。
 
-### 期权读取：`self.option` {: #strategy-option }
+### 期权读取与定价：`self.option` {: #strategy-option }
 
-`self.option` 是策略上的只读入口，首次访问时才创建，不访问时没有任何开销。本版只提供合约与持仓的读取，不含定价、隐含波动率与 Greeks。回测、模拟盘、实盘柜台三种运行方式口径一致。
+`self.option` 是策略上的期权入口，首次访问时才创建，不访问时没有任何开销。除合约与持仓读取外，还提供隐含波动率、Greeks、选合约与 Delta 对冲；回测、模拟盘、实盘柜台三种运行方式口径一致。
+
+定价以远期价格为输入：标的在登记表里且资产类型为 `"FUTURES"` 时（商品期权）取标的期货最新价；股指、ETF 期权按同一到期的认购、认沽价格用平价关系反推，每个到期日单独反推。配置项放在 `self.option` 上，可在 `on_start` 或任意回调里设置，只影响后续调用；切换配置后缓存失效：
+
+*   `self.option.rate`：无风险利率（连续复利，年化），默认 0.03。
+*   `self.option.price_source`：`"last"`（默认，最新价）或 `"mid"`（买一卖一中间价；买一、卖一都为正且买一不高于卖一才计算）。
+*   `self.option.model`：`"black76"`（默认，欧式）或 `"baw"`（美式商品期权近似；逐合约在 Python 中计算，较慢）。
+*   `self.option.refresh_interval`：整批计算的间隔（秒，按行情时间），默认 1 秒。间隔内首次调用时一次算出全部已登记标的的期权链并复用；设为 0 则每次按当前报价只算所需标的。
 
 *   `option.expiries(underlying) -> List[int]`：该标的下已登记期权的到期日（YYYYMMDD），升序去重。
 *   `option.contracts(underlying, expiry=None, option_type=None) -> List[InstrumentSnapshot]`：按标的列出已登记的期权合约，可按到期日、`"CALL"` / `"PUT"`（大小写不敏感）过滤；按到期日、行权价、认购在前排序。标的没有期权时返回空列表；`option_type` 取值非法抛 `ValueError`。标的代码按原样精确匹配（区分大小写、含后缀）。
-*   `option.chain(underlying, expiry=None) -> pandas.DataFrame`：一行一个合约，列固定为 `symbol`、`option_type`、`strike`、`expiry`、`days_to_expiry`、`multiplier`、`last_price`、`position`、`projected_position`。没有行情或没有当前交易日时对应列为 NaN（价格为 0 视同没有行情）；空结果也带这些列。
+*   `option.chain(underlying, expiry=None) -> pandas.DataFrame`：一行一个合约。原有列为 `symbol`、`option_type`、`strike`、`expiry`、`days_to_expiry`、`multiplier`、`last_price`、`position`、`projected_position`，在其后追加 `implied_vol`、`delta`、`gamma`、`vega`、`theta`。没有行情、`"mid"` 取不到中间价、已到期、价格不高于内在价值等算不出的合约，对应列为 NaN；单个合约的原因用 `greeks` 查看。
+*   `option.greeks(symbol) -> Dict[str, float]`：返回 `delta`、`gamma`、`vega`、`theta`、`rho`、`price`、`implied_vol`。`price` 是定价用的价格（取价方式见 `price_source`），Greeks 为原始偏导数，口径同 `akquant.option.black76_greeks`。算不出时抛 `ValueError`，信息为 `<合约代码>: <原因>`。
+*   `option.select(underlying, expiry, delta=None, atm=None) -> InstrumentSnapshot`：`delta` 与 `atm` 必须且只能给一个。按目标 Delta 取实际 Delta 相差绝对值最小的合约；或按平值档位：`atm=0` 取行权价最接近远期的档位，`atm=1` / `atm=-1` 取高 / 低一行权价的档位。同一行权价同时有认购、认沽时返回认购。
+*   `option.portfolio_greeks(underlying=None) -> Dict[str, float]`：返回 `delta`、`gamma`、`vega`、`theta`、`net_position_value`。`delta` 含期货持仓（数量 × 合约乘数）与期权持仓（数量 × 合约乘数 × 期权 delta）；`gamma` / `vega` / `theta` 只来自期权；`net_position_value` 是期权持仓的净市值（数量 × 合约乘数 × 定价用价格）。给了 `underlying` 时只汇总该标的，不给时汇总全部期权与期货持仓。任一期权算不出时抛 `ValueError`，报错列出前 5 个合约及其原因。
+*   `option.hedge_delta(symbol, target_delta=0, hedge_symbol=None) -> int`：汇总该期权所在标的的期权持仓 Delta 与对冲标的现有持仓 Delta，返回需要交易的期货数量（`lot_size` 的整数倍，负数为卖出）；`target_delta=0` 即对冲到 Delta 中性。`hedge_symbol` 默认用期权的 `underlying_symbol`（商品期权直接用，ETF 期权需给股指期货代码）；对冲标的未登记抛 `KeyError`。
 *   `option.positions(underlying=None) -> Dict[str, float]`：当前持有的期权持仓（数量不为 0），可只看某个标的。
 *   `option.days_to_expiry(symbol) -> int`：当前交易日到到期日的自然日数，已过期为负；回测按回测时间计算。合约未登记抛 `KeyError`，不是期权抛 `ValueError`。
 
-同时新增 `Strategy.get_projected_position(symbol=None) -> float`：已结算持仓叠加在途委托与本次回调里刚提交的委托，读到的是“仓位最终会落在哪”，对股票、期货同样可用。
+同时可用 `Strategy.get_projected_position(symbol=None) -> float`：已结算持仓叠加在途委托与本次回调里刚提交的委托，读到的是“仓位最终会落在哪”，对股票、期货同样可用。
 
 ```python
 from akquant import Strategy
 
 
 class OptionChainDemo(Strategy):
+    def on_start(self):
+        self.option.rate = 0.02
+        self.option.price_source = "last"
+
     def on_bar(self, bar):
-        for underlying in {s.underlying_symbol for s in self.option.contracts(bar.symbol)}:
-            chain = self.option.chain(underlying)
-            print(chain[["symbol", "strike", "days_to_expiry", "position"]])
-        print(self.option.positions(), self.get_projected_position(bar.symbol))
+        chain = self.option.chain("m2701", expiry=20240228)
+        print(chain[["symbol", "implied_vol", "delta", "gamma", "vega", "theta"]])
+        call = self.option.select("m2701", 20240228, atm=0)
+        print(self.option.greeks(call.symbol))
+        print(self.option.portfolio_greeks("m2701"))
+        lots = self.option.hedge_delta(call.symbol)
+        if lots > 0:
+            self.buy("m2701", lots)
+        elif lots < 0:
+            self.short("m2701", -lots)
 ```
 
 注意：
 
-*   回测的 `on_start` 里登记表还是入口的预备快照，期权合约要到第一根行情回调才读得全。
-*   实盘的合约快照来自 `run_live(instruments=[...])`，期权的类型、行权价、到期日、标的都取自传入的 `Instrument`。访问器每次现取合约快照、不缓存。
+*   回测的 `on_start` 里登记表还是入口的预备快照，期权合约要到第一根行情回调才读得全；那时也还没有行情时间，`chain` 的五列与 `greeks` 都无法计算。
+*   实盘的合约快照来自 `run_live(instruments=[...])`，期权的类型、行权价、到期日、标的都取自传入的 `Instrument`。访问器每次现取合约快照，不缓存。
 
 ### 期权定价：`akquant.option` {: #option-pricing }
 
