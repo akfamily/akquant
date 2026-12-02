@@ -236,3 +236,16 @@ def test_ch07_futures_example_reports_real_equity_and_flips() -> None:
     end_value = float(str(metrics.loc["end_market_value", "value"]))
     assert end_value > 0.0
     assert end_value == pytest.approx(float(result.equity_curve.iloc[-1]))
+
+
+def test_option_chain_greeks_example_main(capsys: Any) -> None:
+    """Option chain/greeks example should run and report hedged results."""
+    module = _load_example_module(
+        "example_80_option_chain_greeks",
+        "examples/80_option_chain_greeks.py",
+    )
+    module.main()
+    output = capsys.readouterr().out
+    assert "平值跨式" in output
+    assert "对冲次数:" in output
+    assert "done_option_chain_greeks" in output
