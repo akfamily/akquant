@@ -12,7 +12,7 @@ __engine_rule_version__ = "2.6.2"  # Increment on behavior-changing updates
 
 from . import akquant as _akquant
 from . import log as _log
-from . import talib
+from . import option, talib
 from .akquant import *  # noqa: F403
 from .akquant import ATR, EMA, MACD, RSI, SMA, BollingerBands, Engine
 from .analyzer_plugin import AnalyzerManager, AnalyzerTemplate
@@ -97,6 +97,7 @@ from .params_adapter import (
     validate_strategy_params,
 )
 from .plot import plot_indicators, plot_result
+from .pre_trade import PreTradeCheck, PreTradeOrder
 from .precomputed import PrecomputedIndicator
 from .sizer import AllInSizer, FixedSize, PercentSizer, Sizer
 from .strategy import InstrumentSnapshot, Strategy, StrategyRuntimeConfig
@@ -248,7 +249,10 @@ if hasattr(_akquant, "__all__"):  # noqa: F405
         "OrderReceipt",
         "PositionDetail",
         "PositionLeg",
+        "PreTradeCheck",
+        "PreTradeOrder",
         "talib",
+        "option",
     ]
 else:
     __all__ = [
@@ -359,7 +363,10 @@ else:
         "OrderReceipt",
         "PositionDetail",
         "PositionLeg",
+        "PreTradeCheck",
+        "PreTradeOrder",
         "talib",
+        "option",
     ]
 
 

@@ -757,6 +757,7 @@ mod replace_tests {
             price: Decimal::from(9),
             volume: Decimal::from(1),
             symbol: "X".to_string(),
+            book: Default::default(),
         });
         assert!(buffer.has_window_history("X", "5min"));
 
@@ -853,6 +854,7 @@ mod tests {
             price: Decimal::from(price),
             volume: Decimal::from(500),
             symbol: "TEST".to_string(),
+            book: Default::default(),
         }
     }
 

@@ -42,6 +42,7 @@ from ..gateway.symbol_match import normalize_symbol_for_match
 from ..gateway.trader_base import TraderGatewayBase
 from ..indicator_recording import IndicatorSink, declare_plotted_indicators
 from ..log import build_log_extra, get_logger
+from ..pre_trade import PreTradeCheck, validate_pre_trade_checks
 from ..schema import DEFAULT_INPUT_TIMEZONE
 from ..sessions_config import (
     SessionsArg,
@@ -301,15 +302,16 @@ def _instruments_to_snapshots(
     ``get_instrument_field()`` 在实盘对**任何** symbol 都抛 KeyError。
 
     覆盖范围受 live 入口形态限制: ``run_live`` 只接 ``Instrument``(Rust 对象)，
-    而它仅暴露 symbol/asset_type/multiplier/margin_ratio/tick_size/lot_size/
-    option_margin_model/implied_volatility/reference_volatility 九个可读字段。
-    option_type/strike_price/expiry_date/underlying_symbol/settlement_* 只在
-    构造入参上存在、不可回读，故实盘快照里保持 None——期权策略若依赖这些字段，
-    仍需自行传入，不能指望 ``get_instrument()``。
+    快照取自它可回读的 symbol/asset_type/multiplier/margin_ratio/tick_size/
+    lot_size/option_margin_model/option_type/strike_price/expiry_date/
+    underlying_symbol/implied_volatility/reference_volatility。
+    settlement_type/settlement_price/static_attrs 在实盘快照里仍为 None(或空
+    dict)——期权策略若依赖这几项，仍需自行传入。
     """
     from ..backtest.engine import (
         _asset_type_to_upper_name,
         _option_margin_model_to_upper_name,
+        _option_type_to_upper_name,
     )
 
     snapshots: Dict[str, InstrumentSnapshot] = {}
@@ -325,6 +327,12 @@ def _instruments_to_snapshots(
             option_margin_model=_option_margin_model_to_upper_name(
                 inst.option_margin_model
             ),
+            option_type=_option_type_to_upper_name(inst.option_type),
+            strike_price=(
+                float(inst.strike_price) if inst.strike_price is not None else None
+            ),
+            expiry_date=inst.expiry_date,
+            underlying_symbol=inst.underlying_symbol,
             implied_volatility=(
                 float(inst.implied_volatility)
                 if inst.implied_volatility is not None
@@ -501,6 +509,7 @@ class LiveRunner:
         volume_limit_pct: Optional[float] = None,
         run_info: Optional[Mapping[str, Any]] = None,
         history_refresh: Optional[str] = None,
+        pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
     ):
         """
         Initialize the LiveRunner.
@@ -585,6 +594,8 @@ class LiveRunner:
         :param history_refresh: 开盘前自动刷新历史: ``None`` / ``"off"`` 关闭（默认），
             ``"pre_open"`` 每个交易日盘前经行情源的 ``history_provider`` 重拉、比对，
             有差异才替换。其他取值抛 ``ValueError``。见 ``run_live``
+        :param pre_trade_checks: 下单前检查(可调用对象的序列)。元素不可调用时抛
+            ``TypeError``。见 ``run_live``
         """
         self.strategy_cls = strategy_cls
         self.strategy_source = strategy_source
@@ -670,6 +681,8 @@ class LiveRunner:
         self.preload_history = preload_history
         self.preload_bars = validate_preload_bars(preload_bars)
         self.history_refresh = validate_history_refresh(history_refresh)
+        # 下单前检查: 构造时校验(元素不可调用即报错), run() 里写到各策略实例上。
+        self._pre_trade_checks = validate_pre_trade_checks(pre_trade_checks)
         # 交易时段表与交易日历: 构造时归一(类型错、空日历立即报错), 模板名与
         # 自定义段的取值由 run() 里 engine.configure_sessions 校验。
         self.sessions: Optional[SessionsMap] = normalize_sessions(sessions)
@@ -869,6 +882,11 @@ class LiveRunner:
             # _dispatch_slot_strategy_start 触发, 那时会话句柄还没挂上, 不能拿句柄
             # 当判据。复位见 _clears_live_mark。
             current_strategy._framework_is_live = True
+            # 下单前检查: 每次会话都写(不传为空元组), 早于任何 on_start; 会话结束
+            # 时与实盘标记一起复位。
+            current_strategy._framework_pre_trade_checks = getattr(
+                self, "_pre_trade_checks", ()
+            )
         # 运行时配置下发放在最前: error_mode 等字段影响 on_start 自身的异常
         # 处理与指标声明(self.I 在 on_start 里调用) —— 主策略的 on_start 由
         # Rust 在 engine.run() 内触发, 槽位由 _dispatch_slot_strategy_start
@@ -1202,6 +1220,8 @@ class LiveRunner:
         for target in targets:
             if target is not None:
                 target._framework_is_live = False
+                # 本次会话的下单前检查不留在实例上(同一实例之后可能交给别的入口)
+                target._framework_pre_trade_checks = ()
 
     def _build_strategy_topology(self) -> tuple[Strategy, Dict[str, Strategy], str]:
         strategy_instance = self._build_strategy_instance(self.strategy_cls)
@@ -1554,6 +1574,10 @@ class LiveRunner:
             for target in strategy_targets:
                 ensure_run_info_untampered(target)
                 target._framework_run_info = getattr(self, "_run_info", EMPTY_RUN_INFO)
+                # 同理再写一次下单前检查: context 里的键换不掉、关不掉它
+                target._framework_pre_trade_checks = getattr(
+                    self, "_pre_trade_checks", ()
+                )
 
         if hasattr(self.engine, "set_strategy_slots"):
             cast(Any, self.engine).set_strategy_slots(configured_slot_ids)

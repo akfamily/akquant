@@ -94,6 +94,7 @@ def run_backtest(
     strict_strategy_params: bool = True,
     simulate_ticks: bool = False,
     run_info: Optional[Mapping[str, Any]] = None,
+    pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
     **kwargs: Any,
 ) -> BacktestResult
 ```
@@ -107,6 +108,7 @@ def run_backtest(
     *   从 `on_start` 起可用；策略类的 `__init__` 里还没交给引擎，读到空映射。函数式策略用 `ctx.run_info`，`initialize` 里也可读。主策略、`strategies_by_slot` 的各槽位与 `indicators` 的指标脚本读到同一份。
     *   与 `context` 互不影响：`context` 把每个键设成可写的策略属性，用于传策略参数；`run_info` 只读、单独一个命名空间。`context` 里不能有 `run_info` 键（抛 `AttributeError`），策略类（含它继承的 mixin）也不能自己定义 `run_info`（类定义时抛 `TypeError`）。
     *   不入存档：`save_checkpoint` 不保存它，`run_from_checkpoint` 以本次传入的为准，不传就是空映射。
+*   `pre_trade_checks`: 下单前检查，默认 `None`（没有检查，行为与不传完全相同）。可调用对象的序列，每个形如 `check(order, strategy)`：返回 `None` 放行，返回字符串拒单。对本次运行的全部策略（含 `strategies_by_slot` 的各槽位）生效，先于策略级限额与内置风控执行。元素不可调用时在加载数据之前抛 `TypeError`。用法、拒单的呈现与不经过检查的委托见[下单前检查](#pre-trade-checks)。
 
 ### `akquant.run_grid_search`
 
@@ -213,6 +215,7 @@ def run_from_checkpoint(
     sessions: Optional[SessionsArg] = None,
     trading_calendar: Optional[Iterable[Any]] = None,
     run_info: Optional[Mapping[str, Any]] = None,
+    pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
     **kwargs: Any,
 ) -> BacktestResult
 ```
@@ -225,6 +228,8 @@ def run_from_checkpoint(
 `run_from_checkpoint` 不接受 `simulate_ticks`：模拟 tick 不支持存档续跑。传入这个参数（无论真假），或存档来自 `simulate_ticks=True` 的回测时，报 `ValueError`。
 
 `run_info` 与 `run_backtest` 同义，但存档里不保存：续跑以本次传入的为准，不传则策略读到空映射，不会沿用存档前那次运行的值。
+
+`pre_trade_checks`（[下单前检查](#pre-trade-checks)）与 `run_backtest` 同义，存档里同样不保存：续跑时需重新传入，不传则续跑段没有检查。
 
 **通用行为说明（主要对应 `run_backtest`，`run_from_checkpoint` 共享其中的成交/风控/策略映射规则）:**
 
@@ -602,7 +607,7 @@ class InstrumentConfig:
 常用枚举（均可在 `akquant` 顶层直接访问）：
 
 - `InstrumentAssetTypeEnum`: `STOCK` / `FUTURES` / `FUND` / `OPTION`
-- `InstrumentOptionMarginModelEnum`: `RATIO` / `CHINA_SINGLE_LEG` / `US_BROKER_SINGLE_LEG` / `US_BROKER_SINGLE_LEG_VOL_ADJUSTED`
+- `InstrumentOptionMarginModelEnum`: `RATIO` / `CHINA_SINGLE_LEG` / `US_BROKER_SINGLE_LEG` / `US_BROKER_SINGLE_LEG_VOL_ADJUSTED`（期权卖方保证金模型。这四个是目前内置的模型；引擎内每个模型是一个独立的实现，按名字登记，增加新口径不影响已有取值的结果）
 - `InstrumentOptionTypeEnum`: `CALL` / `PUT`
 - `InstrumentSettlementTypeEnum`: `CASH` / `SETTLEMENT_PRICE` / `FORCE_CLOSE`
 
@@ -646,7 +651,7 @@ class InstrumentSnapshot:
 *   `expiry_date` 使用 `int(YYYYMMDD)` 语义。
 *   快照在 `on_start` 即可访问。
 *   建议在策略中通过 `get_instrument` / `get_instrument_config` / `get_instrument_field` 访问。
-*   **回测与实盘的字段覆盖不同**：回测快照由 `InstrumentConfig` 灌入，字段齐全；实盘（`run_live`）只接 `Instrument` 对象，它仅能回读 `symbol` / `asset_type` / `multiplier` / `margin_ratio` / `tick_size` / `lot_size` / `option_margin_model` / `implied_volatility` / `reference_volatility`，因此 `option_type` / `strike_price` / `expiry_date` / `underlying_symbol` / `settlement_type` / `settlement_price` / `static_attrs` 在实盘快照里为 `None`（或空 dict）。期权策略若依赖这些字段，需自行通过策略参数或 `context` 传入。
+*   **回测与实盘的字段覆盖不同**：回测快照由 `InstrumentConfig` 灌入，字段齐全；实盘（`run_live`）只接 `Instrument` 对象，快照取自它可回读的 `symbol` / `asset_type` / `multiplier` / `margin_ratio` / `tick_size` / `lot_size` / `option_margin_model` / `option_type` / `strike_price` / `expiry_date` / `underlying_symbol` / `implied_volatility` / `reference_volatility`，`settlement_type` / `settlement_price` / `static_attrs` 在实盘快照里仍为 `None`（或空 dict）。期权策略若依赖这几项，需自行通过策略参数或 `context` 传入。
 
 ### 配置系统详解 (Configuration System)
 
@@ -1083,6 +1088,7 @@ def on_pre_open(self, event: Dict[str, Any]) -> None:
     *   回测中让 `on_bar` 与 `on_tick` 同时触发：`run_backtest(data=[Tick, ...], freq="1min")`（含 `Tick` 的列表下 `freq` 是聚合周期；bar 数据也可传 `freq` 声明周期，含 `"1d"`，只用来填 bar 区间起点，不产生 tick）。实盘中的等价开关是 `gateway_options={"emit_ticks": True, "emit_bars": True}`（klinedata、CTP 网关均支持，`use_aggregator` 保留为兼容别名）：两个网关对 `emit_ticks`/`emit_bars` 本身的处理规则一致——按参数逐个回退（只显式传其一不会静默关掉另一路），若回退后 `emit_ticks` 与 `emit_bars` 都为 `False` 则报错而非静默不推送任何数据。`broker="ctp"` 走的是 `run_live(..., gateway_options=...)` → builder 转发这条链路，此前该链路会把这两个键静默丢弃（`on_tick` 永不触发且无任何报错），现已修复为原样转发到底层 `CTPMarketGateway`。**klinedata 有一个前置条件 CTP 没有**：klinedata 另有一个 `drive` 参数，一般不用填：要推 Tick 时自动取 `"tick"`，否则取 `"bar"`；显式写 `drive="bar"` 又要推 Tick 会**报错**（bar 驱动不推 Tick）。双流下 bar 由网关用 tick 在本地合成，klinedata 的 `period` 为 `D1` / `W1` 时报错——日线配逐笔请用 `period="M1"` 加策略里的 `self.subscribe_bars("1d")`。CTP 没有 `drive` 这一层。
 *   `get_position(symbol) -> float`: 获取当前持仓量。返回值仍为数量，不返回对象。
 *   `get_available_position(symbol) -> float`: 获取可用持仓量。
+*   `get_projected_position(symbol=None) -> float`: 获取投影持仓（已结算持仓叠加在途委托与本次回调刚提交的委托）。详见[期权读取](#strategy-option)。
 *   `positions -> Dict[str, float]`: 获取所有标的持仓（只读属性）。
 *   `self.position.entry_price -> float`: 通过 `Position` helper 获取当前标的持仓均价。
 *   `self.position.avg_price -> float`: `entry_price` 的别名。
@@ -1234,6 +1240,7 @@ Tick 数据对象。
     *   与之相对，网关内部用于 `freq` 聚合（tick 合成 bar）的 `BarAggregator` 吃的是**原始累计量**（构造时声明 `volume_is_cumulative=True`，由聚合器自己差分求和）——这是刻意的分工，不要把它当成 bug "修" 成单笔量，否则聚合量会被腰斩。
     *   **已知代价**：进程盘中启动时，某 symbol 收到的第一帧行情因为没有上一次累计量可比对，换算不出真实单笔量，此时 `Tick.volume` 记为 `0`（表示"未知"，而非误用累计量冒充单笔量）。若策略里有「`volume == 0` 就跳过」之类的防御逻辑，会连带跳过每个 symbol 的第一笔行情。
 *   `symbol`: 标的代码。
+*   `bid_price` / `ask_price` / `bid_volume` / `ask_volume`: 一档盘口（买一价、卖一价及挂单量），无报价的一侧为 `None`；构造时以同名关键字参数传入，不传即无报价。CTP 网关按 `BidPrice1` / `AskPrice1` / `BidVolume1` / `AskVolume1` 填充，CTP 以 DBL_MAX 或 0 表示无报价，与最新价同一判定（大于 1e7 或不为正）转为 `None`。其他网关目前不填。
 
 ### `akquant.run_live`（选择 broker 与连接参数） {: #live-broker-options }
 
@@ -1395,6 +1402,17 @@ run_live(
 *   与 `run_backtest(run_info=)` 同名同义：策略经只读的 `self.run_info` 读取，主策略、各槽位与指标脚本读到同一份，paper 与 `broker_live` 相同。
 *   取值不合规时在连接网关之前抛 `TypeError` / `ValueError`。
 *   在 `on_start` 里抛异常时会话以错误中止：`run_live` 不向外抛出这个异常，而是记一条带异常堆栈的 CRITICAL 日志，`on_bar` 等不再触发，`on_stop` 照常调用。
+
+### `akquant.run_live(pre_trade_checks=...)`（下单前检查） {: #live-pre-trade-checks }
+
+```python
+run_live(..., pre_trade_checks=[max_order_quantity])
+```
+
+*   与 `run_backtest(pre_trade_checks=)` 同名同义，模拟盘（`trading_mode="paper"`）与经柜台交易（`trading_mode="broker_live"`）都生效，对主策略与各槽位一视同仁。完整说明见[下单前检查](#pre-trade-checks)。
+*   元素不可调用时在连接网关之前抛 `TypeError`。
+*   与回测的两处不同：检查抛异常或返回值类型不对时**不终止会话**，该笔委托按拒单处理并记 ERROR 日志；`broker_live` 下被拒的委托不向柜台报单，下单回执为空且 `failure="rejected"`。止损单（带 `trigger_price`）与回测一样在提交时检查一次，`place_bracket` 的止损止盈子单不检查。
+*   会话结束后检查不留在策略实例上（回测结束后同样如此）；同一个实例再交给别的运行入口时，以那一次传入的为准。
 
 ## 3. 核心引擎 (Core)
 
@@ -1695,6 +1713,208 @@ class RiskConfig:
 *   提交时闸门用**参考价**估算：限价单用限价，市价单用最新价。`fill_policy=NextOpen()` 时最新价就是上一根的收盘价，而真实成交价是下一根的开盘价，所以次日低开（开盘价低于前收盘）乃至平开时，按开盘价算好的满仓市价买单会在提交时被拒——参考价高于成交价，可用资金还要扣掉安全垫（拒单原因 `Insufficient margin`，其中 `Required = 数量 × 参考价 + 佣金`，`Available = 可用资金 × (1 − safety_margin)`）。成交时闸门再按真实成交价校验一次，不留安全垫。规避办法：用限价单，限价按你能接受的最高价给；或 `buy(symbol, quantity=None)` 交给仓位管理器按可用资金计算数量，资金不足时引擎会自动缩到买得起的整手数（提交时与成交时都会缩；显式给 `quantity` 的买单不缩量）；或用 `order_target_value` / `order_target_percent` / `rebalance_weights`，它们的买入单同样自动缩量，满仓调仓不会被整单拒掉；或者按 `参考价 × (1 + 预留比例)` 自己计算数量。
 
 这些拒单原因会体现在 `orders_df.reject_reason` 字段中。成交时闸门产生的拒单，原因里会带 `at execution` 标记。订单此前已部分成交（如开了 `volume_limit_pct` 跨多根 bar 成交）时，成交时被拒的只是剩余部分：状态为 `cancelled`，`filled_quantity` 与 `avg_price` 保留已成交部分，原因仍写在 `reject_reason`。
+
+### 下单前检查：`pre_trade_checks` 与 `akquant.PreTradeOrder` {: #pre-trade-checks }
+
+在委托进入内置风控之前插入自己的检查（单笔数量上限、报单频率、自成交、开仓次数等）。一条检查是一个可调用对象，经 `run_backtest(pre_trade_checks=[...])` 或 `run_live(pre_trade_checks=[...])` 注册，回测、模拟盘、实盘柜台三种运行方式走同一套逻辑。
+
+```python
+from typing import Optional
+
+import pandas as pd
+from akquant import PreTradeOrder, Strategy, run_backtest
+
+
+def max_order_quantity(order: PreTradeOrder, strategy: Strategy) -> Optional[str]:
+    """单笔不超过 500 股: 返回 None 放行, 返回字符串拒单(字符串即原因)."""
+    if order.quantity > 500:
+        return f"单笔 {order.quantity:g} 股, 超过 500 股上限"
+    return None
+
+
+class Demo(Strategy):
+    def on_bar(self, bar):
+        if self.get_position(bar.symbol) == 0 and not self.get_open_orders(bar.symbol):
+            self.buy(bar.symbol, 300)  # 放行
+            self.buy(bar.symbol, 1000)  # 被 max_order_quantity 拒掉
+
+    def on_reject(self, order):
+        print("拒单:", order.reject_reason)
+
+
+dates = pd.date_range("2024-01-02", periods=5, freq="B")
+data = pd.DataFrame(
+    {
+        "date": dates,
+        "open": 10.0,
+        "high": 10.2,
+        "low": 9.8,
+        "close": 10.0,
+        "volume": 1_000_000.0,
+        "symbol": "600000.SH",
+    }
+)
+result = run_backtest(
+    strategy=Demo,
+    data=data,
+    symbols="600000.SH",
+    pre_trade_checks=[max_order_quantity],
+    show_progress=False,
+)
+print(result.orders_df[["status", "quantity", "reject_reason"]])
+```
+
+**检查的签名**：`check(order, strategy) -> Optional[str]`。
+
+*   `order` 是只读的 `PreTradeOrder`（冻结的 dataclass，改字段抛异常）。**检查不能修改委托**，只能放行或拒绝；想把数量缩到限额内，请在 sizer 或策略里做。
+*   `strategy` 是下单的那个策略实例，可以用它的公开接口读持仓、资金、指标与在途委托（如 `strategy.get_position(order.symbol)`、`strategy.get_open_orders()`）。
+*   返回 `None` 放行；返回字符串拒单，委托的 `reject_reason` 为 `"<检查名>: <返回的字符串>"`，检查名取函数名（可调用对象取类名）。
+
+**`PreTradeOrder` 的字段**：
+
+| 字段 | 含义 |
+| :--- | :--- |
+| `symbol` | 标的代码 |
+| `side` | `"buy"` 或 `"sell"` |
+| `quantity` | 已定出的数量（正数）。下单时没给数量的：买入是 sizer 算出的值；卖出在回测与模拟盘取当前持仓，实盘柜台取可用持仓 |
+| `price` | 下单时给出的限价；没给（市价单、不带限价的止损单）为 `None` |
+| `reference_price` | 参考价：给了限价即 `price`，否则取该标的最新价；还没有收到过行情时为 `None` |
+| `order_type` | `"market"` / `"limit"` / `"stop_market"` / `"stop_limit"` / `"stop_trail"` / `"stop_trail_limit"` |
+| `position_effect` | `"auto"` / `"open"` / `"close"` / `"close_today"` / `"close_yesterday"` |
+| `reduce_only` | 是否只减仓 |
+| `tag` | 订单标签，没给时为空字符串 |
+| `owner_strategy_id` | 下单策略的 id：单策略为 `"_default"` 或显式传入的 `strategy_id`，多槽位为各自的槽位 id |
+
+**执行时机与顺序**：
+
+*   在数量已经定出、还没有拆成开平腿的那一刻执行，按用户提交的那一笔逻辑委托检查一次：一笔会拆成“平仓 + 开仓”两条腿的反手单，检查看到的是一笔、数量是整笔（被拒时委托表里也只有一行）。`buy` / `sell` / `short` / `cover` / `submit_order` / `order_target*` / `close_position` / `rebalance_*` 以及 `place_bracket` 的进场单都经过检查。
+*   按列表顺序执行，第一条拒单即停，后面的检查不再执行。
+*   自定义检查先于策略级限额（`strategy_max_*`）与内置风控规则；被自定义检查拒掉的委托不再进入它们，放行的委托照常接受它们的检查。
+*   成交方式不影响检查时机：下一根开盘成交的委托、`simulate_ticks` 下 `on_tick` 里的委托，都在提交时检查。
+*   不传或传空列表时没有任何检查，行为与结果同未使用本功能时完全一致。
+
+**拒单的呈现**（与内置风控拒单相同）：
+
+| 运行方式 | 委托 | 回调 | 下单返回值 |
+| :--- | :--- | :--- | :--- |
+| 回测、模拟盘 | 进入委托表，状态 Rejected，`reject_reason` 为拒单原因；发 `risk` 流事件；整笔登记一条，不拆腿 | `on_order`（New）、`on_order`（Rejected）、`on_reject` | `buy` / `sell` / `submit_order` 返回带该订单号的回执；`order_target*` 返回该订单号 |
+| 实盘柜台（`broker_live`） | 不向柜台报单；写入委托审计日志 | `on_order`（Rejected）、`on_reject` | 空回执，`failure="rejected"`；`order_target*` 返回 `None` |
+
+**检查出错时**（抛异常，或返回值不是 `None` / 字符串）：
+
+*   回测：异常原样抛出（返回值类型不对抛 `TypeError`），回测终止——配置或代码错误应当尽早暴露。策略把 `error_mode` 设为 `"continue"` 时，回调里的异常按该设置处理，这笔委托不会下出去。
+*   模拟盘与实盘柜台：会话不终止，该笔委托按拒单处理，原因形如 `"<检查名>: 检查出错 (ZeroDivisionError: ...)"`，并记一条带堆栈的 ERROR 日志——宁可不下单，也不在检查失效时放行。
+
+**不经过检查的委托**（三种运行方式相同，另有说明的除外）：
+
+*   `place_bracket` 的止损止盈子单：回测与模拟盘里由引擎在进场成交后生成，实盘柜台下由框架在进场成交后代为提交，都不经过检查。进场单经过检查。
+*   强制平仓、到期处理（回测与模拟盘里由引擎生成）。
+*   实盘柜台下本地止损单触发后转报柜台的那一笔：止损单本身在提交时已经检查过（见下），触发后的转报不再检查。
+*   模拟盘（`paper`）下经外部信号通道（`SignalPort`）直接送进引擎的委托。`broker_live` 下外部信号经柜台报单的那条路径会经过检查：检查在信号线程里调用，拿到的 `strategy` 是信号通道报单所用的那个策略实例（单策略会话里即主策略）；`order_type` 按信号给出的类型报告，信号没写时为 `"market"`（即使带了价格，也不按价格推断）。
+*   撤单。
+
+**止损单**（带 `trigger_price` 的委托、追踪止损）：三种运行方式都在**提交时**检查一次，检查看到的是止损单本身（`order_type` 为 `"stop_market"` / `"stop_limit"` 等，`price` 为下单时给的限价）；触发之后不再检查。实盘柜台下止损单登记在本地、触发后才报给柜台：提交时被拒则不登记，策略收到一次 `on_order` + `on_reject`，回执为空且 `failure="rejected"`。
+
+**减仓、平仓委托同样经过检查**：
+
+*   检查对所有方向一视同仁，`close_position`、卖出平仓、买入平空都会被检查；被拒则仓位平不掉。限制开仓的检查应当自行放行减仓单，例如先读 `strategy.get_position(order.symbol)`：卖出且持有多头、买入且持有空头时返回 `None`（`position_effect` 为 `"auto"` 时看不出开平，要靠持仓判断）。
+*   `close_position` / `order_target*(…, 0)` 把仓位平到 0 之前会先撤该标的的 bracket 止损止盈子单。有检查时先检查这笔平仓委托：被拒则子单不撤、仍然保护着持仓；通过后才撤子单并下单，这笔委托只检查一次。
+
+**写检查时要注意**：
+
+*   检查应当无状态。同一个检查对象会被本次运行的全部策略（含各槽位）共用；`run_grid_search` / `run_walk_forward` 单进程时还会被各次回测共用，多进程时每个进程各有一份副本。确实需要计数的，按 `order.owner_strategy_id` 自行区分，并留意上述共用范围。
+*   检查在下单的调用栈里同步执行，耗时直接计入下单耗时；检查里不要再下单。实盘柜台下外部信号的委托在信号线程里调用检查，带状态的检查要自己保证线程安全。
+*   这是运行入口注入的检查，针对的是经策略公开下单接口（`buy` / `sell` / `submit_order` / `order_target*` 等）提交的委托；它不是防范策略代码本身的安全边界，策略代码绕过公开接口时不受约束。
+*   写明 `order_type="Market"` 又给了 `price` 的委托，检查看到的 `order_type` 是 `"market"`、`price` 是给出的价格（各运行方式相同）；策略下单没写 `order_type` 时按是否给了 `price` / `trigger_price` 推断（外部信号的委托例外，见上）。
+
+**其他**：
+
+*   同一次回调里，被拒的委托在回调返回之前仍计入在途量（与内置风控拒单相同）：紧接着调用的 `order_target*` 会把它当作在途量。需要在同一次回调里补单的，请在 `on_reject` 或下一次回调里处理。
+*   检查列表属于“这一次运行”：不入存档，运行结束后也不留在策略实例上。`run_from_checkpoint` 续跑时需重新传入 `pre_trade_checks`，不传则续跑段没有检查。`run_grid_search` / `run_walk_forward` 经 `**kwargs` 原样转给每一次回测；多进程（`max_workers > 1`）时检查必须可 pickle（模块级函数，不能是 lambda 或闭包），否则在派发任务之前抛 `TypeError`。
+*   用 lambda 写的检查在拒单原因里的名字是 `<lambda>`，建议用具名函数。
+
+### 期权读取与定价：`self.option` {: #strategy-option }
+
+`self.option` 是策略上的期权入口，首次访问时才创建，不访问时不逐笔写盘口。除合约与持仓读取外，还提供隐含波动率、Greeks、选合约与 Delta 对冲；回测、模拟盘、实盘柜台三种运行方式口径一致。
+
+定价以远期价格为输入：标的在登记表里且资产类型为 `"FUTURES"` 时（商品期权）取标的期货最新价；股指、ETF 期权按同一到期的认购、认沽价格用平价关系反推，每个到期日单独反推。期限按当前行情时间到到期日 15:00、自然日 365 天计；时间不带时区时按 UTC 处理。配置项放在 `self.option` 上，可在 `on_start` 或任意回调里设置，只影响后续调用；切换配置后缓存失效：
+
+*   `self.option.rate`：无风险利率（连续复利，年化；须为有限数），默认 0.03。
+*   `self.option.price_source`：`"last"`（默认，最新价）或 `"mid"`（买一卖一中间价；买一、卖一都为正且买一不高于卖一才计算；需要 tick 盘口，纯 K 线回测请用 `"last"`）。
+*   `self.option.model`：`"black76"`（默认，欧式）或 `"baw"`（美式商品期权近似；逐合约在 Python 中计算，较慢）。
+*   `self.option.refresh_interval`：整批计算的间隔（秒，按行情时间），默认 1 秒。间隔内首次调用时一次算出全部已登记标的的期权链并复用；设为 0 则每次按当前报价只算所需标的。
+
+*   `option.expiries(underlying) -> List[int]`：该标的下已登记期权的到期日（YYYYMMDD），升序去重。
+*   `option.contracts(underlying, expiry=None, option_type=None) -> List[InstrumentSnapshot]`：按标的列出已登记的期权合约，可按到期日、`"CALL"` / `"PUT"`（大小写不敏感）过滤；按到期日、行权价、认购在前排序。标的没有期权时返回空列表；`option_type` 取值非法抛 `ValueError`。标的代码按原样精确匹配（区分大小写、含后缀）。
+*   `option.chain(underlying, expiry=None) -> pandas.DataFrame`：一行一个合约。原有列为 `symbol`、`option_type`、`strike`、`expiry`、`days_to_expiry`、`multiplier`、`last_price`、`position`、`projected_position`，在其后追加 `implied_vol`、`delta`、`gamma`、`vega`、`theta`。没有行情、`"mid"` 取不到中间价、已到期、价格不高于内在价值等算不出的合约，对应列为 NaN；单个合约的原因用 `greeks` 查看。
+*   `option.greeks(symbol) -> Dict[str, float]`：返回 `delta`、`gamma`、`vega`、`theta`、`rho`、`price`、`implied_vol`。`price` 是定价用的价格（取价方式见 `price_source`），Greeks 为原始偏导数，口径同 `akquant.option.black76_greeks`。算不出时抛 `ValueError`，信息为 `<合约代码>: <原因>`。
+*   `option.select(underlying, expiry, delta=None, atm=None, option_type=None) -> InstrumentSnapshot`：`delta` 与 `atm` 必须且只能给一个。按目标 Delta 取实际 Delta 相差绝对值最小的合约；或按平值档位：`atm=0` 取行权价最接近远期的档位，`atm=1` / `atm=-1` 取高 / 低一行权价的档位。同一行权价同时有认购、认沽时返回认购；`option_type` 可限定只看 `"CALL"` 或 `"PUT"`。
+*   `option.portfolio_greeks(underlying=None) -> Dict[str, float]`：返回 `delta`、`gamma`、`vega`、`theta`、`net_position_value`。`delta` 含期货持仓（数量 × 合约乘数）与期权持仓（数量 × 合约乘数 × 期权 delta）；`gamma` / `vega` / `theta` 只来自期权；`net_position_value` 是期权持仓的净市值（数量 × 合约乘数 × 定价用价格）。持仓取投影口径（含在途委托与本回调刚提交的委托）。给了 `underlying` 时只汇总该标的，不给时汇总全部期权与期货持仓；按标的汇总不含跨标的对冲（如 ETF 期权用股指期货），需要时用不带参数的汇总。任一期权算不出时抛 `ValueError`，报错列出前 5 个合约及其原因。
+*   `option.hedge_delta(symbol, target_delta=0, hedge_symbol=None, hedge_ratio=None) -> int`：汇总该期权所在标的的期权持仓 Delta 与对冲标的现有持仓 Delta（均为投影口径），返回需要交易的数量（`lot_size` 的整数倍，负数为卖出）；`target_delta=0` 即对冲到 Delta 中性。`hedge_symbol` 默认用期权的 `underlying_symbol`；用报价单位不同的合约跨标的对冲（如 ETF 期权用股指期货）时必须给 `hedge_ratio`——对冲标的每变动 1.0 个报价单位时期权标的变动多少（如 510050.SH 约 2.5 元、IF 约 3900 点给约 0.00064），缺省时抛 `ValueError`；对冲标的未登记抛 `KeyError`。
+*   `option.positions(underlying=None) -> Dict[str, float]`：当前持有的期权持仓（数量不为 0），可只看某个标的。
+*   `option.days_to_expiry(symbol) -> int`：当前交易日到到期日的自然日数，已过期为负；回测按回测时间计算。合约未登记抛 `KeyError`，不是期权抛 `ValueError`。
+
+同时可用 `Strategy.get_projected_position(symbol=None) -> float`：已结算持仓叠加在途委托与本次回调里刚提交的委托，读到的是“仓位最终会落在哪”，对股票、期货同样可用。
+
+```python
+from akquant import Strategy
+
+
+class OptionChainDemo(Strategy):
+    def on_start(self):
+        self.option.rate = 0.02
+        self.option.price_source = "last"
+
+    def on_bar(self, bar):
+        chain = self.option.chain("m2701", expiry=20240228)
+        print(chain[["symbol", "implied_vol", "delta", "gamma", "vega", "theta"]])
+        call = self.option.select("m2701", 20240228, atm=0)
+        print(self.option.greeks(call.symbol))
+        print(self.option.portfolio_greeks("m2701"))
+        lots = self.option.hedge_delta(call.symbol)
+        if lots > 0:
+            self.buy("m2701", lots)
+        elif lots < 0:
+            self.short("m2701", -lots)
+```
+
+注意：
+
+*   回测的 `on_start` 里登记表还是入口的预备快照，期权合约要到第一根行情回调才读得全；那时也还没有行情时间，`chain` 的五列与 `greeks` 都无法计算。
+*   实盘的合约快照来自 `run_live(instruments=[...])`，期权的类型、行权价、到期日、标的都取自传入的 `Instrument`。合约快照每次现取；定价结果按 `refresh_interval` 缓存。
+
+### 期权定价：`akquant.option` {: #option-pricing }
+
+`akquant.option` 提供与策略无关的期权定价计算，策略内外都可以直接调用。定价一律以远期价格 `forward` 为输入：商品期权取标的期货价格；股指、ETF 期权用同一到期的认购、认沽价格按平价关系反推（`implied_forward`）。参数支持标量或可广播的数组，全部输入为标量时返回 `float`，否则返回 `ndarray`。`option_type` 接受 `"CALL"` / `"PUT"` / `"C"` / `"P"`（大小写不敏感），其他取值抛 `ValueError`。
+
+*   `black76_price(forward, strike, t, rate, sigma, option_type)`：Black-76 欧式期权价格。`t` 为剩余期限（年），`rate` 为连续复利年化利率，`sigma` 为年化波动率（0.2 表示 20%）。`t<=0` 或 `sigma<=0` 时为贴现内在价值；任一输入为 NaN 时结果为 NaN。
+*   `black76_greeks(forward, strike, t, rate, sigma, option_type) -> Dict[str, ...]`：返回 `delta`、`gamma`、`vega`、`theta`、`rho`，对远期价格求导，均为原始偏导数，不做按 1% 或按天的缩放：`vega` 是 σ 变化 1.0 的价格变化（按 1% 计请除以 100），`theta` 按自然时间流逝、单位为每年（按天计请除以 365）。`t<=0` 或 `sigma<=0` 时只给出到期时的 `delta`（实值为 ±贴现因子，否则为 0），其余为 0；任一输入为 NaN 时五个值都是 NaN。
+*   `implied_vol(price, forward, strike, t, rate, option_type, model="black76", tol=1e-8, max_iter=100)`：由期权价格反推隐含波动率，在 `[1e-6, 5.0]` 内求解。以下情况返回 `nan`：`t<=0`、远期或行权价不为正、价格不是有限值、时间价值（价格减去波动率 1e-6 时的价格）不超过 `tol`、价格不低于波动率 500% 时的价格、`max_iter` 次内不收敛。`model="baw"` 时按美式近似反推。`max_iter` 必须是正整数，否则抛 `ValueError`。
+*   `baw_price(forward, strike, t, rate, sigma, option_type)`：美式期货期权价格（Barone-Adesi-Whaley 近似），结果不低于同参数的 Black-76 价格与内在价值；`rate<=0` 时提前行权没有价值，等于 `max(Black-76 价格, 内在价值)`。BAW 是近似，相对高步数二叉树的偏差实测约在 -0.1% 到 +1.6%。**它在 Python 中逐合约计算，远慢于 Black-76**；`implied_vol(model="baw")` 还要对每个合约反复定价，数组较大时请先评估耗时。
+*   `implied_forward(strikes, call_prices, put_prices, t, rate) -> float`：取认购、认沽价差绝对值最小的行权价 K，按 `F = K + exp(rate*t) * (C - P)` 反推远期。认购价或认沽价不大于 0 的行权价不参与选择；没有任何一对有效报价时抛 `ValueError`。
+*   `year_fraction(start, end) -> float`：两个 `datetime` 之间的年化期限，按自然日 365 天计，不足 0 时取 0。naive 与 aware 的 `datetime` 不能混用。
+*   `parse_option_symbol(symbol) -> Optional[OptionSymbol]`：解析期货交易所期权代码，覆盖大商所、郑商所、上期所、能源中心、广期所、中金所，如 `m2701-C-3100`、`SR701C5700`、`cu2612P94000`。返回 `OptionSymbol(underlying, option_type, strike)`，无法识别（ETF 期权的数字代码、期货代码等）返回 `None`。代码里不含到期日，到期日要取自合约信息。
+
+Black-76 的价格、Greeks、隐含波动率在 Rust 中批量计算，计算期间释放 GIL，数组较长时多线程。
+
+```python
+import datetime as dt
+
+from akquant.option import (
+    black76_greeks,
+    black76_price,
+    implied_vol,
+    parse_option_symbol,
+    year_fraction,
+)
+
+t = year_fraction(dt.datetime(2026, 12, 1, 15), dt.datetime(2027, 1, 15, 15))
+price = black76_price(3000.0, 3100.0, t, 0.02, 0.22, "CALL")
+iv = implied_vol(price, 3000.0, 3100.0, t, 0.02, "CALL")
+greeks = black76_greeks(3000.0, 3100.0, t, 0.02, iv, "CALL")
+print(round(iv, 6), round(greeks["delta"], 4))
+print(parse_option_symbol("m2701-C-3100"))
+```
 
 ## 6. 结果分析 (Analysis)
 

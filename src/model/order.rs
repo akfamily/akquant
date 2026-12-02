@@ -272,6 +272,8 @@ pub struct Order {
     pub commission: Decimal,
     #[pyo3(get, set)]
     pub tag: String,
+    /// 拒单原因。订单请求(`Event::OrderRequest`)到达引擎时已带原因的, 是下单前检查
+    /// 拒掉的单: 引擎直接按拒单处理(见 `ChannelProcessor`)。
     #[pyo3(get)]
     pub reject_reason: String,
     #[pyo3(get)]

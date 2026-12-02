@@ -7,6 +7,7 @@ from typing import (
     Literal,
     Mapping,
     Optional,
+    Sequence,
     Tuple,
     Type,
     TypedDict,
@@ -169,6 +170,7 @@ def run_backtest(
     stream_mode: Literal["observability", "audit"] = ...,
     strict_strategy_params: bool = True,
     run_info: Optional[Mapping[str, Any]] = ...,
+    pre_trade_checks: Optional[Sequence[Callable[[Any, Any], Optional[str]]]] = ...,
     **kwargs: Any,
 ) -> BacktestResult: ...
 def run_from_checkpoint(
@@ -204,6 +206,7 @@ def run_from_checkpoint(
     indicator_recorder: Optional[IndicatorSink] = ...,
     config: Optional[BacktestConfig] = ...,
     run_info: Optional[Mapping[str, Any]] = ...,
+    pre_trade_checks: Optional[Sequence[Callable[[Any, Any], Optional[str]]]] = ...,
     **kwargs: Any,
 ) -> BacktestResult: ...
 

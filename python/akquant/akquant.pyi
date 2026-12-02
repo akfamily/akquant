@@ -1478,6 +1478,9 @@ class Instrument:
     reference_volatility: typing.Optional[float]
     sellable_after_days: int
     underlying_symbol: typing.Optional[str]
+    option_type: typing.Optional[OptionType]
+    strike_price: typing.Optional[float]
+    expiry_date: typing.Optional[int]
     def __new__(
         cls,
         symbol: str,
@@ -3343,6 +3346,9 @@ class StrategyContext:
         fill_commission_type: typing.Optional[str] = ...,
         fill_commission_value: typing.Optional[float] = ...,
         allow_quantity_auto_resize: bool = ...,
+        position_effect: typing.Optional[akquant.PositionEffect] = ...,
+        reduce_only: bool = ...,
+        pre_reject_reason: typing.Optional[str] = ...,
     ) -> str:
         r"""
         买入下单.
@@ -3374,6 +3380,9 @@ class StrategyContext:
         fill_slippage_value: typing.Optional[float] = ...,
         fill_commission_type: typing.Optional[str] = ...,
         fill_commission_value: typing.Optional[float] = ...,
+        position_effect: typing.Optional[akquant.PositionEffect] = ...,
+        reduce_only: bool = ...,
+        pre_reject_reason: typing.Optional[str] = ...,
     ) -> str:
         r"""
         卖出下单.
@@ -3415,6 +3424,18 @@ class StrategyContext:
         用于 ``order_target*`` / ``close_position`` 等目标仓位语义算 delta。
 
         :param symbol: 标的代码
+        :return: 投影后的持仓数量 (Long为正, Short为负)
+        """
+        ...
+
+    def get_projected_position_excluding(
+        self, symbol: str, order_ids: typing.Sequence[str]
+    ) -> float:
+        r"""
+        投影持仓, 但不计给定订单号的在途单: 等于"先撤掉这些单"之后的投影持仓.
+
+        :param symbol: 标的代码
+        :param order_ids: 不计入的在途单订单号
         :return: 投影后的持仓数量 (Long为正, Short为负)
         """
         ...
@@ -3523,15 +3544,31 @@ class Tick:
     :ivar price: 最新价
     :ivar volume: 成交量
     :ivar symbol: 标的代码
+    :ivar bid_price: 买一价, 无报价为 None
+    :ivar ask_price: 卖一价, 无报价为 None
+    :ivar bid_volume: 买一量, 无报价为 None
+    :ivar ask_volume: 卖一量, 无报价为 None
     """
 
     timestamp: int
     symbol: str
     price: float
     volume: float
+    bid_price: typing.Optional[float]
+    ask_price: typing.Optional[float]
+    bid_volume: typing.Optional[float]
+    ask_volume: typing.Optional[float]
     timestamp_iso: str
     def __new__(
-        cls, timestamp: typing.Any, price: typing.Any, volume: typing.Any, symbol: str
+        cls,
+        timestamp: typing.Any,
+        price: typing.Any,
+        volume: typing.Any,
+        symbol: str,
+        bid_price: typing.Optional[typing.Any] = None,
+        ask_price: typing.Optional[typing.Any] = None,
+        bid_volume: typing.Optional[typing.Any] = None,
+        ask_volume: typing.Optional[typing.Any] = None,
     ) -> "Tick": ...
     def set_price(self, value: typing.Any) -> None: ...
     def set_volume(self, value: typing.Any) -> None: ...
@@ -3788,3 +3825,34 @@ def vec_zscore(values: numpy.ndarray, period: int) -> numpy.ndarray: ...
 def vec_returns(values: numpy.ndarray) -> numpy.ndarray: ...
 def vec_log_returns(values: numpy.ndarray) -> numpy.ndarray: ...
 def vec_cumsum(values: numpy.ndarray) -> numpy.ndarray: ...
+def _option_black76_price(
+    forward: numpy.ndarray,
+    strike: numpy.ndarray,
+    t: numpy.ndarray,
+    rate: numpy.ndarray,
+    sigma: numpy.ndarray,
+    is_call: numpy.ndarray,
+) -> numpy.ndarray: ...
+def _option_black76_greeks(
+    forward: numpy.ndarray,
+    strike: numpy.ndarray,
+    t: numpy.ndarray,
+    rate: numpy.ndarray,
+    sigma: numpy.ndarray,
+    is_call: numpy.ndarray,
+) -> tuple[
+    numpy.ndarray, numpy.ndarray, numpy.ndarray, numpy.ndarray, numpy.ndarray
+]: ...
+def _option_black76_implied_vol(
+    price_: numpy.ndarray,
+    forward: numpy.ndarray,
+    strike: numpy.ndarray,
+    t: numpy.ndarray,
+    rate: numpy.ndarray,
+    is_call: numpy.ndarray,
+    price_tol: float,
+    sigma_tol: float,
+    sigma_low: float,
+    sigma_high: float,
+    max_iter: int,
+) -> numpy.ndarray: ...

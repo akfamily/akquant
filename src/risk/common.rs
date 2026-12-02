@@ -664,8 +664,14 @@ mod tests {
         let required =
             calc_required_margin_delta(&order, ctx.instruments, ctx.config, &prices, &portfolio)
                 .unwrap();
-        let expected =
-            MarginEngine::position_margin(dec!(-1), dec!(4), instrument_ref, &prices, None);
+        let expected = MarginEngine::position_margin(
+            dec!(-1),
+            dec!(4),
+            instrument_ref,
+            &prices,
+            &instruments,
+            None,
+        );
 
         assert_eq!(required, dec!(1100));
         assert_eq!(required, expected);

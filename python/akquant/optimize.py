@@ -496,6 +496,7 @@ def _assert_parallel_pickleable(
         "on_order",
         "on_trade",
         "on_timer",
+        "pre_trade_checks",
     )
     for key in sensitive_keys:
         if key in backtest_kwargs:

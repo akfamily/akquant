@@ -351,6 +351,12 @@ def on_tick_event(strategy: Any, tick: Tick, ctx: StrategyContext) -> None:
     if hasattr(strategy, "_update_incremental_indicators"):
         strategy._update_incremental_indicators(tick)
     strategy._last_prices[tick.symbol] = tick.price
+    if not simulated:
+        # 盘口缓存惰性维护: 只有用过期权入口(或直接读过 _last_quotes)的策略才有
+        # 存储, 其余策略每笔 tick 只多一次字典查找。模拟 tick 不含盘口, 不写。
+        quotes = strategy.__dict__.get("_last_quotes_store")
+        if quotes is not None:
+            quotes[tick.symbol] = (tick.bid_price, tick.ask_price)
     dispatch_portfolio_update(strategy)
     call_user_callback(strategy, "on_tick", tick, payload=tick)
     _flush_indicator_snapshots(strategy)

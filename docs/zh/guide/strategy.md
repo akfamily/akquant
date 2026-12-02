@@ -454,6 +454,37 @@ print(
 - 因此，期货场景下应优先用 `equity` 观察账户净值变化，用 `margin` 观察保证金占用，用 `available_cash` 判断还能开多少仓，用 `notional_value` 观察杠杆敞口。
 - 如果只需要一个“当前总权益”数值，优先使用 `equity`，其口径与 `get_account()["equity"]` 对齐。
 
+### 3.2 下单前检查（`pre_trade_checks`） {: #pre-trade-checks }
+
+内置规则不够用时（期权 Greeks 限额、报单频率、自成交、开仓次数……），可以在运行入口注册自己的检查，不需要改引擎。一条检查是一个函数 `check(order, strategy)`：返回 `None` 放行，返回字符串拒单。
+
+```python
+from typing import Optional
+
+from akquant import PreTradeOrder, Strategy, run_backtest
+
+
+def max_order_quantity(order: PreTradeOrder, strategy: Strategy) -> Optional[str]:
+    if order.quantity > 500:
+        return f"单笔 {order.quantity:g} 股, 超过 500 股上限"
+    return None
+
+
+result = run_backtest(
+    strategy=MyStrategy,
+    data=data,
+    pre_trade_checks=[max_order_quantity],
+)
+```
+
+*   `run_backtest` 与 `run_live` 用同一个参数，回测、模拟盘、实盘柜台三种运行方式下行为一致：检查在数量已定、拆开平腿之前执行，先于策略级限额与内置风控；被拒的委托记为 Rejected，策略收到 `on_order` 与 `on_reject`（实盘柜台下不向柜台报单）。
+*   检查不能修改委托，只能放行或拒绝。
+*   检查抛异常时：回测直接抛出并终止；模拟盘与实盘按拒单处理并记日志，不会在检查失效时放行。
+*   `place_bracket` 的止损止盈子单、强制平仓、到期处理，模拟盘下外部信号通道送入的委托，以及撤单，不经过检查。止损单在提交时检查一次，触发后不再检查。
+*   减仓、平仓委托同样经过检查，被拒则仓位平不掉：限制开仓的检查应当自行放行减仓单。检查应当无状态（同一个检查对象被本次运行的全部策略共用）；它针对经策略公开下单接口提交的委托，不是防范策略代码本身的安全边界。
+
+`PreTradeOrder` 的字段、拒单在各运行方式下的呈现与完整可运行的例子见 [API 参考](../reference/api.md#pre-trade-checks)。
+
 ## 4. 常用工具 (Utilities)
 
 AKQuant 提供了一系列便捷工具来简化策略开发。

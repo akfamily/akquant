@@ -72,6 +72,7 @@ pub fn frozen_cash(
                 price,
                 instrument,
                 prices,
+                instruments,
                 stock_margin_ratio_override,
             )
         };
@@ -255,6 +256,7 @@ pub fn calculate_account_metrics(
                 price,
                 instrument,
                 prices,
+                instruments,
                 stock_ratio_override,
             );
             metrics.notional_value += notional;
@@ -444,6 +446,58 @@ mod tests {
         let (portfolio, _) = futures_account(quantity, "margin");
         let (prices, instruments) = futures_market();
         frozen_cash(&portfolio.positions, orders, &prices, &instruments, None)
+    }
+
+    #[test]
+    fn frozen_cash_hands_underlying_instrument_to_the_option_model() {
+        use crate::margin::option_model::test_support::{
+            ModelOverride, UNDERLYING_FUTURES, UnderlyingFuturesModel,
+        };
+        use crate::model::instrument::OptionInstrument;
+        use crate::model::{OptionMarginModel, OptionType};
+
+        let _guard = ModelOverride::install(&UNDERLYING_FUTURES);
+        let option = Instrument {
+            asset_type: AssetType::Option,
+            inner: InstrumentEnum::Option(OptionInstrument {
+                symbol: "OPT".to_string(),
+                multiplier: Decimal::from(100),
+                margin_ratio: Decimal::new(2, 1),
+                tick_size: Decimal::new(1, 2),
+                option_margin_model: OptionMarginModel::ChinaSingleLeg,
+                option_type: OptionType::Call,
+                strike_price: Decimal::from(4000),
+                expiry_date: 20260101,
+                underlying_symbol: "RB".to_string(),
+                settlement_type: None,
+                settlement_price: None,
+                implied_volatility: None,
+                reference_volatility: None,
+            }),
+        };
+        let positions = Arc::new(HashMap::new());
+        let (mut prices, mut instruments) = futures_market();
+        prices.insert("OPT".to_string(), Decimal::from(3));
+        instruments.insert("OPT".to_string(), option);
+        let sell = priced(pending("s", "OPT", OrderSide::Sell, 2), 3);
+
+        // 模型只看标的合约: 标的价 4000 × 标的乘数 10 × 标的保证金率 0.1 = 4000, 卖出 2 张
+        assert_eq!(
+            frozen_cash(
+                &positions,
+                std::slice::from_ref(&sell),
+                &prices,
+                &instruments,
+                None
+            ),
+            Decimal::from(8000)
+        );
+        // 标的合约没登记时模型拿到的是空
+        instruments.remove("RB");
+        assert_eq!(
+            frozen_cash(&positions, &[sell], &prices, &instruments, None),
+            UnderlyingFuturesModel::WITHOUT_UNDERLYING * Decimal::from(2)
+        );
     }
 
     #[test]

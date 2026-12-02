@@ -6,6 +6,10 @@ from typing import TYPE_CHECKING, Any, Optional, cast
 
 from ..execution.base import AccountSnapshot, PositionDetail, PositionLeg
 from ..log import build_log_extra, get_logger
+from ..pre_trade import (
+    exempt_next_order_from_pre_trade_checks,
+    take_pre_trade_exemption,
+)
 from .broker_event_adapter import map_local_stop, map_order_snapshot
 from .broker_state_cache import BrokerStateCache, is_short_row
 from .broker_strategy_api import _account_to_dict, _resolve_symbol
@@ -245,6 +249,14 @@ class BrokerExecution:
             or kwargs.get("trail_offset") is not None
             or is_stop_order_type(kwargs.get("order_type"))
         ):
+            if not self._resolve_local_stop_quantity(kwargs):
+                return OrderReceipt(group_id="", order_ids=(), legs=())
+            # 止损单在提交(登记进本地簿)时过一次下单前检查, 触发转报时不再检查;
+            # 框架代为提交的 bracket 止损子单不检查。
+            if not take_pre_trade_exemption():
+                rejected = self._reject_local_stop_by_pre_trade_checks(kwargs)
+                if rejected is not None:
+                    return rejected
             local_id = self._register_local_stop(**kwargs)
             return OrderReceipt.single(
                 group_id=local_id,
@@ -257,6 +269,65 @@ class BrokerExecution:
         receipt = cast(OrderReceipt, self._submitter.submit_order(**kwargs))
         self._track_pending_legs(receipt, kwargs)
         return receipt
+
+    def _resolve_local_stop_quantity(self, kwargs: dict[str, Any]) -> bool:
+        """登记前把止损单的数量定下来(写回 kwargs), 返回这张单是否值得登记.
+
+        没给数量时与普通单同口径推断(卖出取可用持仓, 买入走 sizer), 对齐回测里
+        “不给数量的卖出止损按持仓挂出”的行为; 此前这类单以数量 0 登记, 触发时
+        报不出任何委托, 等于没有止损。数量不为正的单不登记(回测同样返回空单)。
+        """
+        quantity = kwargs.get("quantity")
+        if quantity is None:
+            resolver = getattr(self._submitter, "_resolve_quantity", None)
+            if callable(resolver):
+                quantity = resolver(
+                    symbol=_resolve_symbol(self._s, kwargs.get("symbol")),
+                    side=str(kwargs.get("side", "Buy")),
+                    price=kwargs.get("price"),
+                    quantity=None,
+                )
+                kwargs["quantity"] = quantity
+        if float(quantity or 0.0) > 0:
+            return True
+        logger.warning(
+            "止损单数量不为正, 未登记: symbol=%s side=%s quantity=%s"
+            "(未指定数量的卖出止损按可用持仓推断, 当前可用持仓为 0)",
+            kwargs.get("symbol"),
+            kwargs.get("side", "Buy"),
+            quantity,
+        )
+        return False
+
+    def _reject_local_stop_by_pre_trade_checks(
+        self, kwargs: dict[str, Any]
+    ) -> OrderReceipt | None:
+        """本地止损单登记之前跑下单前检查: 被拒返回拒单回执(不登记), 否则 None.
+
+        数量已由 :meth:`_resolve_local_stop_quantity` 定下, 到这里一定为正。
+        """
+        checker = getattr(
+            self._submitter, "reject_stop_order_by_pre_trade_checks", None
+        )
+        if not callable(checker):
+            return None
+        quantity = float(kwargs.get("quantity") or 0.0)
+        if quantity <= 0:
+            return None
+        return cast(
+            Optional[OrderReceipt],
+            checker(
+                symbol=_resolve_symbol(self._s, kwargs.get("symbol")),
+                side=str(kwargs.get("side", "Buy")),
+                quantity=quantity,
+                price=kwargs.get("price"),
+                trigger_price=kwargs.get("trigger_price"),
+                order_type=kwargs.get("order_type"),
+                position_effect=str(kwargs.get("position_effect") or "auto"),
+                reduce_only=bool(kwargs.get("reduce_only", False)),
+                tag=kwargs.get("tag"),
+            ),
+        )
 
     def _track_pending_legs(self, receipt: Any, kwargs: dict[str, Any]) -> None:
         """把刚报出的每条腿登记为在途单(在途量投影用); 登记出错不影响下单结果."""
@@ -340,7 +411,9 @@ class BrokerExecution:
             if order.time_in_force is not None:
                 kwargs["time_in_force"] = order.time_in_force
             try:
-                receipt = self._submitter.submit_order(**kwargs)
+                # 止损单在登记时已经过下单前检查, 触发后的转报不再检查
+                with exempt_next_order_from_pre_trade_checks():
+                    receipt = self._submitter.submit_order(**kwargs)
             except Exception as exc:  # noqa: BLE001 — 参数/能力校验等仍会在此抛出
                 # 异常穿透路径: 前置校验失败(broker_ready/参数错误等), 订单确定未
                 # 到柜台, 重试安全。柜台通信失败已在 submit_order 内被捕获并返回

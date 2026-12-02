@@ -46,6 +46,7 @@ pub(crate) fn simulated_ticks(bar: &Bar, prev_event_ts: i64) -> Vec<Tick> {
             price,
             volume,
             symbol: bar.symbol.clone(),
+            book: Default::default(),
         })
         .collect()
 }

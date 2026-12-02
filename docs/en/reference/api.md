@@ -94,6 +94,7 @@ def run_backtest(
     strict_strategy_params: bool = True,
     simulate_ticks: bool = False,
     run_info: Optional[Mapping[str, Any]] = None,
+    pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
     **kwargs: Any,
 ) -> BacktestResult
 ```
@@ -133,6 +134,7 @@ def run_backtest(
     *   Available from `on_start` on; in a strategy class's `__init__` the strategy has not been handed to the engine yet and sees an empty mapping. Function-style strategies use `ctx.run_info`, also inside `initialize`. The main strategy, every `strategies_by_slot` slot and every `indicators` script see the same mapping.
     *   Independent of `context`: `context` sets each key as a writable strategy attribute and is meant for strategy parameters; `run_info` is read-only and lives in its own namespace. `context` cannot contain a `run_info` key (raises `AttributeError`), and a strategy class (including mixins it inherits from) cannot define its own `run_info` (raises `TypeError` at class definition).
     *   Not checkpointed: `save_checkpoint` does not store it, and `run_from_checkpoint` uses the value passed to that call — an empty mapping when none is passed.
+*   `pre_trade_checks`: Pre-trade checks, default `None` (no checks; behaviour is exactly the same as not passing it). A sequence of callables, each of the form `check(order, strategy)`: return `None` to let the order through, return a string to reject it. Applies to every strategy of the run (including each `strategies_by_slot` slot) and runs before the strategy-level limits and the built-in risk rules. A non-callable element raises `TypeError` before any data is loaded. See [Pre-Trade Checks](#pre-trade-checks) for usage, how a rejection shows up, and which orders are not checked.
 *   `strict_strategy_params`: Whether to strictly validate strategy constructor parameters (default `True`).
     *   Raises immediately if unsupported constructor parameters are provided.
     *   Recommended to keep enabled to avoid silent parameter mismatch and distorted backtest results.
@@ -323,6 +325,7 @@ def run_from_checkpoint(
     sessions: Optional[SessionsArg] = None,
     trading_calendar: Optional[Iterable[Any]] = None,
     run_info: Optional[Mapping[str, Any]] = None,
+    pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
     **kwargs: Any,
 ) -> BacktestResult
 ```
@@ -339,6 +342,8 @@ For these fields, priority is:
 `run_from_checkpoint` does not accept `simulate_ticks`: simulated ticks do not support checkpoint resume. Passing the parameter (whether true or false), or resuming a checkpoint taken from a `simulate_ticks=True` backtest, raises `ValueError`.
 
 `run_info` means the same as in `run_backtest`, but the checkpoint does not store it: a resumed run uses the value passed to this call, and the strategy sees an empty mapping when none is passed — never the value from the run before the checkpoint.
+
+`pre_trade_checks` ([Pre-Trade Checks](#pre-trade-checks)) means the same as in `run_backtest` and is not stored in the checkpoint either: pass it again when resuming; without it the resumed segment has no checks.
 
 **DataFeedAdapter Usage (Multi-Timeframe):**
 
@@ -632,7 +637,7 @@ Expiry settlement is recorded as a synthetic closing trade in `trades_df` (`orde
 Common enums (available directly from top-level `akquant`):
 
 - `InstrumentAssetTypeEnum`: `STOCK` / `FUTURES` / `FUND` / `OPTION`
-- `InstrumentOptionMarginModelEnum`: `RATIO` / `CHINA_SINGLE_LEG` / `US_BROKER_SINGLE_LEG` / `US_BROKER_SINGLE_LEG_VOL_ADJUSTED`
+- `InstrumentOptionMarginModelEnum`: `RATIO` / `CHINA_SINGLE_LEG` / `US_BROKER_SINGLE_LEG` / `US_BROKER_SINGLE_LEG_VOL_ADJUSTED` (the short-option margin model. These four are the models built in today; inside the engine each model is a separate implementation registered by name, so adding another one does not change the results of the existing values)
 - `InstrumentOptionTypeEnum`: `CALL` / `PUT`
 - `InstrumentSettlementTypeEnum`: `CASH` / `SETTLEMENT_PRICE` / `FORCE_CLOSE`
 
@@ -676,7 +681,7 @@ Notes:
 *   `expiry_date` uses `int(YYYYMMDD)` semantics.
 *   Snapshot data is available in `on_start`.
 *   Prefer `get_instrument` / `get_instrument_config` / `get_instrument_field` in strategy code.
-*   **Field coverage differs between backtest and live.** Backtest snapshots are populated from `InstrumentConfig` and carry every field. Live (`run_live`) only accepts `Instrument` objects, which expose just `symbol` / `asset_type` / `multiplier` / `margin_ratio` / `tick_size` / `lot_size` / `option_margin_model` / `implied_volatility` / `reference_volatility` for read-back, so `option_type` / `strike_price` / `expiry_date` / `underlying_symbol` / `settlement_type` / `settlement_price` / `static_attrs` are `None` (or empty) in live snapshots. Option strategies that depend on those fields must pass them in via strategy params or `context`.
+*   **Field coverage differs between backtest and live.** Backtest snapshots are populated from `InstrumentConfig` and carry every field. Live (`run_live`) only accepts `Instrument` objects, whose readable fields fill the snapshot: `symbol` / `asset_type` / `multiplier` / `margin_ratio` / `tick_size` / `lot_size` / `option_margin_model` / `option_type` / `strike_price` / `expiry_date` / `underlying_symbol` / `implied_volatility` / `reference_volatility`. `settlement_type` / `settlement_price` / `static_attrs` are still `None` (or empty) in live snapshots. Option strategies that depend on those three must pass them in via strategy params or `context`.
 
 ### Configuration System Explained
 
@@ -1019,6 +1024,7 @@ Note: if you do not pass an explicit `fill_mode` here, the framework defaults to
     *   To make `on_bar` and `on_tick` both fire in a backtest: `run_backtest(data=[Tick, ...], freq="1min")` (with a list containing `Tick`, `freq` is the aggregation period; bar data may also pass `freq`, including `"1d"`, to declare its period — it only fills the bar interval start and produces no ticks). The live-trading equivalent is `gateway_options={"emit_ticks": True, "emit_bars": True}` (supported by both the klinedata and CTP gateways; `use_aggregator` is kept as a compatibility alias). Both gateways handle `emit_ticks`/`emit_bars` the same way — falling back per-parameter (passing only one explicitly does not silently turn off the other), and raising rather than silently emitting nothing if both end up `False` after fallback. `broker="ctp"` goes through `run_live(..., gateway_options=...)` → builder forwarding; this path used to silently drop both keys (`on_tick` never fired, with no error at all) and has since been fixed to forward them as-is to the underlying `CTPMarketGateway`. klinedata has one more parameter, `drive`, that you normally leave unset: it becomes `"tick"` when ticks are requested and `"bar"` otherwise; an explicit `drive="bar"` together with ticks **raises** (bar drive never emits ticks). In dual-stream mode the gateway builds bars locally from ticks, so klinedata rejects `period` `D1` / `W1` — for daily bars plus ticks use `period="M1"` and `self.subscribe_bars("1d")` in the strategy. CTP has no `drive` layer.
 *   `get_position(symbol) -> float`: Get current position size. This still returns a numeric quantity, not an object.
 *   `get_available_position(symbol) -> float`: Get available position size.
+*   `get_projected_position(symbol=None) -> float`: Get the projected position (settled position plus open orders and the orders just submitted in the current callback). See [Options access](#strategy-option).
 *   `get_position_detail(symbol) -> PositionDetail`: Get position detail. `quantity` and `available` are signed, same as `get_position()` and `get_available_position()`; it also carries `avg_price`, `market_value`, `unrealized_pnl`, `margin`, plus the long and short sides as `detail.long` and `detail.short` (non-negative quantities, available, cost, today/yesterday split, frozen quantity, last price). Items that are not available are `None`: backtests have no today/yesterday split, frozen quantity or per-symbol margin; in live trading it depends on what the broker reports.
 *   `positions -> Dict[str, float]`: Get all positions by symbol (read-only property).
 *   `self.position.entry_price -> float`: Get the current symbol's average entry price via the `Position` helper.
@@ -1165,6 +1171,7 @@ Tick data object.
     *   In contrast, the `BarAggregator` the gateway uses internally for `freq` aggregation (synthesizing bars from ticks) consumes the **raw cumulative volume** (constructed with `volume_is_cumulative=True`, and the aggregator does its own diff-and-sum). This split is intentional — don't "fix" it into per-trade volume, or the aggregated volume will be cut in half.
     *   **Known trade-off**: when a process starts mid-session, the first frame received for a symbol has no prior cumulative value to diff against, so the real per-trade volume can't be derived; `Tick.volume` is recorded as `0` in that case (meaning "unknown", not the cumulative value masquerading as per-trade). If a strategy has defensive logic like "skip if `volume == 0`", it will also skip each symbol's very first tick.
 *   `symbol`: Instrument symbol.
+*   `bid_price` / `ask_price` / `bid_volume` / `ask_volume`: top of book (best bid/ask price and size); `None` on a side without a quote. Pass them as keyword arguments of the same names when constructing; omitted means no quote. The CTP gateway fills them from `BidPrice1` / `AskPrice1` / `BidVolume1` / `AskVolume1`; CTP marks a missing quote with DBL_MAX or 0, which becomes `None` under the same rule as the last price (above 1e7 or not positive). Other gateways do not fill them yet.
 
 ### `akquant.run_live` (choosing a broker and its connection settings) {: #live-broker-options }
 
@@ -1326,6 +1333,17 @@ run_live(
 *   Same name and meaning as `run_backtest(run_info=)`: the strategy reads it through the read-only `self.run_info`; the main strategy, every slot and every indicator script see the same mapping, in paper and `broker_live` alike.
 *   Invalid values raise `TypeError` / `ValueError` before any gateway connects.
 *   Raising in `on_start` aborts the session: `run_live` does not re-raise the exception but logs it at CRITICAL with its traceback; `on_bar` and the other callbacks no longer fire, and `on_stop` is still called.
+
+### `akquant.run_live(pre_trade_checks=...)` (pre-trade checks) {: #live-pre-trade-checks }
+
+```python
+run_live(..., pre_trade_checks=[max_order_quantity])
+```
+
+*   Same name and meaning as `run_backtest(pre_trade_checks=)`. It applies in paper trading (`trading_mode="paper"`) and when trading through a broker (`trading_mode="broker_live"`), to the main strategy and every slot alike. The full description is in [Pre-Trade Checks](#pre-trade-checks).
+*   A non-callable element raises `TypeError` before any gateway connects.
+*   Two differences from backtests: a check that raises or returns a value of the wrong type **does not abort the session** — that order is rejected and an ERROR is logged; and under `broker_live` a rejected order is never sent to the broker, the order receipt is empty with `failure="rejected"`. Stop orders (with `trigger_price`) are checked once at submission as in backtests, and the stop-loss / take-profit child orders of `place_bracket` are not checked.
+*   The checks do not stay on the strategy instance after the session ends (the same holds after a backtest); if the same instance is handed to another entry point, that call's checks apply.
 
 ## 3. Core Engine
 
@@ -1549,6 +1567,208 @@ Funds-check fields:
 *   The submission gate prices the order at a **reference price**: the limit price for limit orders, the last price for market orders. Under `fill_policy=NextOpen()` the last price is the previous bar's close while the real fill is the next bar's open, so when the next bar opens below the previous close (or even flat), a full-size market buy sized at the open is rejected at submission, because the reference price is above the fill price and available funds are also reduced by the safety margin (`Insufficient margin`, with `Required = quantity × reference price + commission` and `Available = available funds × (1 − safety_margin)`). The execution gate checks again at the real fill price. Workarounds: use a limit order priced at the highest price you accept; call `buy(symbol, quantity=None)` so the sizer computes the quantity and the engine shrinks it to whole lots it can afford when funds are short (at both gates; buys with an explicit `quantity` are never resized); use `order_target_value` / `order_target_percent` / `rebalance_weights`, whose buys are resized the same way, so a fully invested rebalance is no longer rejected outright; or size with `reference price × (1 + headroom)` yourself.
 
 Rejection reasons are available in `orders_df.reject_reason`. Execution-time rejections carry an `at execution` marker. If the order was already partially filled (e.g. across several bars under `volume_limit_pct`), only the remainder is rejected: the status becomes `cancelled`, `filled_quantity` and `avg_price` keep the filled part, and the reason is still in `reject_reason`.
+
+### Pre-trade checks: `pre_trade_checks` and `akquant.PreTradeOrder` {: #pre-trade-checks }
+
+Insert your own checks before an order reaches the built-in risk rules (per-order size caps, order rate, self-trade prevention, number of entries, ...). A check is a callable registered through `run_backtest(pre_trade_checks=[...])` or `run_live(pre_trade_checks=[...])`; backtests, paper trading and broker live trading share the same logic.
+
+```python
+from typing import Optional
+
+import pandas as pd
+from akquant import PreTradeOrder, Strategy, run_backtest
+
+
+def max_order_quantity(order: PreTradeOrder, strategy: Strategy) -> Optional[str]:
+    """At most 500 shares per order: None lets it through, a string rejects it."""
+    if order.quantity > 500:
+        return f"{order.quantity:g} shares in one order, above the 500 cap"
+    return None
+
+
+class Demo(Strategy):
+    def on_bar(self, bar):
+        if self.get_position(bar.symbol) == 0 and not self.get_open_orders(bar.symbol):
+            self.buy(bar.symbol, 300)  # passes
+            self.buy(bar.symbol, 1000)  # rejected by max_order_quantity
+
+    def on_reject(self, order):
+        print("rejected:", order.reject_reason)
+
+
+dates = pd.date_range("2024-01-02", periods=5, freq="B")
+data = pd.DataFrame(
+    {
+        "date": dates,
+        "open": 10.0,
+        "high": 10.2,
+        "low": 9.8,
+        "close": 10.0,
+        "volume": 1_000_000.0,
+        "symbol": "600000.SH",
+    }
+)
+result = run_backtest(
+    strategy=Demo,
+    data=data,
+    symbols="600000.SH",
+    pre_trade_checks=[max_order_quantity],
+    show_progress=False,
+)
+print(result.orders_df[["status", "quantity", "reject_reason"]])
+```
+
+**Signature of a check**: `check(order, strategy) -> Optional[str]`.
+
+*   `order` is a read-only `PreTradeOrder` (a frozen dataclass; assigning to a field raises). **A check cannot modify the order** — it can only let it through or reject it. To shrink the quantity to fit a limit, do it in the sizer or in the strategy.
+*   `strategy` is the strategy instance that placed the order; use its public API to read positions, cash, indicators and open orders (e.g. `strategy.get_position(order.symbol)`, `strategy.get_open_orders()`).
+*   Return `None` to let the order through; return a string to reject it. The order's `reject_reason` becomes `"<check name>: <returned string>"`, where the check name is the function name (the class name for other callables).
+
+**Fields of `PreTradeOrder`**:
+
+| Field | Meaning |
+| :--- | :--- |
+| `symbol` | Symbol |
+| `side` | `"buy"` or `"sell"` |
+| `quantity` | The resolved quantity (positive). When the order was placed without a quantity: a buy uses the value computed by the sizer; a sell uses the current position in backtests and paper trading, and the available position under broker live trading |
+| `price` | The limit price given with the order; `None` when none was given (market orders, stop orders without a limit price) |
+| `reference_price` | Reference price: `price` when a limit price was given, otherwise the latest price of the symbol; `None` before any market data has arrived |
+| `order_type` | `"market"` / `"limit"` / `"stop_market"` / `"stop_limit"` / `"stop_trail"` / `"stop_trail_limit"` |
+| `position_effect` | `"auto"` / `"open"` / `"close"` / `"close_today"` / `"close_yesterday"` |
+| `reduce_only` | Whether the order may only reduce the position |
+| `tag` | Order tag, an empty string when none was given |
+| `owner_strategy_id` | Id of the strategy placing the order: `"_default"` or the explicit `strategy_id` for a single strategy, the slot id for each slot |
+
+**When and in which order checks run**:
+
+*   At the point where the quantity has been resolved and the order has not yet been split into open/close legs, once per logical order as submitted by the user: a reversal that will be split into a close leg and an open leg is seen as one order with the whole quantity (and is a single row in the order table when rejected). `buy` / `sell` / `short` / `cover` / `submit_order` / `order_target*` / `close_position` / `rebalance_*` and the entry order of `place_bracket` all go through the checks.
+*   In list order, stopping at the first rejection; later checks are not called.
+*   Custom checks run before the strategy-level limits (`strategy_max_*`) and the built-in risk rules. An order rejected by a custom check never reaches them; an order that passes is still subject to them.
+*   The fill mode does not change the timing: orders that fill at the next open, and orders placed in `on_tick` under `simulate_ticks`, are checked when submitted.
+*   With no checks (not passed, or an empty list) nothing is checked, and behaviour and results are identical to not using the feature.
+
+**How a rejection shows up** (same as a built-in risk rejection):
+
+| Mode | Order | Callbacks | Return value of the order call |
+| :--- | :--- | :--- | :--- |
+| Backtest, paper | Recorded in the order table with status Rejected and `reject_reason` set to the reason; a `risk` stream event is emitted; one record for the whole order, not split into legs | `on_order` (New), `on_order` (Rejected), `on_reject` | `buy` / `sell` / `submit_order` return a receipt carrying that order id; `order_target*` return that order id |
+| Broker live (`broker_live`) | Not sent to the broker; written to the order audit log | `on_order` (Rejected), `on_reject` | An empty receipt with `failure="rejected"`; `order_target*` return `None` |
+
+**When a check fails** (raises, or returns something other than `None` / a string):
+
+*   Backtest: the exception propagates as is (a wrong return type raises `TypeError`) and the backtest stops — configuration and code errors should surface early. If the strategy sets `error_mode` to `"continue"`, exceptions in callbacks are handled per that setting and the order is not placed.
+*   Paper and broker live: the session keeps running and that order is rejected, with a reason such as `"<check name>: 检查出错 (ZeroDivisionError: ...)"`, and an ERROR with the traceback is logged — better not to trade than to let orders through while a check is broken.
+
+**Orders that are not checked** (the same in all three modes unless noted):
+
+*   The stop-loss / take-profit child orders of `place_bracket`: in backtests and paper trading the engine generates them after the entry fills; under broker live trading the framework submits them on your behalf after the entry fills. Neither is checked. The entry order is checked.
+*   Forced liquidation and expiry handling (generated by the engine in backtests and paper trading).
+*   Under broker live trading, the order sent to the broker when a local stop order triggers: the stop order itself was already checked when submitted (see below), so the triggered order is not checked again.
+*   In paper mode, orders injected straight into the engine through the external signal channel (`SignalPort`). Under `broker_live`, external signals that are sent to the broker are checked: the check is called on the signal thread, and the `strategy` it receives is the strategy instance the signal channel submits through (the main strategy in a single-strategy session); `order_type` is reported as given by the signal and is `"market"` when the signal gives none (it is not inferred from the price even if one is given).
+*   Cancellations.
+
+**Stop orders** (orders with `trigger_price`, trailing stops): in all three modes they are checked once, **when submitted**, and the check sees the stop order itself (`order_type` is `"stop_market"` / `"stop_limit"` etc., `price` is the limit price given with the order); nothing is checked when the stop triggers. Under broker live trading stop orders are kept locally and only sent to the broker when triggered: if rejected at submission the stop is not registered, the strategy receives `on_order` + `on_reject` once, and the receipt is empty with `failure="rejected"`.
+
+**Reducing and closing orders are checked too**:
+
+*   Checks apply to every direction: `close_position`, selling to close and buying to cover are all checked, and a rejection means the position is not closed. A check meant to limit entries should let reducing orders through itself, for example by reading `strategy.get_position(order.symbol)` first and returning `None` for a sell while long or a buy while short (with `position_effect` `"auto"` the order does not say whether it opens or closes, so use the position).
+*   Before flattening a position, `close_position` / `order_target*(…, 0)` cancel the symbol's bracket stop-loss / take-profit child orders. With checks registered, the closing order is checked first: if it is rejected the child orders are not cancelled and keep protecting the position; only after it passes are they cancelled and the order placed, and that order is checked only once.
+
+**When writing a check**:
+
+*   Checks should be stateless. The same check object is shared by every strategy of the run (including each slot); with `run_grid_search` / `run_walk_forward` it is also shared across the backtests in single-process mode, while each process has its own copy in multi-process mode. If you do need counters, key them by `order.owner_strategy_id` and keep that sharing in mind.
+*   Checks run synchronously in the call stack of the order call, so their run time adds to it; do not place orders from inside a check. Under broker live trading, orders from external signals call the checks on the signal thread, so a stateful check must be thread-safe.
+*   These are checks injected at the run entry point for orders submitted through the strategy's public order API (`buy` / `sell` / `submit_order` / `order_target*` and so on); they are not a security boundary against the strategy code itself, and code that bypasses the public API is not constrained.
+*   For an order that states `order_type="Market"` and also gives a `price`, the check sees `order_type` `"market"` and `price` set to the given price (the same in every mode); when a strategy order gives no `order_type` it is inferred from whether `price` / `trigger_price` were given (orders from external signals are the exception, see above).
+
+**Notes**:
+
+*   Within the same callback, a rejected order still counts as pending until the callback returns (same as a built-in risk rejection): an `order_target*` call right after it treats it as pending quantity. To place a replacement order, do it in `on_reject` or in the next callback.
+*   The checks belong to "this run": they are not checkpointed and do not stay on the strategy instance after the run ends. When resuming with `run_from_checkpoint`, pass `pre_trade_checks` again; without it the resumed segment has no checks. `run_grid_search` / `run_walk_forward` forward it through `**kwargs` to every backtest; with multiple processes (`max_workers > 1`) the checks must be picklable (module-level functions, not lambdas or closures), otherwise a `TypeError` is raised before any task is dispatched.
+*   A check written as a lambda shows up as `<lambda>` in the reject reason; prefer a named function.
+
+### Options access and pricing: `self.option` {: #strategy-option }
+
+`self.option` is the strategy's option entry point. It is created on first access, and a strategy that never touches it keeps no per-tick quote cache. Besides reading contracts and positions it provides implied volatility, Greeks, contract selection and delta hedging; backtests, paper sessions and broker-live sessions behave the same way.
+
+Pricing takes the forward price as input: when the underlying is registered with asset type `"FUTURES"` (commodity options) the futures last price is used; for index and ETF options the forward is backed out of same-expiry call and put prices through put-call parity, separately for each expiry. The time to expiry runs from the current market time to 15:00 on the expiry date over a 365-day year; a naive time is treated as UTC. The configuration lives on `self.option`, can be set in `on_start` or any callback, only affects later calls, and invalidates the cache when changed:
+
+*   `self.option.rate`: risk-free rate (continuous compounding, annualised; must be finite), default 0.03.
+*   `self.option.price_source`: `"last"` (default, last price) or `"mid"` (bid-ask midpoint; only computed when both the bid and the ask are positive and the bid is not above the ask; needs tick quotes, use `"last"` for pure K-line backtests).
+*   `self.option.model`: `"black76"` (default, European) or `"baw"` (American commodity option approximation; computed contract by contract in Python and therefore slow).
+*   `self.option.refresh_interval`: interval of the batch computation in seconds of market time, default 1. The first call within the interval prices every registered underlying's chain once and later calls reuse the result; set it to 0 to price only the requested underlyings from the current quotes on every call.
+
+*   `option.expiries(underlying) -> List[int]`: expiry dates (YYYYMMDD) of the registered options on that underlying, ascending and de-duplicated.
+*   `option.contracts(underlying, expiry=None, option_type=None) -> List[InstrumentSnapshot]`: registered option contracts of the underlying, optionally filtered by expiry and by `"CALL"` / `"PUT"` (case-insensitive). Sorted by expiry, strike, calls first. Returns an empty list when the underlying has no options; an invalid `option_type` raises `ValueError`. The underlying code is matched exactly as given (case-sensitive, suffix included).
+*   `option.chain(underlying, expiry=None) -> pandas.DataFrame`: one row per contract. The original columns are `symbol`, `option_type`, `strike`, `expiry`, `days_to_expiry`, `multiplier`, `last_price`, `position`, `projected_position`, followed by `implied_vol`, `delta`, `gamma`, `vega`, `theta`. Contracts that cannot be priced (no quote, no midpoint under `"mid"`, expired, price not above intrinsic value and so on) have NaN in these columns; use `greeks` for the reason of a single contract.
+*   `option.greeks(symbol) -> Dict[str, float]`: returns `delta`, `gamma`, `vega`, `theta`, `rho`, `price`, `implied_vol`. `price` is the price used for pricing (see `price_source`); the Greeks are raw partial derivatives with the same convention as `akquant.option.black76_greeks`. Raises `ValueError` with `<symbol>: <reason>` when it cannot be computed.
+*   `option.select(underlying, expiry, delta=None, atm=None, option_type=None) -> InstrumentSnapshot`: exactly one of `delta` and `atm` must be given. With `delta` it picks the contract whose actual delta is closest in absolute difference; with `atm` it picks by strike: `atm=0` is the strike closest to the forward, `atm=1` / `atm=-1` the next higher / lower strike. When a strike has both a call and a put, the call is returned; `option_type` restricts the candidates to `"CALL"` or `"PUT"`.
+*   `option.portfolio_greeks(underlying=None) -> Dict[str, float]`: returns `delta`, `gamma`, `vega`, `theta`, `net_position_value`. `delta` includes futures positions (quantity × multiplier) and option positions (quantity × multiplier × option delta); `gamma` / `vega` / `theta` come from options only; `net_position_value` is the net market value of the option positions (quantity × multiplier × pricing price). Positions are projected (settled quantity plus open orders and orders submitted in the current callback). With `underlying` only that underlying is aggregated, otherwise every option and futures position; a scoped aggregation does not include cross-underlying hedges (such as ETF options hedged with index futures), use the unscoped call for that. Raises `ValueError` listing the first five failing contracts when any held option cannot be priced.
+*   `option.hedge_delta(symbol, target_delta=0, hedge_symbol=None, hedge_ratio=None) -> int`: aggregates the delta of the option positions of the option's underlying plus the existing position of the hedge symbol (both projected) and returns the quantity to trade (a multiple of `lot_size`, negative means sell); `target_delta=0` hedges to delta neutral. `hedge_symbol` defaults to the option's `underlying_symbol`. Hedging across instruments quoted in different units (for example ETF options with index futures) requires `hedge_ratio`: how many quote units the option underlying moves when the hedge instrument moves 1.0 quote unit (about 0.00064 for 510050.SH near 2.5 and IF near 3900); without it a `ValueError` is raised. An unregistered hedge symbol raises `KeyError`.
+*   `option.positions(underlying=None) -> Dict[str, float]`: option positions currently held (non-zero quantity), optionally for one underlying.
+*   `option.days_to_expiry(symbol) -> int`: calendar days from the current trading day to expiry, negative once expired; in backtests it follows backtest time. Raises `KeyError` for an unregistered contract and `ValueError` for a non-option.
+
+Also available: `Strategy.get_projected_position(symbol=None) -> float`, the settled position plus open orders and the orders just submitted in the current callback, i.e. where the position will end up. It works for stocks and futures too.
+
+```python
+from akquant import Strategy
+
+
+class OptionChainDemo(Strategy):
+    def on_start(self):
+        self.option.rate = 0.02
+        self.option.price_source = "last"
+
+    def on_bar(self, bar):
+        chain = self.option.chain("m2701", expiry=20240228)
+        print(chain[["symbol", "implied_vol", "delta", "gamma", "vega", "theta"]])
+        call = self.option.select("m2701", 20240228, atm=0)
+        print(self.option.greeks(call.symbol))
+        print(self.option.portfolio_greeks("m2701"))
+        lots = self.option.hedge_delta(call.symbol)
+        if lots > 0:
+            self.buy("m2701", lots)
+        elif lots < 0:
+            self.short("m2701", -lots)
+```
+
+Notes:
+
+*   In a backtest the registry inside `on_start` is still the preliminary snapshot, so option contracts are only fully readable from the first market callback; there is also no market time yet, so the new `chain` columns and `greeks` cannot be computed there.
+*   In live sessions the contract snapshots come from `run_live(instruments=[...])`; option type, strike, expiry and underlying are read from the `Instrument` objects you pass. Contract snapshots are read afresh on every call; pricing results are cached according to `refresh_interval`.
+
+### Option pricing: `akquant.option` {: #option-pricing }
+
+`akquant.option` provides strategy-independent option pricing that can be called from inside or outside a strategy. Every price takes the forward price `forward` as input: for commodity options use the underlying futures price; for index and ETF options back it out of same-expiry call and put prices through put-call parity (`implied_forward`). Arguments accept scalars or broadcastable arrays; all-scalar input returns a `float`, otherwise an `ndarray`. `option_type` accepts `"CALL"` / `"PUT"` / `"C"` / `"P"` (case-insensitive); anything else raises `ValueError`.
+
+*   `black76_price(forward, strike, t, rate, sigma, option_type)`: Black-76 European option price. `t` is the time to expiry in years, `rate` the continuously compounded annual rate, `sigma` the annualised volatility (0.2 means 20%). With `t<=0` or `sigma<=0` it is the discounted intrinsic value; any NaN input gives NaN.
+*   `black76_greeks(forward, strike, t, rate, sigma, option_type) -> Dict[str, ...]`: returns `delta`, `gamma`, `vega`, `theta`, `rho`, differentiated with respect to the forward price. All are raw partial derivatives with no per-1% or per-day scaling: `vega` is the price change for a σ change of 1.0 (divide by 100 for per 1%), `theta` runs in natural time, per year (divide by 365 for per day). With `t<=0` or `sigma<=0` only the expiry `delta` is given (±discount factor when in the money, otherwise 0) and the rest are 0; any NaN input makes all five NaN.
+*   `implied_vol(price, forward, strike, t, rate, option_type, model="black76", tol=1e-8, max_iter=100)`: implied volatility from an option price, solved within `[1e-6, 5.0]`. It returns `nan` when `t<=0`, forward or strike is not positive, the price is not finite, the time value (price minus the price at volatility 1e-6) does not exceed `tol`, the price is not below the price at 500% volatility, or the solver does not converge within `max_iter`. `model="baw"` inverts the American approximation instead. `max_iter` must be a positive integer, otherwise `ValueError` is raised.
+*   `baw_price(forward, strike, t, rate, sigma, option_type)`: American futures option price (Barone-Adesi-Whaley approximation), never below the Black-76 price or the intrinsic value of the same inputs; with `rate<=0` early exercise has no value and it equals `max(Black-76 price, intrinsic value)`. BAW is an approximation; against a high-step binomial tree the deviation is measured at roughly -0.1% to +1.6%. **It is computed contract by contract in Python and is far slower than Black-76**; `implied_vol(model="baw")` prices every contract repeatedly, so estimate the cost before passing large arrays.
+*   `implied_forward(strikes, call_prices, put_prices, t, rate) -> float`: takes the strike K where the absolute call-put difference is smallest and returns `F = K + exp(rate*t) * (C - P)`. Strikes whose call or put price is not above 0 are skipped. Raises `ValueError` when there is no valid call/put pair.
+*   `year_fraction(start, end) -> float`: time between two `datetime` values in years on a 365-day calendar basis, floored at 0. Naive and aware `datetime` values cannot be mixed.
+*   `parse_option_symbol(symbol) -> Optional[OptionSymbol]`: parses futures-exchange option codes (DCE, CZCE, SHFE, INE, GFEX, CFFEX), such as `m2701-C-3100`, `SR701C5700`, `cu2612P94000`. Returns `OptionSymbol(underlying, option_type, strike)`, or `None` when the code is not recognised (numeric ETF option codes, futures codes, and so on). The code carries no expiry date; take it from the contract information.
+
+Black-76 prices, Greeks and implied volatilities are computed in batches in Rust, releasing the GIL, with multiple threads for long arrays.
+
+```python
+import datetime as dt
+
+from akquant.option import (
+    black76_greeks,
+    black76_price,
+    implied_vol,
+    parse_option_symbol,
+    year_fraction,
+)
+
+t = year_fraction(dt.datetime(2026, 12, 1, 15), dt.datetime(2027, 1, 15, 15))
+price = black76_price(3000.0, 3100.0, t, 0.02, 0.22, "CALL")
+iv = implied_vol(price, 3000.0, 3100.0, t, 0.02, "CALL")
+greeks = black76_greeks(3000.0, 3100.0, t, 0.02, iv, "CALL")
+print(round(iv, 6), round(greeks["delta"], 4))
+print(parse_option_symbol("m2701-C-3100"))
+```
 
 ## 6. Analysis
 

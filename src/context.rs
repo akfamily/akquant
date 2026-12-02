@@ -21,6 +21,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use uuid::Uuid;
 
+/// 下单前检查拒单却没给出原因时登记的原因文字。
+const PRE_REJECT_DEFAULT_REASON: &str = "Rejected by pre-trade check";
+
 /// 引擎上下文 (Engine Context)
 /// 用于在 Rust 内部组件之间传递共享状态
 pub struct EngineContext<'a> {
@@ -681,6 +684,30 @@ impl StrategyContext {
         }
     }
 
+    /// 提交一张下单前检查已经拒掉的订单: 交给引擎的那一份带着拒单原因, 引擎见到
+    /// 即按拒单处理、不再跑风控规则(见 `ChannelProcessor`)。记入本回调 `orders`
+    /// 的那一份不带原因, 与随后被内置风控拒掉的订单在本回调内的样子相同。
+    pub fn submit_pre_rejected_order(&mut self, mut order: Order, reason: String) {
+        self.orders.push(order.clone());
+        order.reject_reason = if reason.is_empty() {
+            PRE_REJECT_DEFAULT_REASON.to_string()
+        } else {
+            reason
+        };
+        if let Some(tx) = &self.event_tx {
+            let _ = tx.send(Event::OrderRequest(order));
+        } else if let Ok(mut orders) = self.orders_arc.write() {
+            orders.push(order);
+        }
+    }
+
+    fn submit_new_order(&mut self, order: Order, pre_reject_reason: Option<String>) {
+        match pre_reject_reason {
+            Some(reason) => self.submit_pre_rejected_order(order, reason),
+            None => self.submit_order(order),
+        }
+    }
+
     /// 撮合同口径的时段视图（本时间片表 → 解析器按时刻），供 `session_of` 使用。
     fn with_session_view<R>(&self, f: impl FnOnce(SessionView<'_>) -> R) -> R {
         let slice = self.sessions.slice_sessions.upgrade();
@@ -706,6 +733,18 @@ impl StrategyContext {
         reducing_only: bool,
         skip_bracket_exits: bool,
     ) -> Decimal {
+        self.project_pending_position_excluding(symbol, reducing_only, skip_bracket_exits, &[])
+    }
+
+    /// 同 `project_pending_position`, 另外不计 `excluded` 里列出的在途单(按订单号):
+    /// 用来在真正撤单之前预估"撤掉这些单之后"的投影持仓。
+    fn project_pending_position_excluding(
+        &self,
+        symbol: &str,
+        reducing_only: bool,
+        skip_bracket_exits: bool,
+        excluded: &[String],
+    ) -> Decimal {
         let mut projected = self.positions.get(symbol).copied().unwrap_or(Decimal::ZERO);
         let pending: Vec<&Order> = self
             .active_orders
@@ -725,6 +764,7 @@ impl StrategyContext {
                     // 撤单在回调返回后、新订单过风控之前生效, 先撤后下才能按撤单后的
                     // 仓位算差额。
                     && !self.canceled_order_ids.contains(&order.id)
+                    && !excluded.contains(&order.id)
                     && !(skip_bracket_exits && order.is_bracket_exit())
             })
             .collect();
@@ -1528,8 +1568,10 @@ impl StrategyContext {
     /// :param time_in_force: 订单有效期 (可选, 默认 GTC)
     /// :param trigger_price: 触发价格 (可选, 用于止损/止盈单)
     /// :param tag: 订单标签 (可选)
+    /// :param pre_reject_reason: 下单前检查给出的拒单原因 (可选); 给了则这张订单
+    ///     直接登记为拒单, 不过风控、不撮合
     /// :return: 订单 ID
-    #[pyo3(signature = (symbol, quantity, price=None, time_in_force=None, trigger_price=None, tag=None, order_type=None, trail_offset=None, trail_reference_price=None, fill_mode=None, fill_timer_timing=None, fill_slippage_type=None, fill_slippage_value=None, fill_commission_type=None, fill_commission_value=None, allow_quantity_auto_resize=false, position_effect=None, reduce_only=false))]
+    #[pyo3(signature = (symbol, quantity, price=None, time_in_force=None, trigger_price=None, tag=None, order_type=None, trail_offset=None, trail_reference_price=None, fill_mode=None, fill_timer_timing=None, fill_slippage_type=None, fill_slippage_value=None, fill_commission_type=None, fill_commission_value=None, allow_quantity_auto_resize=false, position_effect=None, reduce_only=false, pre_reject_reason=None))]
     #[allow(clippy::too_many_arguments)]
     fn buy(
         &mut self,
@@ -1551,6 +1593,7 @@ impl StrategyContext {
         allow_quantity_auto_resize: bool,
         position_effect: Option<PositionEffect>,
         reduce_only: bool,
+        pre_reject_reason: Option<String>,
     ) -> PyResult<String> {
         let qty_decimal = extract_decimal(quantity)?;
         let price_decimal = if let Some(p) = price {
@@ -1619,7 +1662,7 @@ impl StrategyContext {
             allow_quantity_auto_resize,
             reduce_only,
         };
-        self.submit_order(order);
+        self.submit_new_order(order, pre_reject_reason);
         Ok(id)
     }
 
@@ -1631,8 +1674,10 @@ impl StrategyContext {
     /// :param time_in_force: 订单有效期 (可选, 默认 GTC)
     /// :param trigger_price: 触发价格 (可选, 用于止损/止盈单)
     /// :param tag: 订单标签 (可选)
+    /// :param pre_reject_reason: 下单前检查给出的拒单原因 (可选); 给了则这张订单
+    ///     直接登记为拒单, 不过风控、不撮合
     /// :return: 订单 ID
-    #[pyo3(signature = (symbol, quantity, price=None, time_in_force=None, trigger_price=None, tag=None, order_type=None, trail_offset=None, trail_reference_price=None, fill_mode=None, fill_timer_timing=None, fill_slippage_type=None, fill_slippage_value=None, fill_commission_type=None, fill_commission_value=None, position_effect=None, reduce_only=false))]
+    #[pyo3(signature = (symbol, quantity, price=None, time_in_force=None, trigger_price=None, tag=None, order_type=None, trail_offset=None, trail_reference_price=None, fill_mode=None, fill_timer_timing=None, fill_slippage_type=None, fill_slippage_value=None, fill_commission_type=None, fill_commission_value=None, position_effect=None, reduce_only=false, pre_reject_reason=None))]
     #[allow(clippy::too_many_arguments)]
     fn sell(
         &mut self,
@@ -1653,6 +1698,7 @@ impl StrategyContext {
         fill_commission_value: Option<&Bound<'_, PyAny>>,
         position_effect: Option<PositionEffect>,
         reduce_only: bool,
+        pre_reject_reason: Option<String>,
     ) -> PyResult<String> {
         let qty_decimal = extract_decimal(quantity)?;
         let price_decimal = if let Some(p) = price {
@@ -1721,7 +1767,7 @@ impl StrategyContext {
             allow_quantity_auto_resize: false,
             reduce_only,
         };
-        self.submit_order(order);
+        self.submit_new_order(order, pre_reject_reason);
         Ok(id)
     }
 
@@ -1770,6 +1816,19 @@ impl StrategyContext {
     /// :return: 投影后的持仓数量 (Long为正, Short为负)
     fn get_projected_position(&self, symbol: String) -> f64 {
         self.project_pending_position(&symbol, false, false)
+            .to_f64()
+            .unwrap_or_default()
+    }
+
+    /// 投影持仓, 但不计给定订单号的在途单: 等于"先撤掉这些单"之后的投影持仓.
+    ///
+    /// 供框架在撤单之前预估平仓数量(先过下单前检查, 通过后才撤保护单)。
+    ///
+    /// :param symbol: 标的代码
+    /// :param order_ids: 不计入的在途单订单号
+    /// :return: 投影后的持仓数量 (Long为正, Short为负)
+    fn get_projected_position_excluding(&self, symbol: String, order_ids: Vec<String>) -> f64 {
+        self.project_pending_position_excluding(&symbol, false, false, &order_ids)
             .to_f64()
             .unwrap_or_default()
     }
@@ -2129,6 +2188,7 @@ mod tests {
             price: Decimal::from(9),
             volume: Decimal::from(1),
             symbol: "X".to_string(),
+            book: Default::default(),
         });
         ctx.history_buffer = Some(Arc::new(RwLock::new(buffer)));
         ctx.window_aggregator = Some(Arc::new(RwLock::new(aggregator)));
@@ -2281,6 +2341,42 @@ mod tests {
         assert!(
             ctx.replace_bar_history(vec![replace_bar("X", 0, 1)])
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn projected_position_excluding_ignores_only_the_listed_orders() {
+        use rust_decimal_macros::dec;
+        let sell = |id: &str, qty: Decimal| {
+            Order::test_new(id, "X", OrderSide::Sell, OrderType::Market, qty)
+        };
+        let ctx_holding = |orders: Vec<Order>| {
+            let mut ctx = ctx_with(ContextSessions::default(), 0);
+            ctx.positions = Arc::new(HashMap::from([("X".to_string(), dec!(100))]));
+            ctx.active_orders = orders;
+            ctx
+        };
+        let x = || "X".to_string();
+
+        let both = ctx_holding(vec![sell("a", dec!(30)), sell("b", dec!(50))]);
+        let only_b = ctx_holding(vec![sell("b", dec!(50))]);
+        assert_eq!(both.get_projected_position(x()), 20.0);
+        assert_eq!(only_b.get_projected_position(x()), 50.0);
+
+        // 不排除: 与 get_projected_position 相同
+        assert_eq!(
+            both.get_projected_position_excluding(x(), Vec::new()),
+            both.get_projected_position(x())
+        );
+        // 排除 a: 等于 a 不存在时的投影持仓
+        assert_eq!(
+            both.get_projected_position_excluding(x(), vec!["a".to_string()]),
+            only_b.get_projected_position(x())
+        );
+        // 不认识的订单号不影响结果
+        assert_eq!(
+            both.get_projected_position_excluding(x(), vec!["zzz".to_string()]),
+            both.get_projected_position(x())
         );
     }
 }

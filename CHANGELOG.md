@@ -5,7 +5,34 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.11] - 2026-12-02
+
+### Added
+- **策略侧期权方法：期权链扩列、`greeks`、`select`、`portfolio_greeks` 与 `hedge_delta`**：定价内核接上 `self.option`，期权策略可以直接按标的或合约取隐含波动率与 Greeks、选合约、汇总组合 Greeks 并用期货对冲 Delta。
+    - `option.chain` 在原有 9 列之后追加 `implied_vol`、`delta`、`gamma`、`vega`、`theta`。商品期权（标的登记为 `FUTURES`）取标的期货最新价作远期；股指、ETF 期权按同一到期的认购、认沽价格用平价关系反推远期，每个到期日单独反推。算不出的合约（没有行情、`"mid"` 取不到中间价、已到期、价格不高于内在价值等）对应列为 NaN。
+    - `option.greeks(symbol)` 返回 `delta`、`gamma`、`vega`、`theta`、`rho`、`price`、`implied_vol`；`option.select(underlying, expiry, delta=...)` 按目标 Delta、`atm=0/±1` 按平值档位选合约。
+    - `option.portfolio_greeks(underlying=None)` 返回 `delta`、`gamma`、`vega`、`theta`、`net_position_value`；Delta 含期货持仓（数量 × 合约乘数），`net_position_value` 为期权持仓净市值。`option.hedge_delta(symbol, target_delta=0, hedge_symbol=None, hedge_ratio=None)` 汇总该标的的期权 Delta 与对冲标的现有持仓，返回按 `lot_size` 取整的期货交易数量（负数为卖出），`target_delta=0` 对冲到 Delta 中性；对冲标的默认用期权的 `underlying_symbol`，用报价单位不同的合约跨标的对冲（如 ETF 期权用股指期货）时须给 `hedge_ratio` 换算。两者都按投影持仓计算，同一回调里连续下单不会重复对冲；按标的汇总不含跨标的对冲。
+    - 算不出 Greeks 时报错并写明原因（单个合约为 `<合约代码>: <原因>`，多个合约列出前 5 个并汇总其余个数），不按 0 计、不返回 NaN。
+    - 配置放在 `self.option` 上，可在 `on_start` 或任意回调里设置：`rate`（默认 0.03）、`price_source`（`"last"` 默认 / `"mid"` 买一卖一中间价）、`model`（`"black76"` 默认 / `"baw"` 美式近似）、`refresh_interval`（默认 1 秒）。间隔内首次调用时整批算出全部已登记标的的期权链并复用，缓存按（取价方式、利率、模型）区分；设为 0 则每次按当前报价只算所需标的。切换配置后缓存失效；有合约算不出的批次不进缓存，下一笔行情到达后会重算。
+    - 盘口缓存改为惰性维护：只有访问过 `self.option`（或直接读过 `_last_quotes`）的策略才逐 tick 记录买一卖一，其余策略每笔 tick 不再写入；模拟 tick 不含盘口，不写入。
+    - 新增示例 `examples/81_option_chain_greeks.py`：合成商品期货、期权与现货指数，做多平值跨式并每日用期货对冲 Delta，不联网。
+- **策略上的期权对象 `self.option` 与公开的 `Strategy.get_projected_position`**：`self.option` 提供 `expiries`、`contracts`、`chain`、`positions`、`days_to_expiry`，按标的列出已登记的期权合约、到期日、期权链（含最新价、持仓、投影持仓）与期权持仓，回测、模拟盘、实盘柜台口径一致；首次访问时才创建，不访问时行为不变、也不逐笔写盘口，访问器不入存档。`Strategy.get_projected_position(symbol=None)` 公开已有的投影持仓读数（已结算持仓叠加在途委托与本次回调刚提交的委托），对股票、期货同样可用。定价与 Greeks 见下一条。`Instrument` 新增只读属性 `option_type`、`strike_price`、`expiry_date`，`run_live` 的合约快照因此能读到期权的类型、行权价、到期日与标的。
+- **下单前检查 `pre_trade_checks`**：`run_backtest(pre_trade_checks=[...])` 与 `run_live(pre_trade_checks=[...])` 可以注册自己的下单前检查（单笔数量上限、报单频率、自成交、开仓次数等），不需要改引擎。一条检查是一个可调用对象 `check(order, strategy)`，`order` 是只读的 `akquant.PreTradeOrder`（标的、买卖、已定出的数量、限价、参考价、委托类型、开平、只减仓、标签、策略 id），返回 `None` 放行、返回字符串拒单。
+    - 回测、模拟盘、实盘柜台三种运行方式走同一套逻辑，对本次运行的全部策略（含各槽位）生效：在数量已定、拆开平腿之前按列表顺序执行，第一条拒单即停；先于策略级限额与内置风控，被拒的委托不再进入它们。一笔会拆成平仓加开仓两条腿的反手单只检查一次。
+    - 拒单的呈现与内置风控拒单相同：回测与模拟盘里委托记为 Rejected（`reject_reason` 为 `"<检查名>: <原因>"`）、触发 `on_order` + `on_reject`、发 `risk` 流事件；实盘柜台下不向柜台报单，触发 `on_order` + `on_reject`，下单回执为空且 `failure="rejected"`。
+    - 检查抛异常或返回值不是 `None` / 字符串时：回测抛出并终止；模拟盘与实盘按拒单处理并记日志，不在检查失效时放行。
+    - 检查不能修改委托。`place_bracket` 的止损止盈子单、强制平仓、到期处理、模拟盘下外部信号通道送入的委托与撤单不经过检查；止损单在提交时检查一次，触发后不再检查（实盘柜台下被拒的止损单不登记进本地簿）。
+    - 减仓、平仓委托同样经过检查。`close_position` / `order_target*(…, 0)` 平仓前要先撤 bracket 止损止盈子单：有检查时先检查平仓委托，被拒则子单不撤。
+    - 检查应当无状态：同一个检查对象被本次运行的全部策略共用。它针对经策略公开下单接口提交的委托，不是防范策略代码本身的安全边界。
+    - 不传或传空列表时行为与结果同之前完全一致。检查列表不入存档，运行结束后也不留在策略实例上；`run_from_checkpoint` 同样接受 `pre_trade_checks`，续跑时需重新传入，不传则续跑段没有检查；`run_grid_search` 多进程时检查须可 pickle。
+- **期权定价模块 `akquant.option`**：Black-76 欧式定价与 Greeks、美式期货期权的 BAW 近似、隐含波动率、按认购-认沽平价反推远期，以及期货交易所期权代码解析（覆盖大商所、郑商所、上期所、能源中心、广期所、中金所的代码格式，含大商所、郑商所月度期权）。Black-76 部分在 Rust 中批量计算、长数组多线程，6 核机器上 5 万个合约求隐含波动率约 10 毫秒；隐含波动率按波动率步长收敛，深度实值、深度虚值等 vega 极小的合约也能解到 1e-6 以内。顶层导出，可直接用 `aq.option`。
+- **`Tick` 增加一档盘口 `bid_price` / `ask_price` / `bid_volume` / `ask_volume`**：构造时以关键字参数传入，不传为 `None`，原有构造方式不变；旧版本 pickle / 存档中的 `Tick` 还原为无报价。CTP 网关按 `BidPrice1` / `AskPrice1` / `BidVolume1` / `AskVolume1` 填充，CTP 表示无报价的 DBL_MAX 或 0 转为 `None`。
+
+### Fixed
+- **实盘柜台下没给数量的止损单不生效**：`sell(trigger_price=...)` 这类不给数量的止损单在回测里按持仓挂出，实盘柜台（`broker_live`）下却以数量 0 登记进本地止损簿，触发时报不出任何委托，等于没有止损，也没有任何提示。现在登记前先按普通单的口径定出数量（卖出取可用持仓，买入走 sizer）；定出的数量不为正时不登记、返回空回执并记一条告警。给了数量的止损单不受影响。
+
+### Changed
+- **期权卖方保证金改为模型接口**：四种保证金模型（`RATIO`、`CHINA_SINGLE_LEG`、`US_BROKER_SINGLE_LEG`、`US_BROKER_SINGLE_LEG_VOL_ADJUSTED`）由引擎里的一段分支改写为四个独立的内置模型，计算时模型还能拿到标的合约。计算结果不变，`option_margin_model` 的取值与缺省值不变；这是为后续加入交易所口径的模型做准备。
 
 ## [0.4.10] - 2026-12-01
 

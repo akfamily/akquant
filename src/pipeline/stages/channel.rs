@@ -86,28 +86,7 @@ fn process_order_request(engine: &mut Engine, py: Python<'_>, mut order: Order) 
             )
     };
     if let Err(err) = check_result {
-        order.status = OrderStatus::Rejected;
-        order.reject_reason = err.to_string();
-        order.updated_at = current_time;
-
-        let mut risk_payload = HashMap::new();
-        risk_payload.insert("order_id", order.id.clone());
-        risk_payload.insert("symbol", order.symbol.clone());
-        risk_payload.insert("reason", order.reject_reason.clone());
-        risk_payload.insert(
-            "owner_strategy_id",
-            order.owner_strategy_id.clone().unwrap_or_default(),
-        );
-        engine.emit_stream_event(
-            py,
-            "risk",
-            Some(order.symbol.as_str()),
-            "warn",
-            risk_payload,
-        );
-        let _ = engine
-            .event_manager
-            .send(Event::ExecutionReport(order, None));
+        reject_order_request(engine, py, order, err.to_string(), current_time);
     } else {
         let mut order_payload = HashMap::new();
         order_payload.insert("order_id", order.id.clone());
@@ -130,6 +109,39 @@ fn process_order_request(engine: &mut Engine, py: Python<'_>, mut order: Order) 
         let _ = engine.event_manager.send(Event::OrderValidated(order));
     }
 }
+/// 把一张订单请求按拒单了结: 发 `risk` 流事件, 再发拒单的执行回报(由订单账本
+/// 产出 `on_order` + `on_reject`)。内置风控拒单与下单前检查拒单共用。
+fn reject_order_request(
+    engine: &mut Engine,
+    py: Python<'_>,
+    mut order: Order,
+    reason: String,
+    current_time: i64,
+) {
+    order.status = OrderStatus::Rejected;
+    order.reject_reason = reason;
+    order.updated_at = current_time;
+
+    let mut risk_payload = HashMap::new();
+    risk_payload.insert("order_id", order.id.clone());
+    risk_payload.insert("symbol", order.symbol.clone());
+    risk_payload.insert("reason", order.reject_reason.clone());
+    risk_payload.insert(
+        "owner_strategy_id",
+        order.owner_strategy_id.clone().unwrap_or_default(),
+    );
+    engine.emit_stream_event(
+        py,
+        "risk",
+        Some(order.symbol.as_str()),
+        "warn",
+        risk_payload,
+    );
+    let _ = engine
+        .event_manager
+        .send(Event::ExecutionReport(order, None));
+}
+
 /// 记下订单品种在创建时间片的时段(只记非连续竞价), 供日终 Day 单豁免判断:
 /// 收盘时刻及之后、在非连续竞价时段下的单属于下一交易日。
 fn record_creation_session(engine: &mut Engine, order: &Order) {
@@ -240,7 +252,16 @@ impl Processor for ChannelProcessor {
                             });
                             engine.sim_tick_open_orders.insert(order.id.clone());
                         }
-                        pending_order_requests.push(order)
+                        // 下单前检查已经拒掉的单(提交时就带着拒单原因): 直接按拒单
+                        // 了结, 不进策略级限额与内置风控规则, 也不参与下面的排序
+                        // 与分阶段撮合。
+                        if !order.reject_reason.is_empty() {
+                            let reason = std::mem::take(&mut order.reject_reason);
+                            let current_time = engine.context_timestamp();
+                            reject_order_request(engine, py, order, reason, current_time);
+                        } else {
+                            pending_order_requests.push(order)
+                        }
                     }
                     Event::OrderValidated(order) => {
                         record_creation_session(engine, &order);
@@ -592,6 +613,99 @@ mod tests {
             assert_eq!(
                 engine.state.order_manager.current_step_rejected_orders.len(),
                 1
+            );
+        });
+    }
+
+    /// 流事件里 risk 类事件的拒单原因(按发出顺序)。
+    fn risk_stream_reasons(py: pyo3::Python<'_>, events: &pyo3::Py<PyList>) -> Vec<String> {
+        events
+            .bind(py)
+            .iter()
+            .filter(|ev| {
+                ev.get_item("event_type")
+                    .and_then(|t| t.extract::<String>())
+                    .is_ok_and(|t| t == "risk")
+            })
+            .map(|ev| {
+                ev.get_item("payload")
+                    .and_then(|p| p.get_item("reason"))
+                    .and_then(|s| s.extract::<String>())
+                    .unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pre_rejected_order_request_is_rejected_without_builtin_checks() {
+        pyo3::Python::initialize();
+        pyo3::Python::attach(|py| {
+            let (mut engine, _cancels, events) = instrumented_engine(py);
+            // 内置的策略级限额也会拒这张单(100 股 > 上限 1): 原因必须是带进来的那一条,
+            // 且限额触发后的"只减仓"不被激活。
+            engine
+                .strategy_max_order_size_limits
+                .insert("_default".to_string(), dec!(1));
+            engine
+                .strategy_reduce_only_after_risk
+                .insert("_default".to_string());
+            let mut order = market_buy("p1");
+            order.owner_strategy_id = Some("_default".to_string());
+            order.reject_reason = "max_lots: too many".to_string();
+            engine
+                .event_manager
+                .send(Event::OrderRequest(order))
+                .unwrap();
+
+            run_channel(&mut engine, py);
+
+            let rejected = &engine.state.order_manager.current_step_rejected_orders;
+            assert_eq!(rejected.len(), 1);
+            assert_eq!(rejected[0].id, "p1");
+            assert_eq!(rejected[0].status, OrderStatus::Rejected);
+            assert_eq!(rejected[0].reject_reason, "max_lots: too many");
+            // 没有交给撮合器: 在途列表里没有这张单的未了结记录
+            assert!(
+                engine
+                    .state
+                    .order_manager
+                    .active_orders
+                    .iter()
+                    .all(|o| o.status == OrderStatus::Rejected)
+            );
+            assert_eq!(
+                risk_stream_reasons(py, &events),
+                vec!["max_lots: too many".to_string()]
+            );
+            // 没有"已受理"(New)的 order 流事件, 只有拒单回报那一条
+            assert_eq!(order_stream_statuses(py, &events), vec!["Rejected"]);
+            assert!(engine.strategy_reduce_only_active.is_empty());
+        });
+    }
+
+    #[test]
+    fn order_request_without_reason_still_runs_builtin_checks() {
+        pyo3::Python::initialize();
+        pyo3::Python::attach(|py| {
+            let (mut engine, _cancels, events) = instrumented_engine(py);
+            engine
+                .strategy_max_order_size_limits
+                .insert("_default".to_string(), dec!(1));
+            let mut order = market_buy("b1");
+            order.owner_strategy_id = Some("_default".to_string());
+            engine
+                .event_manager
+                .send(Event::OrderRequest(order))
+                .unwrap();
+
+            run_channel(&mut engine, py);
+
+            let rejected = &engine.state.order_manager.current_step_rejected_orders;
+            assert_eq!(rejected.len(), 1);
+            assert_ne!(rejected[0].reject_reason, "");
+            assert_eq!(
+                risk_stream_reasons(py, &events),
+                vec![rejected[0].reject_reason.clone()]
             );
         });
     }

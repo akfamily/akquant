@@ -55,6 +55,7 @@ from .indicator_identity import normalize_freq_label
 from .indicator_recording import IndicatorRecorder, declare_plotted_indicators
 from .log import get_logger as _get_logger
 from .params import ParamModel, ParamSpec, legacy_init_warning_message
+from .pre_trade import exempt_next_order_from_pre_trade_checks
 from .sizer import FixedSize, Sizer
 from .strategy_events import (
     flush_pending_order_events as _flush_pending_order_events_impl,
@@ -211,6 +212,7 @@ if TYPE_CHECKING:
     from .ml.model import QuantModel
     from .precomputed import PrecomputedIndicator
     from .strategy_drawing import DrawingApi
+    from .strategy_option import OptionApi
     from .strategy_stats import StrategyStats
 
 # 实盘 subscribe() 告警用: 与 strategy_logging 的 "strategy" 通道同源。
@@ -432,6 +434,9 @@ class Strategy:
     #: simulate_ticks 是否打开(回测入口每次写实例属性); 其余入口(实盘、续跑)取这里的
     #: 缺省值, 热路径只读一个布尔属性
     _framework_simulated_ticks: bool = False
+    #: 本次运行的下单前检查(run_backtest / run_live 的 pre_trade_checks, 每次运行都
+    #: 写实例属性); 不传时为空元组, 下单路径只读这一个属性。不入存档、不随 pickle 带走
+    _framework_pre_trade_checks: Tuple[Any, ...] = ()
     #: 本次运行是否收到过 tick(真实与模拟都算), 供回测结束时判断 on_tick 是否从未
     #: 触发; 收到第一个 tick 时写一次 True, 每次回测开始时复位
     _framework_tick_seen: bool = False
@@ -785,6 +790,13 @@ class Strategy:
         # 运行信息属于"这一次运行", 不是策略状态: 不入存档, 也不随 pickle 带到别处;
         # 续跑与子进程里由运行入口按本次传入的值重新写入。
         state.pop("_framework_run_info", None)
+        # 下单前检查同样属于"这一次运行"(且可能是不可 pickle 的闭包): 续跑与子进程里
+        # 回到类上的缺省值(没有检查), 由运行入口按本次传入的值重新写入。
+        state.pop("_framework_pre_trade_checks", None)
+        # 期权访问器只是绑着策略的读取入口, 不是策略状态: 不入存档, 用到时再惰性创建。
+        state.pop("_option_api", None)
+        # 盘口缓存是行情派生态, 也不入存档: 恢复后首次读取时按当前 tick 重建。
+        state.pop("_last_quotes_store", None)
         if "current_bar" in state:
             del state["current_bar"]
         if "current_tick" in state:
@@ -853,6 +865,8 @@ class Strategy:
         self._framework_run_info = EMPTY_RUN_INFO
         # 恢复出来的实例不在任何实盘会话里, 直到再次交给 run_live
         self._framework_is_live = False
+        # 不入存档(见 __getstate__); 即使旧对象的 state 里带着也丢弃
+        self.__dict__.pop("_framework_pre_trade_checks", None)
         # 注意判 state 而非 self.__dict__: __new__ 已预置 _cost_config 默认,
         # 故必须看"传入 snapshot 是否带 _cost_config"来区分新旧格式。
         if "_cost_config" not in state:
@@ -1438,6 +1452,24 @@ class Strategy:
         如果当前没有 Bar 或 Tick，则返回 None.
         """
         return _now_impl(self)
+
+    @property
+    def _last_quotes(self) -> Dict[str, Tuple[Optional[float], Optional[float]]]:
+        """各标的最近一笔 tick 的 (买一价, 卖一价), 无报价的一侧为 None.
+
+        首次读取时创建并开始逐笔记录: 不访问 ``self.option``、也不读本属性的
+        策略, tick 路径不为它维护盘口缓存。在 tick 回调里第一次读取时, 以当前
+        tick 的报价作为起点; 模拟 tick 不含盘口, 不补种。
+        """
+        store = self.__dict__.get("_last_quotes_store")
+        if store is None:
+            store = {}
+            self.__dict__["_last_quotes_store"] = store
+            tick = self.current_tick
+            simulated = getattr(self, "_framework_simulated_ticks", False)
+            if tick is not None and not simulated:
+                store[tick.symbol] = (tick.bid_price, tick.ask_price)
+        return store
 
     def set_history_depth(self, depth: int) -> None:
         """
@@ -3352,6 +3384,22 @@ class Strategy:
         """
         return _get_available_position_impl(self, symbol)
 
+    def get_projected_position(self, symbol: Optional[str] = None) -> float:
+        """
+        获取指定标的的投影持仓: 已结算持仓叠加在途委托的预期效果.
+
+        含已报未成的委托, 以及本次回调里刚提交的委托, 所以同一回调内连续下单后
+        读到的是"仓位最终会落在哪"。回测、模拟盘与实盘柜台口径一致; 实盘柜台下只
+        计本策略经本会话报出的委托。
+
+        Args:
+            symbol: 标的代码 (如果不填, 默认使用当前 Bar/Tick 的 symbol)
+
+        Returns:
+            float: 投影持仓数量 (正数为多头, 负数为空头)
+        """
+        return float(self.execution.get_projected_position(symbol))
+
     def get_position_detail(self, symbol: Optional[str] = None) -> PositionDetail:
         """
         获取指定标的的持仓明细.
@@ -3392,6 +3440,10 @@ class Strategy:
     ) -> None:
         """设置策略可访问的标的属性快照."""
         self._instrument_snapshots = dict(snapshots)
+        # 登记表变了(开跑、实盘运行中新登记合约): 期权定价缓存随之失效
+        api = self.__dict__.get("_option_api")
+        if api is not None:
+            api._invalidate()
 
     def get_instrument(self, symbol: str) -> InstrumentSnapshot:
         """返回单个标的属性快照."""
@@ -3750,26 +3802,30 @@ class Strategy:
         take_profit_price = bracket["take_profit_price"]
         time_in_force = cast(Optional[TimeInForce], bracket["time_in_force"])
 
+        # 止损止盈子单由框架代为提交, 不经过下单前检查(与引擎生成子单的回测一致);
+        # 进场单在 place_bracket 里已经检查过。
         if stop_trigger_price is not None:
             # self.sell() 现返回 OrderReceipt；取其 .primary 落地为下方 place_oco
             # 使用的单一订单号字符串（与 place_bracket 的规整方式一致）。
-            stop_receipt = self.sell(
-                symbol=symbol,
-                quantity=quantity,
-                trigger_price=float(stop_trigger_price),
-                time_in_force=time_in_force,
-                tag=cast(Optional[str], bracket["stop_tag"]),
-            )
+            with exempt_next_order_from_pre_trade_checks():
+                stop_receipt = self.sell(
+                    symbol=symbol,
+                    quantity=quantity,
+                    trigger_price=float(stop_trigger_price),
+                    time_in_force=time_in_force,
+                    tag=cast(Optional[str], bracket["stop_tag"]),
+                )
             stop_order_id = str(getattr(stop_receipt, "primary", stop_receipt))
 
         if take_profit_price is not None:
-            take_receipt = self.sell(
-                symbol=symbol,
-                quantity=quantity,
-                price=float(take_profit_price),
-                time_in_force=time_in_force,
-                tag=cast(Optional[str], bracket["take_profit_tag"]),
-            )
+            with exempt_next_order_from_pre_trade_checks():
+                take_receipt = self.sell(
+                    symbol=symbol,
+                    quantity=quantity,
+                    price=float(take_profit_price),
+                    time_in_force=time_in_force,
+                    tag=cast(Optional[str], bracket["take_profit_tag"]),
+                )
             take_order_id = str(getattr(take_receipt, "primary", take_receipt))
 
         if stop_order_id and take_order_id:
@@ -4050,6 +4106,20 @@ class Strategy:
 
             api = DrawingApi(self)
             self._drawing_api = api
+        return api
+
+    @property
+    def option(self) -> "OptionApi":
+        """期权入口(合约、期权链、持仓、距到期天数、定价与对冲).
+
+        实现见 ``strategy_option``.
+        """
+        api = getattr(self, "_option_api", None)
+        if api is None:
+            from .strategy_option import OptionApi
+
+            api = OptionApi(self)
+            self._option_api = api
         return api
 
     def _inject_cost_config(
