@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.11] - 2026-12-02
 
 ### Added
 - **策略侧期权方法：期权链扩列、`greeks`、`select`、`portfolio_greeks` 与 `hedge_delta`**：定价内核接上 `self.option`，期权策略可以直接按标的或合约取隐含波动率与 Greeks、选合约、汇总组合 Greeks 并用期货对冲 Delta。
