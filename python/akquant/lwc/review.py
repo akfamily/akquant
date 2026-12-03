@@ -37,6 +37,7 @@ def plot_kline_review(
     filename: str = "akquant_review.html",
     theme: str = "light",
     initial_symbol: Optional[str] = None,
+    symbol_names: Optional[Mapping[str, str]] = None,
     show: bool = False,
     include_indicators: bool = True,
     hide_price: bool = False,
@@ -53,6 +54,8 @@ def plot_kline_review(
     :param filename: 输出 HTML 路径.
     :param theme: ``"light"`` 或 ``"dark"``.
     :param initial_symbol: 初始展示的标的;缺省为首个.
+    :param symbol_names: 可选, ``{标的代码: 名称}`` 映射。命中的标的在下拉框里
+        显示为 ``代码 · 名称``; 未命中的照旧只显示代码, 不传时行为不变.
     :param show: 是否在浏览器中打开.
     :param include_indicators: 是否把策略上报的指标按 pane 画成副图/主图叠加.
     :param hide_price: 初始是否隐藏价格 K 线(买卖点照常显示); 只对带 candle 指标
@@ -73,6 +76,7 @@ def plot_kline_review(
         result,
         market_data,
         symbols=symbols,
+        symbol_names=symbol_names,
         include_indicators=include_indicators,
         include_drawings=include_drawings,
         indicator_freqs=indicator_freqs,

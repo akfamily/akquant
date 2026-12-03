@@ -14,7 +14,7 @@ from typing import Any, Optional, Union, cast
 
 import pandas as pd
 
-from ..plot._market_data import extract_symbol_market_data
+from ..plot._market_data import extract_symbol_market_data, resolve_symbol_name
 
 # lightweight-charts UTCTimestamp 以秒计;pandas Timestamp.value 是纳秒。
 _NS_PER_SEC = 1_000_000_000
@@ -194,6 +194,7 @@ def build_review_payload(
     market_data: Union[pd.DataFrame, dict[str, pd.DataFrame]],
     symbols: Optional[list[str]] = None,
     *,
+    symbol_names: Optional[Mapping[str, str]] = None,
     include_indicators: bool = True,
     include_drawings: bool = True,
     indicator_freqs: Optional[Sequence[Optional[str]]] = None,
@@ -205,6 +206,9 @@ def build_review_payload(
         时其指标随各标的一并输出).
     :param market_data: 单表或 ``{symbol: df}`` 行情.
     :param symbols: 可选,限定渲染的标的;默认取全部可用标的.
+    :param symbol_names: 可选, ``{标的代码: 名称}`` 映射。命中的标的在 payload
+        里多一个 ``name`` 键, 供页面显示成 ``代码 · 名称``; 未命中或名称为空的
+        标的照旧只有代码, 不传时 payload 与之前完全一致.
     :param include_indicators: 是否把策略上报的指标(``self.I`` /
         ``record_indicator``)按 pane 带进 payload;关掉时各段仍给空列表。
     :param include_drawings: 是否把策略 ``self.draw`` 的绘图对象与表格带进
@@ -268,17 +272,19 @@ def build_review_payload(
             if drawings
             else ([], [])
         )
-        series.append(
-            {
-                "symbol": sym,
-                "candles": candles,
-                "volume": volume,
-                "markers": markers,
-                "indicators": indicators,
-                "drawings": shapes,
-                "tables": tables,
-            }
-        )
+        entry: dict[str, Any] = {
+            "symbol": sym,
+            "candles": candles,
+            "volume": volume,
+            "markers": markers,
+            "indicators": indicators,
+            "drawings": shapes,
+            "tables": tables,
+        }
+        display_name = resolve_symbol_name(sym, symbol_names)
+        if display_name is not None:
+            entry["name"] = display_name
+        series.append(entry)
     if not series:
         raise ValueError(
             "无法构建复盘数据:未找到任何标的的有效 OHLC 行情。"

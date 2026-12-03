@@ -2,6 +2,8 @@
 
 import base64
 import datetime
+import html
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Optional, Union, cast
 
 import pandas as pd
@@ -27,6 +29,7 @@ from ..analysis.benchmark import (
 from ..utils import format_metric_value
 from ._market_data import (
     extract_symbol_market_data,
+    format_symbol_label,
     normalize_market_data_frame,
     resolve_market_data_column,
 )
@@ -924,6 +927,7 @@ def _build_chart_html_sections(
     result: Any,
     market_data: Optional[Union[pd.DataFrame, dict[str, pd.DataFrame]]] = None,
     plot_symbol: Optional[str] = None,
+    symbol_names: Optional[Mapping[str, str]] = None,
     include_trade_kline: bool = True,
     include_indicators: bool = False,
     indicator_name: Optional[str] = None,
@@ -1095,10 +1099,14 @@ def _build_chart_html_sections(
         if symbol:
             symbol_data = _extract_symbol_market_data(market_data, symbol)
             if not symbol_data.empty:
+                label = html.escape(
+                    format_symbol_label(symbol, symbol_names), quote=False
+                )
                 fig_strategy = plot_strategy(
                     result=result,
                     symbol=symbol,
                     data=symbol_data,
+                    title=f"Strategy Analysis: {label}",
                     theme="light",
                     show=False,
                 )
@@ -1568,7 +1576,9 @@ def _build_chart_html_sections(
 
 
 def _build_analysis_table_sections(
-    result: Any, compact_currency: bool = True
+    result: Any,
+    compact_currency: bool = True,
+    symbol_names: Optional[Mapping[str, str]] = None,
 ) -> dict[str, str]:
     """Build attribution/exposure/capacity HTML tables."""
     overview_cards: list[tuple[str, str]] = []
@@ -1679,8 +1689,16 @@ def _build_analysis_table_sections(
             "total_commission",
         ]
         cols = [c for c in cols if c in attribution_df.columns]
+        attribution_view = attribution_df[cols].copy()
+        if symbol_names and "group" in attribution_view.columns:
+            attribution_view["group"] = [
+                format_symbol_label(value, symbol_names)
+                if pd.notna(value)
+                else value
+                for value in attribution_view["group"]
+            ]
         attribution_view = _rename_table_columns(
-            attribution_df[cols],
+            attribution_view,
             {
                 "group": "分组 (Group)",
                 "trade_count": "交易次数 (Trade Count)",
@@ -1905,6 +1923,7 @@ def plot_report(
     indicator_include_warmup: bool = True,
     benchmark: Optional[Union[str, pd.Series]] = None,
     curve_freq: str = "D",
+    symbol_names: Optional[Mapping[str, str]] = None,
 ) -> None:
     """
     生成类似 QuantStats 的整合版 HTML 报告 (中文优化版).
@@ -1921,6 +1940,9 @@ def plot_report(
     :param indicator_include_warmup: 是否在指标报告区块中保留预热点
     :param benchmark: 基准收益序列 (pd.Series) 或基准标识字符串
     :param curve_freq: 曲线频率，默认 "D" 为日频末值，"raw" 为原始频率
+    :param symbol_names: 可选，``{标的代码: 名称}`` 映射。命中的标的在归因表与
+        K 线复盘图标题里显示为 ``代码 · 名称``；未命中的照旧只有代码，不传时
+        报告与之前完全一致。
     """
     if not check_plotly():
         return
@@ -1936,6 +1958,7 @@ def plot_report(
         result=result,
         market_data=market_data,
         plot_symbol=plot_symbol,
+        symbol_names=symbol_names,
         include_trade_kline=include_trade_kline,
         include_indicators=include_indicators,
         indicator_name=indicator_name,
@@ -1945,7 +1968,7 @@ def plot_report(
         curve_freq=normalized_curve_freq,
     )
     analysis_sections = _build_analysis_table_sections(
-        result, compact_currency=compact_currency
+        result, compact_currency=compact_currency, symbol_names=symbol_names
     )
 
     # 4. Assemble HTML

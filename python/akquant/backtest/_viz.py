@@ -113,6 +113,7 @@ class VizNamespace:
         indicator_include_warmup: bool = True,
         benchmark: Optional[Union[str, pd.Series]] = None,
         curve_freq: str = "D",
+        symbol_names: Optional[Mapping[str, str]] = None,
     ) -> None:
         """生成 akquant 原生全量 HTML 报告(便捷入口).
 
@@ -133,6 +134,9 @@ class VizNamespace:
         :param indicator_include_warmup: 指标区块是否保留预热点.
         :param benchmark: 基准收益序列或标识字符串.
         :param curve_freq: 曲线频率,``D`` 为日频末值,``raw`` 为原始频率.
+        :param symbol_names: 可选, ``{标的代码: 名称}`` 映射。命中的标的在归因表与
+            K 线复盘图标题里显示为 ``代码 · 名称``; 未命中的照旧只有代码, 不传时
+            报告与之前完全一致.
         """
         try:
             from ..plot.report import plot_report
@@ -154,6 +158,7 @@ class VizNamespace:
             indicator_include_warmup=indicator_include_warmup,
             benchmark=benchmark,
             curve_freq=curve_freq,
+            symbol_names=symbol_names,
         )
 
     def quantstats(
@@ -201,6 +206,7 @@ class VizNamespace:
         filename: str = "akquant_review.html",
         theme: str = "light",
         initial_symbol: Optional[str] = None,
+        symbol_names: Optional[Mapping[str, str]] = None,
         show: bool = False,
         include_indicators: bool = True,
         hide_price: bool = False,
@@ -220,6 +226,8 @@ class VizNamespace:
         :param filename: 输出 HTML 路径.
         :param theme: ``"light"`` 或 ``"dark"``.
         :param initial_symbol: 初始展示标的;缺省为首个.
+        :param symbol_names: 可选, ``{标的代码: 名称}`` 映射。命中的标的在下拉框里
+            显示为 ``代码 · 名称``; 未命中的照旧只显示代码, 不传时行为不变.
         :param show: 是否在浏览器中打开.
         :param include_indicators: 是否把 ``self.I`` / ``record_indicator`` 上报的
             指标按 pane 画到图上(主图叠加 / 成交量之下的副图);默认开。
@@ -245,6 +253,7 @@ class VizNamespace:
             filename=filename,
             theme=theme,
             initial_symbol=initial_symbol,
+            symbol_names=symbol_names,
             show=show,
             include_indicators=include_indicators,
             hide_price=hide_price,
