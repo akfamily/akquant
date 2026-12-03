@@ -234,6 +234,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`import akquant` 不再加载柜台适配器，也不再发现和导入 broker 插件**：内置网关（`ctp`、`replay`）与 `akquant.brokers` 入口点插件的注册，由导入时改为第一次用到网关注册表时（`run_live`、`create_gateway_bundle`、`register_broker`、`get_broker_builder`、`list_registered_brokers` 等），与策略加载器插件的做法一致。装有 broker 插件的环境里，只做回测的进程不再连带导入插件的 HTTP、WebSocket 依赖，`import akquant` 约快 110 毫秒（本机实测 680 → 565 毫秒）。用法不变：用户登记的同名网关仍覆盖内置的；`from akquant.gateway import CTPTraderGateway` 等写法照常可用。依赖“导入 akquant 时插件代码已执行”这一副作用的代码需要改为显式导入插件包。
 - **下单回执与品种类型归一化的定义挪出网关包**：`OrderReceipt`、`OrderLeg` 定义在 `akquant.execution.receipt`，`normalize_asset_type` 定义在 `akquant.execution.asset_type`。`akquant.OrderReceipt`、`akquant.gateway.order_receipt`、`akquant.gateway.broker_models` 等既有导入路径照常可用，取到的是同一个对象。
 
+### Added
+- **实盘策略状态持久化 `run_live(state_file=...)`**：策略类属性 `state_variables` 声明要保存的属性，每批成交派发之后、停止时与调用 `self.save_state()` 时写入 JSON 文件（先写临时文件再替换），重启后在全部策略的 `on_start` 与历史预热之后恢复，进程重启不再丢失已开仓标记、计数器等策略变量。启动时校验声明的属性存在且能写入 JSON；恢复完成前不保存，启动失败不会用初始值覆盖原文件。持仓仍以柜台为准。
+
 ## [0.3.95] - 2026-11-21
 
 > 规则版本仍为 2.5.0，回测结果不变。
