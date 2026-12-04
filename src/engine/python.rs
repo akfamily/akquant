@@ -1466,6 +1466,27 @@ impl Engine {
             .set_stock_validation_options(enforce_tick_size);
     }
 
+    /// 设置涨跌停撮合拦截
+    ///
+    /// :param enabled: 是否启用; 启用后从 bar 的自定义数值列读取涨跌停价
+    /// :param mode: ``"strict"`` 触板即拦(缺省) / ``"one_word"`` 一字板才拦
+    /// :param limit_up_key: 涨停价在 bar 自定义字段里的列名
+    /// :param limit_down_key: 跌停价在 bar 自定义字段里的列名
+    fn set_stock_price_limit_options(
+        &mut self,
+        enabled: bool,
+        mode: &str,
+        limit_up_key: &str,
+        limit_down_key: &str,
+    ) {
+        self.execution_model.set_stock_price_limit_options(
+            enabled,
+            mode,
+            limit_up_key,
+            limit_down_key,
+        );
+    }
+
     /// 设置基金费率规则
     ///
     /// :param commission_rate: 佣金率

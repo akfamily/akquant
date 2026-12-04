@@ -715,22 +715,44 @@ BacktestConfig (回测场景)
 | 交易时段 | `run_backtest(sessions=...)` 按品种前缀指定 | 资产类型默认时段表 | `CN_STOCK` / `CN_FUTURES_DAY` / `CN_OPTION` / `ALWAYS_OPEN` |
 | 市场路由 | `use_china_futures_market=False` 或混合资产回落 | `use_china_futures_market=True` 且纯期货 | `use_simple_market` |
 
-中国股票扩展（`BacktestConfig.china_stock`）的委托校验开关：
+中国股票扩展（`BacktestConfig.china_stock`）的撮合校验开关：
 
 | 配置项 | 字段 | 默认值 | 说明 |
 |---|---|---|---|
 | 委托价 tick 对齐校验 | `ChinaStockConfig.enforce_tick_size` | `True` | 关掉后股票/基金的非对齐委托价不再被撮合拒单。与 `ChinaFuturesConfig.enforce_tick_size` 对称 |
+| 涨跌停撮合拦截 | `ChinaStockConfig.enforce_price_limit` | `False` | 开启后按行情里的涨跌停价拦截撮合，见下文 |
+| 涨跌停口径 | `ChinaStockConfig.price_limit_mode` | `"strict"` | `"strict"` 触板即拦（RQAlpha 口径）；`"one_word"` 只在整根 bar 贴板时才拦 |
+| 涨跌停价列名 | `ChinaStockConfig.limit_up_key` / `limit_down_key` | `"limit_up"` / `"limit_down"` | 行情 DataFrame 里自定义数值列的列名，随 bar 进入 `Bar.extra` |
 
 ```python
 from akquant import BacktestConfig, ChinaStockConfig, StrategyConfig
 
 config = BacktestConfig(
     strategy_config=StrategyConfig(initial_cash=100000.0),
-    china_stock=ChinaStockConfig(enforce_tick_size=False),  # 关闭 tick 校验
+    china_stock=ChinaStockConfig(
+        enforce_tick_size=False,       # 关闭 tick 校验
+        enforce_price_limit=True,      # 开启涨跌停拦截
+        price_limit_mode="strict",
+    ),
 )
 ```
 
 `enforce_tick_size` 缺省开启，非对齐委托价（如 `tick_size=0.01` 却传 `2.8314`）在回测撮合与实盘报单前都会被**拒单**而非静默取整——目的是让回测与实盘口径一致。需要自动对齐请用 `Strategy.round_to_tick()`，详见 [tick size 对齐指南](../advanced/tick_size_alignment.md)。
+
+`enforce_price_limit` 缺省关闭（不改变已有回测结果）。开启后，行情 DataFrame 里的 `limit_up` / `limit_down` 数值列（列名可配置）作为每根 bar 的涨跌停价：
+
+* 买单成交价达到涨停价、卖单达到跌停价时，本根 bar 不成交；成交价先被钳制到 `[跌停价, 涨停价]`，滑点不会产生板外成交价。
+* 命中时不拒单、不成交：`Day` 单继续挂着等后续 bar，`IOC` / `FOK` 当根撤销。
+* 该方向的涨跌停价缺失、为 `NaN` 或非正数时放行；不模拟排队位置，也不区分"封单量"。
+* `price_limit_mode="strict"`（缺省）只要成交价触板就拦，与 RQAlpha 的 `price_limit` 口径一致；`"one_word"` 只在整根 bar 贴板（买单：最低价仍在涨停；卖单：最高价仍在跌停）时才拦，盘中打开过板即放行。
+* 只作用于 bar 撮合：tick 事件、以及 `simulate_ticks` 生成的模拟 tick 不带涨跌停信息，不拦截。
+* 涨跌停价按每根 bar 读取，退市整理期、ST 等不同幅度的涨跌停板由行情数据本身给出即可：
+
+```python
+# 行情里带上每根 bar 的涨跌停价（数值列会随 extra 通道进入引擎）
+df["limit_up"] = close * 1.10
+df["limit_down"] = close * 0.90
+```
 
 口径说明：
 

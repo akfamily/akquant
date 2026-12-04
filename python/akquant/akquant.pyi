@@ -1237,6 +1237,23 @@ class Engine:
         """
         ...
 
+    def set_stock_price_limit_options(
+        self,
+        enabled: bool,
+        mode: str,
+        limit_up_key: str,
+        limit_down_key: str,
+    ) -> None:
+        r"""
+        设置涨跌停撮合拦截.
+
+        :param enabled: 是否启用; 启用后从 bar 的自定义数值列读取涨跌停价
+        :param mode: ``"strict"`` 触板即拦(缺省) / ``"one_word"`` 一字板才拦
+        :param limit_up_key: 涨停价在 bar 自定义字段里的列名
+        :param limit_down_key: 跌停价在 bar 自定义字段里的列名
+        """
+        ...
+
     def set_fund_fee_rules(
         self, commission_rate: float, transfer_fee: float, min_commission: float
     ) -> None:

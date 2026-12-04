@@ -507,6 +507,7 @@ class BacktestConfig:
     instruments: Optional[List[str]] = None
     instruments_config: Optional[Union[List[InstrumentConfig], Dict[str, InstrumentConfig]]] = None
     china_futures: Optional[ChinaFuturesConfig] = None
+    china_stock: Optional[ChinaStockConfig] = None
     china_options: Optional[ChinaOptionsConfig] = None
     benchmark: Optional[str] = None
     timezone: str = "Asia/Shanghai"
@@ -518,6 +519,38 @@ class BacktestConfig:
     bootstrap_sample_size: Optional[int] = None
     analysis_config: Optional[Dict[str, Any]] = None
 ```
+
+### `akquant.ChinaStockConfig`
+
+Stock/fund matching validation options, passed as `BacktestConfig.china_stock`:
+
+| Field | Default | Description |
+|---|---|---|
+| `enforce_tick_size` | `True` | Reject non-tick-aligned order prices before matching (mirrors `ChinaFuturesConfig.enforce_tick_size`) |
+| `enforce_price_limit` | `False` | Intercept matching at the daily price limit, see below |
+| `price_limit_mode` | `"strict"` | `"strict"` blocks fills once the trade price touches the limit (RQAlpha `price_limit` semantics); `"one_word"` only blocks when the whole bar sits at the limit |
+| `limit_up_key` / `limit_down_key` | `"limit_up"` / `"limit_down"` | Column names of the per-bar price limits in the market data frame; numeric extra columns reach the engine through `Bar.extra` |
+
+```python
+from akquant import BacktestConfig, ChinaStockConfig, StrategyConfig
+
+config = BacktestConfig(
+    strategy_config=StrategyConfig(initial_cash=100000.0),
+    china_stock=ChinaStockConfig(
+        enforce_tick_size=False,   # disable tick alignment rejection
+        enforce_price_limit=True,  # enable price-limit interception
+        price_limit_mode="strict",
+    ),
+)
+```
+
+`enforce_price_limit` is off by default so existing backtests are unchanged. When enabled, the `limit_up` / `limit_down` numeric columns (configurable names) provide the per-bar price limits:
+
+* A buy whose trade price reaches `limit_up`, or a sell whose trade price reaches `limit_down`, does not fill on that bar. The trade price is first clamped to `[limit_down, limit_up]`, so slippage never produces an out-of-band price.
+* A blocked order is not rejected: `Day` orders stay working for later bars, `IOC` / `FOK` orders are cancelled on that bar.
+* A missing, `NaN`, or non-positive limit on that side passes through; queue position / sealed size are not simulated.
+* `"strict"` (default) blocks on any touch of the limit; `"one_word"` only blocks when `bar.low` is still at `limit_up` (buys) or `bar.high` is still at `limit_down` (sells), i.e. the bar never left the board.
+* Bar matching only: tick events and simulated ticks (`simulate_ticks`) carry no price-limit information and are not intercepted.
 
 ### `akquant.StrategyConfig`
 

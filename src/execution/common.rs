@@ -1,5 +1,5 @@
 use crate::event::Event;
-use crate::execution::matcher::MatchContext;
+use crate::execution::matcher::{MatchContext, PriceLimitMode};
 use crate::log_context::{execution_order_context_from_event, render_log_message};
 use crate::model::{
     Order, OrderSide, OrderStatus, OrderType, PriceBasis, TimeInForce, Timer, Trade,
@@ -63,6 +63,49 @@ impl CommonMatcher {
                 .slippage
                 .calculate_price(base_price, order.quantity, order.side),
         }
+    }
+
+    /// 涨跌停撮合: 返回钳制到板内的成交价, 本根 bar 不允许该方向成交时返回 `None`。
+    ///
+    /// 先按买卖方向把成交价钳回 `[跌停价, 涨停价]`(滑点不应产生板外成交价),
+    /// 再按模式判定是否被板拦住: `Strict` 看成交价是否触板(半 tick 容差),
+    /// `OneWord` 看整根 bar 是否贴板(买盘要求最低价仍在涨停, 卖盘要求最高价仍在
+    /// 跌停)。该方向的涨跌停价缺失(数据没有这一列)时不拦。
+    fn apply_price_limit(
+        order: &Order,
+        bar: &crate::model::Bar,
+        price: Decimal,
+        ctx: &MatchContext,
+    ) -> Option<Decimal> {
+        let Some(spec) = ctx.price_limit else {
+            return Some(price);
+        };
+        let half_tick = ctx.instrument.tick_size() / Decimal::from(2);
+        let (clamped, blocked) = match order.side {
+            OrderSide::Buy => match spec.limit_up {
+                Some(limit_up) => {
+                    let clamped = price.min(limit_up);
+                    let blocked = match spec.mode {
+                        PriceLimitMode::Strict => clamped >= limit_up - half_tick,
+                        PriceLimitMode::OneWord => bar.low >= limit_up - half_tick,
+                    };
+                    (clamped, blocked)
+                }
+                None => (price, false),
+            },
+            OrderSide::Sell => match spec.limit_down {
+                Some(limit_down) => {
+                    let clamped = price.max(limit_down);
+                    let blocked = match spec.mode {
+                        PriceLimitMode::Strict => clamped <= limit_down + half_tick,
+                        PriceLimitMode::OneWord => bar.high <= limit_down + half_tick,
+                    };
+                    (clamped, blocked)
+                }
+                None => (price, false),
+            },
+        };
+        (!blocked).then_some(clamped)
     }
 
     fn update_trailing_trigger_with_bar(order: &mut Order, high: Decimal, low: Decimal) {
@@ -341,11 +384,15 @@ impl CommonMatcher {
                     _ => {}
                 }
 
-                // 4. Create Trade if executed
-                if let Some(price) = execute_price {
-                    // Apply Slippage
-                    let final_price = Self::apply_slippage(order, price, ctx);
+                // 4. 涨跌停拦截: 先把滑点后的成交价钳制回板内, 再判定是否被板拦住。
+                //    被拦住时不拒单、不成交, 订单保留(下方按 TIF 撤销 IOC/FOK)。
+                let execute_price = execute_price.and_then(|price| {
+                    let slipped = Self::apply_slippage(order, price, ctx);
+                    Self::apply_price_limit(order, bar, slipped, ctx)
+                });
 
+                // 5. Create Trade if executed
+                if let Some(final_price) = execute_price {
                     // Check Volume Limit
                     // 乘法溢出(量极大或比例 > 1)按不限制处理, 不 panic。
                     // 量限是整根 bar 共用的: raw = 成交量 * 比例 - 这根 bar 上先撮合的

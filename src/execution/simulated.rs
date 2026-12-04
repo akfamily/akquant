@@ -3,7 +3,7 @@ use crate::account::{
     stock_margin_ratio_override,
 };
 use crate::event::Event;
-use crate::execution::matcher::{ExecutionMatcher, MatchContext};
+use crate::execution::matcher::{ExecutionMatcher, MatchContext, PriceLimitMode, PriceLimitSpec};
 use crate::execution::slippage::{SlippageModel, ZeroSlippage};
 use crate::execution::{ExecutionClient, crypto, forex, futures, option, stock};
 use crate::log_context::{AkqLogContext, execution_order_context, render_log_message};
@@ -76,6 +76,28 @@ struct Uncross {
     ignore_volume: bool,
 }
 
+/// 涨跌停撮合拦截配置(来自 Python 侧 `ChinaStockConfig`)。
+#[derive(Debug, Clone)]
+struct StockPriceLimitConfig {
+    enabled: bool,
+    mode: PriceLimitMode,
+    /// `Bar.extra` 里的涨停价字段名。
+    limit_up_key: String,
+    /// `Bar.extra` 里的跌停价字段名。
+    limit_down_key: String,
+}
+
+impl Default for StockPriceLimitConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mode: PriceLimitMode::Strict,
+            limit_up_key: "limit_up".to_string(),
+            limit_down_key: "limit_down".to_string(),
+        }
+    }
+}
+
 /// 模拟交易所执行器 (Simulated Execution Client)
 /// 负责在内存中撮合订单 (回测模式)
 pub struct SimulatedExecutionClient {
@@ -92,6 +114,7 @@ pub struct SimulatedExecutionClient {
     // Matchers
     matchers: HashMap<AssetType, Box<dyn ExecutionMatcher>>,
     stock_enforce_tick_size: bool,
+    stock_price_limit: StockPriceLimitConfig,
     futures_enforce_tick_size: bool,
     futures_enforce_lot_size: bool,
     futures_validation_by_prefix: Vec<(String, Option<bool>, Option<bool>)>,
@@ -225,6 +248,39 @@ impl SimulatedExecutionClient {
         );
     }
 
+    /// 由 bar 的自定义字段构造本根 bar 的涨跌停价。
+    ///
+    /// 未启用、或该 bar 没带涨跌停列时返回 `None`(放行)。
+    fn price_limit_spec(
+        config: &StockPriceLimitConfig,
+        bar: &crate::model::Bar,
+    ) -> Option<PriceLimitSpec> {
+        if !config.enabled {
+            return None;
+        }
+        let limit_up = Self::extra_price(bar, &config.limit_up_key);
+        let limit_down = Self::extra_price(bar, &config.limit_down_key);
+        if limit_up.is_none() && limit_down.is_none() {
+            return None;
+        }
+        Some(PriceLimitSpec {
+            mode: config.mode,
+            limit_up,
+            limit_down,
+        })
+    }
+
+    /// 读取 `Bar.extra` 里的价格字段: 缺失、非有限数或非正数都按缺失处理。
+    fn extra_price(bar: &crate::model::Bar, key: &str) -> Option<Decimal> {
+        bar.extra.get(key).and_then(|value| {
+            if value.is_finite() && *value > 0.0 {
+                Decimal::from_f64(*value)
+            } else {
+                None
+            }
+        })
+    }
+
     pub fn new() -> Self {
         let mut matchers: HashMap<AssetType, Box<dyn ExecutionMatcher>> = HashMap::new();
         matchers.insert(AssetType::Stock, Box::new(stock::StockMatcher::default()));
@@ -249,6 +305,7 @@ impl SimulatedExecutionClient {
             order_queue: Vec::new(),
             matchers,
             stock_enforce_tick_size: true,
+            stock_price_limit: StockPriceLimitConfig::default(),
             futures_enforce_tick_size: true,
             futures_enforce_lot_size: true,
             futures_validation_by_prefix: Vec::new(),
@@ -753,6 +810,12 @@ impl SimulatedExecutionClient {
                             last_price: ctx.last_prices.get(&order.symbol).copied(),
                             simulated_ticks: self.simulated_ticks
                                 && matches!(event, Event::Tick(_)),
+                            price_limit: match event {
+                                Event::Bar(bar) => {
+                                    Self::price_limit_spec(&self.stock_price_limit, bar)
+                                }
+                                _ => None,
+                            },
                         };
                         let report_opt = matcher.match_order(order, &match_ctx);
                         if let Some(mut report) = report_opt {
@@ -1270,6 +1333,37 @@ impl ExecutionClient for SimulatedExecutionClient {
     fn set_stock_validation_options(&mut self, enforce_tick_size: bool) {
         self.stock_enforce_tick_size = enforce_tick_size;
         self.rebuild_stock_matcher();
+    }
+
+    fn set_stock_price_limit_options(
+        &mut self,
+        enabled: bool,
+        mode: &str,
+        limit_up_key: &str,
+        limit_down_key: &str,
+    ) {
+        let mode = match mode.trim().to_ascii_lowercase().as_str() {
+            "strict" => PriceLimitMode::Strict,
+            "one_word" | "oneword" | "one-word" => PriceLimitMode::OneWord,
+            other => {
+                log::warn!("未知的涨跌停撮合模式 '{other}', 按 strict 处理");
+                PriceLimitMode::Strict
+            }
+        };
+        let key_or_default = |key: &str, default: &str| {
+            let trimmed = key.trim();
+            if trimmed.is_empty() {
+                default.to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        self.stock_price_limit = StockPriceLimitConfig {
+            enabled,
+            mode,
+            limit_up_key: key_or_default(limit_up_key, "limit_up"),
+            limit_down_key: key_or_default(limit_down_key, "limit_down"),
+        };
     }
 
     fn set_futures_validation_options_by_prefix(
