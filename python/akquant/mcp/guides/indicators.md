@@ -7,12 +7,15 @@
 - **在 `on_start` 里声明**，不要放进 `on_bar`。`check_strategy` 遇到 `on_start`/`__init__` 以外的 `self.I` 调用会报 `i-call-outside-init`。参数化的指标（比如周期来自 `self.params`）在 `__init__` 里也能读到参数，但推荐写在 `on_start` 里：热启动恢复会重跑 `on_start` 而不重跑 `__init__`，引擎上下文也在 `on_start` 才就绪。
 - **用 `name=` 命名**。同一个策略里有多个同类指标时，名字不能重复，重复声明会直接报错。
 - **取值**：`ind[0]` 是当前 bar 的值（`ind.value` 是它的别名），`ind[n]` 是前 n 根的值。预热期或越界时返回 `None`，不抛异常，所以判空统一写 `if value is None`。
-- **多标的**：`on_bar` / `on_tick` 里 `ind[0]` 取当前标的。在 `on_timer`、`on_cross_section`、`on_bars` 等不属于某个标的的回调里，必须写 `ind.of(symbol)[0]`（支持 `[n]` 与多值分量），不写标的会报错。增量指标多标的用 `self.I(factory=lambda: EMA(20), name=...)`；`PrecomputedIndicator` 天然多标的，直接传实例。
+- **多标的**：`on_bar` / `on_tick` 里 `ind[0]` 取当前标的。在 `on_timer`、`on_cross_section`、`on_bars` 等不属于某个标的的回调里，必须写 `ind.of(symbol)[0]`（支持 `[n]` 与多值分量），不写标的会报错。
+- **多标的声明**：内置的增量指标（`EMA`、`MACD` 等）一个实例只能服务一个标的。回测或实盘的标的多于一个时，必须写成 `self.I(factory=lambda: EMA(20), name=...)`，让每个标的各建一个实例；直接传实例 `self.I(EMA(20), ...)` 会在第二个标的出现时报错。`PrecomputedIndicator` 天然多标的，直接传实例。完整写法见文末“多标的”一节。
 - **内置指标**：`EMA`、`SMA`、`RSI`、`MACD`、`ATR`、`BollingerBands` 等 100 多个，都是 Rust 实现的增量指标。用 `search_api("EMA")` 查构造参数。
 - **自定义向量化指标**：`self.I(PrecomputedIndicator("名", lambda df: ...), name="名")`，函数接收整段行情 DataFrame。
 - 回溯深度由 `lookback` 决定，默认 128。
 
 ## 示例：双均线交叉
+
+下面是单标的写法（直接传指标实例）。多个标的要改用 `factory=`，见文末“多标的”一节。
 
 ```python
 from akquant import EMA, Bar, IntParam, Strategy
@@ -54,6 +57,8 @@ class EmaCrossStrategy(Strategy):
 
 其他多值指标同样用 `outputs=` 起名后按名字取，不需要另查分量的属性名。
 
+下面的示例同样是单标的写法；多标的时把指标实例换成 `factory=lambda: MACD(12, 26, 9)`，`outputs=` 照常写。
+
 ```python
 from akquant import MACD, Bar, BollingerBands, Strategy
 
@@ -77,4 +82,34 @@ class BollMacdStrategy(Strategy):
             self.order_target_percent(target_percent=0.9, symbol=bar.symbol)
         elif bar.close > upper and position > 0:
             self.order_target_percent(target_percent=0.0, symbol=bar.symbol)
+```
+
+## 多标的：用 factory= 声明
+
+标的多于一个时，增量指标用 `factory=` 声明，取值分两种情况：
+
+- 在 `on_bar` / `on_tick` 里，`self.ema[0]` 就是当前这根 bar 所属标的的值，写法与单标的相同。
+- 在 `on_bars`、`on_timer`、`on_cross_section` 里，用 `self.ema.of(symbol)[0]` 指明标的；多值指标写 `self.macd.of(symbol).hist[0]`。
+
+```python
+from akquant import EMA, BarBatch, Strategy
+
+
+class MultiSymbolTrendStrategy(Strategy):
+    """每个标的各算一条均线: 收盘在均线上方持有, 跌破则清仓."""
+
+    def on_start(self) -> None:
+        # 每个标的各建一个 EMA(20); 写成 self.I(EMA(20), name="ema") 会报错
+        self.ema = self.I(factory=lambda: EMA(20), name="ema")
+
+    def on_bars(self, batch: BarBatch) -> None:
+        for bar in batch.bars:
+            value = self.ema.of(bar.symbol)[0]
+            if value is None:
+                continue  # 该标的还在预热期
+            position = self.get_position(bar.symbol)
+            if bar.close > value and position == 0:
+                self.order_target_percent(target_percent=0.2, symbol=bar.symbol)
+            elif bar.close < value and position > 0:
+                self.order_target_percent(target_percent=0.0, symbol=bar.symbol)
 ```
