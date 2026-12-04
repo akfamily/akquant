@@ -45,6 +45,14 @@ def test_points_snap_to_bar_and_drop_before_first() -> None:
     assert shapes[0]["points"][1]["time"] == "2024-01-03"
 
 
+def test_point_before_first_bar_dropped_even_with_positive_offset() -> None:
+    """锚点早于首根 bar 的点整点丢弃; 正 offset 不能把它拉回首根之后."""
+    early = _d("label", [(MS[0] - 86_400_000, 1.0)])
+    early["points"][0]["offset"] = 10
+    shapes, _ = to_lwc_drawings([early], "AAA", IDX, intraday=False)
+    assert shapes == []
+
+
 def test_other_symbol_filtered_and_global_table_included() -> None:
     """只取本标的的图形; 表格含全局表且同位置时全局表在前."""
     table = {"rows": [], "header_rows": 0, "position": "top_right"}
@@ -167,3 +175,69 @@ def test_payload_naive_index_uses_result_timezone() -> None:
     df = pd.DataFrame({"open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0}, index=naive)
     seg = build_review_payload(result, {"AAA": df})["symbols"][0]
     assert [p["time"] for p in seg["drawings"][0]["points"]] == ["2024-01-02"]
+
+
+def test_offset_past_last_bar_is_kept() -> None:
+    """Offset 让点越过末根: 时间仍是锚点 bar, 偏移交给前端按根数外推."""
+    item = _d("polyline", [(MS[1], 1.0)])
+    item["points"] += [
+        {"ts": MS[1], "price": 2.0, "offset": 10},
+        {"ts": MS[1], "price": 3.0, "offset": -2},
+    ]
+    shapes, _ = to_lwc_drawings([item], "AAA", IDX, intraday=False)
+    pts = shapes[0]["points"]
+    assert pts[0] == {"time": "2024-01-03", "price": 1.0}
+    assert pts[1] == {"time": "2024-01-03", "price": 2.0, "offset": 10}
+    assert len(pts) == 2
+
+
+def test_offset_is_relative_to_snapped_anchor() -> None:
+    """柱间时间先吸附到基准 bar, 再加 offset."""
+    mid = MS[1] + 3_600_000
+    item = _d("polyline", [(MS[0], 1.0), (mid, 2.0)])
+    item["points"][1]["offset"] = 1
+    shapes, _ = to_lwc_drawings([item], "AAA", IDX, intraday=False)
+    assert [p["time"] for p in shapes[0]["points"]] == ["2024-01-02", "2024-01-03"]
+    assert shapes[0]["points"][1]["offset"] == 1
+
+
+def test_review_html_renders_forecast_offset(tmp_path: Path) -> None:
+    """复盘页 payload 带 offset, 脚本按根数外推并设置右侧可视范围."""
+    from akquant import Bar, Strategy, run_backtest
+
+    class S(Strategy):
+        def on_bar(self, bar: Bar) -> None:
+            self.draw.polyline(
+                "forecast",
+                [
+                    (bar.timestamp, bar.close),
+                    {"time": bar.timestamp, "price": bar.close + 1, "offset": 5},
+                ],
+                color="#9c36b5",
+                style="dashed",
+            )
+
+    bars = [
+        Bar(
+            timestamp=int(t.value),
+            open=10,
+            high=11,
+            low=9,
+            close=10,
+            volume=1e5,
+            symbol="AAA",
+        )
+        for t in IDX
+    ]
+    result = run_backtest(data=bars, strategy=S(), show_progress=False)
+    df = pd.DataFrame(
+        {"open": 10.0, "high": 11.0, "low": 9.0, "close": 10.0, "volume": 1e5},
+        index=IDX,
+    )
+    path = result.viz.review({"AAA": df}, filename=str(tmp_path / "forecast.html"))
+    html = open(path, encoding="utf-8").read()
+    assert '"offset"' in html
+    assert "p.offset" in html
+    assert "X(p.time, p.offset)" in html
+    assert "autoscaleInfoProvider" in html
+    assert "setVisibleLogicalRange" in html

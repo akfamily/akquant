@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.12] - 2026-12-04
+
+### Added
+- **策略绘图支持预测点 `offset`**：绘图点除了 `(time, price)` 元组，也可以写成 `{"time": ..., "price": ..., "offset": n}`。`offset` 是相对基准 bar 的整数根数（`-10000～10000`，正数向未来、负数向历史），最终索引为「不晚于 `time` 的最后一根 bar 的索引 + offset」；索引越过最后一根 bar 时保留并向右外推，因此可以把策略推演出的预测值画在 K 线右侧。纯未来时间戳仍吸附到最后一根，画预测请用 `offset`。同一身份再次绘制即整体覆盖，回测与实盘语义一致。
+- **`draw.polyline` 新增 `style`**：`solid` / `dashed` / `dotted`，与 `draw.line` 同名同义；预测曲线通常配 `dashed`。
+
+### Changed
+- **复盘页绘图渲染**：带 `offset` 的点按「`offset` × bar 间距」向右外推，右侧可视范围按当前标的最大正 `offset` 预留 `max(5, 最大 offset + 2)` 根；价格轴范围并入当前标的绘图点的价格，避免预测价超出 K 线区间时被纵向裁掉。
+- **流协议 1.9 → 1.10**：drawing 消息的每个点新增可选 `offset`，为 0 时省略；旧消费方忽略该字段即可。live_server 的协议常量同步。
+- **文档与示例**：中英文可视化指南补充 dict 点与 `offset` 用法、`polyline` 线型与限制；`qmf/docs/integration/策略绘图对象-前端与回测服务对接规范.md` 更新点结构、坐标规则、右侧留白与价格轴要求；示例 78 增加一条 20 根虚线预测曲线。
+
 ## [0.4.11] - 2026-12-02
 
 ### Added

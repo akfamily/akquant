@@ -38,6 +38,7 @@ MAX_TABLE_ROWS = 50
 MAX_TABLE_COLS = 10
 MAX_POLYLINE_POINTS = 1000
 MAX_TEXT_LEN = 500
+MAX_POINT_OFFSET = 10000
 
 _COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
 
@@ -99,13 +100,46 @@ def _to_ns(value: Any, tz: str) -> int:
     )
 
 
+def _normalize_offset(value: Any) -> int:
+    """Validate a signed bar offset; bool is rejected as an int subclass."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"offset 必须是整数，当前为 {value!r}")
+    if abs(value) > MAX_POINT_OFFSET:
+        raise ValueError(
+            f"offset 须在 -{MAX_POINT_OFFSET}～{MAX_POINT_OFFSET} 之间，"
+            f"当前为 {value!r}"
+        )
+    return value
+
+
 def normalize_point(
     point: Any, *, tz: str, to_end_ns: Callable[[int], int] = _identity
 ) -> dict[str, Any]:
-    """Normalize ``(time, price)`` to ``{"ts": ms, "price": float}``."""
-    if not isinstance(point, (tuple, list)) or len(point) != 2:
-        raise ValueError(f"坐标点须为 (time, price)，当前为 {point!r}")
-    time_value, price_value = point
+    """Normalize ``(time, price)`` or a point dict to ``ts/price``.
+
+    A dict may carry ``offset`` (signed bar count), echoed back only when
+    non-zero.
+    """
+    offset = 0
+    time_value: Any
+    price_value: Any
+    if isinstance(point, dict):
+        if "ts" in point:
+            raise ValueError("坐标点 dict 只接受 time，不接受 ts（线上 ts 是毫秒）")
+        if "time" not in point:
+            raise ValueError("坐标点 dict 须含 time 与 price，当前缺 time")
+        if "price" not in point:
+            raise ValueError("坐标点 dict 须含 time 与 price，当前缺 price")
+        time_value = point["time"]
+        price_value = point["price"]
+        offset = _normalize_offset(_unwrap_numpy(point.get("offset", 0)))
+    elif isinstance(point, (tuple, list)) and len(point) == 2:
+        time_value, price_value = point
+    else:
+        raise ValueError(
+            "坐标点须为 (time, price) 或 {'time': ..., 'price': ...}，"
+            f"当前为 {point!r}"
+        )
     try:
         price = float(price_value)
     except (TypeError, ValueError):
@@ -113,7 +147,10 @@ def normalize_point(
     if not math.isfinite(price):
         raise ValueError(f"坐标价格须为有限数，当前为 {price_value!r}")
     ns = to_end_ns(_to_ns(time_value, tz))
-    return {"ts": timestamp_ms_from_ns(ns), "price": price}
+    out = {"ts": timestamp_ms_from_ns(ns), "price": price}
+    if offset:
+        out["offset"] = offset
+    return out
 
 
 def normalize_text(value: Any, *, field: str) -> tuple[str, bool]:
@@ -328,6 +365,7 @@ def build_polyline(
     color: Any,
     width: Any,
     fill_color: Any,
+    style: str = "solid",
 ) -> dict[str, Any]:
     """Build a normalized ``polyline`` drawing (2 to 1000 points)."""
     raw = list(points)
@@ -344,6 +382,7 @@ def build_polyline(
             "width": _positive_width(width),
             "closed": bool(closed),
             "fill_color": normalize_color(fill_color, field="fill_color"),
+            "line_style": _choice(style, LINE_STYLES, "style"),
         },
     )
 

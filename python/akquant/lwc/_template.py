@@ -140,6 +140,24 @@ _APP_JS = """
   // 点的 time 已在 Python 侧吸附到某根 bar, timeToCoordinate 才不会返回 null。
   // 颜色在 Python 侧已校验为 #hex; 这里再校验一次(数据可能来自别处), 空串取主题色。
   var drawingsHidden = false, curShapes = [];
+  // 预测点可能落在 K 线价格区间之外: 只扩时间轴不够, 纵向会被画布裁掉。
+  // 把当前图形的所有点价并入 original() 的默认范围; 无图形/无有效价时原样返回。
+  function autoscaleForecast(original){
+    var res = original();
+    if(!res || !res.priceRange || !curShapes.length) return res;
+    var lo = res.priceRange.minValue, hi = res.priceRange.maxValue;
+    if(typeof lo!=='number' || typeof hi!=='number') return res;
+    curShapes.forEach(function(d){
+      (d.points||[]).forEach(function(p){
+        if(typeof p.price!=='number' || !isFinite(p.price)) return;
+        if(p.price<lo) lo = p.price;
+        if(p.price>hi) hi = p.price;
+      });
+    });
+    res.priceRange.minValue = lo;
+    res.priceRange.maxValue = hi;
+    return res;
+  }
   var FIB = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
   var LABEL_SIZE = {small:11, normal:12, large:14};
   var TABLE_POS = ['top_left','top_center','top_right','middle_left',
@@ -252,12 +270,20 @@ _APP_JS = """
         var ctx = scope.context, r = scope.horizontalPixelRatio;
         var vr = scope.verticalPixelRatio, ts = chart.timeScale();
         var W = scope.bitmapSize.width, H = scope.bitmapSize.height;
-        function X(t){ var x = ts.timeToCoordinate(t); return x===null ? null : x*r; }
+        // 每帧取一次 barSpacing(逻辑索引 1 格 = 1 根 bar), 不逐点构造 options。
+        var sp = ts.options().barSpacing || 6;
+        function X(t, off){
+          var x = ts.timeToCoordinate(t);
+          if(x===null) return null;
+          return (x + (typeof off==='number' ? off : 0)*sp)*r;
+        }
         function Y(p){
           var y = candle.priceToCoordinate(p); return y===null ? null : y*vr;
         }
         curShapes.forEach(function(d){
-          var pts = d.points.map(function(p){ return [X(p.time), Y(p.price)]; });
+          var pts = d.points.map(function(p){
+            return [X(p.time, p.offset), Y(p.price)];
+          });
           if(pts.some(function(p){ return p[0]===null || p[1]===null; })) return;
           ctx.save();
           try{ drawShape(ctx, d, pts, r, W, H, Y); }
@@ -478,6 +504,16 @@ _APP_JS = """
     return colorMarkers(s).concat(signals || []).sort(tcmp);
   }
   var curSignals = [];
+  function maxPointOffset(drawings){
+    var m = 0;
+    (drawings||[]).forEach(function(d){
+      if(d.kind==='table') return;
+      (d.points||[]).forEach(function(p){
+        if(typeof p.offset==='number' && p.offset>m) m = p.offset;
+      });
+    });
+    return m;
+  }
   function draw(i){
     var s = all[i]; if(!s) return;
     curIdx = i;
@@ -490,7 +526,16 @@ _APP_JS = """
     applyPriceVisibility();
     markerPrim.setMarkers(allMarkers(s, curSignals));
     curShapes = s.drawings||[]; drawTables(s); drawPrim.refresh();
+    // 图形换了就要重算价格轴: applyOptions 会重新 autoscale(读 curShapes)。
+    candle.applyOptions({autoscaleInfoProvider:autoscaleForecast});
     chart.timeScale().fitContent();
+    var mo = maxPointOffset(s.drawings);
+    if(mo>0){
+      var barCount = (s.candles||[]).length;
+      chart.timeScale().setVisibleLogicalRange({
+        from:-0.5, to:barCount-1+Math.max(5,mo+2)+0.5
+      });
+    }
     syncOverlay();  // 副图随标的重建, 主图高度可能变了
   }
   function recolorCurrent(){

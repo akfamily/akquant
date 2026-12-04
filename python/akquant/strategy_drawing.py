@@ -131,6 +131,7 @@ class DrawingApi:
         color: Optional[str] = None,
         width: float = 1,
         fill_color: Optional[str] = None,
+        style: str = "solid",
     ) -> str:
         """画折线 / 多边形."""
         return self._draw(
@@ -145,6 +146,7 @@ class DrawingApi:
                 color=color,
                 width=width,
                 fill_color=fill_color,
+                style=style,
             ),
         )
 

@@ -1,4 +1,4 @@
-"""drawing 流消息（schema 1.7）与实盘 StreamingIndicatorSink."""
+"""drawing 流消息（schema 1.10）与实盘 StreamingIndicatorSink."""
 
 from typing import Any, cast
 
@@ -33,10 +33,25 @@ DRAWING = {
 }
 
 
-def test_schema_version_is_at_least_1_7() -> None:
-    """Schema version is at least 1.7 (drawing messages were added in 1.7)."""
+def test_schema_version_is_at_least_1_10() -> None:
+    """Schema version is at least 1.10 (drawing point offset was added in 1.10)."""
     major, _, minor = STREAM_SCHEMA_VERSION.partition(".")
-    assert (int(major), int(minor)) >= (1, 7), STREAM_SCHEMA_VERSION
+    assert (int(major), int(minor)) >= (1, 10), STREAM_SCHEMA_VERSION
+
+
+def test_drawing_message_keeps_point_offset() -> None:
+    """绘图点 offset 原样进入 drawing 流消息."""
+    drawing = dict(DRAWING)
+    drawing["points"] = [
+        {"ts": 1, "price": 1.0},
+        {"ts": 2, "price": 2.0, "offset": 5},
+    ]
+    events: list[Any] = []
+    StreamingIndicatorSink(events.append).record_drawing(op="upsert", drawing=drawing)
+    msg = to_drawing_message(events[0])
+    assert msg is not None
+    assert msg["schema_version"] == STREAM_SCHEMA_VERSION
+    assert msg["drawing"]["points"][1]["offset"] == 5
 
 
 def test_streaming_sink_emits_drawing_and_message_roundtrip() -> None:
