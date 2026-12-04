@@ -1,5 +1,6 @@
 import importlib.util
 import inspect
+import json
 from pathlib import Path
 from typing import cast
 
@@ -1127,3 +1128,185 @@ def test_pnl_vs_duration_uses_up_down_colors() -> None:
     assert scale[0] == get_color("light", "down_color")
     assert scale[-1] == get_color("light", "up_color")
     assert marker.cmid == 0.0
+
+
+def test_report_symbol_names_in_attribution_and_title(tmp_path: Path) -> None:
+    """symbol_names 同时作用于归因表分组列与 K 线复盘图标题."""
+    _skip_if_no_plotly()
+    result = run_backtest(
+        data=_build_data(),
+        strategy=RoundTripStrategy,
+        symbols="TEST",
+        initial_cash=200000.0,
+        commission_rate=0.0,
+        stamp_tax_rate=0.0,
+        transfer_fee_rate=0.0,
+        min_commission=0.0,
+        fill_policy=CurrentClose(),
+        lot_size=1,
+        show_progress=False,
+    )
+
+    report_path = tmp_path / "report_symbol_names.html"
+    result.viz.report(
+        filename=str(report_path),
+        show=False,
+        market_data=_build_market_df(symbol="TEST"),
+        plot_symbol="TEST",
+        symbol_names={"TEST": "测试标的"},
+    )
+    html = report_path.read_text(encoding="utf-8")
+    # 标题: plotly 未装 orjson 时用 json 引擎, 非 ASCII 会被转义成 \uXXXX
+    title = "Strategy Analysis: TEST · 测试标的"
+    assert title in html or json.dumps(title, ensure_ascii=True)[1:-1] in html
+    # 归因表: 由 pandas 输出, 名称始终是 UTF-8 原文
+    assert "TEST · 测试标的" in html
+
+
+def test_report_symbol_names_are_html_escaped(tmp_path: Path) -> None:
+    """报告侧名称进 HTML 前必须转义, 不能注入标签."""
+    _skip_if_no_plotly()
+    result = run_backtest(
+        data=_build_data(),
+        strategy=RoundTripStrategy,
+        symbols="TEST",
+        initial_cash=200000.0,
+        commission_rate=0.0,
+        stamp_tax_rate=0.0,
+        transfer_fee_rate=0.0,
+        min_commission=0.0,
+        fill_policy=CurrentClose(),
+        lot_size=1,
+        show_progress=False,
+    )
+
+    report_path = tmp_path / "report_symbol_names_xss.html"
+    result.viz.report(
+        filename=str(report_path),
+        show=False,
+        market_data=_build_market_df(symbol="TEST"),
+        plot_symbol="TEST",
+        symbol_names={"TEST": "<script>alert(1)</script>"},
+    )
+    html = report_path.read_text(encoding="utf-8")
+    assert "<script>alert(1)</script>" not in html
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
+
+
+def test_report_symbol_names_accept_pandas_series(tmp_path: Path) -> None:
+    """symbol_names 传 pandas.Series (常见取法) 不应因真值判断报错."""
+    _skip_if_no_plotly()
+    result = run_backtest(
+        data=_build_data(),
+        strategy=RoundTripStrategy,
+        symbols="TEST",
+        initial_cash=200000.0,
+        commission_rate=0.0,
+        stamp_tax_rate=0.0,
+        transfer_fee_rate=0.0,
+        min_commission=0.0,
+        fill_policy=CurrentClose(),
+        lot_size=1,
+        show_progress=False,
+    )
+
+    report_path = tmp_path / "report_symbol_names_series.html"
+    result.viz.report(
+        filename=str(report_path),
+        show=False,
+        market_data=_build_market_df(symbol="TEST"),
+        plot_symbol="TEST",
+        symbol_names=cast(dict[str, str], pd.Series({"TEST": "测试标的"})),
+    )
+    html = report_path.read_text(encoding="utf-8")
+    assert "TEST · 测试标的" in html
+
+
+def test_report_title_is_html_escaped(tmp_path: Path) -> None:
+    """报告 title 进 <title>/<h1> 前必须转义, 不能注入标签."""
+    _skip_if_no_plotly()
+    result = run_backtest(
+        data=_build_data(),
+        strategy=RoundTripStrategy,
+        symbols="TEST",
+        initial_cash=200000.0,
+        commission_rate=0.0,
+        stamp_tax_rate=0.0,
+        transfer_fee_rate=0.0,
+        min_commission=0.0,
+        fill_policy=CurrentClose(),
+        lot_size=1,
+        show_progress=False,
+    )
+
+    report_path = tmp_path / "report_title_escaped.html"
+    result.viz.report(
+        filename=str(report_path),
+        title="</title><img src=x onerror=alert(1)>",
+        show=False,
+    )
+    html = report_path.read_text(encoding="utf-8")
+    assert "<img src=x" not in html
+    assert "&lt;/title&gt;&lt;img src=x" in html
+
+
+def test_report_symbol_names_keep_quotes_in_chart_title(tmp_path: Path) -> None:
+    """标题里的引号不能被转成 &quot;, plotly 只还原部分命名实体."""
+    _skip_if_no_plotly()
+    result = run_backtest(
+        data=_build_data(),
+        strategy=RoundTripStrategy,
+        symbols="TEST",
+        initial_cash=200000.0,
+        commission_rate=0.0,
+        stamp_tax_rate=0.0,
+        transfer_fee_rate=0.0,
+        min_commission=0.0,
+        fill_policy=CurrentClose(),
+        lot_size=1,
+        show_progress=False,
+    )
+
+    report_path = tmp_path / "report_symbol_names_quotes.html"
+    result.viz.report(
+        filename=str(report_path),
+        show=False,
+        market_data=_build_market_df(symbol="TEST"),
+        plot_symbol="TEST",
+        symbol_names={"TEST": 'Moutai "A" <i>B</i> & Co'},
+    )
+    html = report_path.read_text(encoding="utf-8")
+    assert "&quot;" not in html
+    # 归因表单元格保留原始引号, 只转义 < > &
+    assert 'Moutai "A" &lt;i&gt;B&lt;/i&gt; &amp; Co' in html
+
+
+def test_report_symbol_names_unmatched_fall_back_to_code(tmp_path: Path) -> None:
+    """映射未命中时标题与归因表都退回纯代码."""
+    _skip_if_no_plotly()
+    result = run_backtest(
+        data=_build_data(),
+        strategy=RoundTripStrategy,
+        symbols="TEST",
+        initial_cash=200000.0,
+        commission_rate=0.0,
+        stamp_tax_rate=0.0,
+        transfer_fee_rate=0.0,
+        min_commission=0.0,
+        fill_policy=CurrentClose(),
+        lot_size=1,
+        show_progress=False,
+    )
+
+    report_path = tmp_path / "report_symbol_names_unmatched.html"
+    result.viz.report(
+        filename=str(report_path),
+        show=False,
+        market_data=_build_market_df(symbol="TEST"),
+        plot_symbol="TEST",
+        symbol_names={"OTHER": "别的标的"},
+    )
+    html = report_path.read_text(encoding="utf-8")
+    assert "Strategy Analysis: TEST" in html
+    assert "Strategy Analysis: TEST ·" not in html
+    assert "TEST ·" not in html

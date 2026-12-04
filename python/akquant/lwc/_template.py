@@ -117,7 +117,8 @@ _APP_JS = """
   var host = document.getElementById('chart');
   if(!all.length){host.innerHTML='<div id="empty">无可复盘的标的数据</div>';return;}
   all.forEach(function(s,i){
-    var o=document.createElement('option');o.value=i;o.textContent=s.symbol;
+    var o=document.createElement('option');o.value=i;
+    o.textContent = s.name ? s.symbol + ' · ' + s.name : s.symbol;
     sel.appendChild(o);
   });
   function T(){return themes[cur];}
