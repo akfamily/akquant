@@ -78,6 +78,7 @@
 - [80_live_replace_history.py](./80_live_replace_history.py): 实盘（`broker="replay"`）运行中替换历史：除权日的 `on_pre_open` 里调用 `self.replace_history(...)` 把历史换成新的前复权口径，`self.I()` 指标随之重建；替换与不替换各跑一遍，对比除权日前后的 SMA；最后改用 `run_live(history_refresh="pre_open")`，策略里不写替换代码，由框架在开盘前自动重拉、比对并替换。
 
 - [81_option_chain_greeks.py](./81_option_chain_greeks.py): 策略侧期权方法：`self.option.select` 选平值做多跨式，`chain` 的隐含波动率与 Greeks 列（商品期权取标的期货价、指数期权按平价反推远期），每个交易日用 `portfolio_greeks` 与 `hedge_delta` 把组合 Delta 对冲回中性；合成数据，不联网。
+- [83_option_greek_limits.py](./83_option_greek_limits.py): 期权 Greeks 限额：`pre_trade_checks` 在下单前按 `delta` / `vega` 上限检查，下单后敞口取 `self.option.portfolio_greeks()` 加本笔合约的 Greeks；同一回调第二笔计入第一笔的在途量，超限只拒加仓、减仓照常放行，收紧上限立即生效、减到限额内恢复加仓；合成数据，不联网。
 
 ## 流式回测与实时报告
 

@@ -483,6 +483,8 @@ result = run_backtest(
 *   `place_bracket` 的止损止盈子单、强制平仓、到期处理，模拟盘下外部信号通道送入的委托，以及撤单，不经过检查。止损单在提交时检查一次，触发后不再检查。
 *   减仓、平仓委托同样经过检查，被拒则仓位平不掉：限制开仓的检查应当自行放行减仓单。检查应当无状态（同一个检查对象被本次运行的全部策略共用）；它针对经策略公开下单接口提交的委托，不是防范策略代码本身的安全边界。
 
+期权 Greeks 限额的完整示例见 `examples/83_option_greek_limits.py`：用 `self.option.portfolio_greeks()` 与 `self.option.greeks()` 算下单后的敞口，设 `delta` / `vega` 上限，演示在途委托计入、超限时减仓放行、减到限额内后恢复加仓。
+
 `PreTradeOrder` 的字段、拒单在各运行方式下的呈现与完整可运行的例子见 [API 参考](../reference/api.md#pre-trade-checks)。
 
 ## 4. 常用工具 (Utilities)

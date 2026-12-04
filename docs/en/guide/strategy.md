@@ -1185,6 +1185,8 @@ result = run_backtest(
 *   The stop-loss / take-profit child orders of `place_bracket`, forced liquidation, expiry handling, orders injected through the external signal channel in paper mode, and cancellations are not checked. Stop orders are checked once when submitted and not again when they trigger.
 *   Reducing and closing orders are checked too, and a rejection means the position is not closed: a check meant to limit entries should let reducing orders through itself. Checks should be stateless (the same check object is shared by every strategy of the run); they cover orders submitted through the strategy's public order API and are not a security boundary against the strategy code itself.
 
+A complete option Greeks limit example is in `examples/83_option_greek_limits.py`: it computes the post-order exposure with `self.option.portfolio_greeks()` and `self.option.greeks()`, sets `delta` / `vega` caps, and shows in-flight orders being counted, reducing orders still allowed while over the cap, and adding again once back within the limit.
+
 See the [API Reference](../reference/api.md#pre-trade-checks) for the fields of `PreTradeOrder`, how a rejection shows up in each mode, and a complete runnable example.
 
 ## 6. Using High-Performance Indicators {: #indicatorset }
