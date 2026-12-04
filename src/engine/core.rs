@@ -11,6 +11,7 @@ use pyo3::types::PyDict;
 use pyo3_stub_gen::derive::*;
 use rust_decimal::prelude::*;
 use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use uuid::Uuid;
 
@@ -398,6 +399,11 @@ pub struct Engine {
     /// —— 行情一停就再也不被调用, 于是会话挂死。把时限下沉到等待循环本身才是
     /// 真正的墙钟兜底(见 512f74ed:docs/zh/meta/signal-ingestion-rfc.md 4.6)。
     pub(crate) session_deadline_ns: Option<i64>,
+    /// 可编程停止标志(`run_live(stop_flag=...)` / `Engine.set_stop_flag`)。
+    ///
+    /// 与 `session_deadline_ns` 同理下沉到行情等待之前检查: 置位后会话按正常
+    /// 收尾路径结束, 不依赖下一个行情事件。`None` 表示不启用, 行为与之前一致。
+    pub(crate) stop_flag: Option<Arc<AtomicBool>>,
     pub(crate) risk_budget_usage_day: Option<NaiveDate>,
     pub(crate) strategy_max_order_value_limits: HashMap<String, Decimal>,
     pub(crate) strategy_max_order_size_limits: HashMap<String, Decimal>,
@@ -2958,6 +2964,15 @@ impl Engine {
             .current_step_finalized_orders
             .clear();
         Ok(())
+    }
+
+    /// 可编程停止标志是否已置位(未设置标志时恒为 false)。
+    ///
+    /// 读取不依赖 GIL: 标志是 `Arc<AtomicBool>`, 可从任意线程置位。
+    pub(crate) fn stop_requested(&self) -> bool {
+        self.stop_flag
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
     }
 
     pub(crate) fn build_pipeline(&self) -> PipelineRunner {

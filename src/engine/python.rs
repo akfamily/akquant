@@ -29,6 +29,7 @@ use crate::statistics::StatisticsManager;
 
 use super::core::{Engine, StrategySlot};
 use super::state::SharedState;
+use super::stop_flag::StopFlag;
 use super::strategy_handler::{PyStrategy, StrategyHandle};
 
 #[gen_stub_pymethods]
@@ -523,6 +524,15 @@ impl Engine {
         self.session_deadline_ns = deadline_ns.filter(|value| *value > 0);
     }
 
+    /// 设置可编程停止标志(``StopFlag``); None 表示不启用
+    ///
+    /// 任意线程对标志调用 ``set()`` 后, 会话在主循环的下一次管线步进时按正常
+    /// 路径结束(行情停摆时最多等一个等待超时, 约 1 秒), 不抛异常。
+    /// ``run_live(stop_flag=...)`` 在 ``run()`` 之前调用本方法。
+    fn set_stop_flag(&mut self, stop_flag: Option<&StopFlag>) {
+        self.stop_flag = stop_flag.map(StopFlag::shared);
+    }
+
     /// 设置实盘日终结算定时器相对会话收盘的宽限(纳秒, 默认 60 秒)
     ///
     /// 框架内部接口: `run_live(day_close_delay=)` 在 `run()` 之前下发。只影响实盘
@@ -714,6 +724,7 @@ impl Engine {
             risk_budget_mode: "order_notional".to_string(),
             risk_budget_reset_daily: false,
             session_deadline_ns: None,
+            stop_flag: None,
             risk_budget_usage_day: None,
             strategy_max_order_value_limits: HashMap::new(),
             strategy_max_order_size_limits: HashMap::new(),
