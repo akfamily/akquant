@@ -10,7 +10,7 @@ def test_streaming_indicator_sink_is_public() -> None:
 
 
 def test_engine_rule_version_is_current() -> None:
-    """规则版本为 2.6.2(内置 sizer 在期货上按占用保证金与可用资金定量)."""
+    """规则版本为 2.7.1(下单前检查拒掉的委托不再计入投影持仓)."""
     import akquant
 
-    assert akquant.__engine_rule_version__ == "2.6.2"
+    assert akquant.__engine_rule_version__ == "2.7.1"

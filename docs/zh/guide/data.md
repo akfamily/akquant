@@ -349,3 +349,60 @@ AKQuant 内部统一使用 UTC 时间戳。
 如果你的数据是本地时间（如北京时间），请在 `run_backtest` 中指定 `timezone="Asia/Shanghai"`。
 如果你直接调用 `ParquetDataCatalog.read(start_time=..., end_time=...)`，传入的 naive 时间边界以及 Parquet 中存的 naive 索引，都会按该 `timezone`（未显式传入时默认为 `Asia/Shanghai`）解释。
 更多详情请参考 [时区处理指南](../advanced/timezone.md)。
+
+### 4.4 外部数据按可得时间对齐 (Point-in-Time Join)
+
+情绪分数、公告、财报、评级这类外部数据有两个时间：它**描述的日期**，和它**实际被拿到的时刻**。按日期把它拼到 K 线上，会把收盘之后才出现的数据贴到当天的 K 线上，回测就用到了当时还不知道的信息（前视偏差）。
+
+正确做法是按可得时间对齐：每根 K 线只匹配在它**结束之前**已经拿到的、最新的一条记录。准备两样东西：
+
+*   **K 线的结束时刻**：日线的时间戳只有日期，需要自己补一列（如 A 股日线为当天 15:00），并带时区。
+*   **外部数据的采集时刻**：数据落地时就打上时间戳（建议 UTC），只追加、不改写。数据供应商给出的统计日期、统计区间不是可得时间，不能用来对齐。
+
+```python
+import pandas as pd
+
+# bars: timestamp/open/high/low/close/volume/symbol
+bars["bar_end"] = (
+    (bars["timestamp"] + pd.Timedelta(hours=15))
+    .dt.tz_localize("Asia/Shanghai")
+    .dt.tz_convert("UTC")
+)
+
+# snapshots: symbol / observed_at(UTC 采集时刻) / sentiment(可为空)
+joined = pd.merge_asof(
+    bars.sort_values("bar_end"),
+    snapshots.sort_values("observed_at")[["symbol", "observed_at", "sentiment"]],
+    left_on="bar_end",
+    right_on="observed_at",
+    by="symbol",                      # 各标的各自匹配
+    direction="backward",             # 只往回找
+    allow_exact_matches=False,        # 采集时刻必须严格早于 K 线结束
+    tolerance=pd.Timedelta(days=3),   # 太旧的记录不再沿用
+)
+
+# 回测只需要 OHLCV 与数值列，对齐用的时间列去掉
+data = joined.drop(columns=["bar_end", "observed_at"]).sort_values(
+    ["symbol", "timestamp"]
+)
+```
+
+几点约定：
+
+*   15:05 才采到的记录不会匹配到当天 15:00 收盘的 K 线，只能从下一根开始生效。
+*   没匹配上、或匹配到的记录本身没有分数，结果都是 `NaN`；实测为 `0` 的仍是 `0`。不要用 `fillna(0)` 把两者混在一起。
+*   `merge_asof` 要求两边都按对齐键升序排列，且两边时区一致。
+
+对齐后的数值列会随 K 线进入引擎，策略里从 `bar.extra` 读取：
+
+```python
+import math
+
+def on_bar(self, bar):
+    score = bar.extra.get("sentiment", float("nan"))
+    if math.isnan(score):
+        return  # 这根 K 线没有可用分数
+    ...
+```
+
+在 `on_bar` 里据此下单，订单按默认撮合规则在下一根 K 线成交，时间上是自洽的。完整可运行的对比示例（含按日期拼接的反例）见 [82_point_in_time_join.py](https://github.com/akfamily/akquant/blob/main/examples/82_point_in_time_join.py)。

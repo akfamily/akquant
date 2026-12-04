@@ -269,6 +269,33 @@ def test_backtest_checks_run_in_order_and_stop_at_first_reject() -> None:
     ]
 
 
+def test_backtest_rejected_order_is_not_counted_as_pending() -> None:
+    """被检查拒掉的委托不算在途单: 投影持仓与同一回调里的目标仓位都看不到它.
+
+    拒单在提交时就已知(不像内置风控要等回调返回后由管线判定), 若仍按
+    ``New`` 计入投影持仓, 同一回调内后续委托的检查与 ``order_target*`` 都会
+    按一张永远不会成交的委托算敞口。
+    """
+    projected: List[float] = []
+
+    def reject_big(order: PreTradeOrder, strategy: Any) -> Optional[str]:
+        return "too big" if order.quantity > 100 else None
+
+    def act(strategy: Any, bar: Bar) -> None:
+        strategy.buy(bar.symbol, 500)  # 被检查拒掉
+        projected.append(strategy.get_projected_position(bar.symbol))
+        strategy.order_target(bar.symbol, 100)  # 不应把被拒的 500 算进在途
+
+    strategy = _scripted({1: act})
+    result = _backtest(strategy, pre_trade_checks=[reject_big])
+
+    assert projected == [0.0]
+    assert [row[:3] for row in _order_rows(result)] == [
+        ("buy", "rejected", 500.0),
+        ("buy", "filled", 100.0),
+    ]
+
+
 def test_backtest_rejected_order_does_not_enter_builtin_rules() -> None:
     """被检查拒掉的单不进内置规则: 原因是检查的, 限额触发后的"只减仓"也不激活."""
     strategy = _scripted({1: _buy(500), 3: _buy(5)})

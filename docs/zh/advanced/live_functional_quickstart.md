@@ -156,6 +156,42 @@ run_live(
   你控制，仍建议显式传入 `duration` 作为安全网——这也是
   `examples/38_live_functional_strategy_demo.py` 仍会传 `duration` 的原因。
 
+## 按会话停止：`StopFlag`
+
+进程信号（Ctrl+C / SIGTERM）与 `duration` 之外，还可以在同一进程里按会话请求
+停止：把 `akquant.StopFlag()` 传给 `run_live(stop_flag=...)`，任意线程调用它
+的 `set()` 即可。引擎在主循环的下一次管线步进时检查（行情停摆时最多等一个行情
+等待超时，约 1 秒），随后按正常路径结束——flush 尾部窗口、触发 `on_stop`，
+不抛异常。
+
+```python
+import threading
+import time
+
+from akquant import StopFlag, run_live
+
+stop = StopFlag()
+
+
+def stop_later() -> None:
+    time.sleep(60)
+    stop.set()  # 任意线程都可调用
+
+
+threading.Thread(target=stop_later, daemon=True).start()
+run_live(
+    strategy_cls=MyStrategy,
+    instruments=instruments,
+    broker="ctp",
+    trading_mode="broker_live",
+    gateway_options=gateway_options,
+    stop_flag=stop,
+)
+```
+
+一个标志只用于一次会话，重跑请新建。适合自带会话生命周期的嵌入方（服务进程
+内多会话、网关守护线程）按会话触发停止，不必给整个进程发信号。
+
 ## 行情源与交易源分开指定
 
 上面提到 `replay` 只有行情、没有交易通道。反过来，有些券商/柜台插件只有交易通道

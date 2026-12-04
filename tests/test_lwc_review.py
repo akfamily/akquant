@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import pandas as pd
@@ -415,3 +416,71 @@ def test_snap_time_aware_index_unchanged_by_tz() -> None:
     assert _snap_time(ts, idx) == _snap_time(ts, idx, "Asia/Shanghai") == idx[2]
     naive = pd.Timestamp("2024-01-02 09:32")
     assert _snap_time(naive, idx, "UTC") == idx[2]
+
+
+# --- symbol_names: 标的名称映射(issue #507) ---
+
+
+def test_payload_symbol_names_only_render_mapped_symbols() -> None:
+    """命中映射的标的带 name, 未命中/空名称/NaN 的仍只有代码."""
+    md = {
+        "AAA": _daily_md("AAA"),
+        "BBB": _daily_md("BBB"),
+        "CCC": _daily_md("CCC"),
+    }
+    symbol_names = cast(
+        dict[str, str], {"AAA": " 贵州茅台 ", "BBB": "   ", "CCC": np.nan}
+    )
+    payload = build_review_payload(
+        _FakeResult(_one_trade("AAA")),
+        md,
+        symbol_names=symbol_names,
+    )
+    by_symbol = {s["symbol"]: s for s in payload["symbols"]}
+    assert by_symbol["AAA"]["name"] == "贵州茅台"
+    assert "name" not in by_symbol["BBB"]
+    assert "name" not in by_symbol["CCC"]
+
+
+def test_payload_symbol_names_accept_pandas_series() -> None:
+    """symbol_names 直接传 pandas.Series 也能用, 不能被真值判断挡住."""
+    md = {"AAA": _daily_md("AAA")}
+    symbol_names = cast(dict[str, str], pd.Series({"AAA": "贵州茅台"}))
+    payload = build_review_payload(
+        _FakeResult(_one_trade("AAA")),
+        md,
+        symbol_names=symbol_names,
+    )
+    assert payload["symbols"][0]["name"] == "贵州茅台"
+
+
+def test_payload_without_symbol_names_keeps_shape() -> None:
+    """不传 symbol_names 时 payload 与之前一致, 不新增 name 键."""
+    payload = build_review_payload(_FakeResult(_one_trade()), _daily_md())
+    assert "name" not in payload["symbols"][0]
+
+
+def test_plot_kline_review_renders_symbol_names(tmp_path: Path) -> None:
+    """复盘页下拉框按 代码 · 名称 显示, 名称进入 payload."""
+    from akquant.lwc import plot_kline_review
+
+    out = tmp_path / "review_names.html"
+    plot_kline_review(
+        _FakeResult(_one_trade()),
+        _daily_md(),
+        symbol_names={"TEST": "测试标的"},
+        filename=str(out),
+    )
+    text = out.read_text(encoding="utf-8")
+    assert '"name":"测试标的"' in text
+    assert "o.textContent = s.name ? s.symbol + ' · ' + s.name : s.symbol;" in text
+
+
+def test_viz_review_forwards_symbol_names(tmp_path: Path) -> None:
+    """result.viz.review 是显式转发的薄壳, symbol_names 必须传得进去."""
+    from akquant.backtest._viz import VizNamespace
+
+    ns = VizNamespace(_FakeResult(_one_trade()))  # type: ignore[arg-type]
+    out = tmp_path / "viz_review_names.html"
+    ns.review(_daily_md(), symbol_names={"TEST": "测试标的"}, filename=str(out))
+    assert '"name":"测试标的"' in out.read_text(encoding="utf-8")

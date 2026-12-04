@@ -85,6 +85,7 @@ fn akquant(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Tick>()?;
     m.add_class::<DataFeed>()?;
     m.add_class::<signal_port::SignalPort>()?;
+    m.add_class::<engine::stop_flag::StopFlag>()?;
     m.add_class::<BarAggregator>()?;
     m.add_class::<Engine>()?;
     m.add_class::<StrategyContext>()?;

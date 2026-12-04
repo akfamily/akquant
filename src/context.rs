@@ -476,6 +476,7 @@ impl StrategyContext {
         self.orders.clear();
         self.canceled_order_ids.clear();
         self.noted_oco_pairs.clear();
+        self.pre_rejected_order_ids.clear();
         self.timers.clear();
 
         // Reset Arc accumulators (internal mutability)
@@ -507,6 +508,8 @@ pub struct StrategyContext {
     pub canceled_order_ids: Vec<String>, // Accumulated cancellations
     /// 本次回调里刚登记、引擎还没写组号的 OCO 订单对(见 `note_oco_group`)
     pub noted_oco_pairs: Vec<(String, String)>,
+    /// 本回调里被下单前检查拒掉的订单号: 提交时命运已定(不会成交), 不算在途单
+    pub pre_rejected_order_ids: Vec<String>,
     #[pyo3(get)]
     pub active_orders: Vec<Order>, // Existing pending orders
     #[pyo3(get)]
@@ -618,6 +621,7 @@ impl StrategyContext {
             orders: Vec::new(),
             canceled_order_ids: Vec::new(),
             noted_oco_pairs: Vec::new(),
+            pre_rejected_order_ids: Vec::new(),
             active_orders: init.active_orders.as_ref().clone(),
             timers: Vec::new(),
             orders_arc: Arc::new(RwLock::new(Vec::new())),
@@ -689,6 +693,7 @@ impl StrategyContext {
     /// 的那一份不带原因, 与随后被内置风控拒掉的订单在本回调内的样子相同。
     pub fn submit_pre_rejected_order(&mut self, mut order: Order, reason: String) {
         self.orders.push(order.clone());
+        self.pre_rejected_order_ids.push(order.id.clone());
         order.reject_reason = if reason.is_empty() {
             PRE_REJECT_DEFAULT_REASON.to_string()
         } else {
@@ -764,6 +769,7 @@ impl StrategyContext {
                     // 撤单在回调返回后、新订单过风控之前生效, 先撤后下才能按撤单后的
                     // 仓位算差额。
                     && !self.canceled_order_ids.contains(&order.id)
+                    && !self.pre_rejected_order_ids.contains(&order.id)
                     && !excluded.contains(&order.id)
                     && !(skip_bracket_exits && order.is_bracket_exit())
             })
@@ -936,6 +942,7 @@ impl StrategyContext {
             orders: Vec::new(),
             canceled_order_ids: Vec::new(),
             noted_oco_pairs: Vec::new(),
+            pre_rejected_order_ids: Vec::new(),
             active_orders: active_orders.clone().unwrap_or_default(),
             timers: Vec::new(),
             orders_arc: Arc::new(RwLock::new(Vec::new())),
@@ -1436,7 +1443,13 @@ impl StrategyContext {
         let mut pending: Vec<Order> =
             Vec::with_capacity(self.active_orders.len() + self.orders.len());
         pending.extend(self.active_orders.iter().cloned());
-        pending.extend(self.orders.iter().cloned());
+        // 被下单前检查拒掉的订单不会成交, 不占买入力
+        pending.extend(
+            self.orders
+                .iter()
+                .filter(|order| !self.pre_rejected_order_ids.contains(&order.id))
+                .cloned(),
+        );
         let prices = self.last_prices.read().expect("last_prices 读锁被污染");
         let projected = crate::risk::common::project_active_orders_into(
             &portfolio,
@@ -2378,5 +2391,20 @@ mod tests {
             both.get_projected_position_excluding(x(), vec!["zzz".to_string()]),
             both.get_projected_position(x())
         );
+    }
+
+    #[test]
+    fn pre_rejected_order_is_not_projected_as_pending() {
+        use rust_decimal_macros::dec;
+        let mut ctx = ctx_with(ContextSessions::default(), 0);
+        ctx.positions = Arc::new(HashMap::from([("X".to_string(), dec!(0))]));
+        let rejected = Order::test_new("r", "X", OrderSide::Buy, OrderType::Market, dec!(10));
+        ctx.submit_pre_rejected_order(rejected, "too big".to_string());
+        // 拒单在提交时命运已定: 不计入投影持仓
+        assert_eq!(ctx.get_projected_position("X".to_string()), 0.0);
+        // 同一回调里正常提交的委托照常计入
+        let normal = Order::test_new("n", "X", OrderSide::Buy, OrderType::Market, dec!(10));
+        ctx.orders.push(normal);
+        assert_eq!(ctx.get_projected_position("X".to_string()), 10.0);
     }
 }

@@ -582,12 +582,40 @@ class ChinaOptionsConfig:
 class ChinaStockConfig:
     """中国股票/基金撮合增强配置.
 
-    与 ChinaFuturesConfig 的 enforce_tick_size 对称。缺省开启:
-    A 股股票 0.01、基金/债券 0.001 的规则是确定的, 且 Instrument 缺省 tick
-    已按 asset_type 分流, 不会出现"元数据缺失就默认 0.01"导致的误拒。
+    ``enforce_tick_size`` 与 ChinaFuturesConfig 对称, 缺省开启: A 股股票 0.01、
+    基金/债券 0.001 的规则是确定的, 且 Instrument 缺省 tick 已按 asset_type
+    分流, 不会出现"元数据缺失就默认 0.01"导致的误拒。
+
+    ``enforce_price_limit`` 缺省关闭, 开启后按 bar 自定义数值列(默认
+    ``limit_up`` / ``limit_down``)里的涨跌停价拦截撮合:
+
+    * 买单成交价达到涨停价、卖单达到跌停价时本根 bar 不成交; 成交价先被钳制到
+      ``[跌停价, 涨停价]``, 滑点不会产生板外成交价。
+    * 命中时不拒单、不成交: 订单继续挂着(受 TIF 约束, IOC/FOK 当根撤销)。
+    * 该方向的涨跌停价缺失、为 NaN 或非正数时放行; 不模拟排队位置。
+    * ``price_limit_mode="strict"``(缺省)触板即拦, 与 RQAlpha 口径一致;
+      ``"one_word"`` 只在整根 bar 贴板时才拦, bar 内打开过板即放行。
+    * 只作用于 bar 撮合: tick 事件、以及 ``simulate_ticks`` 生成的模拟 tick
+      不带涨跌停信息, 不拦截。
     """
 
     enforce_tick_size: bool = True
+    enforce_price_limit: bool = False
+    price_limit_mode: Literal["strict", "one_word"] = "strict"
+    limit_up_key: str = "limit_up"
+    limit_down_key: str = "limit_down"
+
+    def __post_init__(self) -> None:
+        """Validate price limit options."""
+        if self.price_limit_mode not in ("strict", "one_word"):
+            raise ValueError(
+                "price_limit_mode must be 'strict' or 'one_word', "
+                f"got {self.price_limit_mode!r}"
+            )
+        for field_name in ("limit_up_key", "limit_down_key"):
+            value = getattr(self, field_name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{field_name} must be a non-empty string")
 
 
 @dataclass

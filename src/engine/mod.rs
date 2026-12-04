@@ -1,6 +1,7 @@
 pub mod core;
 pub mod python;
 pub mod state;
+pub mod stop_flag;
 pub mod strategy_handler;
 
 pub use core::Engine;

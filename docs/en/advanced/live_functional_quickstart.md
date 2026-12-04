@@ -167,3 +167,42 @@ symbols. The session ends on its own once the data is exhausted.
   your data source isn't fully under your control, it is still worth passing
   `duration` explicitly as a safety net — this is also why
   `examples/38_live_functional_strategy_demo.py` still passes `duration`.
+
+## Ending a session on demand: `StopFlag`
+
+Besides process signals (Ctrl+C / SIGTERM) and `duration`, a session can also be
+stopped on demand from within the same process: pass `akquant.StopFlag()` as
+`run_live(stop_flag=...)` and call its `set()` from any thread. The engine checks
+it at the next pipeline step (while waiting for market data, within one wait
+timeout, about 1 second) and then ends the session through the normal path —
+flushing the trailing window, firing `on_stop`, raising nothing.
+
+```python
+import threading
+import time
+
+from akquant import StopFlag, run_live
+
+stop = StopFlag()
+
+
+def stop_later() -> None:
+    time.sleep(60)
+    stop.set()  # callable from any thread
+
+
+threading.Thread(target=stop_later, daemon=True).start()
+run_live(
+    strategy_cls=MyStrategy,
+    instruments=instruments,
+    broker="ctp",
+    trading_mode="broker_live",
+    gateway_options=gateway_options,
+    stop_flag=stop,
+)
+```
+
+One flag stops one session; create a new one to run again. It suits embedders
+that own a session's lifecycle (a service hosting several sessions in one
+process, a gateway watchdog thread) and need to stop a session rather than the
+whole process.

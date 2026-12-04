@@ -3,6 +3,25 @@ use crate::execution::slippage::SlippageModel;
 use crate::model::{ExecutionPolicyCore, Instrument, Order};
 use rust_decimal::Decimal;
 
+/// 涨跌停撮合模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PriceLimitMode {
+    /// 触板即拦: 买盘成交价达到涨停价(或卖盘达到跌停价)时本根 bar 不成交。
+    /// 与 RQAlpha 的 `price_limit` 口径一致, 是缺省模式。
+    Strict,
+    /// 一字板才拦: 只有整根 bar 贴在板上(买盘: 最低价仍在涨停; 卖盘: 最高价
+    /// 仍在跌停)才不成交; bar 内有脱离板的价格即视为可以成交。
+    OneWord,
+}
+
+/// 本根 bar 的涨跌停价, 来自 `Bar.extra` 里的数值列(缺列即不拦该方向)。
+#[derive(Debug, Clone, Copy)]
+pub struct PriceLimitSpec {
+    pub mode: PriceLimitMode,
+    pub limit_up: Option<Decimal>,
+    pub limit_down: Option<Decimal>,
+}
+
 /// 撮合上下文
 pub struct MatchContext<'a> {
     pub event: &'a Event,
@@ -21,6 +40,9 @@ pub struct MatchContext<'a> {
     /// 当前事件是模拟 tick(simulate_ticks): 挂着的限价单被越过时按限价成交,
     /// 不按 tick 价给价格改善(相邻模拟 tick 之间的价格路径视为连续)。
     pub simulated_ticks: bool,
+    /// 本根 bar 的涨跌停价。仅 `Event::Bar` 且启用了 `ChinaStockConfig`
+    /// 的涨跌停拦截时才有值; tick / 定时器事件及未提供涨跌停列的数据为 `None`。
+    pub price_limit: Option<PriceLimitSpec>,
 }
 
 /// 撮合器接口

@@ -249,3 +249,17 @@ def test_option_chain_greeks_example_main(capsys: Any) -> None:
     assert "平值跨式" in output
     assert "对冲次数:" in output
     assert "done_option_chain_greeks" in output
+
+
+def test_option_greek_limits_example_main(capsys: Any) -> None:
+    """Greeks limit example should reject only exposure-increasing orders."""
+    module = _load_example_module(
+        "example_83_option_greek_limits",
+        "examples/83_option_greek_limits.py",
+    )
+    module.main()
+    output = capsys.readouterr().out
+    assert "上限收紧到 delta=100" in output
+    assert "超过上限 150.0" in output
+    assert "超过上限 100.0" in output
+    assert "done_option_greek_limits" in output

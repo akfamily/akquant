@@ -7,7 +7,8 @@
 
 from __future__ import annotations
 
-from typing import Optional, Union, cast
+from collections.abc import Mapping
+from typing import Any, Optional, Union, cast
 
 import pandas as pd
 
@@ -133,3 +134,42 @@ def extract_symbol_market_data(
         symbol_mask = data["symbol"].astype(str).str.strip() == target_symbol
         data = data[symbol_mask].copy()
     return cast(pd.DataFrame, data)
+
+
+def resolve_symbol_name(
+    symbol: str, symbol_names: Optional[Mapping[str, str]] = None
+) -> Optional[str]:
+    """按代码从 ``{代码: 名称}`` 映射里取显示名.
+
+    缺映射、未命中、空名称以及 ``NaN`` / ``pd.NA`` 都返回 ``None``,
+    调用方据此退回纯代码,不猜、不联网补。
+
+    :param symbol: 标的代码.
+    :param symbol_names: 可选的 ``{代码: 名称}`` 映射.
+    :return: 去首尾空白后的名称;没有有效名称时返回 ``None``.
+    """
+    # 用 None/len 判空而不用真值判断: 调用方常直接传 pandas.Series
+    # (df.set_index("code")["name"]), 它的真值判断会抛 ValueError。
+    if symbol_names is None or len(symbol_names) == 0:
+        return None
+    raw = symbol_names.get(str(symbol))
+    if raw is None:
+        return None
+    value: Any = raw
+    if not isinstance(value, str):
+        try:
+            if bool(pd.isna(value)):
+                return None
+        except (TypeError, ValueError):
+            pass
+    name = str(value).strip()
+    return name or None
+
+
+def format_symbol_label(
+    symbol: str, symbol_names: Optional[Mapping[str, str]] = None
+) -> str:
+    """把标的代码拼成 ``代码 · 名称``;没有有效名称时退回纯代码."""
+    code = str(symbol)
+    name = resolve_symbol_name(code, symbol_names)
+    return f"{code} · {name}" if name else code
