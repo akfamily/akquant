@@ -22,7 +22,7 @@ from typing import (
 
 import pandas as pd
 
-from ..akquant import Bar, Instrument
+from ..akquant import Bar, Instrument, StopFlag
 from ..backtest import BacktestStreamEvent
 from ..indicator_recording import IndicatorSink
 from ..indicator_script import Indicator, merge_indicators_into_slots
@@ -112,6 +112,7 @@ def run_live(
     run_info: Optional[Mapping[str, Any]] = None,
     history_refresh: Optional[str] = None,
     pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
+    stop_flag: Optional[StopFlag] = None,
 ) -> None:
     """Run a live/paper trading session, symmetric with ``run_backtest``.
 
@@ -369,6 +370,11 @@ def run_live(
                              处理、``paper`` 模式下外部信号通道送入的委托与撤单
                              不经过检查。元素不可调用时在连接网关之前抛
                              ``TypeError``
+    :param stop_flag: 可编程停止标志（``akquant.StopFlag``）。任意线程调用它的
+                      ``set()`` 后，会话在主循环的下一次管线步进时按正常路径结束
+                      （行情停摆时最多等一个等待超时，约 1 秒）：flush 尾部窗口、
+                      触发 ``on_stop``，不抛异常。适合嵌入方按会话触发停止，不必
+                      依赖进程信号；一个标志只用于一次会话，重跑请新建。
     """
     if instruments is None:
         raise ValueError("run_live requires instruments")
@@ -443,6 +449,7 @@ def run_live(
         run_info=run_info,
         history_refresh=history_refresh,
         pre_trade_checks=pre_trade_checks,
+        stop_flag=stop_flag,
     )
     runner.set_indicator_stream(
         indicator_recorder=indicator_recorder, on_event=on_event

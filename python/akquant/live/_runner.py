@@ -510,6 +510,7 @@ class LiveRunner:
         run_info: Optional[Mapping[str, Any]] = None,
         history_refresh: Optional[str] = None,
         pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
+        stop_flag: Optional[Any] = None,
     ):
         """
         Initialize the LiveRunner.
@@ -671,6 +672,8 @@ class LiveRunner:
         self.on_broker_event = on_broker_event
         self.signal_port_ready = signal_port_ready
         self.signal_source = signal_source
+        # 可编程停止标志(akquant.StopFlag): run() 里在 engine.run() 之前下发。
+        self.stop_flag = stop_flag
         self.strategy_runtime_config = strategy_runtime_config
         self.runtime_config_override = bool(runtime_config_override)
         # fail-fast 校验, 不做归一化兜底: 静默改写调用方传入的标识会让平台
@@ -1026,6 +1029,12 @@ class LiveRunner:
         )
         for current_strategy in live_session.strategies:
             current_strategy._framework_live_session = live_session
+        # 可编程停止: 必须在 engine.run() 之前下发 —— run() 会独占可变借用引擎
+        # 对象, 之后再设会撞 "Already borrowed"(与 signal_port_ready 同一约束)。
+        # 任意线程对 StopFlag 调用 set() 后, 引擎在行情等待前检查并正常收尾。
+        if self.stop_flag is not None:
+            self.engine.set_stop_flag(self.stop_flag)
+
         try:
             # SIGTERM(平台的"停止"按钮通常就是它)转成 KeyboardInterrupt, 复用
             # 下面这条收尾路径; guard 只包主循环, 收尾期间恢复原 handler。

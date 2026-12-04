@@ -351,6 +351,15 @@ impl Processor for DataProcessor {
         py: Python<'_>,
         strategy: &crate::engine::strategy_handler::StrategyHandle,
     ) -> PyResult<ProcessorResult> {
+        // 可编程停止(StopFlag): 与下面的墙钟兜底同理, 必须放在 feed 等待**之前**,
+        // 否则行情停摆时会一直阻塞在 `wait_peek` 上, `set()` 永远等不到下一轮。
+        // 按正常收尾路径结束: 先 finalize 当前时刻, 再 Break(尾部窗口由
+        // `Engine::run_with_strategy` 在管线返回后 flush)。
+        if engine.stop_requested() {
+            self.finalize_current_timestamp(engine, py);
+            return Ok(ProcessorResult::Break);
+        }
+
         // 墙钟兜底: 到点即结束, 不依赖行情事件到达。放在 feed 等待**之前**,
         // 因为等待本身可能长达 1 秒, 而行情停摆时 `Wait` 会无限循环下去。
         if let Some(deadline) = engine.session_deadline_ns

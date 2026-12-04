@@ -842,6 +842,25 @@ class EMA:
         """
         ...
 
+class StopFlag:
+    r"""
+    可编程停止标志: 任意线程 ``set()``, 会话在行情等待中按正常路径结束.
+
+    交给 ``run_live(stop_flag=...)`` 后, 任意线程调用 ``set()``, 引擎会在
+    下一次管线步进时结束会话(行情停摆时最多等一个等待超时, 约 1 秒):
+    flush 尾部窗口、触发 ``on_stop``, 不抛异常. 一个标志只用于一次会话,
+    重跑请新建, 避免上一轮的停止请求误伤新会话.
+    """
+
+    def __new__(cls) -> "StopFlag": ...
+    def set(self) -> None:
+        r"""置位停止标志; 重复调用幂等."""
+        ...
+
+    def is_set(self) -> bool:
+        r"""当前是否已置位."""
+        ...
+
 class Engine:
     r"""
     主回测引擎.
@@ -859,6 +878,16 @@ class Engine:
     feed: DataFeed
     snapshots: list[tuple[int, list[PositionSnapshot]]]
     def __new__(cls) -> "Engine": ...
+    def set_stop_flag(self, stop_flag: typing.Optional[StopFlag]) -> None:
+        r"""
+        设置可编程停止标志; None 表示不启用.
+
+        任意线程置位后, 会话在主循环的下一次管线步进时按正常路径结束
+        (行情停摆时最多等一个等待超时, 约 1 秒). ``run_live(stop_flag=...)``
+        在 ``run()`` 之前调用本方法.
+        """
+        ...
+
     def set_risk_config(self, config: RiskConfig) -> None:
         r"""
         设置风控配置.
