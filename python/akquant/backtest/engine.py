@@ -5602,6 +5602,19 @@ def run_backtest(
             logger.warning(
                 "set_stock_validation_options is not available in current engine binary"
             )
+        if china_stock_config.enforce_price_limit:
+            if hasattr(engine, "set_stock_price_limit_options"):
+                cast(Any, engine).set_stock_price_limit_options(
+                    True,
+                    china_stock_config.price_limit_mode,
+                    china_stock_config.limit_up_key,
+                    china_stock_config.limit_down_key,
+                )
+            else:
+                logger.warning(
+                    "set_stock_price_limit_options is not available "
+                    "in current engine binary"
+                )
 
     # Apply Risk Config
 

@@ -88,6 +88,17 @@ pub trait ExecutionClient: Send + Sync {
 
     fn set_stock_validation_options(&mut self, _enforce_tick_size: bool) {}
 
+    /// 设置涨跌停撮合拦截(仅回测有效)。`mode` 为 `"strict"` / `"one_word"`,
+    /// 涨跌停价从 bar 自定义字段 `limit_up_key` / `limit_down_key` 读取。
+    fn set_stock_price_limit_options(
+        &mut self,
+        _enabled: bool,
+        _mode: &str,
+        _limit_up_key: &str,
+        _limit_down_key: &str,
+    ) {
+    }
+
     fn set_futures_validation_options_by_prefix(
         &mut self,
         _symbol_prefix: String,

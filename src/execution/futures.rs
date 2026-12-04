@@ -147,6 +147,7 @@ mod tests {
             bar_index: 0,
             last_price: None,
             simulated_ticks: false,
+            price_limit: None,
         }
     }
 

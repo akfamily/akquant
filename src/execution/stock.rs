@@ -104,6 +104,7 @@ mod tests {
             bar_index: 0,
             last_price: None,
             simulated_ticks: false,
+            price_limit: None,
         }
     }
 
@@ -173,6 +174,7 @@ mod tests {
             bar_index: 0,
             last_price: None,
             simulated_ticks: false,
+            price_limit: None,
         };
         let res = matcher.match_order(&mut order, &ctx);
 
@@ -217,6 +219,7 @@ mod tests {
             bar_index: 0,
             last_price: None,
             simulated_ticks: false,
+            price_limit: None,
         };
         let res = matcher.match_order(&mut order, &ctx);
 
@@ -254,6 +257,7 @@ mod tests {
             bar_index: 0,
             last_price: None,
             simulated_ticks: false,
+            price_limit: None,
         };
         let res = matcher.match_order(&mut order, &ctx);
 
@@ -300,6 +304,7 @@ mod tests {
             bar_index: 0,
             last_price: None,
             simulated_ticks: false,
+            price_limit: None,
         };
         let res = matcher.match_order(&mut order, &ctx);
 
@@ -342,6 +347,7 @@ mod tests {
             bar_index: 0,
             last_price: None,
             simulated_ticks: false,
+            price_limit: None,
         };
         let first_res = matcher.match_order(&mut order, &first_ctx);
         assert!(first_res.is_none());
@@ -372,6 +378,7 @@ mod tests {
             bar_index: 1,
             last_price: None,
             simulated_ticks: false,
+            price_limit: None,
         };
         let second_res = matcher.match_order(&mut order, &second_ctx);
         assert!(second_res.is_some());
@@ -407,6 +414,7 @@ mod tests {
             bar_index: 0,
             last_price: None,
             simulated_ticks: false,
+            price_limit: None,
         };
         let first_res = matcher.match_order(&mut order, &first_ctx);
         assert!(first_res.is_none());
@@ -425,6 +433,7 @@ mod tests {
             bar_index: 1,
             last_price: None,
             simulated_ticks: false,
+            price_limit: None,
         };
         let second_res = matcher.match_order(&mut order, &second_ctx);
         assert!(second_res.is_none());
@@ -443,6 +452,7 @@ mod tests {
             bar_index: 2,
             last_price: None,
             simulated_ticks: false,
+            price_limit: None,
         };
         let third_res = matcher.match_order(&mut order, &third_ctx);
         assert!(third_res.is_some());
@@ -599,5 +609,216 @@ mod tests {
         assert!(matches!(report, Some(Event::ExecutionReport(_, None))));
         assert_eq!(order.status, OrderStatus::Cancelled);
         assert_eq!(order.filled_quantity, Decimal::ZERO);
+    }
+
+    // --- 涨跌停撮合拦截(#504) ---
+
+    use crate::execution::matcher::{PriceLimitMode, PriceLimitSpec};
+    use crate::execution::slippage::PercentSlippage;
+
+    fn price_bar(open: Decimal, high: Decimal, low: Decimal, close: Decimal) -> Event {
+        Event::Bar(crate::model::Bar {
+            timestamp: 100,
+            symbol: "AAPL".to_string(),
+            open,
+            high,
+            low,
+            close,
+            volume: dec!(1000),
+            extra: Default::default(),
+            freq: None,
+            interval_start: None,
+        })
+    }
+
+    /// 按收盘价成交的撮合上下文(`PriceBasis::Close`, 与下一事件撮合一致),
+    /// 便于把"成交价"直接写成 bar.close。
+    fn close_ctx<'a>(
+        event: &'a Event,
+        instr: &'a crate::model::Instrument,
+        spec: Option<PriceLimitSpec>,
+    ) -> MatchContext<'a> {
+        let mut ctx = tick_ctx(event, instr);
+        ctx.execution_policy_core = ExecutionPolicyCore {
+            price_basis: PriceBasis::Close,
+            bar_offset: 0,
+            temporal: TemporalPolicy::NextEvent,
+        };
+        ctx.price_limit = spec;
+        ctx
+    }
+
+    fn strict_limits(up: Decimal, down: Decimal) -> Option<PriceLimitSpec> {
+        Some(PriceLimitSpec {
+            mode: PriceLimitMode::Strict,
+            limit_up: Some(up),
+            limit_down: Some(down),
+        })
+    }
+
+    fn one_word_limits(up: Decimal, down: Decimal) -> Option<PriceLimitSpec> {
+        Some(PriceLimitSpec {
+            mode: PriceLimitMode::OneWord,
+            limit_up: Some(up),
+            limit_down: Some(down),
+        })
+    }
+
+    fn market_order(side: OrderSide) -> Order {
+        create_order(side, OrderType::Market, None, None)
+    }
+
+    #[test]
+    fn test_strict_mode_blocks_buy_at_limit_up() {
+        // 收盘价贴涨停: 买单不成交, 订单保留(不拒单)
+        let matcher = StockMatcher::default();
+        let mut order = market_order(OrderSide::Buy);
+        let instr = create_instrument();
+        let event = price_bar(dec!(109), dec!(110), dec!(108), dec!(110));
+        let ctx = close_ctx(&event, &instr, strict_limits(dec!(110), dec!(99)));
+        let res = matcher.match_order(&mut order, &ctx);
+        assert!(res.is_none());
+        assert_eq!(order.status, OrderStatus::New);
+        assert_eq!(order.filled_quantity, Decimal::ZERO);
+    }
+
+    #[test]
+    fn test_strict_mode_blocks_sell_at_limit_down() {
+        let matcher = StockMatcher::default();
+        let mut order = market_order(OrderSide::Sell);
+        let instr = create_instrument();
+        let event = price_bar(dec!(91), dec!(92), dec!(90), dec!(90));
+        let ctx = close_ctx(&event, &instr, strict_limits(dec!(101), dec!(90)));
+        let res = matcher.match_order(&mut order, &ctx);
+        assert!(res.is_none());
+        assert_eq!(order.status, OrderStatus::New);
+    }
+
+    #[test]
+    fn test_strict_mode_allows_fill_away_from_limit() {
+        // 盘中最高价摸过涨停但收盘价低于板: 按收盘价成交, 不拦
+        let matcher = StockMatcher::default();
+        let mut order = market_order(OrderSide::Buy);
+        let instr = create_instrument();
+        let event = price_bar(dec!(108), dec!(110), dec!(107), dec!(109));
+        let ctx = close_ctx(&event, &instr, strict_limits(dec!(110), dec!(99)));
+        let res = matcher.match_order(&mut order, &ctx);
+        let Some(Event::ExecutionReport(o, Some(t))) = res else {
+            panic!("远离涨停价应可成交");
+        };
+        assert_eq!(o.status, OrderStatus::Filled);
+        assert_eq!(t.price, dec!(109));
+    }
+
+    #[test]
+    fn test_strict_mode_ignores_missing_limit_side() {
+        // 数据没有涨停价(缺列): 该方向不拦
+        let matcher = StockMatcher::default();
+        let mut order = market_order(OrderSide::Buy);
+        let instr = create_instrument();
+        let event = price_bar(dec!(109), dec!(110), dec!(108), dec!(110));
+        let spec = Some(PriceLimitSpec {
+            mode: PriceLimitMode::Strict,
+            limit_up: None,
+            limit_down: Some(dec!(99)),
+        });
+        let ctx = close_ctx(&event, &instr, spec);
+        let res = matcher.match_order(&mut order, &ctx);
+        assert!(matches!(res, Some(Event::ExecutionReport(_, Some(_)))));
+    }
+
+    #[test]
+    fn test_one_word_mode_blocks_buy_on_one_word_limit_up_bar() {
+        // 一字板: 开盘/最高/最低/收盘全在涨停
+        let matcher = StockMatcher::default();
+        let mut order = market_order(OrderSide::Buy);
+        let instr = create_instrument();
+        let event = price_bar(dec!(110), dec!(110), dec!(110), dec!(110));
+        let ctx = close_ctx(&event, &instr, one_word_limits(dec!(110), dec!(99)));
+        let res = matcher.match_order(&mut order, &ctx);
+        assert!(res.is_none());
+        assert_eq!(order.status, OrderStatus::New);
+    }
+
+    #[test]
+    fn test_one_word_mode_allows_buy_when_bar_leaves_board() {
+        // 盘中打开过板(最低价 108): 一字板口径放行, 与 strict 相反
+        let matcher = StockMatcher::default();
+        let mut order = market_order(OrderSide::Buy);
+        let instr = create_instrument();
+        let event = price_bar(dec!(110), dec!(110), dec!(108), dec!(110));
+        let ctx = close_ctx(&event, &instr, one_word_limits(dec!(110), dec!(99)));
+        let res = matcher.match_order(&mut order, &ctx);
+        assert!(matches!(res, Some(Event::ExecutionReport(_, Some(_)))));
+    }
+
+    #[test]
+    fn test_one_word_mode_blocks_sell_on_one_word_limit_down_bar() {
+        let matcher = StockMatcher::default();
+        let mut order = market_order(OrderSide::Sell);
+        let instr = create_instrument();
+        let event = price_bar(dec!(90), dec!(90), dec!(90), dec!(90));
+        let ctx = close_ctx(&event, &instr, one_word_limits(dec!(101), dec!(90)));
+        let res = matcher.match_order(&mut order, &ctx);
+        assert!(res.is_none());
+        assert_eq!(order.status, OrderStatus::New);
+    }
+
+    #[test]
+    fn test_slippage_is_clamped_to_limit_up() {
+        // 1% 百分比滑点把 109.5 推到 110.595: 钳制回涨停 110 成交
+        let matcher = StockMatcher::default();
+        let mut order = market_order(OrderSide::Buy);
+        let instr = create_instrument();
+        let event = price_bar(dec!(109.5), dec!(110), dec!(108), dec!(109.5));
+        let mut ctx = close_ctx(&event, &instr, one_word_limits(dec!(110), dec!(99)));
+        let slippage = PercentSlippage { rate: dec!(0.01) };
+        ctx.slippage = &slippage;
+        let res = matcher.match_order(&mut order, &ctx);
+        let Some(Event::ExecutionReport(_, Some(t))) = res else {
+            panic!("一字板以外的 bar 应可成交");
+        };
+        assert_eq!(t.price, dec!(110));
+    }
+
+    #[test]
+    fn test_strict_mode_blocks_when_slippage_crosses_limit_up() {
+        // 滑点把成交价推到板上, strict 口径按触板拦下
+        let matcher = StockMatcher::default();
+        let mut order = market_order(OrderSide::Buy);
+        let instr = create_instrument();
+        let event = price_bar(dec!(109.5), dec!(110), dec!(108), dec!(109.5));
+        let mut ctx = close_ctx(&event, &instr, strict_limits(dec!(110), dec!(99)));
+        let slippage = PercentSlippage { rate: dec!(0.01) };
+        ctx.slippage = &slippage;
+        let res = matcher.match_order(&mut order, &ctx);
+        assert!(res.is_none());
+    }
+
+    #[test]
+    fn test_price_limit_does_not_apply_to_tick_events() {
+        // 涨跌停信息只随 bar 提供, tick 撮合不拦
+        let matcher = StockMatcher::default();
+        let mut order = market_order(OrderSide::Buy);
+        let instr = create_instrument();
+        let event = Event::Tick(create_tick(dec!(110), 100));
+        let mut ctx = tick_ctx(&event, &instr);
+        ctx.price_limit = strict_limits(dec!(110), dec!(99));
+        let res = matcher.match_order(&mut order, &ctx);
+        assert!(matches!(res, Some(Event::ExecutionReport(_, Some(_)))));
+    }
+
+    #[test]
+    fn test_blocked_by_price_limit_cancels_ioc() {
+        // 被板拦住时 IOC 当根撤销, 不留下挂单
+        let matcher = StockMatcher::default();
+        let mut order = market_order(OrderSide::Buy);
+        order.time_in_force = TimeInForce::IOC;
+        let instr = create_instrument();
+        let event = price_bar(dec!(110), dec!(110), dec!(109), dec!(110));
+        let ctx = close_ctx(&event, &instr, strict_limits(dec!(110), dec!(99)));
+        let res = matcher.match_order(&mut order, &ctx);
+        assert!(matches!(res, Some(Event::ExecutionReport(_, None))));
+        assert_eq!(order.status, OrderStatus::Cancelled);
     }
 }
