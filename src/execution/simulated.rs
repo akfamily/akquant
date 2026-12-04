@@ -810,8 +810,15 @@ impl SimulatedExecutionClient {
                             last_price: ctx.last_prices.get(&order.symbol).copied(),
                             simulated_ticks: self.simulated_ticks
                                 && matches!(event, Event::Tick(_)),
+                            // 涨跌停拦截属于 A 股规则: 只作用于股票/基金,
+                            // 期货、期权等即便行情带同名列也不拦。
                             price_limit: match event {
-                                Event::Bar(bar) => {
+                                Event::Bar(bar)
+                                    if matches!(
+                                        instrument.asset_type,
+                                        AssetType::Stock | AssetType::Fund
+                                    ) =>
+                                {
                                     Self::price_limit_spec(&self.stock_price_limit, bar)
                                 }
                                 _ => None,

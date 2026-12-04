@@ -551,6 +551,7 @@ config = BacktestConfig(
 * A missing, `NaN`, or non-positive limit on that side passes through; queue position / sealed size are not simulated.
 * `"strict"` (default) blocks on any touch of the limit; `"one_word"` only blocks when `bar.low` is still at `limit_up` (buys) or `bar.high` is still at `limit_down` (sells), i.e. the bar never left the board.
 * Bar matching only: tick events and simulated ticks (`simulate_ticks`) carry no price-limit information and are not intercepted.
+* Stock and fund instruments only: futures, options and other asset types are never intercepted, even if their data carries columns with the same names.
 
 ### `akquant.StrategyConfig`
 

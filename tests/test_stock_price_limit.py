@@ -223,3 +223,27 @@ def test_blank_limit_key_raises() -> None:
     """空列名报错, 避免静默读不到涨跌停价."""
     with pytest.raises(ValueError):
         ChinaStockConfig(limit_up_key="  ")
+
+
+def test_price_limit_only_applies_to_stock_and_fund() -> None:
+    """ChinaStockConfig 的拦截只作用于股票/基金: 期货行情带同名列也不拦."""
+    config = BacktestConfig(
+        strategy_config=StrategyConfig(initial_cash=1_000_000.0, commission_rate=0.0),
+        instruments_config=[
+            InstrumentConfig(
+                symbol=SYMBOL,
+                asset_type="FUTURES",
+                tick_size=0.01,
+                multiplier=1.0,
+                margin_ratio=1.0,
+            )
+        ],
+        china_stock=ChinaStockConfig(enforce_price_limit=True),
+    )
+    result = run_backtest(
+        data=_feed(_ONE_WORD_LIMIT_UP, limits=(11.0, 9.0)),
+        strategy=_BuyOnce,
+        show_progress=False,
+        config=config,
+    )
+    assert not result.executions_df.empty
