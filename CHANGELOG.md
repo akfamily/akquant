@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A 股涨跌停撮合拦截 `ChinaStockConfig(enforce_price_limit=True)`**（#504）：行情 DataFrame 里的涨跌停价数值列（默认 `limit_up` / `limit_down`，可配置列名）随 bar 进入引擎，撮合时按板拦截。买单成交价达到涨停价、卖单达到跌停价时本根 bar 不成交；不拒单不成交，`Day` 单继续挂着等后续 bar，`IOC` / `FOK` 当根撤销。成交价先被钳制到 `[跌停价, 涨停价]`，滑点不会产生板外成交价。`price_limit_mode="strict"`（缺省）触板即拦（RQAlpha 口径）；`"one_word"` 只在整根 bar 贴板时才拦，盘中打开过板即放行。涨跌停价缺失、`NaN` 或非正数时放行，不模拟排队位置；只作用于股票与基金的 bar 撮合，期货、期权等其他资产类型以及 tick、`simulate_ticks` 生成的模拟 tick 不拦截。缺省关闭，不改变已有回测结果；`__engine_rule_version__` 2.6.2 → 2.7.0。
 - **复盘页与报告页支持标的名称映射 `symbol_names`**（#507）：复盘页下拉框、报告页归因表与 K 线复盘图标题此前只有代码。`result.viz.review()`、`plot_kline_review()`、`build_review_payload()` 与 `result.viz.report()`、`plot_report()` 新增 `symbol_names=`（`{代码: 名称}`），命中的标的显示为 `600519.SH · 贵州茅台`。akquant 不维护证券主数据，名称由调用方提供（如策略配置的 `universe[].name`、券商合约静态信息）；映射未命中的代码退回纯代码，`symbol` 取值与 `initial_symbol` / `plot_symbol` 的选择逻辑不变。复盘页不传参时 payload 与之前完全一致（不新增 `name` 键）；报告侧名称经 `html.escape` 转义。`symbol_names` 也接受 `pandas.Series`（如 `df.set_index("code")["name"]`）。
 
+### Docs
+- **数据指南新增“外部数据按可得时间对齐”**（#505）：中英文数据指南 4.4 节说明情绪分数、公告、评级等外部数据为何不能按日期拼到 K 线上，以及如何用 `pandas.merge_asof` 按采集时刻对齐（只匹配 K 线结束之前已拿到的最新记录，缺失保留 `NaN`、实测的 `0` 保留 `0`），对齐后的数值列经 `bar.extra` 在策略里读取；新增示例 `examples/82_point_in_time_join.py`，与按日期拼接的结果逐行对比。不改引擎。
+
 ### Fixed
 - **报告标题 HTML 转义**：`plot_report(title=...)` / `result.viz.report(title=...)` 的标题此前原样写入 `<title>` 与 `<h1>`，现统一转义，避免标题含 `<`、`&` 等字符时破坏页面结构或注入标签。
 

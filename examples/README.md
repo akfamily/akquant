@@ -29,6 +29,7 @@
 - [14_multi_frequency.py](./14_multi_frequency.py): 引擎原生多周期示例，`subscribe_bars("1d")` 由日线窗口驱动 SMA 定趋势、分钟线执行，不再需要伪标的。
 - [15_plot_intraday.py](./15_plot_intraday.py): 日内绘图与回测示例。
 - [16_adj_returns_signal.py](./16_adj_returns_signal.py): 复权收益信号示例。
+- [82_point_in_time_join.py](./82_point_in_time_join.py): 外部数据（情绪分数、公告、评级等）按“可得时间”对齐到 K 线：用 `pandas.merge_asof` 让每根 K 线只匹配它结束之前已采集到的最新记录，与按日期拼接的结果逐行对比，展示后者如何提前用到数据；对齐后的数值列经 `bar.extra` 在策略里读取，缺失保留 `NaN`、实测的 `0` 保留 `0`；合成数据，不联网。
 - [17_readme_demo.py](./17_readme_demo.py): README 演示脚本。
 - [18_benchmark_multisymbol.py](./18_benchmark_multisymbol.py): 多标的基准对比示例。
 - [19_factor_expression.py](./19_factor_expression.py): 因子表达式示例。

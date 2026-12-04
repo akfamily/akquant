@@ -346,3 +346,60 @@ AKQuant internally uses UTC timestamps uniformly.
 If your data is in local time (e.g., Beijing Time), please specify `timezone="Asia/Shanghai"` in `run_backtest`.
 If you call `ParquetDataCatalog.read(start_time=..., end_time=...)` directly, naive boundary values and a naive stored index both follow the same `timezone` rule and default to `Asia/Shanghai` when not provided explicitly.
 For more details, refer to the [Timezone Handling Guide](../advanced/timezone.md).
+
+### 4.4 Joining External Data by Availability Time (Point-in-Time Join)
+
+External data such as sentiment scores, filings, earnings or ratings carries two times: the **date it describes** and the **moment it was actually obtained**. Joining it to bars by date can attach a record that appeared after the close to that day's bar, so the backtest uses information that was not yet known (look-ahead bias).
+
+Join by availability time instead: each bar matches only the latest record obtained **before the bar ends**. You need two things:
+
+*   **The bar's end time**: a daily bar's timestamp is only a date, so add a timezone-aware column yourself (e.g. 15:00 local time for China A-share daily bars).
+*   **The record's observation time**: stamp each record when it is captured (UTC recommended), append-only, never rewritten. A provider's reporting date or aggregation window is not an availability time and must not be used for the join.
+
+```python
+import pandas as pd
+
+# bars: timestamp/open/high/low/close/volume/symbol
+bars["bar_end"] = (
+    (bars["timestamp"] + pd.Timedelta(hours=15))
+    .dt.tz_localize("Asia/Shanghai")
+    .dt.tz_convert("UTC")
+)
+
+# snapshots: symbol / observed_at (UTC capture time) / sentiment (nullable)
+joined = pd.merge_asof(
+    bars.sort_values("bar_end"),
+    snapshots.sort_values("observed_at")[["symbol", "observed_at", "sentiment"]],
+    left_on="bar_end",
+    right_on="observed_at",
+    by="symbol",                      # match per symbol
+    direction="backward",             # look back only
+    allow_exact_matches=False,        # observed strictly before the bar ends
+    tolerance=pd.Timedelta(days=3),   # stop carrying stale records forward
+)
+
+# The backtest only needs OHLCV plus numeric columns; drop the join helpers
+data = joined.drop(columns=["bar_end", "observed_at"]).sort_values(
+    ["symbol", "timestamp"]
+)
+```
+
+Rules of thumb:
+
+*   A record captured at 15:05 does not match that day's bar closing at 15:00; it takes effect from the next bar.
+*   Unmatched bars, and bars matched to a record with no score, are both `NaN`; a measured `0` stays `0`. Do not merge the two with `fillna(0)`.
+*   `merge_asof` requires both sides sorted ascending by the join key, in the same timezone.
+
+The joined numeric columns travel with each bar into the engine and are read from `bar.extra` in the strategy:
+
+```python
+import math
+
+def on_bar(self, bar):
+    score = bar.extra.get("sentiment", float("nan"))
+    if math.isnan(score):
+        return  # no usable score for this bar
+    ...
+```
+
+Orders placed in `on_bar` on that basis fill on the next bar under the default matching rules, so the timeline stays consistent. A complete runnable comparison, including the join-by-date counterexample, is in [82_point_in_time_join.py](https://github.com/akfamily/akquant/blob/main/examples/82_point_in_time_join.py).
