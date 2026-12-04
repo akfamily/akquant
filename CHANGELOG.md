@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **数据指南新增“外部数据按可得时间对齐”**（#505）：中英文数据指南 4.4 节说明情绪分数、公告、评级等外部数据为何不能按日期拼到 K 线上，以及如何用 `pandas.merge_asof` 按采集时刻对齐（只匹配 K 线结束之前已拿到的最新记录，缺失保留 `NaN`、实测的 `0` 保留 `0`），对齐后的数值列经 `bar.extra` 在策略里读取；新增示例 `examples/82_point_in_time_join.py`，与按日期拼接的结果逐行对比。不改引擎。
 
 ### Fixed
+- **下单前检查拒掉的委托不再计入投影持仓**：`pre_trade_checks` 的拒单在提交时命运已定，但同一回调内 `get_projected_position`、`order_target*` / `close_position` 与 `get_buying_power` 此前仍把它按在途委托计入，导致后续委托的下单前检查连坐拒单、目标仓位算出额外的反向单。现在拒单的订单号随本回调记录，不参与投影持仓与买入力计算；正常提交的委托照旧计入。`__engine_rule_version__` 2.7.0 → 2.7.1。
 - **报告标题 HTML 转义**：`plot_report(title=...)` / `result.viz.report(title=...)` 的标题此前原样写入 `<title>` 与 `<h1>`，现统一转义，避免标题含 `<`、`&` 等字符时破坏页面结构或注入标签。
 
 ## [0.4.12] - 2026-12-04

@@ -10,7 +10,7 @@ def test_streaming_indicator_sink_is_public() -> None:
 
 
 def test_engine_rule_version_is_current() -> None:
-    """规则版本为 2.7.0(新增 A 股涨跌停撮合拦截, 缺省关闭)."""
+    """规则版本为 2.7.1(下单前检查拒掉的委托不再计入投影持仓)."""
     import akquant
 
-    assert akquant.__engine_rule_version__ == "2.7.0"
+    assert akquant.__engine_rule_version__ == "2.7.1"
