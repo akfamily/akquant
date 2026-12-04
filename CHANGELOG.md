@@ -8,7 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **复盘页与报告页支持标的名称映射 `symbol_names`**（#507）：复盘页下拉框、报告页归因表与 K 线复盘图标题此前只有代码。`result.viz.review()`、`plot_kline_review()`、`build_review_payload()` 与 `result.viz.report()`、`plot_report()` 新增 `symbol_names=`（`{代码: 名称}`），命中的标的显示为 `600519.SH · 贵州茅台`。akquant 不维护证券主数据，名称由调用方提供（如策略配置的 `universe[].name`、券商合约静态信息）；映射未命中的代码退回纯代码，`symbol` 取值与 `initial_symbol` / `plot_symbol` 的选择逻辑不变。复盘页不传参时 payload 与之前完全一致（不新增 `name` 键）；报告侧名称经 `html.escape` 转义。
+- **复盘页与报告页支持标的名称映射 `symbol_names`**（#507）：复盘页下拉框、报告页归因表与 K 线复盘图标题此前只有代码。`result.viz.review()`、`plot_kline_review()`、`build_review_payload()` 与 `result.viz.report()`、`plot_report()` 新增 `symbol_names=`（`{代码: 名称}`），命中的标的显示为 `600519.SH · 贵州茅台`。akquant 不维护证券主数据，名称由调用方提供（如策略配置的 `universe[].name`、券商合约静态信息）；映射未命中的代码退回纯代码，`symbol` 取值与 `initial_symbol` / `plot_symbol` 的选择逻辑不变。复盘页不传参时 payload 与之前完全一致（不新增 `name` 键）；报告侧名称经 `html.escape` 转义。`symbol_names` 也接受 `pandas.Series`（如 `df.set_index("code")["name"]`）。
+
+### Fixed
+- **报告标题 HTML 转义**：`plot_report(title=...)` / `result.viz.report(title=...)` 的标题此前原样写入 `<title>` 与 `<h1>`，现统一转义，避免标题含 `<`、`&` 等字符时破坏页面结构或注入标签。
 
 ## [0.4.12] - 2026-12-04
 

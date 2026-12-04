@@ -1690,11 +1690,15 @@ def _build_analysis_table_sections(
         ]
         cols = [c for c in cols if c in attribution_df.columns]
         attribution_view = attribution_df[cols].copy()
-        if symbol_names and "group" in attribution_view.columns:
+        # 归因表由 attribution_df(by="symbol") 构建, group 列即标的代码,
+        # 名称映射只对标的生效; 将来若支持按策略/行业归因需重新评估。
+        if (
+            symbol_names is not None
+            and len(symbol_names) > 0
+            and "group" in attribution_view.columns
+        ):
             attribution_view["group"] = [
-                format_symbol_label(value, symbol_names)
-                if pd.notna(value)
-                else value
+                format_symbol_label(value, symbol_names) if pd.notna(value) else value
                 for value in attribution_view["group"]
             ]
         attribution_view = _rename_table_columns(
@@ -1973,7 +1977,7 @@ def plot_report(
 
     # 4. Assemble HTML
     html_content = HTML_TEMPLATE.format(
-        title=title,
+        title=html.escape(str(title)),
         up_color=get_color("light", "up_color"),
         down_color=get_color("light", "down_color"),
         favicon_uri=favicon_uri,

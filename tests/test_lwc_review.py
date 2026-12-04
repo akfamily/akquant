@@ -442,6 +442,18 @@ def test_payload_symbol_names_only_render_mapped_symbols() -> None:
     assert "name" not in by_symbol["CCC"]
 
 
+def test_payload_symbol_names_accept_pandas_series() -> None:
+    """symbol_names 直接传 pandas.Series 也能用, 不能被真值判断挡住."""
+    md = {"AAA": _daily_md("AAA")}
+    symbol_names = cast(dict[str, str], pd.Series({"AAA": "贵州茅台"}))
+    payload = build_review_payload(
+        _FakeResult(_one_trade("AAA")),
+        md,
+        symbol_names=symbol_names,
+    )
+    assert payload["symbols"][0]["name"] == "贵州茅台"
+
+
 def test_payload_without_symbol_names_keeps_shape() -> None:
     """不传 symbol_names 时 payload 与之前一致, 不新增 name 键."""
     payload = build_review_payload(_FakeResult(_one_trade()), _daily_md())

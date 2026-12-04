@@ -148,7 +148,9 @@ def resolve_symbol_name(
     :param symbol_names: 可选的 ``{代码: 名称}`` 映射.
     :return: 去首尾空白后的名称;没有有效名称时返回 ``None``.
     """
-    if not symbol_names:
+    # 用 None/len 判空而不用真值判断: 调用方常直接传 pandas.Series
+    # (df.set_index("code")["name"]), 它的真值判断会抛 ValueError。
+    if symbol_names is None or len(symbol_names) == 0:
         return None
     raw = symbol_names.get(str(symbol))
     if raw is None:
