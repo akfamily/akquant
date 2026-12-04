@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.13] - 2026-12-04
+
 ### Added
 - **实盘可编程停止入口 `StopFlag`**：`run_live(stop_flag=...)` 接受 `akquant.StopFlag`，任意线程调用 `set()` 后会话在主循环的下一次管线步进时按正常路径结束（行情停摆时最多等一个行情等待超时，约 1 秒）：flush 尾部窗口、触发 `on_stop`，不抛异常。适合进程内嵌会话按会话触发停止，不再依赖进程信号或只能给定未来时刻的 `duration`；一个标志只用于一次会话，重跑请新建。不传标志时行为与之前完全一致，`__engine_rule_version__` 不变。中英文实盘快速上手指南新增「按会话停止」小节。
 - **A 股涨跌停撮合拦截 `ChinaStockConfig(enforce_price_limit=True)`**（#504）：行情 DataFrame 里的涨跌停价数值列（默认 `limit_up` / `limit_down`，可配置列名）随 bar 进入引擎，撮合时按板拦截。买单成交价达到涨停价、卖单达到跌停价时本根 bar 不成交；不拒单不成交，`Day` 单继续挂着等后续 bar，`IOC` / `FOK` 当根撤销。成交价先被钳制到 `[跌停价, 涨停价]`，滑点不会产生板外成交价。`price_limit_mode="strict"`（缺省）触板即拦（RQAlpha 口径）；`"one_word"` 只在整根 bar 贴板时才拦，盘中打开过板即放行。涨跌停价缺失、`NaN` 或非正数时放行，不模拟排队位置；只作用于股票与基金的 bar 撮合，期货、期权等其他资产类型以及 tick、`simulate_ticks` 生成的模拟 tick 不拦截。缺省关闭，不改变已有回测结果；`__engine_rule_version__` 2.6.2 → 2.7.0。
