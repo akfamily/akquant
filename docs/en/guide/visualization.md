@@ -128,13 +128,15 @@ The first argument of every method is a non-empty `id`; the normalized `id` is r
 | `line(id, p1, p2, *, extend="none"\|"right"\|"both", color, width=1, style="solid"\|"dashed"\|"dotted")` | Two-point segment | `extend` extends it to the right or both ways |
 | `box(id, top_left, bottom_right, *, border_color, fill_color, width=1, text="")` | Rectangle | Optional centered text |
 | `label(id, point, text, *, style="down"\|"up"\|"left"\|"right"\|"none", color, text_color, size="normal"\|"small"\|"large")` | Anchored text label | `style` is the direction the bubble points; default `"down"` |
-| `polyline(id, points, *, closed=False, color, width=1, fill_color=None)` | Polyline / closed polygon | 2 to 1000 points |
+| `polyline(id, points, *, closed=False, color, width=1, fill_color=None, style="solid"\|"dashed"\|"dotted")` | Polyline / closed polygon | 2 to 1000 points; a dict point may carry `offset` to reach into the future |
 | `fib(id, p1, p2, *, color)` | Fibonacci retracement | Levels fixed at 0 / 0.236 / 0.382 / 0.5 / 0.618 / 0.786 / 1 |
 | `table(id, rows, *, header=None, position="top_right", precision=2, bg_color, border_color)` | Table at a fixed screen position | See below |
 | `delete(id, *, symbol=None)` | Delete one object | Silently ignored if missing |
 | `clear(kind=None, *, symbol=None)` | Clear this owner's objects | Filter by kind / symbol; one delete event per removed object |
 
-A point is `(time, price)`. `time` may be an `int` (UTC nanoseconds, i.e. `bar.timestamp`), a `pd.Timestamp`, or a `datetime` (naive values are localized to the strategy timezone); NumPy scalars work too. Time is normalized to milliseconds with the same function indicator points use, so annotations line up with the candles. Colors accept only `#RRGGBB` or `#RRGGBBAA`; the default (empty string) leaves the choice to the renderer.
+A point is a `(time, price)` pair or a dict `{"time": ..., "price": ...}`; only the dict form accepts `offset` (see below). `time` may be an `int` (UTC nanoseconds, i.e. `bar.timestamp`), a `pd.Timestamp`, or a `datetime` (naive values are localized to the strategy timezone); NumPy scalars work too. Time is normalized to milliseconds with the same function indicator points use, so annotations line up with the candles. Colors accept only `#RRGGBB` or `#RRGGBBAA`; the default (empty string) leaves the choice to the renderer.
+
+Forecast points: `time` still names the anchor bar; the dict form of a point may carry `offset`, the number of bars after (negative: before) that anchor. For example `{"time": bar.timestamp, "price": 4020.0, "offset": 10}` is drawn 10 bars after the current bar even though that bar does not exist yet. A forecast line is usually a `polyline` with `style="dashed"`. A bare future timestamp is still snapped onto the last bar, so use `offset` to draw to the right of it.
 
 `table` details:
 
@@ -156,6 +158,7 @@ A point is `(time, price)`. `time` may be an `int` (UTC nanoseconds, i.e. `bar.t
 | Alive objects per `(owner, symbol, kind)` | 500 (class attribute `Strategy.max_drawings_per_kind`; override it in the strategy class) | The earliest created object is evicted; one `warning` per owner + kind |
 | Table | 50 rows x 10 columns | `ValueError` |
 | Polyline points | 1000 | `ValueError` |
+| Point `offset` | Must be an integer (`bool` is rejected), absolute value at most 10000 | `ValueError` |
 | One piece of text | 500 characters | Truncated with a `warning` |
 
 Eviction instead of an error: Pine users habitually put one label per signal, and dropping the oldest ones, like `max_labels_count`, is what they expect.
@@ -211,21 +214,22 @@ result.viz.review(df, include_drawings=True)   # on by default
 ```
 
 - `viz.review` draws lines, boxes, polylines, Fibonacci levels and labels on the main candlestick pane. Tables are HTML overlays on the main pane only, placed at the nine positions; switching symbol shows that symbol's tables plus the global ones. The top bar has a "hide drawings" button.
-- Points whose time falls outside the data range are handled by the renderer as follows: a point later than the last bar snaps to the last bar (so the slope of a trend line projected into the future changes); a point earlier than the first bar is dropped, and an object left with fewer points than its kind needs is dropped entirely.
+- Points whose time falls outside the data range are handled by the renderer as follows: a point later than the last bar snaps to the last bar (so the slope of a trend line projected into the future changes); a point earlier than the first bar is dropped, and an object left with fewer points than its kind needs is dropped entirely. For a forecast, use a point's `offset` (see "Forecast points" above) instead of a future timestamp.
 - `merge_results` de-duplicates the `drawings` of all segments by `(owner_strategy_id, symbol, drawing_id)`, keeping the object from the last segment (latest state); the result is ordered by `(owner_strategy_id, symbol, created_seq)`, with ties broken by segment order.
 
-### Live stream messages (schema 1.7)
+### Live stream messages (schema 1.10)
 
-In live trading, drawing calls reach the sink as `indicator_drawing` events, converted by two new functions:
+In live trading, drawing calls reach the sink as `indicator_drawing` events, converted by the two functions below:
 
 ```python
 if aq.is_drawing_stream_event(event):
     message = aq.to_drawing_message(event)
-    # {"channel": "indicator", "type": "drawing", "schema_version": "1.7",
+    # {"channel": "indicator", "type": "drawing", "schema_version": "1.10",
     #  "op": "upsert" | "delete", "drawing": {...}, "symbol": ..., ...}
 ```
 
 - With `op="delete"`, `drawing` carries only the identity fields `owner_strategy_id` / `drawing_id` / `symbol` / `kind`. Identity is `(owner_strategy_id, symbol, drawing_id)`; a later upsert replaces an earlier one entirely. A global table has `drawing.symbol == "*"`.
+- Each entry of `drawing.points` may carry `offset`, a signed bar count relative to `ts` (positive goes into the future), which places the point to the right of the last bar; absent means 0, so older consumers are unaffected.
 - **The old entry points never receive drawing messages**: `is_indicator_stream_event` and `to_indicator_message` are unchanged and only know point and snapshot, so downstream code that understands only those two will not forward drawing messages to the frontend as they are.
 - Peers below schema 1.7 produce no drawing messages; consumers should ignore unknown `type` values.
 - If the sink has no `record_drawing` method, drawing calls are silently dropped and one `info` log is written the first time.

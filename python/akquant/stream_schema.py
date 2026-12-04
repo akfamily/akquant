@@ -93,6 +93,15 @@ History:
   chart, instead of letting a daily time axis collapse every intraday point of
   a day onto that day's last value. Backward compatible: consumers built for
   1.8 can ignore the field and keep drawing every series.
+- ``1.10`` — added the optional ``offset`` field to each point of the
+  indicator-channel ``type="drawing"`` object: a signed bar offset relative to
+  the point's anchor bar (``ts``). Positive values are in the future and may
+  extend past the last bar, so a strategy can plot forecast values to the right
+  of the last candle. It is always an ``int`` in ``[-10000, 10000]``
+  (``MAX_POINT_OFFSET``; a ``bool`` is rejected even though Python treats it as
+  an int subclass), written only when non-zero. Absent means ``0`` (the point
+  sits on the anchor bar), so consumers built for 1.9 keep their current
+  behavior.
 """
 
-STREAM_SCHEMA_VERSION = "1.9"
+STREAM_SCHEMA_VERSION = "1.10"

@@ -127,13 +127,15 @@ class MyStrategy(aq.Strategy):
 | `line(id, p1, p2, *, extend="none"\|"right"\|"both", color, width=1, style="solid"\|"dashed"\|"dotted")` | 两点线段 | `extend` 控制向右或双向延伸 |
 | `box(id, top_left, bottom_right, *, border_color, fill_color, width=1, text="")` | 矩形区间 | 可带居中文字 |
 | `label(id, point, text, *, style="down"\|"up"\|"left"\|"right"\|"none", color, text_color, size="normal"\|"small"\|"large")` | 锚点文字标注 | `style` 是气泡指向，默认 `"down"` |
-| `polyline(id, points, *, closed=False, color, width=1, fill_color=None)` | 折线 / 闭合多边形 | 2～1000 个点 |
+| `polyline(id, points, *, closed=False, color, width=1, fill_color=None, style="solid"\|"dashed"\|"dotted")` | 折线 / 闭合多边形 | 2～1000 个点；dict 形式的点可带 `offset` 画到未来 |
 | `fib(id, p1, p2, *, color)` | 斐波那契回撤 | 档位固定为 0 / 0.236 / 0.382 / 0.5 / 0.618 / 0.786 / 1 |
 | `table(id, rows, *, header=None, position="top_right", precision=2, bg_color, border_color)` | 屏幕固定位置的表格 | 见下文 |
 | `delete(id, *, symbol=None)` | 删除单个对象 | 不存在时静默忽略 |
 | `clear(kind=None, *, symbol=None)` | 清除本 owner 的对象 | 可按 kind / symbol 过滤；每个被清除的对象各发一条删除 |
 
-坐标点是 `(time, price)`：`time` 可以是 `int`（UTC 纳秒，即 `bar.timestamp`）、`pd.Timestamp` 或 `datetime`（无时区的按策略时区本地化），NumPy 标量也可以。时间与指标点用同一个转换函数归一为毫秒，因此标注和 K 线对齐。颜色只接受 `#RRGGBB` 或 `#RRGGBBAA`，缺省（空串）表示交给渲染端的默认色。
+坐标点是 `(time, price)`，也可以写成 dict `{"time": ..., "price": ...}`；只有 dict 形式能带 `offset`（见下）。`time` 可以是 `int`（UTC 纳秒，即 `bar.timestamp`）、`pd.Timestamp` 或 `datetime`（无时区的按策略时区本地化），NumPy 标量也可以。时间与指标点用同一个转换函数归一为毫秒，因此标注和 K 线对齐。颜色只接受 `#RRGGBB` 或 `#RRGGBBAA`，缺省（空串）表示交给渲染端的默认色。
+
+预测点：`time` 仍表示基准 bar；点的 dict 形式可以带 `offset`，表示从基准 bar 再往后（负数向前）第几根。例如 `{"time": bar.timestamp, "price": 4020.0, "offset": 10}` 画在当前 bar 之后第 10 根，即使那根 bar 还不存在。预测曲线通常用 `polyline` 并加 `style="dashed"`。纯未来时间戳仍会吸附到最后一根 bar，要画在右侧请用 `offset`。
 
 `table` 的细节：
 
@@ -155,6 +157,7 @@ class MyStrategy(aq.Strategy):
 | 每个 `(owner, symbol, kind)` 的存活对象数 | 500（类属性 `Strategy.max_drawings_per_kind`，在策略类里覆盖即可调整） | 淘汰最早创建的对象，每个 owner + kind 只记一条 `warning` |
 | 表格 | 50 行 × 10 列 | `ValueError` |
 | polyline 点数 | 1000 | `ValueError` |
+| 点的 `offset` | 必须是整数（`bool` 不算），绝对值 ≤ 10000 | `ValueError` |
 | 单段文字 | 500 字符 | 截断并 `warning` |
 
 淘汰而不是报错：Pine 用户习惯“每个信号打一个 label”，按 `max_labels_count` 的行为自动淘汰最旧的对象更符合预期。
@@ -210,21 +213,22 @@ result.viz.review(df, include_drawings=True)   # 默认开启
 ```
 
 - `viz.review` 把线、框、折线、斐波那契、标注画在主图 K 线上；表格是 HTML 浮层，只叠在主图 pane 上，按 9 个位置摆放，切换标的时显示该标的的表加全局表。顶部工具栏有“隐藏绘图”按钮。
-- 点的时间超出数据范围时，渲染端按下面的规则处理：时间晚于最后一根 bar 的点吸附到最后一根 bar（向未来延伸的趋势线斜率会因此改变）；时间早于第一根 bar 的点被丢弃，剩余点数不够该类对象最少点数的对象整个丢弃。
+- 点的时间超出数据范围时，渲染端按下面的规则处理：时间晚于最后一根 bar 的点吸附到最后一根 bar（向未来延伸的趋势线斜率会因此改变）；时间早于第一根 bar 的点被丢弃，剩余点数不够该类对象最少点数的对象整个丢弃。预测请用点的 `offset`（见上文“预测点”），不要依赖未来时间戳。
 - `merge_results` 合并各段结果的 `drawings` 时按 `(owner_strategy_id, symbol, drawing_id)` 去重，同一身份保留最后一段里的对象（最新状态）；结果按 `(owner_strategy_id, symbol, created_seq)` 排序，`created_seq` 相同时按段序。
 
-### 实盘流消息（schema 1.7）
+### 实盘流消息（schema 1.10）
 
-实盘时，绘图调用经 sink 发出 `indicator_drawing` 事件，用新增的两个函数转换：
+实盘时，绘图调用经 sink 发出 `indicator_drawing` 事件，用下面两个函数转换：
 
 ```python
 if aq.is_drawing_stream_event(event):
     message = aq.to_drawing_message(event)
-    # {"channel": "indicator", "type": "drawing", "schema_version": "1.7",
+    # {"channel": "indicator", "type": "drawing", "schema_version": "1.10",
     #  "op": "upsert" | "delete", "drawing": {...}, "symbol": ..., ...}
 ```
 
 - `op="delete"` 时 `drawing` 只含身份字段 `owner_strategy_id` / `drawing_id` / `symbol` / `kind`；身份键是 `(owner_strategy_id, symbol, drawing_id)`，后到的 upsert 整体替换先到的。全局表的 `drawing.symbol` 为 `"*"`。
+- `drawing.points` 的每个点可带 `offset`（相对 `ts` 的有符号 bar 数，正数向未来），用来把点画到最后一根 bar 右侧；没有该字段时按 0 处理，旧消费方不受影响。
 - **旧入口不会收到 drawing 消息**：`is_indicator_stream_event` 和 `to_indicator_message` 保持原样，只认 point 和 snapshot，这样只认这两种消息的旧版下游不会把 drawing 原样转发给前端。
 - `schema_version` 小于 1.7 的一方不会产生 drawing 消息；消费方对未知 `type` 忽略即可。
 - sink 没有 `record_drawing` 方法时，绘图调用静默丢弃，首次丢弃记一条 `info` 日志。

@@ -1,8 +1,8 @@
 """绘图对象 → LWC 复盘 payload(spec 第 7 节).
 
-点的时间吸附到不晚于它的最近一根 bar, 这样前端 ``timeToCoordinate`` 总能拿到
-坐标(LWC 只认数据里存在的 time); 早于第一根 bar 的点丢弃, 点数不够的对象整个
-丢弃。晚于最后一根 bar 的点吸附到最后一根。
+点的时间吸附到不晚于它的最近一根 bar, 作为基准索引; 点可带 ``offset``
+(相对基准 bar 的根数), 因而可以越过末根, 供预测曲线向右外推。早于第一根
+bar 的基准、或基准加 offset 后仍为负的点丢弃; 点数不够的对象整个丢弃。
 
 不复用 :func:`._payload._snap_time`: 它对早于首根 bar 的时间退回首根(交易标记
 需要这个兜底), 而绘图对象要丢弃这类点。
@@ -81,8 +81,9 @@ def to_lwc_drawings(
     :param intraday: 与 K 线同一口径的日内标记, 决定时间值格式.
     :param tz: 策略时区; 只在 ``bar_index`` 无时区时用于解释墙钟时间.
     :return: ``(shapes, tables)``。shape 为 ``{drawing_id, kind, text, style,
-        points: [{time, price}]}``; table 为 ``{drawing_id, symbol, table,
-        style}``, 按 ``(position, 全局表在前, created_seq)`` 排序。
+        points: [{time, price, offset?}]}``, 其中 ``offset`` 是相对锚点 bar 的
+        根数, 非零时才出现; table 为 ``{drawing_id, symbol, table, style}``,
+        按 ``(position, 全局表在前, created_seq)`` 排序。
     """
     shapes: list[dict[str, Any]] = []
     tables: list[dict[str, Any]] = []
@@ -102,16 +103,20 @@ def to_lwc_drawings(
         if sym != symbol or kind not in _MIN_POINTS:
             continue
         raw_points = list(d.get("points") or [])
-        positions = _snap_positions(
+        offsets = [int(p.get("offset", 0) or 0) for p in raw_points]
+        anchors = _snap_positions(
             [p["ts"] for p in raw_points], index_ns, naive, tz
         ).tolist()
         if bar_times is None:
             bar_times = _bar_times(bar_index, intraday)
-        points = [
-            {"time": bar_times[pos], "price": float(p["price"])}
-            for p, pos in zip(raw_points, positions)
-            if pos >= 0
-        ]
+        points = []
+        for p, anchor, offset in zip(raw_points, anchors, offsets):
+            if anchor < 0 or anchor + offset < 0:
+                continue
+            point = {"time": bar_times[anchor], "price": float(p["price"])}
+            if offset:
+                point["offset"] = offset
+            points.append(point)
         if len(points) < _MIN_POINTS[kind]:
             continue
         shapes.append(

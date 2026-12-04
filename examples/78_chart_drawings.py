@@ -13,6 +13,8 @@ A dual moving-average strategy draws on the price chart, Pine-style:
   current bar;
 - ``draw.fib``: Fibonacci retracement between the high and low of the last 60 bars;
 - ``draw.polyline``: the last 5 closes joined together;
+- ``draw.polyline`` with ``offset``: a dashed forecast line 20 bars to the right
+  of the latest close, i.e. past the last candle;
 - ``draw.table``: a global performance table fed by ``self.stats.as_rows()``
   and a per-symbol table with coloured cells ("trend: up / down").
 
@@ -159,6 +161,21 @@ class DrawingMA(Strategy):
             [(t, float(c)) for t, c in zip(self.times[-5:], closes[-5:])],
             color="#f08c00",
             width=2,
+        )
+
+        # Forecast: 20 bars to the right of the last close, +0.03 per bar
+        # (offset is counted in bars).
+        anchor = float(closes[-1])
+        self.draw.polyline(
+            "forecast",
+            [(bar.timestamp, anchor)]
+            + [
+                {"time": bar.timestamp, "price": anchor + 0.03 * i, "offset": i}
+                for i in range(1, 21)
+            ],
+            color="#9c36b5",
+            width=2,
+            style="dashed",
         )
 
         # Global performance table (symbol="*": shown on every symbol's chart).

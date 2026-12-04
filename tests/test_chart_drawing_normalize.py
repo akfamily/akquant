@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 from akquant.chart import (
     FIB_LEVELS,
+    MAX_POINT_OFFSET,
     MAX_TABLE_COLS,
     MAX_TABLE_ROWS,
     build_box,
@@ -395,3 +396,110 @@ def test_nat_time_rejected(nat: object) -> None:
     """NaT 不能变成哨兵整数，必须 ValueError."""
     with pytest.raises(ValueError):
         normalize_point((nat, 10), tz=TZ)
+
+
+def test_point_accepts_dict_with_offset() -> None:
+    """A dict point matches the tuple semantics; offset is echoed if non-zero."""
+    ms = NS // 1_000_000
+    assert normalize_point({"time": NS, "price": 10}, tz=TZ) == {
+        "ts": ms,
+        "price": 10.0,
+    }
+    assert normalize_point({"time": NS, "price": 10, "offset": 3}, tz=TZ) == {
+        "ts": ms,
+        "price": 10.0,
+        "offset": 3,
+    }
+    assert normalize_point({"time": NS, "price": 10, "offset": 0}, tz=TZ) == {
+        "ts": ms,
+        "price": 10.0,
+    }
+
+
+@pytest.mark.parametrize("bad", [1.5, "3", True, 10001, -10001])
+def test_point_rejects_bad_offset(bad: object) -> None:
+    """Offsets must be ints within ±10000."""
+    with pytest.raises(ValueError, match="offset"):
+        normalize_point({"time": NS, "price": 1, "offset": bad}, tz=TZ)
+
+
+def test_point_offset_accepts_numpy_int_and_rejects_numpy_bool() -> None:
+    """Offset accepts NumPy ints like time/price do; np.bool_ is still rejected."""
+    ms = NS // 1_000_000
+    p = normalize_point({"time": NS, "price": 10, "offset": np.int64(3)}, tz=TZ)
+    assert p == {"ts": ms, "price": 10.0, "offset": 3}
+    assert type(p["offset"]) is int  # NumPy 标量已转成 Python 原生类型
+    neg = normalize_point({"time": NS, "price": 10, "offset": np.int64(-3)}, tz=TZ)
+    assert neg["offset"] == -3
+    with pytest.raises(ValueError, match="offset"):
+        normalize_point({"time": NS, "price": 10, "offset": np.bool_(True)}, tz=TZ)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {},
+        {"price": 1},
+        {"time": NS},
+        {"ts": NS, "price": 1},
+        {"time": NS, "ts": NS, "price": 1},
+    ],
+)
+def test_point_dict_requires_time_and_price(bad: dict) -> None:
+    """A dict point requires time; online millisecond ts is not an input."""
+    with pytest.raises(ValueError):
+        normalize_point(bad, tz=TZ)
+
+
+def test_point_dict_error_messages_are_specific() -> None:
+    """A ``ts`` key is rejected even beside time; missing keys name the key."""
+    with pytest.raises(ValueError, match="ts"):
+        normalize_point({"time": NS, "ts": NS, "price": 1}, tz=TZ)
+    with pytest.raises(ValueError, match="缺 time"):
+        normalize_point({"price": 1}, tz=TZ)
+    with pytest.raises(ValueError, match="缺 price"):
+        normalize_point({"time": NS}, tz=TZ)
+
+
+def test_point_offset_boundaries_are_accepted() -> None:
+    """±MAX_POINT_OFFSET are inclusive bounds and stay Python ints."""
+    for edge in (MAX_POINT_OFFSET, -MAX_POINT_OFFSET):
+        out = normalize_point({"time": NS, "price": 10, "offset": edge}, tz=TZ)
+        assert out["offset"] == edge
+        assert type(out["offset"]) is int
+
+
+def test_point_dict_applies_end_ns_hook() -> None:
+    """The to_end_ns hook applies to dict points too."""
+    p = normalize_point(
+        {"time": NS, "price": 1.0, "offset": 2},
+        tz=TZ,
+        to_end_ns=lambda ns: ns + 1_000_000,
+    )
+    assert p == {"ts": NS // 1_000_000 + 1, "price": 1.0, "offset": 2}
+
+
+def test_polyline_style_is_validated_and_emitted() -> None:
+    """Polyline supports line_style the same way line does."""
+    d = build_polyline(
+        [(NS, 1), (NS + 1, 2)],
+        tz=TZ,
+        to_end_ns=lambda n: n,
+        closed=False,
+        color="",
+        width=1,
+        fill_color="",
+        style="dashed",
+    )
+    assert d["style"]["line_style"] == "dashed"
+    with pytest.raises(ValueError, match="style"):
+        build_polyline(
+            [(NS, 1), (NS + 1, 2)],
+            tz=TZ,
+            to_end_ns=lambda n: n,
+            closed=False,
+            color="",
+            width=1,
+            fill_color="",
+            style="wavy",
+        )

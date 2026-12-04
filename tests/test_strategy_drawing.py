@@ -60,6 +60,17 @@ def test_upsert_dedupe_and_overwrite() -> None:
     assert d["created_seq"] == sink.calls[0][1]["created_seq"]  # 覆盖不改创建序号
 
 
+def test_polyline_style_reaches_line_style() -> None:
+    """Polyline 的 style 落到归一结果，缺省 solid."""
+    sink = FakeSink()
+    s = _strategy(sink)
+    s.draw.polyline("p", [(NS, 1), (NS + 1, 2)])
+    s.draw.polyline("q", [(NS, 1), (NS + 1, 2)], style="dotted")
+    by_id = {d["drawing_id"]: d for _, d in sink.calls}
+    assert by_id["p"]["style"]["line_style"] == "solid"
+    assert by_id["q"]["style"]["line_style"] == "dotted"
+
+
 def test_kind_conflict_raises() -> None:
     """同 id 换 kind 报错并提示先 delete."""
     s = _strategy(FakeSink())
