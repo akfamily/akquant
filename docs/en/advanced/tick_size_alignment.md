@@ -17,6 +17,12 @@ Use `Strategy.round_to_tick(symbol, price, direction)`:
 It raises `KeyError` for an unregistered symbol instead of guessing a tick. Misaligned prices are rejected
 locally before submission in live trading and by the matcher in backtests.
 
+Floating-point noise is not misalignment. A price such as `3.1690000000000005` (from `3.168 + 0.001`-style
+arithmetic) is within tolerance (one millionth of a tick) and is accepted in both backtests and live
+trading. Before a live order is sent, such a price is snapped back onto the tick grid (`3.169`), because
+brokers validate with exact decimal arithmetic. This only strips the noise; it never moves the price to a
+different tick. Nothing is changed when the symbol is unregistered or `tick_size <= 0`.
+
 ## Default tick sizes
 
 | Instrument | Tick |

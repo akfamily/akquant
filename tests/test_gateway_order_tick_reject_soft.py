@@ -31,6 +31,8 @@ BAR_CLOSE = 100.0
 # tick_size=0.01, 100.003 不是其整数倍。
 MISALIGNED_PRICE = 100.003
 ORDER_QUANTITY = 10.0
+# 对齐 0.001 但带 f64 尾差(实测 ETF 510050.SH 的委托价)。
+NOISY_PRICE = 3.1690000000000005
 
 
 def _ts(text: str) -> int:
@@ -207,3 +209,60 @@ def test_broker_live_tick_reject_is_soft_not_an_exception() -> None:
     assert strategy.rejected, "tick 拒单应触发 on_reject, 与回测软拒单同口径"
     reason = str(strategy.rejected[0].reject_reason)
     assert "0.01" in reason and str(MISALIGNED_PRICE) in reason
+
+
+class _NoisyPriceStrategy(_MisalignedPriceStrategy):
+    """报一笔对齐 0.001、但带 f64 尾差的限价单."""
+
+    def on_bar(self, bar: Bar) -> None:
+        """只在第一根 bar 报单一次."""
+        if self.submitted:
+            return
+        self.submitted = True
+        self.buy(bar.symbol, quantity=100.0, price=NOISY_PRICE)
+
+
+def test_broker_live_float_noise_price_reaches_broker_on_tick_grid() -> None:
+    """带浮点尾差的委托价到达柜台时必须已落在 tick 网格上.
+
+    实测: ETF 510050.SH 委托价 `3.1690000000000005` 本地按容差放行后原样发给
+    中间件, 中间件按 Decimal 精确取模, 以 `RISK_PRICE_TICK_INVALID` 拒单。
+    """
+    gateway = _RecordingTraderGateway()
+    strategy = _NoisyPriceStrategy()
+    register_broker("tickreject-fake", lambda **_: _bundle(gateway))
+    try:
+        run_live(
+            strategy_cls=strategy,
+            instruments=[
+                Instrument(
+                    symbol=SYMBOL,
+                    asset_type=AssetType.Fund,
+                    multiplier=1.0,
+                    margin_ratio=1.0,
+                    tick_size=0.001,
+                    lot_size=100,
+                    option_type=None,
+                    strike_price=None,
+                    expiry_date=None,
+                )
+            ],
+            market_broker="replay",
+            trader_broker="tickreject-fake",
+            trading_mode="broker_live",
+            gateway_options={
+                "bars": [
+                    _bar(_ts("2024-01-02 09:31:00"), SYMBOL, 3.169),
+                    _bar(_ts("2024-01-02 09:32:00"), SYMBOL, 3.169),
+                ]
+            },
+            cash=1_000_000.0,
+            show_progress=False,
+            duration="60s",
+        )
+    finally:
+        unregister_broker("tickreject-fake")
+
+    assert not strategy.rejected
+    assert len(gateway.placed) == 1
+    assert repr(gateway.placed[0].price) == "3.169"
