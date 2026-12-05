@@ -97,3 +97,43 @@ def test_option_asset_type_skips_validation() -> None:
     "回测能成交、实盘被本地误拒"且无软开关可关的问题, 因此直接跳过。
     """
     _validate_price_tick(_Strategy(0.01, _OPTION), "10004532.SH", 2.6543)
+
+
+@pytest.mark.parametrize(
+    ("price", "tick", "asset_type", "expected"),
+    [
+        (3.1690000000000005, 0.001, _FUND, "3.169"),
+        (0.1 + 0.2, 0.001, _FUND, "0.3"),
+        (100.1 + 0.1, 0.01, _STOCK, "100.2"),
+        (0.0002 + 0.0001, 0.0001, _OPTION, "0.0003"),
+    ],
+)
+def test_float_noise_is_stripped_from_outgoing_price(
+    price: float, tick: float, asset_type: str, expected: str
+) -> None:
+    """容差内放行的价格, 报给柜台前要落回 tick 网格, 去掉 f64 尾差.
+
+    柜台/中间件按 Decimal 精确取模: `3.1690000000000005` 本地放行后原样发出,
+    会被判成不符合最小变动单位 0.001 而拒单。期权本地不校验, 但同样去尾差。
+    """
+    assert repr(price) != expected, "前置条件: 输入必须带浮点尾差"
+    normalized = _validate_price_tick(_Strategy(tick, asset_type), "X", price)
+    assert repr(normalized) == expected
+
+
+def test_aligned_price_is_returned_unchanged() -> None:
+    """已对齐的价格原样返回."""
+    assert _validate_price_tick(_Strategy(0.01), "600008.SH", 2.83) == 2.83
+
+
+def test_misaligned_unvalidated_asset_price_is_not_rounded() -> None:
+    """不做本地校验的品种, 真正未对齐的价格不取整, 原样交给柜台判."""
+    price = _validate_price_tick(_Strategy(0.01, _OPTION), "10004532.SH", 2.6543)
+    assert price == 2.6543
+
+
+def test_unknown_tick_returns_price_unchanged() -> None:
+    """拿不到 tick 时不猜精度, 原样返回."""
+    noisy = 3.1690000000000005
+    assert _validate_price_tick(_Strategy(None), "510050.SH", noisy) == noisy
+    assert _validate_price_tick(_Strategy(0.0), "510050.SH", noisy) == noisy

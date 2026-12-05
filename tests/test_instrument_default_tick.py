@@ -79,3 +79,23 @@ def test_backtest_blanket_fund_asset_type_defaults_tick_to_one_thousandth() -> N
     )
     strategy = cast(_TickProbe, result.strategy)
     assert strategy.observed_tick_size == pytest.approx(0.001)
+
+
+def test_instrument_float_attributes_round_trip() -> None:
+    """浮点入参读回来必须是同一个浮点数, 不能带二进制尾差.
+
+    实测 `tick_size=0.001` 读回 `0.0010000000000000002`: 策略用它对齐委托价,
+    得到 `3.1690000000000005`, 被柜台按不符合最小变动单位拒单。
+    """
+    import akquant as aq
+
+    for tick in (0.001, 0.01, 0.0001, 0.005, 0.2):
+        inst = aq.Instrument(symbol="X", asset_type=aq.AssetType.Fund, tick_size=tick)
+        assert repr(inst.tick_size) == repr(tick)
+    inst = aq.Instrument(
+        symbol="X",
+        asset_type=aq.AssetType.Futures,
+        multiplier=0.001,
+        margin_ratio=0.001,
+    )
+    assert (inst.multiplier, inst.margin_ratio) == (0.001, 0.001)

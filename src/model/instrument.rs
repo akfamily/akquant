@@ -9,6 +9,21 @@ use serde::{Deserialize, Serialize};
 
 const INSTRUMENT_VALIDATION_PREFIX: &str = "AKQ-INSTRUMENT-VALIDATION";
 
+/// 把标的属性读回成浮点数, 保证"传入什么浮点数, 读回就是什么"。
+///
+/// 浮点入参经 `Decimal::from_f64_retain` 保留了二进制展开(0.001 存成
+/// 0.001000000000000000020816...), 而 `Decimal::to_f64` 不是就近舍入, 读回来是
+/// 0.0010000000000000002。策略拿这个带尾差的最小变动价位去对齐委托价, 得到的
+/// 3.1690000000000005 会被柜台按"不符合最小变动单位 0.001"拒单。
+/// 十进制写法交给标准库解析是就近舍入, 能还原出原来的浮点数。
+fn decimal_to_f64_nearest(value: Decimal) -> Option<f64> {
+    value
+        .to_string()
+        .parse::<f64>()
+        .ok()
+        .or_else(|| value.to_f64())
+}
+
 fn validation_err(message: &str) -> PyErr {
     PyValueError::new_err(format!("[{INSTRUMENT_VALIDATION_PREFIX}] {message}"))
 }
@@ -341,22 +356,22 @@ impl Instrument {
 
     #[getter]
     pub fn get_multiplier(&self) -> f64 {
-        self.multiplier().to_f64().unwrap_or(1.0)
+        decimal_to_f64_nearest(self.multiplier()).unwrap_or(1.0)
     }
 
     #[getter]
     pub fn get_margin_ratio(&self) -> f64 {
-        self.margin_ratio().to_f64().unwrap_or(1.0)
+        decimal_to_f64_nearest(self.margin_ratio()).unwrap_or(1.0)
     }
 
     #[getter]
     pub fn get_lot_size(&self) -> f64 {
-        self.lot_size().to_f64().unwrap_or(1.0)
+        decimal_to_f64_nearest(self.lot_size()).unwrap_or(1.0)
     }
 
     #[getter]
     pub fn get_tick_size(&self) -> f64 {
-        self.tick_size().to_f64().unwrap_or(0.01)
+        decimal_to_f64_nearest(self.tick_size()).unwrap_or(0.01)
     }
 
     #[getter]
@@ -389,7 +404,7 @@ impl Instrument {
     /// 行权价；非期权为 None。
     #[getter]
     pub fn get_strike_price(&self) -> Option<f64> {
-        self.strike_price().and_then(|v| v.to_f64())
+        self.strike_price().and_then(decimal_to_f64_nearest)
     }
 
     /// 到期日（YYYYMMDD）；未配置为 None。
@@ -533,6 +548,16 @@ impl Instrument {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_decimal_to_f64_nearest_round_trips_float_inputs() {
+        // 0.001 是实测出错的值: to_f64 读回 0.0010000000000000002。
+        for value in [0.001_f64, 0.01, 0.0001, 0.005, 0.2, 3.169, 10000.0, 0.12] {
+            let stored = Decimal::from_f64_retain(value).unwrap();
+            assert_eq!(decimal_to_f64_nearest(stored), Some(value), "{value}");
+        }
+        assert_eq!(decimal_to_f64_nearest(Decimal::new(1, 3)), Some(0.001));
+    }
 
     #[test]
     fn test_instrument_new_rejects_empty_symbol() {

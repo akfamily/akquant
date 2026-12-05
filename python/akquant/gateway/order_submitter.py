@@ -56,32 +56,38 @@ def _is_multiple(value: Decimal, step: Decimal) -> bool:
     return abs(quotient - nearest) <= _TICK_TOLERANCE
 
 
-def _validate_price_tick(strategy: Any, symbol: str, price: float | None) -> None:
-    """报单前校验委托价是否为最小变动价位的整数倍, 不合规则本地拒单.
+def _validate_price_tick(
+    strategy: Any, symbol: str, price: float | None
+) -> float | None:
+    """报单前校验委托价是否为最小变动价位的整数倍, 返回应报给柜台的价格.
 
     与回测口径一致: `FuturesMatcher`/`StockMatcher` 对非对齐价格是 reject 而
     非 round, 实盘若改成"悄悄取整"就会出现同一笔单回测拒、实盘成交的分裂。
 
-    只对 stock/fund 生效(见 `_TICK_VALIDATED_ASSET_TYPES`); 拿不到 tick 或
-    资产类型(标的未登记 / tick<=0 / 取不到 asset_type)时跳过——柜台自己也会
-    校验, 总比让没配 instruments 的用户完全下不了单好。
+    校验(不合规则抛 ``ValueError``)只对 stock/fund 生效(见
+    `_TICK_VALIDATED_ASSET_TYPES`); 拿不到 tick(标的未登记 / tick<=0)时
+    跳过并原样返回——柜台自己也会校验, 总比让没配 instruments 的用户完全下
+    不了单好。
+
+    容差内对齐的价格落回 tick 网格后返回: `_is_multiple` 按 1e-6 容差放行
+    `3.1690000000000005` 这类带 f64 尾差的价格, 而柜台/中间件按 Decimal 精确
+    取模, 原样发出会被判成不符合最小变动单位。这一步只去掉尾差(偏移不超过
+    tick 的百万分之一), 不是取整; 对所有登记了 tick 的品种生效。真正未对齐
+    的价格不改: 校验品种拒单, 其余品种原样交给柜台。
     """
     if price is None:
-        return
+        return None
     try:
         instrument = strategy.get_instrument(symbol)
-    except (KeyError, AttributeError):
-        return
-    if getattr(instrument, "asset_type", None) not in _TICK_VALIDATED_ASSET_TYPES:
-        return
-    try:
         tick = float(instrument.tick_size)
-    except AttributeError:
-        return
+    except (KeyError, AttributeError):
+        return price
     if tick <= 0:
-        return
+        return price
     if _is_multiple(Decimal(str(price)), Decimal(str(tick))):
-        return
+        return round_to_tick(price, tick, "nearest")
+    if getattr(instrument, "asset_type", None) not in _TICK_VALIDATED_ASSET_TYPES:
+        return price
     raise ValueError(
         f"委托价 {price} 不是 {symbol} 最小变动价位 {tick} 的整数倍, 已本地拒单; "
         f"买入可用 {round_to_tick(price, tick, 'down')}, "
@@ -943,7 +949,8 @@ class BrokerOrderSubmitter:
             getattr(self._strategy, "_owner_strategy_id", "_default")
         )
         try:
-            _validate_price_tick(self._strategy, symbol, price)
+            # 返回值已去掉 f64 尾差, 后续风控、报单与审计流水都用它。
+            price = _validate_price_tick(self._strategy, symbol, price)
         except ValueError as exc:
             # 与下方前置风控拒单同口径(record_reject + _emit_risk_reject + 空
             # 回执), 不能让 ValueError 直接从 submit_order/self.buy() 里炸出去
