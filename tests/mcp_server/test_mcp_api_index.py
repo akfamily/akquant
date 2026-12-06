@@ -87,6 +87,28 @@ def test_class_members_are_indexed() -> None:
     assert "BarBatch.missing" in _names("missing")
 
 
+def test_submodule_functions_are_indexed() -> None:
+    """子模块的公开函数按 模块.函数 索引; 私有别名不再占搜索结果."""
+    price = get_api("option.black76_price")
+    assert price["kind"] == "function"
+    assert "forward" in price["signature"]
+    assert "Black-76" in price["doc"]
+    assert get_api("option.parse_option_symbol")["kind"] == "function"
+    assert get_api("option.OptionSymbol")["kind"] == "class"
+    assert get_api("talib.SMA")["kind"] == "function"
+    names = _names("black76", 200)
+    assert "option.black76_price" in names
+    assert not any(name.startswith("_option_") for name in names)
+
+
+def test_strategy_class_attributes_are_indexed() -> None:
+    """Strategy 类体的数据属性(如 state_variables)也能按名查到."""
+    entry = get_api("Strategy.state_variables")
+    assert entry["kind"] == "attribute"
+    assert "Tuple" in (entry["signature"] or "")
+    assert "Strategy.state_variables" in _names("state_variables")
+
+
 def test_class_members_skip_external_bases_and_strategy_duplicates() -> None:
     """继承自 object / pydantic 等外部基类的成员不列; Strategy 成员只列一份."""
     assert not _names("model_dump", 200)
@@ -95,3 +117,25 @@ def test_class_members_skip_external_bases_and_strategy_duplicates() -> None:
     assert buys == ["Strategy.buy", "StrategyContext.buy"]
     with pytest.raises(ServiceError, match="BarBatch.missing"):
         get_api("BarBatch.mising")
+
+
+def test_strategy_accessor_methods_are_indexed() -> None:
+    """self.option / self.draw 上的方法按 Strategy.option.<方法> 可查可搜."""
+    greeks = get_api("Strategy.option.portfolio_greeks")
+    assert greeks["kind"] == "method"
+    assert "underlying" in greeks["signature"]
+    assert "Delta" in greeks["doc"]
+    assert get_api("Strategy.option.rate")["kind"] == "property"
+    label = get_api("Strategy.draw.label")
+    assert label["kind"] == "method" and "text" in label["signature"]
+    assert "Strategy.option.portfolio_greeks" in _names("portfolio_greeks")
+    assert "Strategy.draw.label" in _names("draw.label")
+    assert not [n for n in _names("Strategy.draw._", 200)]
+
+
+def test_strategy_attributes_need_docs() -> None:
+    """有说明的类体属性才进索引, 并带上说明; 内部注解不进."""
+    entry = get_api("Strategy.state_variables")
+    assert "state_store" in entry["doc"]
+    with pytest.raises(ServiceError):
+        get_api("Strategy.ctx")

@@ -16,6 +16,10 @@ GUIDE_ORDER = (
     "indicators",
     "data-format",
     "market-rules",
+    "option-greeks",
+    "risk-limits",
+    "drawings",
+    "state-variables",
 )
 _TOPIC_RE = re.compile(r"^[a-z0-9-]+$")
 

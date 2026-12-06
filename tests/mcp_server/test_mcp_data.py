@@ -242,3 +242,24 @@ def test_aktools_file_with_chinese_symbol_column_needs_no_symbol(
     saved.write_text(CN_CSV, encoding="utf-8")
     out = data.prepare_data(cfg, {"source": "file", "path": str(saved)})
     assert out["symbols"] == ["000001"]
+
+
+def test_list_datasets(cfg: ServiceConfig) -> None:
+    """已缓存的数据集按最近使用倒序列出; 空目录与 limit 越界的行为."""
+    assert data.list_datasets(cfg)["datasets"] == []
+    first = data.prepare_data(cfg, {"source": "synthetic", "end": "2023-03-31"})
+    second = data.prepare_data(
+        cfg, {"source": "synthetic", "end": "2023-03-31", "seed": 1}
+    )
+    listing = data.list_datasets(cfg)
+    assert listing["total"] == 2
+    ids = [row["dataset_id"] for row in listing["datasets"]]
+    assert set(ids) == {first["dataset_id"], second["dataset_id"]}
+    row = listing["datasets"][0]
+    assert row["source"] == "synthetic"
+    assert row["rows"] > 0
+    assert row["symbols"] == ["SYN001"]
+    assert row["freq_guess"] == "1d"
+    assert row["issue_count"] == 0
+    with pytest.raises(ServiceError, match="limit"):
+        data.list_datasets(cfg, 0)

@@ -11,7 +11,15 @@ from akquant.mcp.service.guides import GUIDE_DIR, GUIDE_ORDER, get_guide
 
 _BLOCK_RE = re.compile(r"^```python\n(.*?)^```", re.MULTILINE | re.DOTALL)
 #: 这几篇必须至少含一个可回测的 Strategy 示例, 防止代码块测试恒真
-_MUST_HAVE_STRATEGY = {"strategy-skeleton", "orders-and-positions", "indicators"}
+_MUST_HAVE_STRATEGY = {
+    "strategy-skeleton",
+    "orders-and-positions",
+    "indicators",
+    "option-greeks",
+    "risk-limits",
+    "drawings",
+    "state-variables",
+}
 
 
 def test_topics_match_files() -> None:

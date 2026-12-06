@@ -222,6 +222,32 @@ def _defined_names(
     return names
 
 
+def _signature_hint(attr: str, sig: inspect.Signature, call: ast.Call) -> str:
+    """``bad-call-args`` 的短提示: 位置参数边界 + 关键字参数名 + 查完整签名."""
+    params = [p for name, p in sig.parameters.items() if name != "self"]
+    positional = [
+        p.name
+        for p in params
+        if p.kind
+        in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    keyword_only = [p.name for p in params if p.kind is inspect.Parameter.KEYWORD_ONLY]
+    parts: List[str] = []
+    if positional:
+        parts.append("可用位置参数: " + ", ".join(positional))
+        if len(call.args) > len(positional):
+            parts.append(f"这里传了 {len(call.args)} 个位置参数, 多出的要改用关键字")
+    if keyword_only:
+        shown = ", ".join(keyword_only[:6])
+        if len(keyword_only) > 6:
+            shown += f" 等共 {len(keyword_only)} 个"
+        parts.append("关键字参数: " + shown)
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params):
+        parts.append("其余参数用关键字传入")
+    parts.append(f'完整签名见 get_api("Strategy.{attr}")')
+    return "; ".join(parts)
+
+
 def _check_call(
     call: ast.Call,
     attr: str,
@@ -287,7 +313,7 @@ def _check_call(
                 call.lineno,
                 call.col_offset,
                 f"self.{attr}(...) 的参数与签名不符: {problem}",
-                f"签名: {attr}{sig}",
+                _signature_hint(attr, sig, call),
             )
         )
     return out

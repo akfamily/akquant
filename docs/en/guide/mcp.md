@@ -208,19 +208,22 @@ Backtest results and suggestions are AI-generated, for learning and research onl
 
 | Tool | Purpose |
 |---|---|
-| `search_api` / `get_api` | Look up API signatures and docs (runtime introspection, matches the installed version), including class members such as `Bar.close` and `BarBatch.missing` |
-| `get_guide` | Strategy-writing notes: skeleton, orders, indicators, data format, market rules |
+| `search_api` / `get_api` | Look up API signatures and docs (runtime introspection, matches the installed version), including class members such as `Bar.close` and `BarBatch.missing`, and submodule functions such as `option.black76_price` and `talib.SMA` |
+| `get_guide` | Strategy-writing notes: skeleton, orders, indicators, data format, market rules, options and Greeks, risk limits, drawings, live state variables |
 | `check_strategy` | Static check of a strategy file, without executing it: misspelled method names, keyword names, argument counts, and attributes that do not exist on callback arguments such as `bar` and `batch` |
 | `prepare_data` | Prepare data: local CSV/Parquet (including files saved by AKTools), synthetic |
+| `list_datasets` | List cached datasets (source, rows, symbols, time range) to avoid preparing the same data twice |
 | `run_backtest` | Run a backtest in a subprocess; returns core metrics, the first trades and structured errors (the failing strategy line and a fix hint) |
+| `list_runs` | List recent backtests (status and core metrics) to avoid re-running them |
 | `get_run_details` | Page through trades, orders, daily equity and logs |
+| `compare_runs` | Compare the metrics of 2–10 backtests side by side, without re-running |
 
 The writing notes are also available as the resource `akquant://guide/{topic}`.
 
 ## Limitations {: #limits }
 
 - Phase 1 supports class-based strategies (`Strategy` subclasses) only; for function-style strategies, write a script that calls `run_backtest`.
-- The `config` of `run_backtest` exposes common parameters only; futures contract parameters, risk controls, parameter optimization and report charts are out of scope for phase 1.
+- The `config` of `run_backtest` covers common cash/fee, matching, session, data-window and strategy-level risk parameters, but not arguments that need Python objects (`instruments` metadata, callables such as `pre_trade_checks`, parameter optimization, report charts); use the Python API for those.
 - stdio only: the client starts the server; there is no HTTP mode.
 
 ## Working directory {: #workdir }
