@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **自动刷新历史的等待时限可配置 `run_live(history_refresh_timeout=...)`**（#484 的后续）：`history_refresh="pre_open"` 等 `history_provider` 返回的总时限此前固定为 20 秒，标的较多时可能不够。现在可以传入秒数，缺省仍是 20；须为有限的正数，否则在入口抛 `ValueError`。等待期间会话不处理任何事件，而盘前时点之后紧接着就可能有集合竞价行情，不宜设得过大；标的很多时更稳妥的做法是让 `history_provider` 内部分批并发拉取。超时当天不刷新、只记告警、下一个交易日再试的行为不变。内部常量 `PROVIDER_TIMEOUT_SECONDS` 改名为 `DEFAULT_PROVIDER_TIMEOUT_SECONDS`。回测不受影响，`__engine_rule_version__` 不变。
 
+- **引擎运行中登记合约的通道 `Engine.instrument_port()`**：实盘会话跨夜盘、日盘连续运行时，交易所新挂的合约（如期权新行权价）此前无法在会话中登记进引擎（`run()` 期间引擎对象被独占，不能再调 `add_instrument`），对它下的单会因 `Instrument not found` 被拒。新增 `InstrumentPort`：在 `run()` 之前取出，之后可在任意线程调用 `port.register([Instrument, ...])`；引擎排空事件通道时登记，先于同一通道里随后到达的委托，同名合约按新参数覆盖。登记后风控、保证金、撮合与交易时段（含期权跟随标的期货的时段表）按新的合约表生效。这是引擎层的构件：**`run_live` 目前没有暴露它**，行情订阅与策略侧的合约快照（`get_instrument()`、`self.option`）也不随之更新，后续另行接入。通道的设计取自 wmysteel 的 #469。回测路径不产生这个事件，`__engine_rule_version__` 不变。
+
 ### Fixed
 - **CTP 持仓查询的昨仓数量不再包含当天已平掉的昨仓**：此前昨仓取柜台的 `YdPosition`，该字段是上日持仓，当天平掉昨仓后不减少。例如上日持仓 5 手、当天平昨 2 手又开今 2 手，查询结果是今仓 2、昨仓 5（总持仓却是 5），`auto` 委托按它拆平今、平昨腿时会报出超过实际可平量的平昨单，被柜台拒单。现在当前昨仓 = `Position − TodayPosition`：今昨合并成一行的交易所直接成立；今昨分行的上期所、能源中心，昨仓行的 `TodayPosition` 为 0，得到该行的 `Position`（与 vn.py 的 CTP 网关口径一致）。由 wmysteel 在 #476 中指出并给出修正。
 - **CTP 账户、持仓、成交查询改为串行，并在被流控时重发**：三类查询各只有一份结果字段，而恢复线程与策略线程都会发起查询，两个线程同时查同一类时后一个会清掉前一个的结果；CTP 查询每秒限 1 次，超出时请求函数返回 `-3`（未处理请求过多返回 `-2`），此前直接抛错。现在同一时刻只有一个查询在途（从发出到收完回报）；遇到 `-2` / `-3` 每隔 1 秒重发，共发 5 次仍被流控才抛错并写明返回码含义，其他返回码不重发。副作用：查询排队时调用方会等待，最长约为前面各查询的超时与重发间隔之和。取自 wmysteel 的 #476。

@@ -263,6 +263,11 @@ impl Processor for ChannelProcessor {
                             pending_order_requests.push(order)
                         }
                     }
+                    // 当场登记, 不等本批排空: 同一通道里随后到达的委托在排空之后才过
+                    // 风控, 那时合约已在表里, 不会因合约不存在被拒。
+                    Event::RegisterInstruments(instruments) => {
+                        engine.register_running_instruments(py, instruments)?;
+                    }
                     Event::OrderValidated(order) => {
                         record_creation_session(engine, &order);
                         engine.execution_model.on_order(order.clone());
@@ -562,6 +567,116 @@ mod tests {
 
     fn market_buy(id: &str) -> Order {
         Order::test_new(id, "600000.SH", OrderSide::Buy, OrderType::Market, dec!(100))
+    }
+
+    fn futures(symbol: &str, margin_ratio: rust_decimal::Decimal) -> crate::model::Instrument {
+        use crate::model::instrument::{FuturesInstrument, Instrument, InstrumentEnum};
+        Instrument {
+            asset_type: crate::model::AssetType::Futures,
+            inner: InstrumentEnum::Futures(FuturesInstrument {
+                symbol: symbol.to_string(),
+                multiplier: dec!(10),
+                margin_ratio,
+                tick_size: dec!(1),
+                expiry_date: None,
+                settlement_type: None,
+                settlement_price: None,
+            }),
+        }
+    }
+
+    #[test]
+    fn register_instruments_event_adds_and_overrides_while_running() {
+        pyo3::Python::initialize();
+        pyo3::Python::attach(|py| {
+            let mut engine = stock_engine();
+            engine.add_instrument(futures("m2601", dec!(0.09)));
+            // 模拟 run() 期间: 运行期合约表快照存在
+            engine.run_instruments = Some(std::sync::Arc::new(engine.instruments.clone()));
+            engine
+                .event_manager
+                .send(Event::RegisterInstruments(vec![
+                    futures("m2605", dec!(0.08)),
+                    futures("m2601", dec!(0.12)),
+                ]))
+                .unwrap();
+
+            run_channel(&mut engine, py);
+
+            let run_instruments = engine.run_instruments.clone().expect("运行期快照仍在");
+            for table in [&engine.instruments, run_instruments.as_ref()] {
+                assert!(table.contains_key("m2605"));
+                assert_eq!(table["m2601"].margin_ratio(), dec!(0.12));
+                assert!(table.contains_key("600000.SH"));
+            }
+            // 会话解析器按新的合约表重建(新合约已设为在用)
+            assert!(engine.session_resolver.is_some());
+        });
+    }
+
+    #[test]
+    fn register_instruments_outside_run_leaves_no_run_snapshot() {
+        pyo3::Python::initialize();
+        pyo3::Python::attach(|py| {
+            let mut engine = stock_engine();
+            engine
+                .event_manager
+                .send(Event::RegisterInstruments(vec![futures("m2605", dec!(0.08))]))
+                .unwrap();
+
+            run_channel(&mut engine, py);
+
+            assert!(engine.instruments.contains_key("m2605"));
+            assert!(engine.run_instruments.is_none());
+        });
+    }
+
+    /// 同一批里对 `symbol` 下一张单, 返回它被拒的原因(没被拒为 None)。
+    fn reject_reason_of_order_on(
+        py: pyo3::Python<'_>,
+        symbol: &str,
+        register_first: bool,
+    ) -> Option<String> {
+        let (mut engine, _cancels, _events) = instrumented_engine(py);
+        if register_first {
+            engine
+                .event_manager
+                .send(Event::RegisterInstruments(vec![futures(symbol, dec!(0.1))]))
+                .unwrap();
+        }
+        let order = Order::test_new("n1", symbol, OrderSide::Buy, OrderType::Market, dec!(1));
+        engine
+            .event_manager
+            .send(Event::OrderRequest(order))
+            .unwrap();
+
+        run_channel(&mut engine, py);
+
+        engine
+            .state
+            .order_manager
+            .current_step_rejected_orders
+            .iter()
+            .find(|o| o.id == "n1")
+            .map(|o| o.reject_reason.clone())
+    }
+
+    #[test]
+    fn order_sent_after_registration_is_not_rejected_as_unknown_instrument() {
+        pyo3::Python::initialize();
+        pyo3::Python::attach(|py| {
+            // 对照: 没登记的合约, 委托因合约不存在被拒
+            let unknown = reject_reason_of_order_on(py, "m2605", false).expect("未登记应被拒");
+            assert!(unknown.contains("Instrument not found"), "{unknown}");
+            // 登记事件排在委托之前(同一批): 委托不再因合约不存在被拒
+            let registered = reject_reason_of_order_on(py, "m2605", true);
+            assert!(
+                !registered
+                    .as_deref()
+                    .is_some_and(|r| r.contains("Instrument not found")),
+                "{registered:?}"
+            );
+        });
     }
 
     #[test]

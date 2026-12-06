@@ -611,6 +611,17 @@ impl Engine {
         Ok(false)
     }
 
+    /// 取一个运行中合约登记端口
+    ///
+    /// **必须在 `run()` 之前调用**(同 `signal_port`): 取到的是 channel sender 的
+    /// 克隆, 之后即与引擎对象解耦, 可安全交给任意线程。会话中经它投递的合约在引擎
+    /// 排空事件通道时登记, 先于同一通道里随后到达的委托; 同名合约按新参数覆盖。
+    ///
+    /// :return: InstrumentPort 实例
+    fn instrument_port(&self) -> crate::instrument_port::InstrumentPort {
+        crate::instrument_port::InstrumentPort::new(self.event_manager.sender())
+    }
+
     /// 取一个外部信号注入端口(paper 模式)
     ///
     /// **必须在 `run()` 之前调用**: 取到的是 channel sender 的克隆, 之后即与引擎
