@@ -540,6 +540,12 @@ class BrokerEventBridge:
             # broker_live 下由真实成交驱动 OCO/Bracket 协调(回测由引擎驱动);
             # 经 _safe_strategy_callback 异常隔离, 无组时 no-op。
             self._safe_strategy_callback(strategy, "_process_order_groups", payload)
+            # 实盘状态变量: 成交回调与委托组协调之后保存(未启用状态存储时不做任何
+            # 事)。没有该方法的精简策略替身跳过。
+            if hasattr(strategy, "_framework_save_state_after_trades"):
+                self._safe_strategy_callback(
+                    strategy, "_framework_save_state_after_trades", payload
+                )
         elif event_name == "execution_report":
             self._safe_strategy_callback(strategy, "on_execution_report", payload)
         elif event_name == "account":

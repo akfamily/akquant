@@ -7,6 +7,7 @@ the ``indicator_recorder`` / ``on_event`` extension points so live runs can
 stream indicators exactly like backtests.
 """
 
+import os
 from typing import (
     Any,
     Callable,
@@ -28,6 +29,7 @@ from ..indicator_recording import IndicatorSink
 from ..indicator_script import Indicator, merge_indicators_into_slots
 from ..pre_trade import PreTradeCheck
 from ..sessions_config import SessionsArg
+from ..state_store import StateStore
 from ..strategy import Strategy, StrategyRuntimeConfig, reconcile_strategy_id
 from ._runner import LiveRunner
 
@@ -114,6 +116,7 @@ def run_live(
     history_refresh_timeout: float = 20.0,
     pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
     stop_flag: Optional[StopFlag] = None,
+    state_store: Optional[Union[str, "os.PathLike[str]", StateStore]] = None,
 ) -> None:
     """Run a live/paper trading session, symmetric with ``run_backtest``.
 
@@ -384,6 +387,15 @@ def run_live(
                       （行情停摆时最多等一个等待超时，约 1 秒）：flush 尾部窗口、
                       触发 ``on_stop``，不抛异常。适合嵌入方按会话触发停止，不必
                       依赖进程信号；一个标志只用于一次会话，重跑请新建。
+    :param state_store: 策略状态变量的保存与恢复。策略用类属性
+                        ``state_variables = ("phase", "count")`` 声明要保存的
+                        属性名；传状态文件路径（内置 JSON 文件存储）或带
+                        ``load()`` / ``save(data)`` 的对象（见
+                        ``akquant.StateStore``）即启用：每批成交回调之后、会话
+                        结束时、策略调用 ``save_state()`` 时保存，下一次会话在各
+                        策略的 ``on_start`` 之后恢复。取值须能无损写入 JSON，
+                        否则启动时报错。持仓、资金与委托以柜台为准，不在此保存。
+                        缺省 ``None`` 不启用；回测入口没有这个参数
     """
     if instruments is None:
         raise ValueError("run_live requires instruments")
@@ -459,6 +471,7 @@ def run_live(
         history_refresh=history_refresh,
         history_refresh_timeout=history_refresh_timeout,
         pre_trade_checks=pre_trade_checks,
+        state_store=state_store,
         stop_flag=stop_flag,
     )
     runner.set_indicator_stream(

@@ -1379,6 +1379,37 @@ run_live(..., pre_trade_checks=[max_order_quantity])
 *   Two differences from backtests: a check that raises or returns a value of the wrong type **does not abort the session** — that order is rejected and an ERROR is logged; and under `broker_live` a rejected order is never sent to the broker, the order receipt is empty with `failure="rejected"`. Stop orders (with `trigger_price`) are checked once at submission as in backtests, and the stop-loss / take-profit child orders of `place_bracket` are not checked.
 *   The checks do not stay on the strategy instance after the session ends (the same holds after a backtest); if the same instance is handed to another entry point, that call's checks apply.
 
+### `akquant.run_live(state_store=...)` (saving and restoring live strategy state) {: #live-state-store }
+
+```python
+class MyStrategy(Strategy):
+    state_variables = ("phase", "entry_count")
+
+    def on_start(self):
+        self.phase = "idle"       # initial value; replaced after on_start if a saved value exists
+        self.entry_count = 0
+
+
+run_live(strategy_cls=MyStrategy, ..., state_store="state/my_strategy.json")
+```
+
+When a live process restarts, the strategy's own variables (phase flags, counters, signals already acted on) start from scratch by default. List the attributes to keep in `state_variables` on the strategy class and pass `state_store` to `run_live`; those attributes then carry over between sessions.
+
+*   `Strategy.state_variables`: a tuple or list of attribute names, `()` by default. A bare string, or an invalid or repeated name, raises `ValueError` before any gateway connects.
+*   `state_store`: `None` (default: nothing is saved or restored), a path to a state file (`str` / `os.PathLike`, using the built-in `akquant.JsonFileStateStore`), or any object with `load()` and `save(data)` methods (the `akquant.StateStore` protocol, e.g. backed by a database or object storage). Anything else raises `TypeError` before any gateway connects. `run_live` only; the backtest entry points do not take it.
+*   **What is saved**: only the attributes listed in `state_variables`. Positions, cash and orders come from the broker (the engine in paper trading) and indicators are recomputed by the history preload, so none of them is saved here.
+*   **When state is restored**: after each strategy instance's `on_start` returns (after the history-preload replay, before the first market-data callback). Values assigned in `on_start` are initial values and are replaced when the store holds a variable of the same name; variables missing from the store (for example ones added in a newer version of the strategy) keep their initial values. State saved for that slot by a different strategy class is not restored, and a warning is logged.
+*   **When state is saved**: after each batch of trade callbacks (`on_trade`), when the session ends (after `on_stop`), and when the strategy calls `self.save_state()`. `save_state()` returns whether the state was saved; in backtests and in sessions without `state_store` it returns `False` and does nothing.
+*   **Values that can be saved**: numbers, strings, booleans, `None`, and lists and string-keyed dicts made of them. Dicts with integer keys, tuples, `NaN`, timestamps, sets, numpy scalars and enums change type or value after a JSON round trip, and the framework does not convert them silently: if an initial value does not qualify, the session does not start; if a value does not qualify at a later save, that save is skipped, an ERROR is logged and the store keeps its previous content.
+*   **A failed check at startup stops the session**: when a declared variable is assigned in neither `__init__` nor `on_start`, when an initial value cannot be saved without loss, or when the state file is not valid JSON, the session logs a CRITICAL, ends with `ABORTED ON ERROR` and processes no market data. A corrupt state file is left as it is, not treated as missing and overwritten. A session whose `on_start` raises does not save on the way out either, so the previous state is not replaced by initial values.
+*   **A failing store does not stop the session**: when `save()` raises, an ERROR is logged and the session carries on. The built-in file store writes a temporary file in the same directory, calls `fsync`, then atomically replaces the target, so the existing file stays intact if power is lost or the process is killed mid-write.
+*   **Multiple slots**: each slot's variables are saved separately in the same store; slots that are in the store but not in the current session are kept as they are.
+*   **Stored format**: `{"version": 1, "saved_at": "...", "slots": {"<slot>": {"strategy": "<class name>", "variables": {...}}}}`. A custom store's `save(data)` receives this dict and `load()` must return it unchanged (`None` if nothing was ever saved).
+*   **Limitations**:
+    *   State variables and the broker's actual positions are two separate records, and the framework does not keep them consistent. If the process crashes after an order is sent and before its fill is reported, the state may not yet say "order sent" while the order is live at the broker. Call `self.save_state()` right after placing the order when it has to be on disk immediately; after a restart, compare the state with `self.get_position()` in `on_start` or the first market-data callback and trust the broker's position.
+    *   Saving runs synchronously on the thread that triggers it (the engine thread in paper trading, the broker callback thread for broker fills), so a slow store slows the callback down.
+    *   Do not share one store between two sessions running at the same time: the later save overwrites the earlier one for slots of the same name.
+
 ## 3. Core Engine
 
 ### `akquant.Engine`
