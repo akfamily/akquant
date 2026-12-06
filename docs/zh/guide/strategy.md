@@ -1599,6 +1599,40 @@ class MultiSymbolIncrementalStrategy(Strategy):
 *   `warmup_bars` 只会消费正式开始时间之前的历史数据，不会重复消费第一根有效 Bar。
 *   策略里写了 `plot=True` 才会自动上报绘图点，默认不上报；`pane` / `color` / `label` 等绘图参数不再隐含 `plot=True`。只画图不交易的单元可写成指标脚本 `aq.Indicator`，那里默认画。
 *   如果你需要编写自己的私有指标，而不仅仅是使用内置 `SMA/EMA`，请继续阅读：[自定义指标指南](./custom_indicator.md)。
+#### 合成价（hl2 / hlc3 / ohlc4）
+
+四个 TA-Lib 口径的价格变换在 `akquant.talib` 里有函数式实现，参数与 TA-Lib 相同，也可直接用于向量化计算：
+
+| 函数 | 公式 | 说明 |
+|---|---|---|
+| `MEDPRICE` | (high + low) / 2 | hl2，中价，通道类指标常用 |
+| `TYPPRICE` | (high + low + close) / 3 | hlc3，典型价，枢轴点与 VWAP 类计算常用 |
+| `AVGPRICE` | (open + high + low + close) / 4 | ohlc4 |
+| `WCLPRICE` | (high + low + 2 × close) / 4 | 收盘加权价 |
+
+回测里经 `PrecomputedIndicator` 接入 `self.I()`（整段向量化，按 bar 回溯取值）：
+
+```python
+from akquant import Bar, PrecomputedIndicator, SMA, Strategy
+from akquant import talib as ta
+
+
+class TypPriceStrategy(Strategy):
+    def on_start(self):
+        self.tp = self.I(
+            PrecomputedIndicator(
+                "tp", lambda df: ta.TYPPRICE(df["high"], df["low"], df["close"])
+            )
+        )
+        self.ma = self.I(SMA(20))
+
+    def on_bar(self, bar: Bar):
+        if self.tp[0] is not None and bar.close > self.tp[0]:
+            ...
+```
+
+实盘里 `PrecomputedIndicator` 不可用：`on_bar` 的 `bar` 自带四个价格，直接算即可（如 `(bar.high + bar.low + bar.close) / 3`）；需要保留状态时写一个带 `update()` 的增量指标，见[自定义指标](custom_indicator.md)。
+
 ## 8. 高级特性：热启动 (Warm Start)
 
 

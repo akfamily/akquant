@@ -101,6 +101,40 @@ def test_resolver_defaults_to_builtin_exchange_calendar() -> None:
     assert resolver.is_session_day(after)
 
 
+def test_builtin_calendar_covers_2027_holidays() -> None:
+    """2027 年的休市安排已内置(国务院 2026-11-05 通知), 覆盖到 2027 年末."""
+    resolver = SessionResolver()
+    _, last = SessionResolver.builtin_calendar_range()
+    assert last >= dt.date(2027, 12, 31)
+    closed = [
+        "2027-01-01",
+        "2027-02-05",
+        "2027-02-08",
+        "2027-02-09",
+        "2027-02-10",
+        "2027-02-11",
+        "2027-02-12",
+        "2027-04-05",
+        "2027-05-03",
+        "2027-05-04",
+        "2027-05-05",
+        "2027-06-09",
+        "2027-09-15",
+        "2027-10-01",
+        "2027-10-04",
+        "2027-10-05",
+        "2027-10-06",
+        "2027-10-07",
+    ]
+    for day in closed:
+        assert resolver.builtin_calendar_covers(dt.date.fromisoformat(day))
+        assert not resolver.is_session_day(dt.date.fromisoformat(day)), day
+    for day in ["2027-01-04", "2027-02-15", "2027-05-06", "2027-10-08", "2027-12-31"]:
+        assert resolver.is_session_day(dt.date.fromisoformat(day)), day
+    # 春节休市: 02-04(周四)之后直接跳到 02-15(周一)
+    assert resolver.next_session_day(dt.date(2027, 2, 4)) == dt.date(2027, 2, 15)
+
+
 def test_resolver_builtin_calendar_only_for_china_timezone() -> None:
     """显式日历、全天候表、非中国时区都不用内置日历."""
     explicit = SessionResolver(trading_calendar=[dt.date(2024, 10, 1)])
