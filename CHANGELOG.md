@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.17] - 2026-12-06
+
 ### Added
 - **MCP 服务工具增强**：`run_backtest` 的 `config` 从 13 个字段扩到 29 个（转账费、佣金策略、成交量上限、`sessions` / `trading_calendar`、`catalog_path`、`risk_config`、策略级风控与 `strategy_id` 等，路径字段按项目根目录解析）；API 检索收录 `akquant.option`、`akquant.talib` 子模块函数与 `Strategy.state_variables`，下划线开头的私有别名不再占用搜索结果；新增 `list_datasets`、`list_runs`、`compare_runs` 三个工具；新增期权与 Greeks、风险限额、绘图、实盘状态变量四篇指南。
 
