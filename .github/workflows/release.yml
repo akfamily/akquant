@@ -88,11 +88,14 @@ jobs:
           docker-options: -v /home/runner/.cargo/registry:/root/.cargo/registry -v /home/runner/.cargo/git:/root/.cargo/git
       # sccache 的缓存后端不可用时(实测过 503 ServerBusy)它启动即失败, 整个构建
       # 随之退出。上一步失败就不带 sccache 重新构建一遍: 真正的编译错误会再失败
-      # 一次, 结论不变。
+      # 一次, 结论不变。上一步已把 RUSTC_WRAPPER=sccache 写进作业环境, 这里必须
+      # 清掉(空串即不用包装器), 否则 cargo 仍会去调用没装的 sccache。
       - name: Build wheels (without sccache)
         if: steps.build.outcome == 'failure'
         uses: PyO3/maturin-action@v1
         env:
+          RUSTC_WRAPPER: ""
+          SCCACHE_GHA_ENABLED: "false"
           CFLAGS_aarch64_unknown_linux_gnu: -D__ARM_ARCH=8
         with:
           target: ${{ matrix.target }}
@@ -143,11 +146,14 @@ jobs:
           docker-options: -v /home/runner/.cargo/registry:/root/.cargo/registry -v /home/runner/.cargo/git:/root/.cargo/git
       # sccache 的缓存后端不可用时(实测过 503 ServerBusy)它启动即失败, 整个构建
       # 随之退出。上一步失败就不带 sccache 重新构建一遍: 真正的编译错误会再失败
-      # 一次, 结论不变。
+      # 一次, 结论不变。上一步已把 RUSTC_WRAPPER=sccache 写进作业环境, 这里必须
+      # 清掉(空串即不用包装器), 否则 cargo 仍会去调用没装的 sccache。
       - name: Build wheels (without sccache)
         if: steps.build.outcome == 'failure'
         uses: PyO3/maturin-action@v1
         env:
+          RUSTC_WRAPPER: ""
+          SCCACHE_GHA_ENABLED: "false"
           CFLAGS_aarch64_unknown_linux_musl: -D__ARM_ARCH=8
         with:
           target: aarch64-unknown-linux-musl
@@ -193,10 +199,14 @@ jobs:
           sccache: 'true'
       # sccache 的缓存后端不可用时(实测过 503 ServerBusy)它启动即失败, 整个构建
       # 随之退出。上一步失败就不带 sccache 重新构建一遍: 真正的编译错误会再失败
-      # 一次, 结论不变。
+      # 一次, 结论不变。上一步已把 RUSTC_WRAPPER=sccache 写进作业环境, 这里必须
+      # 清掉(空串即不用包装器), 否则 cargo 仍会去调用没装的 sccache。
       - name: Build wheels (without sccache)
         if: steps.build.outcome == 'failure'
         uses: PyO3/maturin-action@v1
+        env:
+          RUSTC_WRAPPER: ""
+          SCCACHE_GHA_ENABLED: "false"
         with:
           target: ${{ matrix.target }}
           args: --release --out dist --interpreter python
@@ -238,10 +248,14 @@ jobs:
           sccache: 'true'
       # sccache 的缓存后端不可用时(实测过 503 ServerBusy)它启动即失败, 整个构建
       # 随之退出。上一步失败就不带 sccache 重新构建一遍: 真正的编译错误会再失败
-      # 一次, 结论不变。
+      # 一次, 结论不变。上一步已把 RUSTC_WRAPPER=sccache 写进作业环境, 这里必须
+      # 清掉(空串即不用包装器), 否则 cargo 仍会去调用没装的 sccache。
       - name: Build wheels (without sccache)
         if: steps.build.outcome == 'failure'
         uses: PyO3/maturin-action@v1
+        env:
+          RUSTC_WRAPPER: ""
+          SCCACHE_GHA_ENABLED: "false"
         with:
           target: ${{ matrix.target }}
           args: --release --out dist --find-interpreter
