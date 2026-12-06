@@ -1053,6 +1053,13 @@ class CTPMarketGateway(mdapi.CThostFtdcMdSpi):  # type: ignore
         self.api: Any = None
         self.req_id = 0
         self.connected = False
+        # 已登录行情前置: 此后订阅集的变化要立即向前置订阅、退订(见
+        # update_subscriptions); 登录前与断线期间只记下, 登录回报时整体订阅。
+        self.logged_in = False
+        # 订阅集由策略线程改(update_subscriptions)、由 CTP 回调线程读(登录回报里的
+        # 整体订阅): 两边都在这把锁里做"读写订阅集 + 发请求", 否则登录恰好夹在
+        # "改订阅集"与"判断是否已登录"之间时, 新合约两边都不会去订阅。
+        self._subscription_lock = threading.Lock()
 
         # use_aggregator 是旧的二选一开关, 保留为兼容别名: True(默认) -> 只出
         # bar, False -> 只出 tick。新参数 emit_ticks / emit_bars 显式且可同时
@@ -1246,6 +1253,8 @@ class CTPMarketGateway(mdapi.CThostFtdcMdSpi):  # type: ignore
             extra=self._log_extra(),
         )
         self.connected = False
+        with self._subscription_lock:
+            self.logged_in = False
 
     def OnRspUserLogin(
         self, pRspUserLogin: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool
@@ -1271,27 +1280,65 @@ class CTPMarketGateway(mdapi.CThostFtdcMdSpi):  # type: ignore
             getattr(pRspUserLogin, "TradingDay", ""), time.time_ns()
         )
 
-        logger.info(
-            "Subscribing CTP market data for symbols=%s",
-            self.symbols,
-            extra=self._log_extra(),
-        )
-        self.req_id += 1
-        if self.api:
-            ret = self.api.SubscribeMarketData(
-                [s.encode("utf-8") for s in self.symbols], len(self.symbols)
+        with self._subscription_lock:
+            self.logged_in = True
+            logger.info(
+                "Subscribing CTP market data for symbols=%s",
+                self.symbols,
+                extra=self._log_extra(),
             )
-            if ret == 0:
-                logger.info(
-                    "CTP market subscribe request sent successfully",
-                    extra=self._log_extra(),
+            self.req_id += 1
+            if self.api:
+                ret = self.api.SubscribeMarketData(
+                    [s.encode("utf-8") for s in self.symbols], len(self.symbols)
                 )
-            else:
-                logger.error(
-                    "CTP market subscribe request failed: code=%s",
-                    ret,
-                    extra=self._log_extra(),
+                if ret == 0:
+                    logger.info(
+                        "CTP market subscribe request sent successfully",
+                        extra=self._log_extra(),
+                    )
+                else:
+                    logger.error(
+                        "CTP market subscribe request failed: code=%s",
+                        ret,
+                        extra=self._log_extra(),
+                    )
+
+    def update_subscriptions(self, symbols: List[str]) -> None:
+        """替换订阅集(整集替换语义), 已登录时立即向前置订阅新增、退订移除的合约.
+
+        登录前与断线期间只记下订阅集, 登录回报时整体订阅。运行中
+        ``Strategy.subscribe()`` 走这里: 此前只改了本地列表, 新合约要等到断线重连
+        才有行情。请求没有发出(返回非 0)时记 ERROR, 不抛异常。
+
+        :param symbols: 新的完整订阅集
+        """
+        new = list(dict.fromkeys(str(symbol) for symbol in symbols))
+        with self._subscription_lock:
+            current = set(self.symbols)
+            wanted = set(new)
+            added = [symbol for symbol in new if symbol not in current]
+            removed = [symbol for symbol in self.symbols if symbol not in wanted]
+            self.symbols = new
+            if not (self.logged_in and self.api):
+                return
+            for method, part in (
+                ("SubscribeMarketData", added),
+                ("UnSubscribeMarketData", removed),
+            ):
+                if not part:
+                    continue
+                ret = getattr(self.api, method)(
+                    [symbol.encode("utf-8") for symbol in part], len(part)
                 )
+                if ret != 0:
+                    logger.error(
+                        "CTP market %s request failed: code=%s symbols=%s",
+                        method,
+                        ret,
+                        part,
+                        extra=self._log_extra(),
+                    )
 
     def OnRspSubMarketData(
         self,
