@@ -1138,6 +1138,29 @@ aq.run_backtest(data=df, strategy=MyStrategy, run_info={"user_id": "user-001"})
     *   **校验写在策略源码里**：能拿到并修改源码的人，删掉这几行就能绕过。它只在使用者改不了源码（如策略托管在平台上运行）或防止误用的场景下有约束力。
     *   **`run_info` 是调用 `run_backtest` / `run_live` 的程序传进来的**：本地直接跑脚本时，调用者想填什么就填什么。它只和启动这次运行的宿主程序一样可信：只有宿主从验证过的身份信息里填入、且不让使用者自行覆盖时，才适合用于权限判断。
 
+### 6.4c 实盘状态变量（`state_variables`） {: #state-variables }
+
+实盘进程重启后，策略自己的变量默认从头开始。把要跨会话保留的属性名列在 `state_variables` 里，并给 `run_live` 传 `state_store`：
+
+```python
+class MyStrategy(Strategy):
+    state_variables = ("phase",)
+
+    def on_start(self):
+        self.phase = "idle"  # 初值；上一次会话保存过时会被覆盖
+
+    def on_bar(self, bar):
+        if self.phase == "idle":
+            self.buy(symbol=bar.symbol, quantity=100)
+            self.phase = "entered"
+            self.save_state()  # 下单后立即落盘，不等成交回调
+
+
+run_live(strategy_cls=MyStrategy, ..., state_store="state/my_strategy.json")
+```
+
+框架在每批成交回调之后与会话结束时自动保存，下一次会话在 `on_start` 之后恢复。只保存列出的属性；持仓、资金以柜台为准，重启后请用 `self.get_position()` 与状态变量核对。取值须能无损写入 JSON（数、字符串、布尔、`None`、列表、字符串键的字典）。回测里 `state_variables` 不起作用。完整的行为与限制见 [API 参考](../reference/api.md#live-state-store)。
+
 ## 7. 订单与交易详解 (Orders & Execution)
 
 ### 7.1 订单生命周期
@@ -1569,6 +1592,7 @@ class MultiSymbolIncrementalStrategy(Strategy):
 
 说明：
 
+*   `source` 指定喂给指标的行情字段，缺省 `"close"`，可选 `"open"` / `"high"` / `"low"` / `"volume"`，如 `self.I(aq.MACD(12, 26, 9), source="high")`；需要多个字段的指标用 `input_mode`，见[自定义指标指南](./custom_indicator.md)的“`source` 代表什么”。输入是任意表达式（如四价平均）时用 `PrecomputedIndicator`。
 *   `ind[0]` 是当前 Bar 的值（`.value` 是它的别名），`ind[1]` 是上一根，越界返回 `None` 而不抛异常，因此判空统一写 `if val is None`。`ind[n]` 的 `n` 超出 `lookback`（默认 128）时会自动加长并告警一次，此后满 `n+1` 根 bar 起才有值；请按告警在 `self.I(..., lookback=...)` 里设够。
 *   如果一个共享实例被多个 `symbol` 复用，框架会显式报错，提示改为 `factory=`。
 *   `on_bar` / `on_tick` 里 `ind[0]` 取当前标的；在 `on_timer`、`on_cross_section` 等不属于某个标的的回调里，多标的指标用 `ind.of(symbol)[0]` 取值，不写标的会报错，见[自定义指标指南](./custom_indicator.md#indicator-of-symbol)。

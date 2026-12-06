@@ -803,6 +803,29 @@ aq.run_backtest(data=df, strategy=MyStrategy, run_info={"user_id": "user-001"})
     *   **The check lives in the strategy source**: anyone who can get and edit the source can delete those lines. It only binds where users cannot change the source (for instance a strategy hosted and run by a platform), or as a guard against accidental misuse.
     *   **`run_info` is whatever the program calling `run_backtest` / `run_live` passed in**: when you run a script locally, the caller can put anything there. It is only as trustworthy as the host that started the run: rely on it for authorisation only when the host fills it from verified identity information and does not let users override it.
 
+### Live State Variables (`state_variables`) {: #state-variables }
+
+When a live process restarts, the strategy's own variables start from scratch by default. List the attributes to keep across sessions in `state_variables` and pass `state_store` to `run_live`:
+
+```python
+class MyStrategy(Strategy):
+    state_variables = ("phase",)
+
+    def on_start(self):
+        self.phase = "idle"  # initial value; replaced if a saved value exists
+
+    def on_bar(self, bar):
+        if self.phase == "idle":
+            self.buy(symbol=bar.symbol, quantity=100)
+            self.phase = "entered"
+            self.save_state()  # write right after placing the order, without waiting for the fill
+
+
+run_live(strategy_cls=MyStrategy, ..., state_store="state/my_strategy.json")
+```
+
+The framework saves after each batch of trade callbacks and when the session ends, and restores after `on_start` in the next session. Only the listed attributes are saved; positions and cash come from the broker, so compare the state with `self.get_position()` after a restart. Values must survive a JSON round trip unchanged (numbers, strings, booleans, `None`, lists, string-keyed dicts). `state_variables` has no effect in backtests. See the [API reference](../reference/api.md#live-state-store) for the full behaviour and limitations.
+
 ## 5. Orders & Execution
 
 ### 4.1 Order Lifecycle
@@ -1265,6 +1288,7 @@ class MultiSymbolIncrementalStrategy(Strategy):
 
 Notes:
 
+* `source` selects the bar field fed to the indicator. It defaults to `"close"`; `"open"` / `"high"` / `"low"` / `"volume"` are also accepted, e.g. `self.I(aq.MACD(12, 26, 9), source="high")`. Indicators that need several fields use `input_mode`; see "What `source` means" in the [custom indicator guide](./custom_indicator.md). For an arbitrary expression as input (such as the four-price average) use `PrecomputedIndicator`.
 * `ind[0]` is the current bar's value (`.value` is an alias) and `ind[1]` is the previous bar. Out-of-range lookback returns `None` instead of raising, so a single `if val is None` check covers the warmup period. Asking for `ind[n]` with `n` beyond `lookback` (default 128) grows the buffer automatically and logs a warning once; size `lookback` as the warning suggests.
 * If one shared instance is reused across multiple symbols, AKQuant raises an explicit error and points users to `factory=`.
 * In `on_bar` / `on_tick`, `ind[0]` reads the current symbol; in callbacks that do not belong to a symbol (`on_timer`, `on_cross_section`, ...) read a multi-symbol indicator with `ind.of(symbol)[0]` — a bare read raises. See the [Custom Indicator Guide](./custom_indicator.md#indicator-of-symbol).

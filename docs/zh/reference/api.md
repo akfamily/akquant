@@ -1437,6 +1437,37 @@ run_live(..., pre_trade_checks=[max_order_quantity])
 *   与回测的两处不同：检查抛异常或返回值类型不对时**不终止会话**，该笔委托按拒单处理并记 ERROR 日志；`broker_live` 下被拒的委托不向柜台报单，下单回执为空且 `failure="rejected"`。止损单（带 `trigger_price`）与回测一样在提交时检查一次，`place_bracket` 的止损止盈子单不检查。
 *   会话结束后检查不留在策略实例上（回测结束后同样如此）；同一个实例再交给别的运行入口时，以那一次传入的为准。
 
+### `akquant.run_live(state_store=...)`（实盘策略状态变量的保存与恢复） {: #live-state-store }
+
+```python
+class MyStrategy(Strategy):
+    state_variables = ("phase", "entry_count")
+
+    def on_start(self):
+        self.phase = "idle"       # 初值；上一次会话保存过时，on_start 之后被保存的值覆盖
+        self.entry_count = 0
+
+
+run_live(strategy_cls=MyStrategy, ..., state_store="state/my_strategy.json")
+```
+
+实盘进程重启后，策略自己的变量（阶段标记、计数器、已触发的信号等）默认从头开始。在策略类上用 `state_variables` 列出要保留的属性名，并给 `run_live` 传 `state_store`，这些属性会跨会话保留。
+
+*   `Strategy.state_variables`：属性名的元组或列表，默认 `()`。写成单个字符串、含非法或重复的名字时，在连接网关之前抛 `ValueError`。
+*   `state_store`：`None`（默认，不保存也不恢复）、状态文件路径（`str` / `os.PathLike`，用内置的 `akquant.JsonFileStateStore`），或任何带 `load()` 与 `save(data)` 方法的对象（`akquant.StateStore` 协议，可用来写数据库或对象存储）。其他取值在连接网关之前抛 `TypeError`。只用于 `run_live`，回测入口没有这个参数。
+*   **保存什么**：只保存 `state_variables` 列出的属性。持仓、资金、委托以柜台（模拟盘为引擎）为准，指标由历史预热重算，都不在这里保存。
+*   **何时恢复**：每个策略实例的 `on_start` 返回之后（历史预热回放之后、第一个行情回调之前）。`on_start` 里赋的值是初值，存储里有同名变量时被覆盖；存储里没有的变量（如新版本策略新增的）保持初值。存储里该槽位的状态来自另一个策略类时不恢复并告警。
+*   **何时保存**：每批成交回调（`on_trade`）之后、会话结束时（`on_stop` 之后），以及策略调用 `self.save_state()` 时。`save_state()` 返回是否已保存；回测与没有传 `state_store` 的会话里它返回 `False`，不做任何事。
+*   **能保存的取值**：数、字符串、布尔、`None`，以及由它们组成的列表与字符串键的字典。整数键的字典、元组、`NaN`、时间戳、集合、numpy 标量、枚举写入 JSON 再读回后类型或取值会变，框架不做静默转换：启动时变量的初值不合要求，会话起不来；运行中某次保存时不合要求，这一次不保存并记 ERROR，存储里保留上一次的内容。
+*   **启动时的校验失败会让会话起不来**：声明的变量在 `__init__` 与 `on_start` 里都没有赋值、初值不能无损保存、状态文件不是合法的 JSON 时，会话记一条 CRITICAL 并以 `ABORTED ON ERROR` 收尾，一根行情都不处理。损坏的状态文件原样保留，不会被当作“没有文件”而覆盖。`on_start` 抛异常的会话在收尾时同样不保存，上一次的状态不会被初值覆盖。
+*   **存储写入失败不中止会话**：`save()` 抛异常时记 ERROR，会话继续。内置的文件存储先写同目录的临时文件并 `fsync`，再原子替换目标文件，写到一半断电或进程被杀时原文件保持完整。
+*   **多槽位**：各槽位的变量分开保存在同一份存储里；存储里有、本次会话没有的槽位在保存时原样保留。
+*   **存储格式**：`{"version": 1, "saved_at": "...", "slots": {"<槽位>": {"strategy": "<策略类名>", "variables": {...}}}}`。自定义存储的 `save(data)` 收到的就是这个字典，`load()` 须原样返回它（从未保存过时返回 `None`）。
+*   **限制**：
+    *   状态变量与柜台的实际持仓是两份数据，框架不保证两者一致。下单之后、成交回报之前进程崩溃，状态里可能还没有记下“已下单”，而委托已在柜台。需要立即落盘时在下单后调用 `self.save_state()`；重启后建议在 `on_start` 或第一个行情回调里用 `self.get_position()` 与状态变量核对，以柜台持仓为准。
+    *   保存在触发它的线程里同步执行（模拟盘在引擎线程，柜台成交在柜台回调线程），存储写入慢会拖慢回调。
+    *   同一份存储不要同时给两个会话用：后保存的会覆盖先保存的同名槽位。
+
 ## 3. 核心引擎 (Core)
 
 ### `akquant.Engine`
