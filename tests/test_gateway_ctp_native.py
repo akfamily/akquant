@@ -582,3 +582,122 @@ def test_ctp_native_query_releases_the_lock_after_a_failure(
 
     gateway.api.ReqQryInvestorPosition = answered
     assert gateway.query_positions() == []
+
+
+class _FakeMdApi:
+    """记录订阅、退订请求的假行情接口."""
+
+    def __init__(self, ret: int = 0) -> None:
+        self.ret = ret
+        self.calls: list[tuple[str, list[str], int]] = []
+
+    def SubscribeMarketData(self, symbols: list[bytes], count: int) -> int:
+        self.calls.append(("sub", [s.decode("utf-8") for s in symbols], count))
+        return self.ret
+
+    def UnSubscribeMarketData(self, symbols: list[bytes], count: int) -> int:
+        self.calls.append(("unsub", [s.decode("utf-8") for s in symbols], count))
+        return self.ret
+
+
+def _build_market_gateway(
+    symbols: list[str], *, logged_in: bool, ret: int = 0
+) -> tuple[CTPMarketGateway, _FakeMdApi]:
+    gateway = CTPMarketGateway.__new__(CTPMarketGateway)
+    api = _FakeMdApi(ret)
+    gateway.api = api
+    gateway.symbols = list(symbols)
+    gateway.req_id = 0
+    gateway.connected = logged_in
+    gateway.logged_in = logged_in
+    gateway._subscription_lock = threading.Lock()
+    gateway._last_hint_day = None
+    return gateway, api
+
+
+_LOGIN = SimpleNamespace(TradingDay="", BrokerID="9999", UserID="tester")
+
+
+def test_ctp_market_subscribes_new_symbols_while_logged_in() -> None:
+    """已登录后订阅集新增合约: 立即向前置订阅新增的那几个, 不重复订阅已有的."""
+    gateway, api = _build_market_gateway(["au2606"], logged_in=True)
+
+    gateway.update_subscriptions(["au2606", "ag2606", "m2605"])
+
+    assert api.calls == [("sub", ["ag2606", "m2605"], 2)]
+    assert gateway.symbols == ["au2606", "ag2606", "m2605"]
+
+
+def test_ctp_market_unsubscribes_removed_symbols_while_logged_in() -> None:
+    """已登录后订阅集移除合约: 向前置退订被移除的那几个."""
+    gateway, api = _build_market_gateway(["au2606", "ag2606"], logged_in=True)
+
+    gateway.update_subscriptions(["ag2606"])
+
+    assert api.calls == [("unsub", ["au2606"], 1)]
+    assert gateway.symbols == ["ag2606"]
+
+
+def test_ctp_market_sends_nothing_when_the_set_is_unchanged() -> None:
+    """订阅集没有变化(整集替换语义下的重复下发): 不向前置发任何请求."""
+    gateway, api = _build_market_gateway(["au2606", "ag2606"], logged_in=True)
+
+    gateway.update_subscriptions(["ag2606", "au2606"])
+
+    assert api.calls == []
+
+
+def test_ctp_market_defers_subscription_until_login() -> None:
+    """登录前只记下订阅集, 登录回报时整体订阅."""
+    gateway, api = _build_market_gateway(["au2606"], logged_in=False)
+
+    gateway.update_subscriptions(["au2606", "ag2606"])
+    assert api.calls == []
+
+    gateway.OnRspUserLogin(_LOGIN, SimpleNamespace(ErrorID=0, ErrorMsg=""), 1, True)
+    assert api.calls == [("sub", ["au2606", "ag2606"], 2)]
+
+    gateway.update_subscriptions(["au2606", "ag2606", "m2605"])
+    assert api.calls[-1] == ("sub", ["m2605"], 1)
+
+
+def test_ctp_market_resubscribes_everything_after_reconnect() -> None:
+    """断线期间的订阅变化不发请求, 重新登录时按最新的订阅集整体订阅."""
+    gateway, api = _build_market_gateway(["au2606"], logged_in=True)
+
+    gateway.OnFrontDisconnected(4097)
+    gateway.update_subscriptions(["au2606", "ag2606"])
+    assert api.calls == []
+
+    gateway.OnRspUserLogin(_LOGIN, SimpleNamespace(ErrorID=0, ErrorMsg=""), 2, True)
+    assert api.calls == [("sub", ["au2606", "ag2606"], 2)]
+
+
+def test_ctp_market_logs_a_failed_running_subscription(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """运行中订阅请求没有发出(返回非 0): 记 ERROR 并带上合约, 不抛异常."""
+    gateway, _api = _build_market_gateway(["au2606"], logged_in=True, ret=-1)
+
+    with caplog.at_level("ERROR", logger="akquant.gateway.ctp_native"):
+        gateway.update_subscriptions(["au2606", "ag2606"])
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("SubscribeMarketData" in m and "ag2606" in m for m in messages), messages
+
+
+def test_ctp_market_adapter_forwards_subscribe_and_unsubscribe() -> None:
+    """适配器的 subscribe(整集替换)与 unsubscribe 都下发到已登录的前置."""
+    from akquant.gateway.brokers.ctp.adapter import CTPMarketAdapter
+
+    gateway, api = _build_market_gateway(["au2606"], logged_in=True)
+    adapter = CTPMarketAdapter.__new__(CTPMarketAdapter)
+    adapter.symbols = ["au2606"]
+    adapter.gateway = gateway
+
+    adapter.subscribe(["au2606", "ag2606"])
+    adapter.unsubscribe(["au2606"])
+
+    assert api.calls == [("sub", ["ag2606"], 1), ("unsub", ["au2606"], 1)]
+    assert adapter.symbols == ["ag2606"]
+    assert gateway.symbols == ["ag2606"]
