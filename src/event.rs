@@ -1,4 +1,4 @@
-use crate::model::{Bar, Order, Tick, Timer, Trade};
+use crate::model::{Bar, Instrument, Order, Tick, Timer, Trade};
 use chrono::NaiveDate;
 
 #[derive(Debug, Clone)]
@@ -24,4 +24,7 @@ pub enum Event {
     /// 不推进时钟、不进时间片、不撮合、不更新最新价、不进历史缓冲。
     /// `timestamp` 是这一桶将来收盘 bar 的时间戳（晚于当前时刻）。
     FormingBar(Bar),
+    /// 运行中登记(或按新参数覆盖)合约, 由 `InstrumentPort` 从引擎线程之外投递。
+    /// 不是行情: 不推进时钟, 只在 `ChannelProcessor` 排空通道时改合约表。
+    RegisterInstruments(Vec<Instrument>),
 }

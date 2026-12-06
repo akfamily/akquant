@@ -1398,6 +1398,18 @@ class Engine:
         """
         ...
 
+    def instrument_port(self) -> InstrumentPort:
+        r"""
+        取一个运行中合约登记端口.
+
+        **必须在 run() 之前调用**: 取到的是 channel sender 的克隆, 之后即与引擎
+        对象解耦, 可安全交给任意线程。会话中经它投递的合约在引擎排空事件通道时
+        登记, 先于同一通道里随后到达的委托; 同名合约按新参数覆盖。
+
+        :return: InstrumentPort 实例
+        """
+        ...
+
     def set_cash(self, cash: float) -> None:
         r"""
         设置初始资金.
@@ -3769,6 +3781,28 @@ def from_arrays(
     :param extra: 额外数据 (可选)
     """
     ...
+
+class InstrumentPort:
+    r"""
+    运行中合约登记端口.
+
+    由 ``Engine.instrument_port()`` 取得, **必须在 run() 之前取**。持有的是
+    channel sender 的克隆, 与引擎对象解耦, 可安全交给任意线程。
+
+    只改引擎的合约表 (风控、保证金、撮合、交易时段据此生效); 行情订阅与策略侧的
+    合约快照不在它的职责内。
+    """
+
+    def register(self, instruments: typing.Sequence[Instrument]) -> None:
+        r"""
+        投递一批合约, 引擎排空事件通道时登记; 同名合约按新参数覆盖.
+
+        线程安全: 可从任意线程调用。空列表不投递。
+
+        :param instruments: 合约列表
+        :raises RuntimeError: 引擎已停止
+        """
+        ...
 
 class SignalPort:
     r"""

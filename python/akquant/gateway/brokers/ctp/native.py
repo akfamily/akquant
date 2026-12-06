@@ -42,6 +42,14 @@ except ImportError:
 
 logger = get_logger("gateway.ctp_native")
 
+#: CTP 查询请求函数的流控返回码: 遇到时等待后重发(查询每秒限 1 次)
+QUERY_FLOW_CONTROL_CODES = {
+    -2: "未处理请求超过许可数",
+    -3: "每秒发送请求数超过许可数",
+}
+#: 一次查询最多发送的次数(含首次)
+QUERY_MAX_ATTEMPTS = 5
+
 
 def _book_side(price: Any, volume: Any) -> tuple[float | None, float | None]:
     """CTP 一档盘口的一侧 (价格, 挂单量); 无报价时为 (None, None).
@@ -119,6 +127,10 @@ class CTPTraderGateway(tdapi.CThostFtdcTraderSpi):  # type: ignore
         self._trade_query_event = threading.Event()
         self._trade_query_results: list[dict[str, Any]] = []
         self._trade_query_error = ""
+        # 查询串行: 恢复线程与策略线程都会查询, 而每类查询的结果字段只有一份, 且
+        # CTP 查询每秒限 1 次。同一时刻只允许一个查询在途(从发出到收完回报)。
+        self._query_lock = threading.Lock()
+        self._query_retry_interval_sec = 1.0
 
     def _log_extra(self, *, symbol: str | None = None) -> dict[str, Any]:
         return build_log_extra(phase="gateway", symbol=symbol)
@@ -310,23 +322,23 @@ class CTPTraderGateway(tdapi.CThostFtdcTraderSpi):  # type: ignore
         if self.api is None:
             raise RuntimeError("CTP trader API is not initialized")
 
-        self._account_query_result = None
-        self._account_query_error = ""
-        self._account_query_event.clear()
+        with self._query_lock:
+            self._account_query_result = None
+            self._account_query_error = ""
+            self._account_query_event.clear()
 
-        request = tdapi.CThostFtdcQryTradingAccountField()
-        request.BrokerID = self.broker_id
-        request.InvestorID = self.user_id
+            request = tdapi.CThostFtdcQryTradingAccountField()
+            request.BrokerID = self.broker_id
+            request.InvestorID = self.user_id
 
-        self.req_id += 1
-        ret = self.api.ReqQryTradingAccount(request, self.req_id)
-        if ret != 0:
-            raise RuntimeError(f"ReqQryTradingAccount failed with code={ret}")
-        if not self._account_query_event.wait(timeout=self._account_query_timeout_sec):
-            raise RuntimeError("CTP trading account query timed out")
-        if self._account_query_error:
-            raise RuntimeError(self._account_query_error)
-        return self._account_query_result
+            self._send_query("ReqQryTradingAccount", request)
+            if not self._account_query_event.wait(
+                timeout=self._account_query_timeout_sec
+            ):
+                raise RuntimeError("CTP trading account query timed out")
+            if self._account_query_error:
+                raise RuntimeError(self._account_query_error)
+            return self._account_query_result
 
     def query_positions(self, instrument_id: str | None = None) -> list[dict[str, Any]]:
         """Query and aggregate CTP investor positions synchronously."""
@@ -335,27 +347,25 @@ class CTPTraderGateway(tdapi.CThostFtdcTraderSpi):  # type: ignore
         if self.api is None:
             raise RuntimeError("CTP trader API is not initialized")
 
-        self._position_query_results = {}
-        self._position_query_error = ""
-        self._position_query_event.clear()
+        with self._query_lock:
+            self._position_query_results = {}
+            self._position_query_error = ""
+            self._position_query_event.clear()
 
-        request = tdapi.CThostFtdcQryInvestorPositionField()
-        request.BrokerID = self.broker_id
-        request.InvestorID = self.user_id
-        if instrument_id:
-            request.InstrumentID = instrument_id
+            request = tdapi.CThostFtdcQryInvestorPositionField()
+            request.BrokerID = self.broker_id
+            request.InvestorID = self.user_id
+            if instrument_id:
+                request.InstrumentID = instrument_id
 
-        self.req_id += 1
-        ret = self.api.ReqQryInvestorPosition(request, self.req_id)
-        if ret != 0:
-            raise RuntimeError(f"ReqQryInvestorPosition failed with code={ret}")
-        if not self._position_query_event.wait(
-            timeout=self._position_query_timeout_sec
-        ):
-            raise RuntimeError("CTP investor position query timed out")
-        if self._position_query_error:
-            raise RuntimeError(self._position_query_error)
-        return list(self._position_query_results.values())
+            self._send_query("ReqQryInvestorPosition", request)
+            if not self._position_query_event.wait(
+                timeout=self._position_query_timeout_sec
+            ):
+                raise RuntimeError("CTP investor position query timed out")
+            if self._position_query_error:
+                raise RuntimeError(self._position_query_error)
+            return list(self._position_query_results.values())
 
     def query_trades_today(
         self, instrument_id: str | None = None
@@ -366,25 +376,50 @@ class CTPTraderGateway(tdapi.CThostFtdcTraderSpi):  # type: ignore
         if self.api is None:
             raise RuntimeError("CTP trader API is not initialized")
 
-        self._trade_query_results = []
-        self._trade_query_error = ""
-        self._trade_query_event.clear()
+        with self._query_lock:
+            self._trade_query_results = []
+            self._trade_query_error = ""
+            self._trade_query_event.clear()
 
-        request = tdapi.CThostFtdcQryTradeField()
-        request.BrokerID = self.broker_id
-        request.InvestorID = self.user_id
-        if instrument_id:
-            request.InstrumentID = instrument_id
+            request = tdapi.CThostFtdcQryTradeField()
+            request.BrokerID = self.broker_id
+            request.InvestorID = self.user_id
+            if instrument_id:
+                request.InstrumentID = instrument_id
 
-        self.req_id += 1
-        ret = self.api.ReqQryTrade(request, self.req_id)
-        if ret != 0:
-            raise RuntimeError(f"ReqQryTrade failed with code={ret}")
-        if not self._trade_query_event.wait(timeout=self._trade_query_timeout_sec):
-            raise RuntimeError("CTP trade query timed out")
-        if self._trade_query_error:
-            raise RuntimeError(self._trade_query_error)
-        return list(self._trade_query_results)
+            self._send_query("ReqQryTrade", request)
+            if not self._trade_query_event.wait(timeout=self._trade_query_timeout_sec):
+                raise RuntimeError("CTP trade query timed out")
+            if self._trade_query_error:
+                raise RuntimeError(self._trade_query_error)
+            return list(self._trade_query_results)
+
+    def _send_query(self, method: str, request: Any) -> None:
+        """发出一个查询请求; 遇到流控返回码时等待后重发.
+
+        CTP 查询每秒限 1 次, 超出时请求函数返回 ``-3``(未处理的请求过多时返回
+        ``-2``), 报文没有发出, 重发是安全的。每隔 ``_query_retry_interval_sec`` 秒
+        重发一次, 共发 ``QUERY_MAX_ATTEMPTS`` 次仍被流控则抛出; 其他非 0 返回码
+        不重发, 立即抛出。调用方须持有 ``_query_lock``。
+
+        :param method: 请求函数名, 如 ``"ReqQryInvestorPosition"``
+        :param request: 请求结构体
+        :raises RuntimeError: 请求没有发出
+        """
+        for attempt in range(1, QUERY_MAX_ATTEMPTS + 1):
+            self.req_id += 1
+            ret = getattr(self.api, method)(request, self.req_id)
+            if ret == 0:
+                return
+            reason = QUERY_FLOW_CONTROL_CODES.get(ret)
+            if reason is None:
+                raise RuntimeError(f"{method} failed with code={ret}")
+            if attempt == QUERY_MAX_ATTEMPTS:
+                raise RuntimeError(
+                    f"{method} failed with code={ret}({reason}), "
+                    f"已发送 {QUERY_MAX_ATTEMPTS} 次"
+                )
+            time.sleep(self._query_retry_interval_sec)
 
     def OnFrontConnected(self) -> None:
         """Handle front connection event."""
@@ -839,19 +874,18 @@ class CTPTraderGateway(tdapi.CThostFtdcTraderSpi):  # type: ignore
 
         position_qty = float(getattr(position, "Position", 0.0) or 0.0)
         today_qty = float(getattr(position, "TodayPosition", 0.0) or 0.0)
-        yesterday_qty = float(getattr(position, "YdPosition", 0.0) or 0.0)
-        if today_qty <= 0.0 and yesterday_qty <= 0.0:
+        # YdPosition 是上日持仓, 当天平掉昨仓后不减少, 不能当作当前昨仓。当前昨仓 =
+        # Position − TodayPosition: 今昨合并成一行的交易所直接成立; 今昨分行的
+        # (上期所、能源中心)昨仓行 TodayPosition 为 0, 得到该行的 Position。
+        # 行里今仓、上日持仓都没有时, 按 PositionDate 判断整行是不是今仓。
+        previous_day_qty = float(getattr(position, "YdPosition", 0.0) or 0.0)
+        if today_qty <= 0.0 and previous_day_qty <= 0.0:
             position_date = self._map_position_date(
                 getattr(position, "PositionDate", "")
             )
             if position_date == "today":
                 today_qty = position_qty
-            elif position_date == "yesterday":
-                yesterday_qty = position_qty
-        if yesterday_qty <= 0.0:
-            yesterday_qty = max(position_qty - today_qty, 0.0)
-        if today_qty <= 0.0:
-            today_qty = max(position_qty - yesterday_qty, 0.0)
+        yesterday_qty = max(position_qty - today_qty, 0.0)
 
         direction_frozen = float(
             getattr(
@@ -1019,6 +1053,13 @@ class CTPMarketGateway(mdapi.CThostFtdcMdSpi):  # type: ignore
         self.api: Any = None
         self.req_id = 0
         self.connected = False
+        # 已登录行情前置: 此后订阅集的变化要立即向前置订阅、退订(见
+        # update_subscriptions); 登录前与断线期间只记下, 登录回报时整体订阅。
+        self.logged_in = False
+        # 订阅集由策略线程改(update_subscriptions)、由 CTP 回调线程读(登录回报里的
+        # 整体订阅): 两边都在这把锁里做"读写订阅集 + 发请求", 否则登录恰好夹在
+        # "改订阅集"与"判断是否已登录"之间时, 新合约两边都不会去订阅。
+        self._subscription_lock = threading.Lock()
 
         # use_aggregator 是旧的二选一开关, 保留为兼容别名: True(默认) -> 只出
         # bar, False -> 只出 tick。新参数 emit_ticks / emit_bars 显式且可同时
@@ -1212,6 +1253,8 @@ class CTPMarketGateway(mdapi.CThostFtdcMdSpi):  # type: ignore
             extra=self._log_extra(),
         )
         self.connected = False
+        with self._subscription_lock:
+            self.logged_in = False
 
     def OnRspUserLogin(
         self, pRspUserLogin: Any, pRspInfo: Any, nRequestID: int, bIsLast: bool
@@ -1237,27 +1280,65 @@ class CTPMarketGateway(mdapi.CThostFtdcMdSpi):  # type: ignore
             getattr(pRspUserLogin, "TradingDay", ""), time.time_ns()
         )
 
-        logger.info(
-            "Subscribing CTP market data for symbols=%s",
-            self.symbols,
-            extra=self._log_extra(),
-        )
-        self.req_id += 1
-        if self.api:
-            ret = self.api.SubscribeMarketData(
-                [s.encode("utf-8") for s in self.symbols], len(self.symbols)
+        with self._subscription_lock:
+            self.logged_in = True
+            logger.info(
+                "Subscribing CTP market data for symbols=%s",
+                self.symbols,
+                extra=self._log_extra(),
             )
-            if ret == 0:
-                logger.info(
-                    "CTP market subscribe request sent successfully",
-                    extra=self._log_extra(),
+            self.req_id += 1
+            if self.api:
+                ret = self.api.SubscribeMarketData(
+                    [s.encode("utf-8") for s in self.symbols], len(self.symbols)
                 )
-            else:
-                logger.error(
-                    "CTP market subscribe request failed: code=%s",
-                    ret,
-                    extra=self._log_extra(),
+                if ret == 0:
+                    logger.info(
+                        "CTP market subscribe request sent successfully",
+                        extra=self._log_extra(),
+                    )
+                else:
+                    logger.error(
+                        "CTP market subscribe request failed: code=%s",
+                        ret,
+                        extra=self._log_extra(),
+                    )
+
+    def update_subscriptions(self, symbols: List[str]) -> None:
+        """替换订阅集(整集替换语义), 已登录时立即向前置订阅新增、退订移除的合约.
+
+        登录前与断线期间只记下订阅集, 登录回报时整体订阅。运行中
+        ``Strategy.subscribe()`` 走这里: 此前只改了本地列表, 新合约要等到断线重连
+        才有行情。请求没有发出(返回非 0)时记 ERROR, 不抛异常。
+
+        :param symbols: 新的完整订阅集
+        """
+        new = list(dict.fromkeys(str(symbol) for symbol in symbols))
+        with self._subscription_lock:
+            current = set(self.symbols)
+            wanted = set(new)
+            added = [symbol for symbol in new if symbol not in current]
+            removed = [symbol for symbol in self.symbols if symbol not in wanted]
+            self.symbols = new
+            if not (self.logged_in and self.api):
+                return
+            for method, part in (
+                ("SubscribeMarketData", added),
+                ("UnSubscribeMarketData", removed),
+            ):
+                if not part:
+                    continue
+                ret = getattr(self.api, method)(
+                    [symbol.encode("utf-8") for symbol in part], len(part)
                 )
+                if ret != 0:
+                    logger.error(
+                        "CTP market %s request failed: code=%s symbols=%s",
+                        method,
+                        ret,
+                        part,
+                        extra=self._log_extra(),
+                    )
 
     def OnRspSubMarketData(
         self,

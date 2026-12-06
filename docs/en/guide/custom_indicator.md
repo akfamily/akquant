@@ -1395,7 +1395,9 @@ Limitations:
   before the call auction of the night or day session for futures), so a
   tick or dual-stream session gets auction quotes right after it. The
   session processes no events during the refresh: `history_provider` runs on
-  a worker thread and the session waits at most 20 seconds for it, skipping
+  a worker thread and the session waits at most 20 seconds for it
+  (adjustable with `run_live(history_refresh_timeout=...)`; the session
+  handles no events while waiting, so keep it small), skipping
   the day on timeout; the comparison and replacement that follow are
   in-memory work. Ctrl+C / SIGTERM received while waiting takes effect
   within about half a second (the session shuts down normally and `on_stop`
