@@ -1569,6 +1569,7 @@ class MultiSymbolIncrementalStrategy(Strategy):
 
 说明：
 
+*   `source` 指定喂给指标的行情字段，缺省 `"close"`，可选 `"open"` / `"high"` / `"low"` / `"volume"`，如 `self.I(aq.MACD(12, 26, 9), source="high")`；需要多个字段的指标用 `input_mode`，见[自定义指标指南](./custom_indicator.md)的“`source` 代表什么”。输入是任意表达式（如四价平均）时用 `PrecomputedIndicator`。
 *   `ind[0]` 是当前 Bar 的值（`.value` 是它的别名），`ind[1]` 是上一根，越界返回 `None` 而不抛异常，因此判空统一写 `if val is None`。`ind[n]` 的 `n` 超出 `lookback`（默认 128）时会自动加长并告警一次，此后满 `n+1` 根 bar 起才有值；请按告警在 `self.I(..., lookback=...)` 里设够。
 *   如果一个共享实例被多个 `symbol` 复用，框架会显式报错，提示改为 `factory=`。
 *   `on_bar` / `on_tick` 里 `ind[0]` 取当前标的；在 `on_timer`、`on_cross_section` 等不属于某个标的的回调里，多标的指标用 `ind.of(symbol)[0]` 取值，不写标的会报错，见[自定义指标指南](./custom_indicator.md#indicator-of-symbol)。

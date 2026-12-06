@@ -1265,6 +1265,7 @@ class MultiSymbolIncrementalStrategy(Strategy):
 
 Notes:
 
+* `source` selects the bar field fed to the indicator. It defaults to `"close"`; `"open"` / `"high"` / `"low"` / `"volume"` are also accepted, e.g. `self.I(aq.MACD(12, 26, 9), source="high")`. Indicators that need several fields use `input_mode`; see "What `source` means" in the [custom indicator guide](./custom_indicator.md). For an arbitrary expression as input (such as the four-price average) use `PrecomputedIndicator`.
 * `ind[0]` is the current bar's value (`.value` is an alias) and `ind[1]` is the previous bar. Out-of-range lookback returns `None` instead of raising, so a single `if val is None` check covers the warmup period. Asking for `ind[n]` with `n` beyond `lookback` (default 128) grows the buffer automatically and logs a warning once; size `lookback` as the warning suggests.
 * If one shared instance is reused across multiple symbols, AKQuant raises an explicit error and points users to `factory=`.
 * In `on_bar` / `on_tick`, `ind[0]` reads the current symbol; in callbacks that do not belong to a symbol (`on_timer`, `on_cross_section`, ...) read a multi-symbol indicator with `ind.of(symbol)[0]` — a bare read raises. See the [Custom Indicator Guide](./custom_indicator.md#indicator-of-symbol).
