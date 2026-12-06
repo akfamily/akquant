@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.16] - 2026-12-06
+
 ### Added
 - **实盘策略状态变量的保存与恢复 `run_live(state_store=...)`**（#478，思路来自 @wmysteel 的 PR）：实盘进程重启后，策略自己的变量（阶段标记、计数器等）此前只能从头开始。现在在策略类上用 `state_variables = ("phase", ...)` 列出属性名，并给 `run_live` 传状态文件路径或带 `load()` / `save(data)` 的存储对象，这些属性在每批成交回调之后、会话结束时与策略调用 `self.save_state()` 时保存，下一次会话在 `on_start` 之后恢复。新增导出 `akquant.StateStore`（存储协议）与 `akquant.JsonFileStateStore`（内置文件存储：临时文件 → `fsync` → 原子替换）。只接受存取一次后不变样的取值（数、字符串、布尔、`None`、列表、字符串键的字典）；整数键字典、元组、`NaN`、numpy 标量等在启动时使会话起不来、在运行中使该次保存跳过并记 ERROR，不做静默转换。持仓、资金、委托不在保存范围内，以柜台为准；下单后成交前崩溃的情形需策略在下单后自行调用 `save_state()` 并在重启后与柜台持仓核对。不传 `state_store` 时行为与此前完全相同；回测不受影响，`__engine_rule_version__` 不变。经柜台成交（`broker_live`）触发保存的路径只有针对事件桥的单元测试，没有在实盘或仿真环境验证。详见 API 参考“实盘策略状态变量的保存与恢复”。
 
