@@ -111,6 +111,7 @@ def run_live(
     volume_limit_pct: Optional[float] = None,
     run_info: Optional[Mapping[str, Any]] = None,
     history_refresh: Optional[str] = None,
+    history_refresh_timeout: float = 20.0,
     pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
     stop_flag: Optional[StopFlag] = None,
 ) -> None:
@@ -348,7 +349,8 @@ def run_live(
                             （指标流重建标记的 ``reason`` 为 ``"history_refresh"``）。
                             口径已变但新拉取的历史末尾早于内存里最近一根 K 线的
                             标的当天不替换（告警，等行情源补齐后的交易日再替换）。
-                            ``history_provider`` 在工作线程里执行，会话最多等 20 秒，
+                            ``history_provider`` 在工作线程里执行，会话最多等
+                            ``history_refresh_timeout`` 秒（缺省 20），
                             超时当天不刷新；等待期间 Ctrl+C / SIGTERM 约半秒内
                             生效，``duration`` 到点要等拉取返回或超时。
                             不依赖策略是否重写了生命周期钩子，指标脚本同样生效。
@@ -357,6 +359,13 @@ def run_live(
                             启动的会话当天不补做；除权因子在盘前时点之后才发布
                             则当天不会刷新。其他取值抛 ``ValueError``。回测入口
                             没有这个参数
+    :param history_refresh_timeout: ``history_refresh="pre_open"`` 时等
+                            ``history_provider`` 返回的总时限（秒），缺省 20。
+                            等待期间会话不处理任何事件，而盘前时点之后紧接着
+                            就可能有集合竞价行情，不宜设得过大；标的很多时
+                            更稳妥的做法是让 ``history_provider`` 内部分批并发
+                            拉取。须为有限的正数，否则抛 ``ValueError``；
+                            ``history_refresh`` 未开启时不起作用
     :param pre_trade_checks: 下单前检查，与 ``run_backtest`` 同名同义：可调用对象的
                              序列，每个形如 ``check(order, strategy)``，``order`` 是
                              只读的 ``PreTradeOrder``，返回 ``None`` 放行、返回字符串
@@ -448,6 +457,7 @@ def run_live(
         volume_limit_pct=volume_limit_pct,
         run_info=run_info,
         history_refresh=history_refresh,
+        history_refresh_timeout=history_refresh_timeout,
         pre_trade_checks=pre_trade_checks,
         stop_flag=stop_flag,
     )

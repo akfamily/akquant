@@ -62,7 +62,12 @@ from ..strategy_framework_hooks import (
     configure_engine_lifecycle_dispatch,
     normalize_dual_stream_declaration,
 )
-from ..strategy_history_refresh import HistoryRefresher, validate_history_refresh
+from ..strategy_history_refresh import (
+    DEFAULT_PROVIDER_TIMEOUT_SECONDS,
+    HistoryRefresher,
+    validate_history_refresh,
+    validate_history_refresh_timeout,
+)
 from ..strategy_loader import resolve_strategy_input
 from ..strategy_replace_history import LiveSession, capture_pristine_indicators
 from ..strategy_run_info import (
@@ -509,6 +514,7 @@ class LiveRunner:
         volume_limit_pct: Optional[float] = None,
         run_info: Optional[Mapping[str, Any]] = None,
         history_refresh: Optional[str] = None,
+        history_refresh_timeout: float = DEFAULT_PROVIDER_TIMEOUT_SECONDS,
         pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
         stop_flag: Optional[Any] = None,
     ):
@@ -595,6 +601,8 @@ class LiveRunner:
         :param history_refresh: 开盘前自动刷新历史: ``None`` / ``"off"`` 关闭（默认），
             ``"pre_open"`` 每个交易日盘前经行情源的 ``history_provider`` 重拉、比对，
             有差异才替换。其他取值抛 ``ValueError``。见 ``run_live``
+        :param history_refresh_timeout: 自动刷新时等 ``history_provider`` 返回的总
+            时限(秒), 缺省 20。须为有限的正数, 否则抛 ``ValueError``。见 ``run_live``
         :param pre_trade_checks: 下单前检查(可调用对象的序列)。元素不可调用时抛
             ``TypeError``。见 ``run_live``
         """
@@ -684,6 +692,9 @@ class LiveRunner:
         self.preload_history = preload_history
         self.preload_bars = validate_preload_bars(preload_bars)
         self.history_refresh = validate_history_refresh(history_refresh)
+        self.history_refresh_timeout = validate_history_refresh_timeout(
+            history_refresh_timeout
+        )
         # 下单前检查: 构造时校验(元素不可调用即报错), run() 里写到各策略实例上。
         self._pre_trade_checks = validate_pre_trade_checks(pre_trade_checks)
         # 交易时段表与交易日历: 构造时归一(类型错、空日历立即报错), 模板名与
@@ -1277,7 +1288,11 @@ class LiveRunner:
                 extra=self._runner_log_extra(phase="live"),
             )
             return None
-        return HistoryRefresher(provider=provider, symbols=list(symbols))
+        return HistoryRefresher(
+            provider=provider,
+            symbols=list(symbols),
+            timeout=self.history_refresh_timeout,
+        )
 
     def _resolve_auto_preload(
         self,

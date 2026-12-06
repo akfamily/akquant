@@ -14,7 +14,8 @@
 - 比对是纯函数 ``compare_history_detail``。
 
 线程: ``history_provider`` 是阻塞调用(真实行情源是 HTTP), 放在守护的工作线程里
-执行, 引擎线程限时等待(``PROVIDER_TIMEOUT_SECONDS``)。工作线程只调 provider、把
+执行, 引擎线程限时等待(``history_refresh_timeout``, 缺省 20 秒)。
+工作线程只调 provider、把
 结果放进本次调用自己的结果盒; 读内存历史、规范化、比对、替换全部在引擎线程上做
 (引擎上下文只能在引擎线程里用)。超时后那次调用的结果盒被丢弃; 它还没返回时,
 之后的交易日直接跳过, 不并发调用 provider。
@@ -22,6 +23,7 @@
 失败一律不让会话中止: 记日志, 当天不刷新, 下一个交易日再试。
 """
 
+import math
 import threading
 import time
 from dataclasses import dataclass, field
@@ -48,9 +50,10 @@ _HISTORY_REFRESH_OFF = "off"
 #: 判定"口径已变"的相对差阈值(分母取两个价格绝对值的较大者)
 PRICE_TOLERANCE = 1e-4
 
-#: 引擎线程等 ``history_provider`` 返回的总时限(秒): 等待期间会话不处理任何事件,
-#: 而盘前时点之后紧接着就可能有竞价行情。超时当天不刷新。
-PROVIDER_TIMEOUT_SECONDS = 20.0
+#: 引擎线程等 ``history_provider`` 返回的总时限(秒)的缺省值: 等待期间会话不处理任何
+#: 事件, 而盘前时点之后紧接着就可能有竞价行情。超时当天不刷新。可用
+#: ``run_live(history_refresh_timeout=)`` 调整。
+DEFAULT_PROVIDER_TIMEOUT_SECONDS = 20.0
 
 #: 等待时每一小段的长度(秒): Windows 上 ``Event.wait`` 不会被 Ctrl+C / SIGTERM 打断,
 #: 分段等才能让停止请求(``KeyboardInterrupt``)在一小段之内冒出来。
@@ -84,6 +87,24 @@ def validate_history_refresh(history_refresh: object) -> Optional[str]:
     raise ValueError(
         'history_refresh 须为 None、"off"(关闭)或 "pre_open"(每个交易日开盘前'
         f"自动刷新历史), 收到 {history_refresh!r}"
+    )
+
+
+def validate_history_refresh_timeout(timeout: object) -> float:
+    """校验 ``history_refresh_timeout``: 有限的正数(秒), 返回 float.
+
+    :raises ValueError: 不是数(含 ``bool``、``None``、字符串)、非正、NaN 或无穷大
+    """
+    if (
+        isinstance(timeout, (int, float))
+        and not isinstance(timeout, bool)
+        and math.isfinite(timeout)
+        and timeout > 0
+    ):
+        return float(timeout)
+    raise ValueError(
+        "history_refresh_timeout 须为有限的正数(等 history_provider 返回的总时限, "
+        f"单位秒), 收到 {timeout!r}"
     )
 
 
@@ -218,6 +239,8 @@ class HistoryRefresher:
     provider: Callable[[Sequence[str], int], Any]
     #: 本会话的标的(``run_live(instruments=)`` 的顺序)
     symbols: List[str] = field(default_factory=list)
+    #: 引擎线程等 provider 返回的总时限(秒), 见 ``run_live(history_refresh_timeout=)``
+    timeout: float = DEFAULT_PROVIDER_TIMEOUT_SECONDS
     #: 已处理过的最近一个交易日: 每个交易日只做一次, 失败了当天也不再试
     done_day: Any = None
     #: 超时后仍在工作线程里跑的那次调用; 它返回之前不再调 provider
@@ -286,7 +309,7 @@ class HistoryRefresher:
                 extra=extra,
             )
             return None
-        timeout = float(PROVIDER_TIMEOUT_SECONDS)
+        timeout = float(self.timeout)
         box = _Fetch(request=f"请求 {len(symbols)} 个标的, 每标的 {count} 根")
         provider = self.provider
 
