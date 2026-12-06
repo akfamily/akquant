@@ -57,6 +57,7 @@ from .log import get_logger as _get_logger
 from .params import ParamModel, ParamSpec, legacy_init_warning_message
 from .pre_trade import exempt_next_order_from_pre_trade_checks
 from .sizer import FixedSize, Sizer
+from .state_store import STATE_SESSION_ATTR
 from .strategy_events import (
     flush_pending_order_events as _flush_pending_order_events_impl,
 )
@@ -396,6 +397,10 @@ class Strategy:
     #: 实盘 ``on_bars`` 的截止时间（秒）：时间片时刻之后最多等这么久，未到齐也派发。
     #: 须大于行情源自身的补发窗口；回测不使用（按时间片边界派发）。
     bars_deadline_seconds: float = 5.0
+    #: 实盘要保存的策略属性名, 配合 ``run_live(state_store=...)``: 每批成交回调之后与
+    #: 会话结束时保存, 下一次会话在 ``on_start`` 之后恢复。取值须能无损写入 JSON
+    #: (数、字符串、布尔、None、列表、字符串键的字典)。持仓以柜台为准, 不需要列入。
+    state_variables: ClassVar[Tuple[str, ...]] = ()
     _runtime_config: StrategyRuntimeConfig
     _last_event_type: str = ""  # "bar" or "tick"
     _hold_bars: "defaultdict[str, int]"
@@ -797,6 +802,8 @@ class Strategy:
         state.pop("_option_api", None)
         # 盘口缓存是行情派生态, 也不入存档: 恢复后首次读取时按当前 tick 重建。
         state.pop("_last_quotes_store", None)
+        # 状态存储的绑定只属于那一次实盘会话(内含锁, 不可 pickle)。
+        state.pop(STATE_SESSION_ATTR, None)
         if "current_bar" in state:
             del state["current_bar"]
         if "current_tick" in state:
@@ -1147,6 +1154,31 @@ class Strategy:
             replay_preload_history(self)
             for follower in self.__dict__.pop("_preload_followers", []):
                 replay_preload_history(follower)
+        # 实盘 run_live(state_store=...): on_start 给出初值之后, 用上一次会话保存的
+        # 值覆盖声明的状态变量。声明的变量没赋值或不能无损保存时在这里抛出。
+        state_session = self.__dict__.get(STATE_SESSION_ATTR)
+        if state_session is not None:
+            state_session.restore(self)
+
+    def save_state(self) -> bool:
+        """
+        立即保存 ``state_variables`` 列出的属性(实盘, 配合 ``run_live(state_store=)``).
+
+        框架在每批成交回调之后与会话结束时已自动保存。策略在没有成交的时候改了状态
+        变量(如下单后记下阶段标记)并希望立刻落盘时调用。
+
+        :return: 已保存为 ``True``; 回测、没有传 ``state_store`` 的会话、本策略的
+            ``on_start`` 还没有执行完, 或保存失败(记 ERROR, 存储里上一次的内容不变)
+            时为 ``False``
+        """
+        state_session = self.__dict__.get(STATE_SESSION_ATTR)
+        return bool(state_session.save()) if state_session is not None else False
+
+    def _framework_save_state_after_trades(self, _trade: Any = None) -> None:
+        """成交回调之后保存状态变量(没有启用状态存储时不做任何事)."""
+        state_session = self.__dict__.get(STATE_SESSION_ATTR)
+        if state_session is not None:
+            state_session.save()
 
     def on_stop(self) -> None:
         """

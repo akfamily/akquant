@@ -100,6 +100,7 @@ from .plot import plot_indicators, plot_result
 from .pre_trade import PreTradeCheck, PreTradeOrder
 from .precomputed import PrecomputedIndicator
 from .sizer import AllInSizer, FixedSize, PercentSizer, Sizer
+from .state_store import JsonFileStateStore, StateStore
 from .strategy import InstrumentSnapshot, Strategy, StrategyRuntimeConfig
 from .strategy_inspect import InspectResult, inspect_strategy
 from .strategy_loader import (
@@ -251,6 +252,8 @@ if hasattr(_akquant, "__all__"):  # noqa: F405
         "PositionLeg",
         "PreTradeCheck",
         "PreTradeOrder",
+        "JsonFileStateStore",
+        "StateStore",
         "talib",
         "option",
     ]
@@ -365,6 +368,8 @@ else:
         "PositionLeg",
         "PreTradeCheck",
         "PreTradeOrder",
+        "JsonFileStateStore",
+        "StateStore",
         "talib",
         "option",
     ]

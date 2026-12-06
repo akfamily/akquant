@@ -57,6 +57,18 @@ def _dispatch_order_events(strategy: Any, order_events: Any) -> None:
 
 
 def _dispatch_trades(strategy: Any, trades: Any) -> None:
+    dispatched = False
+    try:
+        _dispatch_each_trade(strategy, trades)
+        dispatched = bool(trades)
+    finally:
+        # 实盘 run_live(state_store=...): 这一批成交的回调都跑完后保存状态变量
+        # (paper 成交经引擎派发到这里; 回测与未启用时没有绑定, 只多一次字典查找)。
+        if dispatched and "_framework_state_session" in strategy.__dict__:
+            strategy._framework_save_state_after_trades()
+
+
+def _dispatch_each_trade(strategy: Any, trades: Any) -> None:
     for t in trades:
         strategy._framework_emit_previous_portfolio_snapshot = True
         strategy._framework_use_previous_account_snapshot = True
