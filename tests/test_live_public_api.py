@@ -10,7 +10,7 @@ def test_streaming_indicator_sink_is_public() -> None:
 
 
 def test_engine_rule_version_is_current() -> None:
-    """规则版本为 2.7.1(下单前检查拒掉的委托不再计入投影持仓)."""
+    """规则版本为 2.7.2(内置交易所日历覆盖到 2027 年)."""
     import akquant
 
-    assert akquant.__engine_rule_version__ == "2.7.1"
+    assert akquant.__engine_rule_version__ == "2.7.2"

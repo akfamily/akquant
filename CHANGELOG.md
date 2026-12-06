@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **内置交易所日历覆盖到 2027-12-31（`__engine_rule_version__` 升至 2.7.2）**：2027 年的休市安排此前还没进交易日历数据源，覆盖范围止于 2026-12-31，2027 年的节假日会被当作交易日（照常开日、结算，并触发交易日钩子与每日定时任务）。生成脚本现补入国务院办公厅 2026-11-05 通知的 2027 年休市安排（18 个休市工作日），数据源纳入该年度后删除脚本里的这张表即可。中国时区不传 `trading_calendar=` 时生效，回测与实盘都受影响。
+
+### Documentation
+- 策略指南补充合成价的用法：`akquant.talib` 的 `MEDPRICE`（hl2）、`TYPPRICE`（hlc3）、`AVGPRICE`（ohlc4）、`WCLPRICE` 及在回测里经 `PrecomputedIndicator` 接入 `self.I()` 的写法。
+
 ## [0.4.16] - 2026-12-06
 
 ### Added
