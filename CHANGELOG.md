@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **自动刷新历史的等待时限可配置 `run_live(history_refresh_timeout=...)`**（#484 的后续）：`history_refresh="pre_open"` 等 `history_provider` 返回的总时限此前固定为 20 秒，标的较多时可能不够。现在可以传入秒数，缺省仍是 20；须为有限的正数，否则在入口抛 `ValueError`。等待期间会话不处理任何事件，而盘前时点之后紧接着就可能有集合竞价行情，不宜设得过大；标的很多时更稳妥的做法是让 `history_provider` 内部分批并发拉取。超时当天不刷新、只记告警、下一个交易日再试的行为不变。内部常量 `PROVIDER_TIMEOUT_SECONDS` 改名为 `DEFAULT_PROVIDER_TIMEOUT_SECONDS`。回测不受影响，`__engine_rule_version__` 不变。
+
 ## [0.4.14] - 2026-12-05
 
 ### Fixed

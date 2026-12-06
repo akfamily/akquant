@@ -314,6 +314,39 @@ def test_invalid_value_raises_at_the_entry(bad: Any) -> None:
         )
 
 
+@pytest.mark.parametrize("bad", [0, -1.0, float("nan"), float("inf"), "20", True, None])
+def test_invalid_timeout_raises_at_the_entry(bad: Any) -> None:
+    """history_refresh_timeout 须为有限的正数; 其余在入口抛 ValueError."""
+    with pytest.raises(ValueError, match="history_refresh_timeout"):
+        LiveRunner(
+            strategy_cls=_Probe,
+            instruments=[_instrument(SYM)],
+            broker="replay",
+            history_refresh="pre_open",
+            history_refresh_timeout=bad,
+        )
+    with pytest.raises(ValueError, match="history_refresh_timeout"):
+        run_live(
+            strategy_cls=_Probe,
+            instruments=[_instrument(SYM)],
+            broker="replay",
+            trading_mode="paper",
+            gateway_options={"bars": _live(1), "freq": "1d"},
+            history_refresh_timeout=bad,
+        )
+
+
+def test_timeout_defaults_to_twenty_seconds_and_accepts_integers() -> None:
+    """不传时总时限是 20 秒; 整数与浮点数都接受, 统一成 float."""
+    common: Dict[str, Any] = dict(
+        strategy_cls=_Probe, instruments=[_instrument(SYM)], broker="replay"
+    )
+    assert LiveRunner(**common).history_refresh_timeout == 20.0
+    runner = LiveRunner(**common, history_refresh_timeout=60)
+    assert runner.history_refresh_timeout == 60.0
+    assert isinstance(runner.history_refresh_timeout, float)
+
+
 def _point_digest(events: List[Any]) -> List[Any]:
     digest: List[Any] = []
     for message in to_indicator_messages(events):
@@ -1032,12 +1065,8 @@ def _blocked(gate: threading.Event, threads: List[Any]) -> Callable[[], List[Bar
 def test_slow_provider_times_out_and_its_late_answer_is_discarded(
     provider: _Provider,
     caplog: pytest.LogCaptureFixture,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Provider 比总时限慢: WARNING、不替换、会话继续; 迟到的结果不用, 次日照常."""
-    monkeypatch.setattr(
-        "akquant.strategy_history_refresh.PROVIDER_TIMEOUT_SECONDS", 0.5
-    )
     new = [_close(i, scale=0.5) for i in range(8)]
     gate = threading.Event()
     threads: List[Any] = []
@@ -1051,7 +1080,12 @@ def test_slow_provider_times_out_and_its_late_answer_is_discarded(
     events: List[Any] = []
     started = time.monotonic()
     with caplog.at_level(logging.INFO):
-        _run(strategy, bars=live, on_event=events.append)
+        _run(
+            strategy,
+            bars=live,
+            on_event=events.append,
+            history_refresh_timeout=0.5,
+        )
     assert time.monotonic() - started < 5.0
 
     assert strategy.bars == 5
@@ -1078,19 +1112,15 @@ def test_slow_provider_times_out_and_its_late_answer_is_discarded(
 def test_next_day_is_skipped_while_the_previous_fetch_is_still_running(
     provider: _Provider,
     caplog: pytest.LogCaptureFixture,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """上一次拉取还没返回: 次日直接跳过并告警(不并发调用 provider), 再下一日恢复."""
-    monkeypatch.setattr(
-        "akquant.strategy_history_refresh.PROVIDER_TIMEOUT_SECONDS", 0.5
-    )
     gate = threading.Event()
     provider.script = {4: _blocked(gate, [])}  # 01-05 盘前卡住, 01-08 的 bar 上才放行
     strategy = _ReleaseOn()
     strategy.release_day, strategy.gate = "2024-01-08", gate
     events: List[Any] = []
     with caplog.at_level(logging.INFO):
-        _run(strategy, days=6, on_event=events.append)
+        _run(strategy, days=6, on_event=events.append, history_refresh_timeout=0.5)
 
     assert strategy.bars == 6
     # 01-08 盘前没有再调 provider; 01-09 盘前恢复(第 5 次调用)
@@ -1137,12 +1167,9 @@ class _Stoppable(_Probe):
 
 
 def test_stop_request_during_the_wait_is_not_delayed(
-    provider: _Provider, monkeypatch: pytest.MonkeyPatch
+    provider: _Provider,
 ) -> None:
     """等 provider 期间收到停止请求(KeyboardInterrupt): 约半秒内进入收尾, 不等到超时."""
-    monkeypatch.setattr(
-        "akquant.strategy_history_refresh.PROVIDER_TIMEOUT_SECONDS", 6.0
-    )
     gate = threading.Event()
 
     def answer() -> List[Bar]:
@@ -1155,7 +1182,7 @@ def test_stop_request_during_the_wait_is_not_delayed(
     strategy = _Stoppable()
     started = time.monotonic()
     try:
-        _run(strategy)
+        _run(strategy, history_refresh_timeout=6.0)
     finally:
         gate.set()
     assert time.monotonic() - started < 2.5
