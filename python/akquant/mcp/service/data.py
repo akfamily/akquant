@@ -375,3 +375,47 @@ def prepare_data(cfg: ServiceConfig, spec: Dict[str, Any]) -> Dict[str, Any]:
         "synthetic": synthetic,
         "cached": False,
     }
+
+
+def list_datasets(cfg: ServiceConfig, limit: int = 20) -> Dict[str, Any]:
+    """列出已缓存的数据集(按 meta 文件 mtime 倒序).
+
+    返回 dataset_id、来源、行数、标的与区间, 供挑选已准备好的数据, 避免重复
+    调用 prepare_data。
+    """
+    if not 1 <= limit <= 200:
+        raise ServiceError("limit 取值范围 1~200")
+    if not cfg.datasets_dir.is_dir():
+        return {"datasets": [], "total": 0}
+    stamped: List[Tuple[int, Path]] = []
+    for path in cfg.datasets_dir.glob("*.meta.json"):
+        try:
+            stamped.append((path.stat().st_mtime_ns, path))
+        except FileNotFoundError:  # 并发清理时文件刚好消失
+            continue
+    total = len(stamped)
+    items: List[Dict[str, Any]] = []
+    for _, meta_path in sorted(stamped, reverse=True)[:limit]:
+        try:
+            meta = cast(
+                Dict[str, Any],
+                json.loads(meta_path.read_text(encoding="utf-8")),
+            )
+        except (OSError, ValueError):
+            continue
+        spec = meta.get("spec") or {}
+        summary = meta.get("summary") or {}
+        items.append(
+            {
+                "dataset_id": meta_path.name.removesuffix(".meta.json"),
+                "source": spec.get("source"),
+                "rows": summary.get("rows"),
+                "symbols": summary.get("symbols"),
+                "start": summary.get("start"),
+                "end": summary.get("end"),
+                "freq_guess": summary.get("freq_guess"),
+                "issue_count": len(meta.get("issues") or []),
+                "created_at": meta.get("created_at"),
+            }
+        )
+    return {"datasets": items, "total": total, "limit": limit}

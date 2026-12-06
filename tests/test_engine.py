@@ -3154,6 +3154,80 @@ def test_run_backtest_strategy_max_drawdown_by_slot() -> None:
     assert not any("drawdown" in reason for reason in beta_reject_reasons)
 
 
+def _run_limit_blocks_closing_orders_bars(
+    limit_kwargs: dict[str, Any],
+) -> list[dict[str, str]]:
+    """建仓后亏损再平仓, 返回每笔委托的 方向/状态/拒单原因."""
+
+    class BuyExitThenReopen(akquant.Strategy):
+        def on_start(self) -> None:
+            self._seen = 0
+
+        def on_bar(self, bar: akquant.Bar) -> None:
+            self._seen += 1
+            if self._seen == 1:
+                self.buy(symbol=bar.symbol, quantity=1000)
+            elif self._seen == 2:
+                self.sell(symbol=bar.symbol, quantity=1000)
+            elif self._seen == 3:
+                self.buy(symbol=bar.symbol, quantity=100)
+
+    symbol = "SLOT_RISK_LIMIT_CLOSE"
+    result = akquant.run_backtest(
+        data=_build_daily_loss_bars(symbol),
+        strategy=BuyExitThenReopen,
+        symbols=symbol,
+        initial_cash=100000.0,
+        commission_rate=0.0,
+        stamp_tax_rate=0.0,
+        transfer_fee_rate=0.0,
+        min_commission=0.0,
+        fill_policy=CurrentClose(),
+        lot_size=1,
+        show_progress=False,
+        t_plus_one=False,
+        **limit_kwargs,
+    )
+    rows = result.orders_df
+    return [
+        {
+            "side": str(row["side"]).lower(),
+            "status": str(row["status"]).lower(),
+            "reason": str(row["reject_reason"] or ""),
+        }
+        for _, row in rows.iterrows()
+    ]
+
+
+def test_run_backtest_strategy_max_drawdown_blocks_closing_orders() -> None:
+    """回撤限额是熔断不是止损: 超限后平仓单与重开单都被拒, 持仓留手里."""
+    probe = akquant.Engine()
+    if not hasattr(probe, "set_strategy_max_drawdown_limits"):
+        pytest.skip("Engine binary does not expose strategy-level risk limit methods")
+
+    orders = _run_limit_blocks_closing_orders_bars(
+        {"strategy_max_drawdown": {"_default": 500.0}}
+    )
+    assert [o["status"] for o in orders] == ["filled", "rejected", "rejected"]
+    assert orders[0]["side"] == "buy" and orders[1]["side"] == "sell"
+    assert "drawdown" in orders[1]["reason"]
+    assert "drawdown" in orders[2]["reason"]
+
+
+def test_run_backtest_strategy_max_daily_loss_resets_next_day() -> None:
+    """日亏损限额同样拒平仓单, 但按交易日重置, 次日可以再下单."""
+    probe = akquant.Engine()
+    if not hasattr(probe, "set_strategy_max_daily_loss_limits"):
+        pytest.skip("Engine binary does not expose strategy-level risk limit methods")
+
+    orders = _run_limit_blocks_closing_orders_bars(
+        {"strategy_max_daily_loss": {"_default": 500.0}}
+    )
+    assert [o["status"] for o in orders] == ["filled", "rejected", "filled"]
+    assert orders[1]["side"] == "sell"
+    assert "daily loss" in orders[1]["reason"]
+
+
 def test_run_backtest_rejects_unknown_strategy_max_drawdown_key() -> None:
     """Unknown strategy id in strategy_max_drawdown should fail fast."""
     probe = akquant.Engine()

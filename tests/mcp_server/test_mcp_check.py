@@ -317,7 +317,12 @@ def test_bad_call_args_too_many_positional(
     diag = out["diagnostics"][0]
     assert diag["line"] == 6
     assert "位置参数过多" in diag["message"]
-    assert diag["hint"].startswith("签名: I(")
+    assert "可用位置参数: indicator" in diag["hint"]
+    assert "多出的要改用关键字" in diag["hint"]
+    assert 'get_api("Strategy.I")' in diag["hint"]
+    # 提示要短: 不能把几十个关键字参数整段贴出来
+    assert "reference_lines" not in diag["hint"]
+    assert len(diag["hint"]) < 300
 
 
 def test_bad_call_args_missing_and_duplicate(

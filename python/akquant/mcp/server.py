@@ -20,7 +20,8 @@ INSTRUCTIONS = (
     "AKQuant 策略开发助手。推荐流程: get_guide() 看要点 -> search_api / "
     "get_api 查接口 -> 写策略文件 -> check_strategy -> prepare_data -> "
     "run_backtest -> 按 error.user_frames 与 hint 修改后重跑; 明细用 "
-    "get_run_details 分页读取。只支持类式 Strategy 子类; 路径须在项目根"
+    "get_run_details 分页读取, 已有的数据集与回测用 list_datasets / "
+    "list_runs 查看。只支持类式 Strategy 子类; 路径须在项目根"
     "目录内(数据文件另外允许 AKTools 的数据目录)。本服务不联网取数。真实行情: "
     "用 AKTools(AKShare 的 MCP)的 save_data 把数据存成 CSV, 再把返回的 path "
     "连同 symbol 交给 prepare_data(source=file); 没有接入 AKTools 时用项目目录里"
@@ -41,7 +42,7 @@ def _call(fn: Callable[[], Dict[str, Any]]) -> Dict[str, Any]:
 
 
 def build_server(cfg: ServiceConfig) -> MCPServer:
-    """构造注册好 7 个工具与 guide resource 的 MCPServer."""
+    """构造注册好全部工具与 guide resource 的 MCPServer."""
     from .. import __version__
 
     srv = MCPServer(
@@ -55,9 +56,10 @@ def build_server(cfg: ServiceConfig) -> MCPServer:
     def search_api(query: str, limit: int = 20) -> dict[str, Any]:
         """按关键词搜索 AKQuant 公开 API.
 
-        范围: akquant 顶层导出、Strategy 的方法与属性、run_backtest 的参数
-        (名称形如 run_backtest.initial_cash)、其余导出类的成员(名称形如
-        Bar.close、BarBatch.missing)。名称命中排在 docstring 命中之前。
+        范围: akquant 顶层导出、Strategy 的方法与属性(含 state_variables)、
+        run_backtest 的参数(名称形如 run_backtest.initial_cash)、其余导出类的
+        成员(名称形如 Bar.close、BarBatch.missing)、子模块函数(名称形如
+        option.black76_price、talib.SMA)。名称命中排在 docstring 命中之前。
         返回名称、类型与一句摘要; 详情用 get_api。
         """
         return _call(lambda: api_index.search_api(query, limit))
@@ -111,6 +113,15 @@ def build_server(cfg: ServiceConfig) -> MCPServer:
         return _call(lambda: data.prepare_data(cfg, spec))
 
     @srv.tool()
+    def list_datasets(limit: int = 20) -> dict[str, Any]:
+        """列出已缓存的数据集(按最近使用倒序).
+
+        返回 dataset_id、来源、行数、标的与起止时间; 已有数据直接拿来跑
+        run_backtest, 不必重复 prepare_data。
+        """
+        return _call(lambda: data.list_datasets(cfg, limit))
+
+    @srv.tool()
     def run_backtest(
         path: str,
         dataset_id: str,
@@ -121,11 +132,18 @@ def build_server(cfg: ServiceConfig) -> MCPServer:
     ) -> dict[str, Any]:
         """在子进程中回测策略文件, 返回 status(ok/error/timeout)与摘要.
 
-        config 只接受: initial_cash, commission_rate, stamp_tax_rate,
-        min_commission, slippage, t_plus_one, lot_size, timezone, symbols,
-        start_time, end_time, broker_profile, warmup_period。
+        config 常用字段: 资金与费用(initial_cash, commission_rate,
+        commission_policy, stamp_tax_rate, transfer_fee_rate, min_commission)、
+        撮合(slippage, volume_limit_pct)、市场规则与时段(t_plus_one, lot_size,
+        timezone, sessions, trading_calendar)、数据窗口(symbols, start_time,
+        end_time, history_depth, warmup_period, catalog_path, broker_profile)、
+        风险与策略运行时(risk_config, strategy_runtime_config,
+        runtime_config_override, strategy_id, strategy_max_order_value,
+        strategy_max_order_size, strategy_max_position_size,
+        strategy_max_daily_loss, strategy_max_drawdown)。
         slippage 必须是字典, 如 {"type": "percent", "value": 0.0002};
         {"type": "zero"} 表示关闭滑点(含覆盖 broker_profile 模板的滑点)。
+        catalog_path 等路径字段的相对路径按项目根目录解析。
         strategy_params 只能传类体里 IntParam 等声明过的参数。失败时看
         error.phase、error.user_frames(策略文件里的行号; 指标声明引起、在
         框架里抛出的错误指回 self.I 声明行)与 error.hint。
@@ -152,6 +170,24 @@ def build_server(cfg: ServiceConfig) -> MCPServer:
     ) -> dict[str, Any]:
         """分页读取一次回测的成交、委托(含拒单原因)、日频权益或日志."""
         return _call(lambda: runs.get_run_details(cfg, run_id, section, offset, limit))
+
+    @srv.tool()
+    def list_runs(limit: int = 20) -> dict[str, Any]:
+        """列出最近的回测(按时间倒序), 含状态与核心指标.
+
+        用于确认已经跑过哪些回测、收益率与成交笔数, 避免重复回测;
+        单个回测的明细仍用 get_run_details。
+        """
+        return _call(lambda: runs.list_runs(cfg, limit))
+
+    @srv.tool()
+    def compare_runs(run_ids: list[str]) -> dict[str, Any]:
+        """把 2~10 次回测的核心指标并排对比, 不重跑.
+
+        先 list_runs 找到 run_id; 用于比较不同参数或修改前后的 metrics。
+        返回每个 run 的 status、elapsed_s 与 metrics, 以及指标键的并集。
+        """
+        return _call(lambda: runs.compare_runs(cfg, run_ids))
 
     @srv.resource("akquant://guide/{topic}", mime_type="text/markdown")
     def guide_resource(topic: str) -> str:

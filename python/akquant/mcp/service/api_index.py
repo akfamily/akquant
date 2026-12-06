@@ -122,6 +122,47 @@ def _class_member_entries(name: str, cls: type) -> List[ApiEntry]:
     ]
 
 
+def _module_entries(module: Any) -> List[ApiEntry]:
+    """子模块的公开函数与类, 名称带模块短名前缀(如 option.black76_price).
+
+    ``talib``、``option`` 这类子模块本身在 ``akquant.__all__`` 里, 但
+    ``_top_level_entry`` 会跳过模块对象; 它们的函数此前只能靠私有导出
+    (``_option_black76_price``) 间接搜到。
+    """
+    prefix = module.__name__.rsplit(".", 1)[-1]
+    names = getattr(module, "__all__", None) or dir(module)
+    entries: List[ApiEntry] = []
+    for name in names:
+        if name.startswith("_"):
+            continue
+        obj = getattr(module, name, None)
+        if obj is None or inspect.ismodule(obj):
+            continue
+        entry = _top_level_entry(f"{prefix}.{name}", obj)
+        if entry is None:
+            continue
+        entries.append(entry)
+        if inspect.isclass(obj):
+            entries.extend(_class_member_entries(entry.name, obj))
+    return entries
+
+
+def _accessor_entries() -> List[ApiEntry]:
+    """``self.option`` / ``self.draw`` 上的方法, 名称形如 Strategy.option.greeks.
+
+    这两个访问器的类不在 ``akquant.__all__`` 里, 不单列就搜不到
+    ``portfolio_greeks``、``draw.label``。``self.stats`` 的类 ``StrategyStats`` 是
+    顶层导出, 已按 ``StrategyStats.<字段>`` 收录。
+    """
+    from ...strategy_drawing import DrawingApi
+    from ...strategy_option import OptionApi
+
+    entries: List[ApiEntry] = []
+    for attr, cls in (("option", OptionApi), ("draw", DrawingApi)):
+        entries.extend(_class_member_entries(f"Strategy.{attr}", cls))
+    return entries
+
+
 @lru_cache(maxsize=1)
 def _index() -> Dict[str, ApiEntry]:
     import akquant
@@ -129,6 +170,13 @@ def _index() -> Dict[str, ApiEntry]:
     entries: Dict[str, ApiEntry] = {}
     for name in getattr(akquant, "__all__", []):
         obj = getattr(akquant, name, None)
+        if inspect.ismodule(obj):
+            for member in _module_entries(obj):
+                entries[member.name] = member
+            continue
+        # 下划线开头的只是内部别名(如 _option_black76_price), 公开名在子模块里
+        if name.startswith("_"):
+            continue
         entry = _top_level_entry(name, obj)
         if entry is None:
             continue
@@ -138,6 +186,16 @@ def _index() -> Dict[str, ApiEntry]:
             for member in _class_member_entries(name, obj):
                 entries[member.name] = member
     for entry in _strategy_entries(akquant.Strategy):
+        entries[entry.name] = entry
+    # 类体里的数据属性(如 state_variables)不在 dir() 的例程里, 由 class_members 补;
+    # 只收有文档的, 没写说明的内部注解(ctx、sizer 等)不进索引
+    for attr, info in class_members(akquant.Strategy).items():
+        full = f"Strategy.{attr}"
+        if info.doc and full not in entries:
+            entries[full] = ApiEntry(
+                full, info.kind, info.signature, info.doc, info.source_module
+            )
+    for entry in _accessor_entries():
         entries[entry.name] = entry
     for entry in _run_backtest_params(akquant.run_backtest):
         entries[entry.name] = entry

@@ -340,6 +340,12 @@ class Strategy:
     策略基类 (Base Strategy Class).
 
     采用事件驱动设计
+
+    :ivar bars_deadline_seconds: 实盘 ``on_bars`` 的截止时间(秒): 时间片时刻之后最多
+        等这么久, 未到齐也派发; 回测不使用
+    :ivar state_variables: 实盘要保存的策略属性名, 配合 ``run_live(state_store=...)``:
+        每批成交回调之后与会话结束时保存, 下一次会话在 ``on_start`` 之后恢复。取值须能
+        无损写入 JSON(数、字符串、布尔、None、列表、字符串键的字典); 回测里不起作用
     """
 
     ctx: Optional[StrategyContext]

@@ -1296,6 +1296,40 @@ Notes:
 * Inside a strategy, plot points are reported automatically only with `plot=True`; nothing is reported by default, and plotting arguments (`pane` / `color` / `label`, ...) no longer imply `plot=True`. A draw-only unit can be written as an `aq.Indicator` script, which plots by default.
 * If you need to build private indicators instead of only using built-ins such as `SMA` or `EMA`, continue with the [Custom Indicator Guide](./custom_indicator.md).
 
+#### Synthetic Prices (hl2 / hlc3 / ohlc4)
+
+The four TA-Lib price transforms are available as functions in `akquant.talib`, with the same arguments as TA-Lib, and can be used directly in vectorised code:
+
+| Function | Formula | Use |
+|---|---|---|
+| `MEDPRICE` | (high + low) / 2 | hl2, mid price; common in channel-style indicators |
+| `TYPPRICE` | (high + low + close) / 3 | hlc3, typical price; common for pivots and VWAP-style work |
+| `AVGPRICE` | (open + high + low + close) / 4 | ohlc4 |
+| `WCLPRICE` | (high + low + 2 × close) / 4 | weighted close |
+
+In a backtest, wrap one in `PrecomputedIndicator` and declare it with `self.I()` (vectorised over the whole frame, read per bar):
+
+```python
+from akquant import Bar, PrecomputedIndicator, SMA, Strategy
+from akquant import talib as ta
+
+
+class TypPriceStrategy(Strategy):
+    def on_start(self):
+        self.tp = self.I(
+            PrecomputedIndicator(
+                "tp", lambda df: ta.TYPPRICE(df["high"], df["low"], df["close"])
+            )
+        )
+        self.ma = self.I(SMA(20))
+
+    def on_bar(self, bar: Bar):
+        if self.tp[0] is not None and bar.close > self.tp[0]:
+            ...
+```
+
+`PrecomputedIndicator` is not available live: in `on_bar` the `bar` already carries all four prices, so compute it directly (for example `(bar.high + bar.low + bar.close) / 3`); when you need to keep state, write an incremental indicator with `update()` (see [Custom Indicators](custom_indicator.md)).
+
 ## 7. Strategy Cookbook
 
 ### 7.1 Trailing Stop

@@ -6,11 +6,17 @@
 from pathlib import Path
 from typing import Callable
 
+import pandas as pd
 import pytest
 from akquant.mcp.service import ServiceError
 from akquant.mcp.service.data import prepare_data
 from akquant.mcp.service.paths import ServiceConfig, make_config
-from akquant.mcp.service.runs import get_run_details, run_backtest
+from akquant.mcp.service.runs import (
+    compare_runs,
+    get_run_details,
+    list_runs,
+    run_backtest,
+)
 from akquant.mcp.worker import METRIC_KEYS
 
 WriteFile = Callable[[str, str], Path]
@@ -151,12 +157,95 @@ def test_max_runs_prunes_oldest(tmp_path: Path, write_file: WriteFile) -> None:
         get_run_details(cfg, ids[0], "logs")
 
 
+def test_extended_config_fields(cfg: ServiceConfig, write_file: WriteFile) -> None:
+    """费率/量限/风险限额/策略运行时的扩展字段可通过 config 传入."""
+    write_file("buyer.py", BUYER)
+    out = run_backtest(
+        cfg,
+        "buyer.py",
+        _dataset(cfg),
+        config={
+            "commission_policy": {"type": "percent", "value": 0.0003},
+            "transfer_fee_rate": 0.0,
+            "volume_limit_pct": 0.5,
+            "history_depth": 5,
+            "strategy_id": "demo",
+            "risk_config": {},
+            "strategy_runtime_config": {},
+            "runtime_config_override": True,
+            "strategy_max_order_value": {"demo": 1e9},
+            "strategy_max_position_size": {"demo": 1e9},
+            "strategy_max_daily_loss": {"demo": 1e9},
+            "strategy_max_drawdown": {"demo": 1e9},
+        },
+    )
+    assert out["status"] == "ok", out
+    assert out["metrics"]["closed_trade_count"] == 1
+
+
+def test_extended_config_sessions_and_calendar(
+    cfg: ServiceConfig, write_file: WriteFile
+) -> None:
+    """Sessions / trading_calendar 可直接传; 相对路径字段按项目根目录解析."""
+    write_file("buyer.py", BUYER)
+    dataset = _dataset(cfg)
+    days = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2023-01-02", "2023-06-30")]
+    out = run_backtest(
+        cfg,
+        "buyer.py",
+        dataset,
+        config={"sessions": {"SYN": "ALWAYS_OPEN"}, "trading_calendar": days},
+    )
+    assert out["status"] == "ok", out
+    with pytest.raises(ServiceError, match="路径不在项目根目录"):
+        run_backtest(cfg, "buyer.py", dataset, config={"catalog_path": "../catalog"})
+
+
+def test_list_runs(cfg: ServiceConfig, write_file: WriteFile) -> None:
+    """最近的回测按时间倒序列出, 含状态与核心指标; limit 越界报错."""
+    assert list_runs(cfg)["runs"] == []
+    write_file("buyer.py", BUYER)
+    out = run_backtest(cfg, "buyer.py", _dataset(cfg))
+    listing = list_runs(cfg)
+    assert listing["total"] == 1
+    row = listing["runs"][0]
+    assert row["run_id"] == out["run_id"]
+    assert row["status"] == "ok"
+    assert row["strategy"] == "buyer.py"
+    assert row["closed_trade_count"] == 1
+    assert row["has_trades"] is True
+    with pytest.raises(ServiceError, match="limit"):
+        list_runs(cfg, 0)
+
+
+def test_compare_runs(cfg: ServiceConfig, write_file: WriteFile) -> None:
+    """多次回测的指标并排返回; run 数、重复与不存在的 id 报错."""
+    write_file("buyer.py", BUYER)
+    dataset = _dataset(cfg)
+    first = run_backtest(cfg, "buyer.py", dataset, strategy_params={"n": 2})
+    second = run_backtest(cfg, "buyer.py", dataset, strategy_params={"n": 3})
+    out = compare_runs(cfg, [first["run_id"], second["run_id"]])
+    assert [row["run_id"] for row in out["runs"]] == [
+        first["run_id"],
+        second["run_id"],
+    ]
+    assert all(row["status"] == "ok" for row in out["runs"])
+    assert "total_return_pct" in out["metric_keys"]
+    assert out["runs"][0]["metrics"]["closed_trade_count"] == 1
+    with pytest.raises(ServiceError, match="2~10"):
+        compare_runs(cfg, [first["run_id"]])
+    with pytest.raises(ServiceError, match="重复"):
+        compare_runs(cfg, [first["run_id"], first["run_id"]])
+    with pytest.raises(ServiceError, match="找不到"):
+        compare_runs(cfg, [first["run_id"], "20260101-000000-abcdef"])
+
+
 def test_argument_validation(cfg: ServiceConfig, write_file: WriteFile) -> None:
     """非法 config 字段、timeout、路径、id、section 都报 ServiceError."""
     write_file("buyer.py", BUYER)
     dataset = _dataset(cfg)
     with pytest.raises(ServiceError, match="config"):
-        run_backtest(cfg, "buyer.py", dataset, config={"risk_config": {}})
+        run_backtest(cfg, "buyer.py", dataset, config={"not_a_field": 1})
     with pytest.raises(ServiceError, match="timeout_s"):
         run_backtest(cfg, "buyer.py", dataset, timeout_s=0)
     with pytest.raises(ServiceError):

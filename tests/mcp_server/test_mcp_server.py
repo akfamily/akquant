@@ -11,6 +11,7 @@ pytest.importorskip("mcp")
 
 import anyio  # noqa: E402
 from akquant.mcp.server import build_server  # noqa: E402
+from akquant.mcp.service.guides import GUIDE_ORDER  # noqa: E402
 from akquant.mcp.service.paths import ServiceConfig  # noqa: E402
 from mcp import Client, StdioServerParameters  # noqa: E402
 
@@ -22,8 +23,11 @@ TOOLS = {
     "get_guide",
     "check_strategy",
     "prepare_data",
+    "list_datasets",
     "run_backtest",
+    "list_runs",
     "get_run_details",
+    "compare_runs",
 }
 
 BUYER = """\
@@ -54,7 +58,7 @@ def _call(cfg: ServiceConfig, name: str, args: Dict[str, Any]) -> Any:
 
 
 def test_tool_list(cfg: ServiceConfig) -> None:
-    """注册的工具正好是 7 个, 每个都有描述."""
+    """注册的工具与 TOOLS 一致, 每个都有描述."""
 
     async def go() -> Any:
         async with Client(build_server(cfg)) as client:
@@ -123,7 +127,7 @@ def test_unexpected_resource_error_is_readable(cfg: ServiceConfig) -> None:
 def test_full_loop(cfg: ServiceConfig, write_file: Callable[[str, str], Path]) -> None:
     """全链路: guide -> check -> prepare -> run -> details."""
     topics = _call(cfg, "get_guide", {}).structured_content["topics"]
-    assert len(topics) == 5
+    assert [t["topic"] for t in topics] == list(GUIDE_ORDER)
     write_file("buyer.py", BUYER)
     checked = _call(cfg, "check_strategy", {"path": "buyer.py"})
     assert checked.structured_content["ok"] is True

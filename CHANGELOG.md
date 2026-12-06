@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.17] - 2026-12-06
+
+### Added
+- **MCP 服务工具增强**：`run_backtest` 的 `config` 从 13 个字段扩到 29 个（转账费、佣金策略、成交量上限、`sessions` / `trading_calendar`、`catalog_path`、`risk_config`、策略级风控与 `strategy_id` 等，路径字段按项目根目录解析）；API 检索收录 `akquant.option`、`akquant.talib` 子模块函数与 `Strategy.state_variables`，下划线开头的私有别名不再占用搜索结果；新增 `list_datasets`、`list_runs`、`compare_runs` 三个工具；新增期权与 Greeks、风险限额、绘图、实盘状态变量四篇指南。
+
+### Fixed
+- **MCP 服务经大模型端到端试跑后修正的几处问题**：`search_api` 现在也能搜到 `self.option` / `self.draw` 上的方法（此前 `portfolio_greeks`、`draw.label` 搜不到）；`Strategy.state_variables` 带上了说明，没写文档的内部注解不进索引；期权指南改用实际的 `strike_price` / `expiry_date` / `underlying_symbol` 与 `BacktestConfig(instruments_config=...)`；风险限额指南更正为“触发策略级回撤或日亏损限额后**平仓单同样被拒**，持仓留在手里，它不是止损”（新增两条回归测试锁定该行为与日亏损按交易日重置）；`check_strategy` 的 `bad-call-args` 提示不再整段贴出签名，改为区分可用位置参数与关键字参数、多出的位置参数需改用关键字，并指向 `get_api` 查完整签名。
+
+### Changed
+- **内置交易所日历覆盖到 2027-12-31（`__engine_rule_version__` 升至 2.7.2）**：2027 年的休市安排此前还没进交易日历数据源，覆盖范围止于 2026-12-31，2027 年的节假日会被当作交易日（照常开日、结算，并触发交易日钩子与每日定时任务）。生成脚本现补入国务院办公厅 2026-11-05 通知的 2027 年休市安排（18 个休市工作日），数据源纳入该年度后删除脚本里的这张表即可。中国时区不传 `trading_calendar=` 时生效，回测与实盘都受影响。
+
+### Documentation
+- 策略指南补充合成价的用法：`akquant.talib` 的 `MEDPRICE`（hl2）、`TYPPRICE`（hlc3）、`AVGPRICE`（ohlc4）、`WCLPRICE` 及在回测里经 `PrecomputedIndicator` 接入 `self.I()` 的写法。
+
 ## [0.4.16] - 2026-12-06
 
 ### Added
