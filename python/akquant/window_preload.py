@@ -106,12 +106,52 @@ def seedable_window_freqs(strategies: Sequence[Any]) -> set[str]:
     return subscribed & SEEDABLE_FREQS
 
 
+#: 试喂指标数它几根就绪时用的一根平价 bar。
+_PROBE_BAR = Bar(
+    timestamp=0, open=1.0, high=1.0, low=1.0, close=1.0, volume=1.0, symbol=""
+)
+
+
+def _bars_until_ready(strategy: Any, item: Any) -> int:
+    """一条 ``self.I()`` 声明的指标从零开始喂几根才就绪; 数不出来返回 0.
+
+    在全新的副本上试喂(``factory`` 新建一个, 直接传实例的复制一份), 不动声明
+    本身的状态。指标周期来自策略参数(如 ``SMA(self.params.n)``)时, 静态分析看不出
+    周期, 靠这里数出来。
+    """
+    from .indicator_declaration import clone_indicator_state  # 局部导入避免环
+    from .strategy_replace_history import _READY_PROBE_LIMIT, _is_ready
+
+    if getattr(item, "precomputed", False):
+        return 0
+    try:
+        factory = getattr(item, "factory", None)
+        if factory is not None:
+            probe = factory()
+        else:
+            base = getattr(item, "pristine", None) or item.base_indicator
+            if base is None:
+                return 0
+            probe = clone_indicator_state(base, strategy)
+        args = strategy._build_incremental_indicator_args(
+            payload=_PROBE_BAR, source=item.source, input_mode=item.input_mode
+        )
+        for fed in range(1, _READY_PROBE_LIMIT + 1):
+            probe.update(*args)
+            if _is_ready(probe):
+                return fed
+    except Exception:  # noqa: BLE001 - 数不出来只影响建议根数
+        return 0
+    return 0
+
+
 def auto_window_preload_days(strategies: Sequence[Any], freqs: set[str]) -> int:
-    """实盘自动预热要拉的日线根数.
+    """自动预热要取的日线根数.
 
     ``min(上限, ceil(max(30, 1.5 × 指标周期) × 最粗订阅周期折合的交易日数))``。指标
-    周期取各策略的推断 warmup(与回测同款的 AST 静态分析)与 ``__init__`` 里已声明的
-    ``self.I(..., freq=)`` 指标的预热根数中的最大值。
+    周期取以下各项的最大值: 各策略的推断 warmup(与回测同款的 AST 静态分析);
+    ``__init__`` 里已声明的 ``self.I(..., freq=)`` 指标的 ``warmup_bars``, 以及试喂
+    数出的就绪根数(见 :func:`_bars_until_ready`)。
     """
     from .utils.inspector import infer_warmup_period  # 局部导入避免环
 
@@ -124,7 +164,11 @@ def auto_window_preload_days(strategies: Sequence[Any], freqs: set[str]) -> int:
         declared = getattr(strategy, "_incremental_indicators", None) or {}
         for item in declared.values():
             if getattr(item, "freq", None) in SEEDABLE_FREQS:
-                periods = max(periods, int(getattr(item, "warmup_bars", 0) or 0))
+                periods = max(
+                    periods,
+                    int(getattr(item, "warmup_bars", 0) or 0),
+                    _bars_until_ready(strategy, item),
+                )
     per_period = max((_DAYS_PER_PERIOD[freq] for freq in freqs), default=1)
     wanted = max(
         AUTO_WINDOW_PRELOAD_MIN_PERIODS, AUTO_WINDOW_PRELOAD_MULTIPLIER * periods
@@ -164,14 +208,30 @@ def apply_window_preload(
     tz: Optional[str],
     history_depth: int,
     logger: logging.Logger,
+    symbols: Sequence[str] = (),
 ) -> int:
     """回测开跑前用日线预热窗口历史, 返回写入的窗口 bar 数.
 
     须在窗口订阅下发、``engine.add_data`` 之后, 增量指标的基础周期引导之前调用
     (引导之后早于 ``start_time`` 的 bar 不再推进指标)。
+
+    ``window_preload`` 是函数时按需取数: 只有策略订阅了日线、周线或月线窗口才以
+    ``(symbols, "1d", 根数)`` 调用它, 返回值即日线数据; 它抛出的异常原样向外抛。
     """
     if window_preload is None:
         return 0
+    if callable(window_preload) and not isinstance(window_preload, Mapping):
+        wanted = seedable_window_freqs(strategies)
+        if not wanted:
+            return 0
+        count = auto_window_preload_days(strategies, wanted)
+        logger.info(
+            "window_preload: 策略订阅了 %s 窗口, 按需取日线(%s 个标的, 每标的 %s 根)",
+            sorted(wanted),
+            len(symbols),
+            count,
+        )
+        window_preload = {SEED_FREQ: window_preload(list(symbols), SEED_FREQ, count)}
     bars = normalize_window_preload(window_preload, allowed_symbols, tz)
     targets = sorted(seedable_window_freqs(strategies))
     if not targets:

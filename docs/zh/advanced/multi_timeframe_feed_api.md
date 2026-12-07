@@ -89,9 +89,26 @@ run_backtest(
 - 只有日期但不是交易日的日线、超出交易日历范围的日线会被跳过并告警。
 - `run_from_checkpoint` 不支持。
 
+调用方事先不知道策略是否订阅了这些窗口时（例如回测平台），可以把 `window_preload` 写成函数，按需取数：
+
+```python
+def fetch_daily(symbols, freq, count):
+    # freq 恒为 "1d"; count 是建议的日线根数
+    return load_daily(symbols, end=backtest_start, limit=count)
+
+run_backtest(data=minute_data, freq="1min", strategy=MyStrategy, window_preload=fetch_daily)
+```
+
+- 只有策略订阅了 `"1d"`、`"1w"` 或 `"1mon"` 窗口时才调用，且只调用一次；没订阅就不取数。
+- `symbols` 是本次运行的标的（传了 `symbols=` 时取它，否则取数据里的标的）。`count` 的算法与下文实盘自动预热相同。
+- 返回值的形态同 `{"1d": ...}` 的值：带 symbol 列的长表、`{symbol: DataFrame}` 或 `List[Bar]`。返回的根数可多可少，不早于基础数据第一根 bar 的照常丢弃。
+- 函数抛出的异常原样向外抛，回测不会在没有预热的情况下静默继续；需要降级时在函数里自行捕获并返回空列表。
+- `run_grid_search` 同样接受：在派发参数组合之前用前 64 组参数各建一个策略实例，都没有订阅这些窗口就不取数，否则按其中最大的建议根数调用一次，取到的日线供全部组合共用。函数不会传给工作进程，不要求可序列化；策略不是 `Strategy` 子类（函数式策略）时不预热并告警。
+- 建议根数里的“指标周期”除静态分析外，还会在全新的指标副本上试喂数出就绪根数，所以周期来自策略参数（如 `SMA(self.params.n)`）时也能取够。
+
 实盘（`run_live`）不需要自己准备日线：行情源在 `GatewayBundle.period_history_provider` 上提供了按周期取历史的函数时，只要有策略订阅了 `"1d"`、`"1w"` 或 `"1mon"` 窗口，启动时就自动向它取日线预热。
 
-- 根数：每标的 `min(10000, ceil(max(30, 1.5 × 指标周期) × 最粗订阅周期折合的交易日数))`，周按 5 个、月按 23 个交易日计。指标周期取各策略推断出的 warmup 与 `__init__` 里声明的 `self.I(..., freq=)` 指标预热根数的最大值。例如订阅月线、用 20 周期指标，取 `30 × 23 = 690` 根日线。
+- 根数：每标的 `min(10000, ceil(max(30, 1.5 × 指标周期) × 最粗订阅周期折合的交易日数))`，周按 5 个、月按 23 个交易日计。指标周期取各策略推断出的 warmup 与 `__init__` 里声明的 `self.I(..., freq=)` 指标就绪所需根数（试喂数出）的最大值。例如订阅月线、用 20 周期指标，取 `30 × 23 = 690` 根日线。
 - `preload_bars=0` 关闭自动预热；也可以用 `run_live(window_preload={"1d": 日线数据})` 直接给日线，此时不调用行情源。
 - 与基础周期历史预热（`preload_history` / `history_provider`）并存：每个标的只采用早于它第一根基础历史 bar 的日线。基础历史通常从某个交易日的盘中开始，这一天只要已被基础历史走完，就以日线为准，不用残缺的基础 bar 攒；没有基础历史的标的采用早于当前时刻的日线。
 - 会话中历史被整体替换（`replace_history`、`history_refresh="pre_open"`）时，新数据之前的日线、周线、月线窗口由会话保留的日线重建。自动刷新会连同日线一起重拉，使复权口径与新历史一致；重拉失败或日线来自 `window_preload` 时沿用旧日线并告警。

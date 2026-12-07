@@ -3524,7 +3524,9 @@ def run_backtest(
     simulate_ticks: bool = False,
     run_info: Optional[Mapping[str, Any]] = None,
     pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
-    window_preload: Optional[Mapping[str, Any]] = None,
+    window_preload: Optional[
+        Union[Mapping[str, Any], Callable[[List[str], str, int], Any]]
+    ] = None,
     **kwargs: Any,
 ) -> BacktestResult:
     """
@@ -3593,7 +3595,10 @@ def run_backtest(
         之前的日线写入日线窗口历史并聚合出周线、月线窗口, 同时推进
         ``self.I(..., freq=)`` 指标; 不早于基础数据第一根 bar 的日线丢弃, 衔接处
         在形成的周、月窗口由基础 bar 接着并入。不触发回调、不撮合、不写基础周期
-        历史。键只能是 ``"1d"``。
+        历史。键只能是 ``"1d"``。也可以传函数 ``f(symbols, freq, count)`` 按需取数:
+        只有策略订阅了这些窗口时才调用一次(``freq`` 恒为 ``"1d"``, ``count`` 是建议
+        的日线根数, 算法同 ``run_live`` 的自动预热), 返回基础数据之前的日线(形态同
+        上); 它抛出的异常原样向外抛。
     :param run_info: 运行信息(可选), 策略经只读的 ``self.run_info`` 读取。键为字符串,
         值为 str/int/float/bool/None 及由它们组成的 list/tuple/dict; 其他类型报
         ``TypeError``, NaN/无穷大报 ``ValueError``。框架不解释其中的键, 深拷贝后
@@ -6137,6 +6142,11 @@ def run_backtest(
             tz=timezone,
             history_depth=max(int(effective_depth), int(history_depth)),
             logger=logger,
+            symbols=(
+                sorted(effective_symbols)
+                if symbols_explicit
+                else sorted(data_map_for_indicators)
+            ),
         )
 
     # 7.5 Prepare Indicators (Precompute mode only)

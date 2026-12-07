@@ -6,8 +6,9 @@ import akquant
 import numpy as np
 import pandas as pd
 import pytest
-from akquant import SMA, Strategy, run_backtest
+from akquant import SMA, Strategy, run_backtest, run_grid_search
 from akquant.akquant import Bar, StrategyContext
+from akquant.params import IntParam
 
 
 def test_bar_freq_defaults_to_none_and_is_settable() -> None:
@@ -854,3 +855,136 @@ def test_window_preload_with_start_time_keeps_indicator_continuous() -> None:
         _close_ns("2024-04-11"),
         _close_ns("2024-04-12"),
     ]
+
+
+def test_window_preload_callable_is_called_on_demand() -> None:
+    """window_preload 传函数: 订阅了日/周/月窗口才调用, 参数为 (标的, "1d", 根数)."""
+    daily = _daily_frame("2024-01-02", "2024-04-09")
+    calls: list[tuple[list[str], str, int]] = []
+
+    def fetch(symbols: list[str], freq: str, count: int) -> pd.DataFrame:
+        calls.append((list(symbols), freq, count))
+        return daily
+
+    days = ["2024-04-10", "2024-04-11", "2024-04-12"]
+    s = _Seeded()
+    run_backtest(
+        data=_session_minutes(days),
+        strategy=s,
+        symbols="X",
+        freq="1min",
+        window_preload=fetch,
+        show_progress=False,
+    )
+    # 最粗的是月线, 指标周期 5: max(30, 1.5 × 5) × 23 = 690
+    assert calls == [(["X"], "1d", 690)]
+    day_hist = s.first["day_hist"]
+    assert isinstance(day_hist, np.ndarray)
+    assert day_hist[-len(daily) :].tolist() == pytest.approx(daily["close"].tolist())
+
+    class _HourOnly(Strategy):
+        def __init__(self) -> None:
+            super().__init__()
+            self.subscribe_bars("1h")
+
+        def on_bar(self, bar: Bar) -> None:
+            return None
+
+    calls.clear()
+    run_backtest(
+        data=_session_minutes(days),
+        strategy=_HourOnly(),
+        symbols="X",
+        freq="1min",
+        window_preload=fetch,
+        show_progress=False,
+    )
+    assert calls == [], "没有订阅日线、周线、月线窗口时不取数"
+
+
+def test_window_preload_callable_error_propagates() -> None:
+    """取数函数抛出的异常原样向外抛, 不静默跳过预热."""
+
+    def fetch(symbols: list[str], freq: str, count: int) -> pd.DataFrame:
+        raise RuntimeError("日线下载失败")
+
+    with pytest.raises(RuntimeError, match="日线下载失败"):
+        run_backtest(
+            data=_session_minutes(["2024-04-10"]),
+            strategy=_Seeded(),
+            symbols="X",
+            freq="1min",
+            window_preload=fetch,
+            show_progress=False,
+        )
+
+
+class _GridDailySma(Strategy):
+    """日线窗口上的均线有值才买入: 没有预热时三天的分钟线攒不出均线."""
+
+    n = IntParam(3)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.subscribe_bars("1d")
+        period = int(self.params.n)
+        self.sma = self.I(factory=lambda: SMA(period), name="sma_d", freq="1d")
+        self._done = False
+
+    def on_bar(self, bar: Bar) -> None:
+        if self._done:
+            return
+        self._done = True
+        value = self.sma[0]
+        if value == value:
+            self.buy(bar.symbol, 100)
+
+
+class _GridNoWindow(Strategy):
+    n = IntParam(3)
+
+    def on_bar(self, bar: Bar) -> None:
+        return None
+
+
+def test_grid_search_resolves_window_preload_callable_once() -> None:
+    """参数优化: 按需取数函数在主进程里只调用一次, 结果供各工作进程共用."""
+    daily = _daily_frame("2024-01-02", "2024-04-09")
+    calls: list[tuple[list[str], str, int]] = []
+
+    # 局部函数不能 pickle: 能跑通说明它没有被传给工作进程
+    def fetch(symbols: list[str], freq: str, count: int) -> pd.DataFrame:
+        calls.append((list(symbols), freq, count))
+        return daily
+
+    days = ["2024-04-10", "2024-04-11", "2024-04-12"]
+    results = run_grid_search(
+        strategy=_GridDailySma,
+        param_grid={"n": [3, 40]},
+        data=_session_minutes(days),
+        symbols="X",
+        freq="1min",
+        window_preload=fetch,
+        max_workers=2,
+        show_progress=False,
+        return_df=True,
+    )
+    assert isinstance(results, pd.DataFrame)
+    # 根数按各组参数里最大的指标周期: max(30, 1.5 × 40) × 1 = 60
+    assert calls == [(["X"], "1d", 60)]
+    assert len(results) == 2
+    assert (np.asarray(results["execution_count"], dtype=float) == 1).all()
+
+    calls.clear()
+    run_grid_search(
+        strategy=_GridNoWindow,
+        param_grid={"n": [3, 40]},
+        data=_session_minutes(days),
+        symbols="X",
+        freq="1min",
+        window_preload=fetch,
+        max_workers=1,
+        show_progress=False,
+        return_df=True,
+    )
+    assert calls == [], "没有订阅日线、周线、月线窗口时不取数"
