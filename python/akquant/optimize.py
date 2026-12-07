@@ -4,6 +4,7 @@
 提供类似 Backtrader optstrategy 的网格搜索功能.
 """
 
+import inspect
 import itertools
 import json
 import logging
@@ -266,6 +267,82 @@ class OptimizationResult:
         if self.error:
             return f"OptimizationResult(params={self.params}, error={self.error})"
         return f"OptimizationResult(params={self.params}, metrics={self.metrics})"
+
+
+#: 判断参数优化是否需要窗口预热时, 最多试着实例化多少组参数。
+_WINDOW_PRELOAD_PROBE_LIMIT = 64
+
+
+def _resolve_window_preload_fetcher(
+    strategy: Any,
+    param_combinations: Sequence[Mapping[str, Any]],
+    data: Any,
+    backtest_kwargs: Dict[str, Any],
+) -> None:
+    """把 ``window_preload`` 的按需取数函数在主进程里兑现成日线数据(就地改写).
+
+    函数不能随任务传给工作进程, 各组参数也不该各取一遍。这里用前若干组参数各建
+    一个策略实例, 看它们是否订阅了日线、周线、月线窗口: 都没有就去掉这个键; 有
+    则按其中最大的建议根数调用一次, 结果改写成 ``{"1d": 日线}`` 供每次回测共用。
+    """
+    fetch = backtest_kwargs.get("window_preload")
+    if fetch is None or isinstance(fetch, Mapping) or not callable(fetch):
+        return
+    from .backtest.engine import (  # 局部导入避免环
+        _split_strategy_kwargs,
+        instantiate_strategy,
+    )
+    from .window_preload import (
+        SEED_FREQ,
+        auto_window_preload_days,
+        seedable_window_freqs,
+    )
+
+    backtest_kwargs.pop("window_preload")
+    if not (isinstance(strategy, type) and issubclass(strategy, Strategy)):
+        logger.warning(
+            "window_preload 传的是按需取数函数, 但策略不是 Strategy 子类, 无法在派发"
+            "前判断是否订阅了日线、周线、月线窗口: 本次参数优化不预热窗口"
+        )
+        return
+    kernel_names = set(inspect.signature(run_backtest).parameters)
+    fixed = {
+        key: value
+        for key, value in backtest_kwargs.items()
+        if key not in kernel_names and key not in _GRID_SEARCH_ONLY_KWARGS
+    }
+    fixed.pop("symbols", None)
+    fixed.update(fixed.pop("strategy_params", None) or {})
+    count = 0
+    built = 0
+    for params in list(param_combinations)[:_WINDOW_PRELOAD_PROBE_LIMIT]:
+        accepted, _ = _split_strategy_kwargs(strategy, {**fixed, **params})
+        try:
+            instance = instantiate_strategy(strategy, accepted)
+        except Exception:  # noqa: BLE001 - 这组参数建不出实例, 留给回测时报错
+            continue
+        built += 1
+        freqs = seedable_window_freqs([instance])
+        if freqs:
+            count = max(count, auto_window_preload_days([instance], freqs))
+    if built == 0:
+        logger.warning(
+            "window_preload: 试建策略实例全部失败, 无法判断是否订阅了日线、周线、"
+            "月线窗口: 本次参数优化不预热窗口"
+        )
+        return
+    if count == 0:
+        return
+    symbols = _normalize_symbol_values(backtest_kwargs.get("symbols"))
+    if not symbols:
+        symbols = sorted(_infer_symbols_from_data(data))
+    logger.info(
+        "window_preload: 策略订阅了日线、周线或月线窗口, 按需取日线一次供全部参数"
+        "组合共用(%s 个标的, 每标的 %s 根)",
+        len(symbols),
+        count,
+    )
+    backtest_kwargs["window_preload"] = {SEED_FREQ: fetch(symbols, SEED_FREQ, count)}
 
 
 def _run_backtest_safe(
@@ -823,6 +900,11 @@ def run_grid_search(
             total_combinations,
         )
         optimization_started_at = time.time()
+
+        # 窗口预热的按需取数函数在这里兑现一次(函数进不了工作进程)
+        _resolve_window_preload_fetcher(
+            strategy, param_combinations, data, backtest_kwargs
+        )
 
         # 2. 准备任务
         tasks = []

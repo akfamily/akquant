@@ -871,7 +871,7 @@ fn resolve_history_source(
         Some(other) => match crate::data::window::WindowFreq::parse(other) {
             Ok(_) => Ok(HistorySource::Window(other.trim().to_ascii_lowercase())),
             Err(_) => Err(PyValueError::new_err(format!(
-                "不支持的 freq={other:?}; 当前支持 'tick' / 'bar' / 已订阅的窗口周期(如 '5min' / '1h' / '1d')"
+                "不支持的 freq={other:?}; 当前支持 'tick' / 'bar' / 已订阅的窗口周期(如 '5min' / '1h' / '1d' / '1w' / '1mon')"
             ))),
         },
     }
@@ -1121,16 +1121,23 @@ impl StrategyContext {
     /// 之后到达的、时间戳不晚于新历史末尾的基础 bar 视为已在历史里: 引擎不再把它
     /// 写入历史、也不再喂窗口聚合器(策略回调照常), 直到该标的出现更晚的 bar。
     ///
+    /// 做过日线预热的标的(见 ``Engine.preload_window_history``): 新数据之前的那段
+    /// 日线、周线、月线窗口历史由预热日线账本重建, 回放序列里排在该批基础 bar 之前。
+    ///
     /// :param bars: 新的历史 K 线, 须已按 (symbol, timestamp) 升序
+    /// :param window_seed: 重新拉取的日线(可选): 给出的标的先用它换掉账本再重建,
+    ///     复权口径与新数据一致; 不给则沿用账本里已有的日线
     /// :return: ``(回放序列, 被换掉的旧序列)``。回放序列里每根基础 bar 之后紧跟它
     ///     闭合出的窗口 bar(``freq`` 为窗口周期), 与实盘 on_bar 先于 on_window_bar
     ///     的顺序一致。旧序列每条一项 ``(标的, 周期或 None, 旧末尾时间戳, 旧序列里
     ///     晚于新序列末尾的行数)``, 按标的排序、基础序列在前。
     /// :raises RuntimeError: 上下文未绑定引擎的历史缓冲(如开跑前的只读视图)
     #[allow(clippy::type_complexity)]
+    #[pyo3(signature = (bars, window_seed=None))]
     fn replace_bar_history(
         &self,
         bars: Vec<Bar>,
+        window_seed: Option<Vec<Bar>>,
     ) -> PyResult<(Vec<Bar>, Vec<(String, Option<String>, i64, usize)>)> {
         let (Some(buffer_lock), Some(aggregator_lock)) =
             (&self.history_buffer, &self.window_aggregator)
@@ -1140,8 +1147,22 @@ impl StrategyContext {
             ));
         };
         let mut depth_by_symbol: HashMap<&str, usize> = HashMap::new();
+        let mut first_ts: HashMap<String, i64> = HashMap::new();
+        let mut last_ts: HashMap<String, i64> = HashMap::new();
         for bar in &bars {
             *depth_by_symbol.entry(bar.symbol.as_str()).or_insert(0) += 1;
+            last_ts
+                .entry(bar.symbol.clone())
+                .and_modify(|ts| *ts = (*ts).max(bar.timestamp))
+                .or_insert(bar.timestamp);
+            first_ts
+                .entry(bar.symbol.clone())
+                .and_modify(|ts| *ts = (*ts).min(bar.timestamp))
+                .or_insert(bar.timestamp);
+        }
+        let mut fresh_seed: HashMap<String, Vec<Bar>> = HashMap::new();
+        for bar in window_seed.unwrap_or_default() {
+            fresh_seed.entry(bar.symbol.clone()).or_default().push(bar);
         }
         let depth = depth_by_symbol.values().copied().max().unwrap_or(0);
         // 加锁顺序与引擎写入路径一致: 先历史缓冲, 后窗口聚合器。
@@ -1160,7 +1181,24 @@ impl StrategyContext {
             }
             aggregator.discard_forming(symbol);
         }
-        let events = crate::history::feed_bars(&mut buffer, &mut aggregator, bars, |_, _, _, _| {});
+        // 做过日线预热的标的: 先由账本重建新数据之前的日线、周线、月线窗口。
+        let mut events = Vec::new();
+        for symbol in &symbols {
+            let boundary = first_ts.get(symbol).copied().unwrap_or(i64::MAX);
+            let through = last_ts.get(symbol).copied().unwrap_or(boundary);
+            for window_bar in
+                aggregator.reseed(symbol, boundary, through, fresh_seed.remove(symbol))
+            {
+                buffer.update_window(&window_bar);
+                events.push(window_bar);
+            }
+        }
+        events.extend(crate::history::feed_bars(
+            &mut buffer,
+            &mut aggregator,
+            bars,
+            |_, _, _, _| {},
+        ));
         let mut tails: HashMap<(&str, Option<&str>), i64> = HashMap::new();
         for event in &events {
             tails.insert(
@@ -1370,7 +1408,7 @@ impl StrategyContext {
     /// pymethod 会 "Already borrowed"; ctx 走共享的 Arc<RwLock> 读锁即可。
     ///
     /// :param symbol: 标的代码
-    /// :param freq: 已订阅的窗口周期(如 "5min" / "1h" / "1d")
+    /// :param freq: 已订阅的窗口周期(如 "5min" / "1h" / "1d" / "1w")
     /// :return: 在形成窗口的 Bar 快照, 无则 None
     pub fn current_window(&self, symbol: &str, freq: &str) -> Option<Bar> {
         let lock = self.window_aggregator.as_ref()?;
@@ -2235,7 +2273,7 @@ mod tests {
 
         // 新数据: 09:31～09:42 共 12 根, 收盘 100～111
         let bars: Vec<Bar> = (0..12).map(|i| replace_bar("X", i, 100 + i)).collect();
-        let (events, previous) = ctx.replace_bar_history(bars).unwrap();
+        let (events, previous) = ctx.replace_bar_history(bars, None).unwrap();
         // 旧序列的末尾: 基础 09:37、5 分钟窗口 09:35; 新数据都覆盖到了, 没有丢行
         assert_eq!(
             previous,
@@ -2295,7 +2333,7 @@ mod tests {
         assert!(ctx.current_window("X", "5min").is_some());
         // 新数据止于 09:35, 恰好闭合一根窗口: 旧的在形成窗口(09:36、09:37)不得残留
         let bars: Vec<Bar> = (0..5).map(|i| replace_bar("X", i, 100 + i)).collect();
-        let (_, previous) = ctx.replace_bar_history(bars).unwrap();
+        let (_, previous) = ctx.replace_bar_history(bars, None).unwrap();
         assert!(ctx.current_window("X", "5min").is_none());
         assert_eq!(window_closes(&ctx, "X"), vec![104.0]);
         // 旧基础序列止于 09:37, 新数据止于 09:35: 丢了 2 根; 窗口序列没有丢
@@ -2326,13 +2364,13 @@ mod tests {
         };
         // 新数据 12 根 > 容量 8: 加长到 12, 一根不丢; 其他标的不被清空
         let bars: Vec<Bar> = (0..12).map(|i| replace_bar("X", i, 100 + i)).collect();
-        ctx.replace_bar_history(bars).unwrap();
+        ctx.replace_bar_history(bars, None).unwrap();
         assert_eq!(capacity(&ctx), 12);
         assert_eq!(closes(&ctx, "X").len(), 12);
         assert_eq!(closes(&ctx, "Y").len(), 7);
         // 再换成更短的数据: 容量不缩
         let bars: Vec<Bar> = (0..3).map(|i| replace_bar("X", i, 200 + i)).collect();
-        ctx.replace_bar_history(bars).unwrap();
+        ctx.replace_bar_history(bars, None).unwrap();
         assert_eq!(capacity(&ctx), 12);
         assert_eq!(closes(&ctx, "X"), vec![200.0, 201.0, 202.0]);
     }
@@ -2352,7 +2390,7 @@ mod tests {
     fn replace_bar_history_requires_engine_bound_context() {
         let ctx = ctx_with(ContextSessions::default(), 0);
         assert!(
-            ctx.replace_bar_history(vec![replace_bar("X", 0, 1)])
+            ctx.replace_bar_history(vec![replace_bar("X", 0, 1)], None)
                 .is_err()
         );
     }

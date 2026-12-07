@@ -21,6 +21,14 @@ if TYPE_CHECKING:
 #: 与时间戳把它和内存里的历史逐行对齐比对, 对不上的标的不会被刷新。
 HistoryProvider = Callable[[Sequence[str], int], list["Bar"]]
 
+#: 行情源提供的按周期历史 bar 拉取函数, ``(symbols, freq, count) -> list[Bar]``: 给
+#: symbols 各拉截至调用时刻最近 count 根**已收盘**的 ``freq`` 周期 bar。目前框架只以
+#: ``freq="1d"`` 调用, 用来给 ``subscribe_bars("1d" / "1w" / "1mon")`` 的窗口预热;
+#: 行情源不支持的周期应抛 ``ValueError``。日线的时间戳可以是交易日收盘时刻, 也可以
+#: 只有日期(本地 0 点); 复权口径须与该行情源推送的实时 bar、``history_provider``
+#: 返回的 bar 一致。
+PeriodHistoryProvider = Callable[[Sequence[str], str, int], list["Bar"]]
+
 
 class MarketGateway(Protocol):
     """Market data gateway protocol.
@@ -136,6 +144,9 @@ class GatewayBundle:
     ``HistoryProvider``)。提供时 ``run_live`` 默认在会话启动前按策略所需回看
     深度自动预加载历史(由 ``preload_bars`` 控制); 不提供则保持原行为。实现应
     按标的逐个拉取, 单个标的失败只跳过它并告警, 而不是整体抛异常。
+    ``period_history_provider`` 是可选的按周期历史拉取函数(签名见
+    ``PeriodHistoryProvider``)。提供时, 策略订阅了日线、周线或月线窗口的会话在启动
+    前自动拉日线预热这些窗口(同样由 ``preload_bars=0`` 关闭)。
     ``run_live(history_refresh="pre_open")`` 每个交易日开盘前会在工作线程里再调用
     它(同一时刻最多一次调用), 实现不应依赖调用线程。
     """
@@ -145,3 +156,4 @@ class GatewayBundle:
     trader_capabilities: BrokerCapability | None = None
     metadata: dict[str, Any] | None = None
     history_provider: HistoryProvider | None = None
+    period_history_provider: PeriodHistoryProvider | None = None

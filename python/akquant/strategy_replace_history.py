@@ -147,6 +147,7 @@ def apply_replacement(
     now_ns: int,
     *,
     reason: str,
+    window_seed: Optional[List[Any]] = None,
 ) -> None:
     """按 ``plan_rebuild`` 的结果换掉历史并重建指标(手动与自动刷新共用).
 
@@ -155,6 +156,8 @@ def apply_replacement(
     :param result: 规范化后的新历史(``PreloadResult``)
     :param now_ns: 当前时刻(UTC 纳秒), 写进重建标记
     :param reason: 重建标记里的原因(``REASON_MANUAL`` / ``REASON_AUTO``)
+    :param window_seed: 重新拉取的日线(可选): 做过日线预热的窗口用它重建; 不给则
+        沿用会话里已有的日线
     """
     ctx = strategy.ctx
     replace = ctx.replace_bar_history
@@ -165,7 +168,10 @@ def apply_replacement(
     for member in strategies:
         _flush_snapshots(member)
 
-    events, previous = replace(result.bars)
+    if window_seed:
+        events, previous = replace(result.bars, window_seed)
+    else:
+        events, previous = replace(result.bars)
     for member in strategies:
         if result.depth > int(getattr(member, "_history_depth", 0) or 0):
             member._history_depth = result.depth

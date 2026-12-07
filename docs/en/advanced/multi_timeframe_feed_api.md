@@ -62,13 +62,17 @@ Key API:
 
 - `subscribe_bars(freq, callback=None, symbols=None, *, session_windows=None)`:
   declares a subscription. `freq` accepts integer minutes (`"Nmin"`), integer
-  hours (`"Nh"`), or daily (`"1d"`). `symbols=None` means all symbols. Without
+  hours (`"Nh"`), daily (`"1d"`), weekly (`"1w"`), or monthly (`"1mon"`). `symbols=None` means all symbols. Without
   `session_windows` (recommended), windows are split by the trading blocks of
   the symbol's session table: the opening call auction joins the morning block
   (A-shares 09:15–11:30) and the closing call auction shares the afternoon
   continuous block (13:00–15:00); intraday windows never span blocks: the built-in stock, fund and option session tables count from the start of continuous trading in each block and merge the opening call auction into the first window (A-share 1h: 10:30, 11:30, 14:00, 15:00, as charting software does); other session tables (futures, custom) label by the local clock ceiled to the period, never past the block end (index futures 1h: 10:00, 11:00, 11:30, 14:00, 15:00); daily windows
   are split by trading day (night sessions belong to the next trading day) and
-  labelled with the trading day's close. Hand-write `session_windows` only to
+  labelled with the trading day's close; weekly and monthly windows group
+  trading days by calendar week (starting Monday) and calendar month and are
+  labelled with the close of the last trading day of that week or month (a
+  holiday-shortened week is labelled on its last trading day), and a Friday
+  night session follows its trading day into the next week. Hand-write `session_windows` only to
   override the session table.
 - `callback`: when omitted, closed window bars are routed to the strategy's
   `on_window_bar(bar)`; passing a specific function (as in example 14's
@@ -107,11 +111,72 @@ When a window closes depends on whether the **base data frequency**
   depends solely on whether the base frequency is known. Example 14 passes
   `run_backtest(freq="1min")`, so its windows close immediately.
 
+## Warming up daily, weekly and monthly windows from daily bars
+
+By default window history can only be aggregated from base bars while running: with 1-minute base data, a 20-period indicator on monthly bars needs 20 months of minute data before it has a value. A backtest can supply that history from ready-made daily bars instead:
+
+```python
+run_backtest(
+    data=minute_data,            # only needs to cover the backtest range
+    freq="1min",
+    strategy=MyStrategy,
+    window_preload={"1d": daily_data},   # daily bars before the backtest range
+)
+```
+
+- The only accepted key is `"1d"`. Daily bars can produce weekly and monthly bars; weekly bars cannot produce monthly ones (a week may span two months), and intraday windows such as hourly need little history, so warm those up with base data (pass base data from before `start_time`).
+- Data shapes: a long table with a symbol column, `{symbol: DataFrame}` or `List[Bar]`; a single DataFrame without a symbol column requires `symbols` to name exactly one symbol. Date-only daily bars are treated as stamped at that trading day's close; other stamps are assigned to the trading day they fall in.
+- Effect: writes `"1d"` window history, aggregates `"1w"` and `"1mon"` windows into history, and drives `self.I(..., freq=)` indicators. It fires no `on_bar` / `on_window_bar` callbacks, matches no orders, writes no base-interval history and does not count toward `warmup_period`.
+- Seam: daily bars not earlier than the first base bar are dropped; those trading days are aggregated from base data and are never counted twice. The weekly and monthly windows still forming at the seam are kept and continued by base bars. For example, with daily bars through Tuesday and minute bars from Wednesday, the weekly bar closing on Friday covers all five days.
+- With several symbols the cut is made at the earliest base bar across all of them: a symbol whose base data starts later does not get the daily bars in between.
+- Missing trading days between the daily bars and the base data raise no error; the window history simply lacks those days.
+- Price adjustment and units must match the base data; the framework does not check.
+- Date-only bars on non-trading days and bars outside the trading calendar are skipped with a warning.
+- `run_from_checkpoint` does not support this.
+
+When the caller cannot know in advance whether the strategy subscribes to these windows (a backtest platform, for example), `window_preload` can be a function that fetches on demand:
+
+```python
+def fetch_daily(symbols, freq, count):
+    # freq is always "1d"; count is the suggested number of daily bars
+    return load_daily(symbols, end=backtest_start, limit=count)
+
+run_backtest(data=minute_data, freq="1min", strategy=MyStrategy, window_preload=fetch_daily)
+```
+
+- It is called once, and only when a strategy subscribes to `"1d"`, `"1w"` or `"1mon"` windows; otherwise nothing is fetched.
+- `symbols` are the symbols of this run (`symbols=` when given, otherwise the symbols in the data). `count` is computed the same way as the live automatic warm-up described below.
+- The return value takes the same shapes as the value of `{"1d": ...}`: a long table with a symbol column, `{symbol: DataFrame}` or `List[Bar]`. It may hold more or fewer bars; bars not earlier than the first base bar are dropped as usual.
+- Exceptions raised by the function propagate, so a backtest never continues silently without the warm-up; to degrade, catch inside the function and return an empty list.
+- `run_grid_search` accepts it too: before dispatching, a strategy instance is built for each of the first 64 parameter combinations; if none subscribes to these windows nothing is fetched, otherwise the function is called once with the largest suggested count and the daily bars are shared by all combinations. The function is never sent to worker processes and need not be picklable; when the strategy is not a `Strategy` subclass (functional strategies) no warm-up happens and a warning is logged.
+- The "indicator period" in the suggested count also comes from feeding a fresh copy of each declared indicator until it is ready, so periods taken from strategy parameters (such as `SMA(self.params.n)`) are covered.
+
+In live sessions (`run_live`) you do not have to prepare daily bars yourself: when the market source offers a per-period history fetcher on `GatewayBundle.period_history_provider` and any strategy subscribes to `"1d"`, `"1w"` or `"1mon"` windows, daily bars are fetched from it at startup.
+
+- Count: `min(10000, ceil(max(30, 1.5 * indicator period) * trading days per coarsest subscribed period))` per symbol, counting a week as 5 and a month as 23 trading days. The indicator period is the maximum of each strategy's inferred warmup and the number of bars the `self.I(..., freq=)` indicators declared in `__init__` need to become ready (found by feeding a fresh copy). Subscribing to monthly bars with a 20-period indicator fetches `30 * 23 = 690` daily bars.
+- `preload_bars=0` turns the automatic warm-up off; `run_live(window_preload={"1d": daily_data})` supplies the daily bars directly and the source is not called.
+- Alongside base-interval preload (`preload_history` / `history_provider`): for each symbol only daily bars earlier than its first preloaded base bar are used. Base history usually starts in the middle of a trading day; when the base history runs through the end of that day, the day is taken from the daily bar instead of being built from a partial set of base bars. Symbols without base history use daily bars earlier than the current time.
+- When history is replaced during the session (`replace_history`, `history_refresh="pre_open"`), the daily, weekly and monthly windows before the new data are rebuilt from the daily bars kept by the session. The automatic refresh refetches daily bars as well so that price adjustment matches the new history; if that fails, or the daily bars came from `window_preload`, the old ones are reused with a warning.
+- A failed fetch only logs a warning; the session starts and windows build up from live bars.
+
 ## Limits
 
-- `freq` only accepts integer minutes (`"Nmin"`), integer hours (`"Nh"`), and
-  daily (`"1d"`) — no seconds, weekly, or monthly periods; use
-  `feed.resample` for those.
+- `freq` only accepts integer minutes (`"Nmin"`), integer hours (`"Nh"`),
+  daily (`"1d"`), weekly (`"1w"`), and monthly (`"1mon"`) — no seconds,
+  multi-week, multi-month, quarterly, or yearly periods; use `feed.resample`
+  for those. Month cannot be written as `"1m"` or `"1M"`.
+- Weekly and monthly windows rely on the trading calendar to know the last
+  trading day of the week or month: they close immediately at that day's close
+  (or at that day's end-of-day when data stops before the close). Without a
+  usable calendar (e.g. beyond calendar coverage) they fall back to grouping
+  by the local date's week or month, labelled with the close of the trading
+  day of the last base bar, and close only when the first bar of the next week
+  or month arrives.
+- An unfinished weekly or monthly window force-closed at the end of a backtest
+  or session keeps the label of the last trading day of that week or month,
+  which may be later than the last base bar.
+- When the base data itself is weekly, monthly, quarterly, or yearly
+  (`run_backtest(freq="1w")` etc.), window periods cannot be declared.
 - The window period must be strictly greater than the base data frequency, or
   `subscribe_bars` raises `ValueError` at engine configuration time.
 - Multiple subscriptions of the same period with overlapping symbol scopes

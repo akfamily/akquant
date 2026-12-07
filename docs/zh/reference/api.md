@@ -102,6 +102,7 @@ def run_backtest(
 **关键参数补充:**
 
 *   `simulate_ticks`: 回测数据只有 K 线时，把每根 K 线拆成四个模拟 tick（开盘价、两个极值、收盘价）驱动 `on_tick`，缺省 `False`。`on_tick` 里下的单按模拟 tick 撮合：市价单在该 tick 上按 tick 价成交；挂着的限价单被越过时按限价成交，止损单按触发时的 tick 价成交。`on_bar`、`on_timer` 里下的单仍按 K 线撮合，结果与关闭时相同。数据里已有真实 tick 时不能使用，也只用于回测；`run_from_checkpoint` 不接受这个参数。见[策略指南](../guide/strategy.md#simulate-ticks)“只有 K 线时回测 `on_tick`”。
+*   `window_preload`: 用现成的日线给 `subscribe_bars("1d" / "1w" / "1mon")` 的窗口预热，默认 `None`。写成 `{"1d": 日线数据}`，数据可以是 DataFrame（带 symbol 列的长表；不带 symbol 列时要求 `symbols` 恰有一个标的）、`{symbol: DataFrame}` 或 `List[Bar]`，键只能是 `"1d"`。基础数据第一根 bar 之前的日线写入日线窗口历史并聚合出周线、月线窗口，同时推进 `self.I(..., freq=)` 指标；不早于基础数据第一根 bar 的日线丢弃，衔接处正在形成的周、月窗口由基础 bar 接着并入。不触发回调、不撮合、不写基础周期历史。也可以传函数 `f(symbols, freq, count)` 按需取数：只有策略订阅了这些窗口时才调用一次（`freq` 恒为 `"1d"`，`count` 是建议的日线根数），返回基础数据之前的日线；函数抛出的异常原样向外抛。见[多周期策略](../advanced/multi_timeframe_feed_api.md)的“用日线预热日线、周线、月线窗口”一节。
 *   `run_info`: 运行信息，默认 `None`（策略读到空映射）。由调用方传入，策略经只读属性 `self.run_info` 读取，用来把“这次运行”的环境信息交给策略，例如由启动运行的宿主程序放入运行者的标识，策略自己判断是否允许运行（见[策略指南](../guide/strategy.md#run-info)“运行信息”）。框架不解释其中的键。
     *   键必须是字符串；值只能是 `str` / `int` / `float` / `bool` / `None`（内置类型本身，不收它们的子类与 numpy 标量）以及由它们组成的 `list` / `tuple` / `dict`。其他类型抛 `TypeError`，NaN 与无穷大抛 `ValueError`，都在加载数据之前报错。这样它能 pickle 到网格搜索的子进程，也能 JSON 序列化。
     *   策略读到的是深拷贝，整个结构只读：嵌套的字典同样不能改，列表变成 `tuple`；`self.run_info = ...` 抛 `AttributeError`。调用方之后再改自己的字典，不影响策略。
@@ -1342,6 +1343,8 @@ run_live(..., preload_history=history)
 *   **热启动**：从存档恢复的策略跳过指标回放，历史缓冲仍会灌入。
 *   `preload_bars`：`int` / `None`（默认）。行情 broker 在 `GatewayBundle.history_provider` 上提供了历史拉取函数（如 `klinedata`）且未传 `preload_history` 时生效，拉到的历史走与 `preload_history` 相同的路径。`None` 自动：每标的取 `min(10000, max(3 × 推断 warmup, 500, warmup_period, 历史深度))` 根（各项对主策略与全部 slot 取最大值），tick 驱动的行情源不开启；`0` 关闭；`N > 0` 取 N 根（截到 10000，tick 驱动也生效）；负数或非整数抛 `ValueError`。显式 `preload_history` 优先，此时不调用行情源。拉取抛异常告警后照常启动，返回空记 INFO。
 *   `GatewayBundle.history_provider`：`Callable[[Sequence[str], int], list[Bar]] | None`（默认 `None`）。broker 插件可选实现：给各标的拉最近 count 根已收盘 bar，按 `(timestamp, symbol)` 升序返回，周期由行情源自身决定；建议逐标的拉取，单标的失败只跳过它并告警。
+*   `window_preload`：`dict` / `None`（默认）。用现成的日线给 `subscribe_bars("1d" / "1w" / "1mon")` 的窗口预热，写成 `{"1d": 日线数据}`，数据形态与 `run_backtest(window_preload=)` 相同。不传时，行情 broker 提供了 `GatewayBundle.period_history_provider` 且有策略订阅了这些窗口，就自动取日线预热：每标的 `min(10000, ceil(max(30, 1.5 × 指标周期) × 最粗订阅周期折合的交易日数))` 根（周按 5、月按 23 个交易日计），`preload_bars=0` 关闭。只采用早于各标的第一根基础历史 bar 的日线（该 bar 所在交易日已被基础历史走完时也采用），没有基础历史的标的采用早于当前时刻的。会话中历史被替换时这段窗口历史随之重建。详见[多周期指南](../advanced/multi_timeframe_feed_api.md)。
+*   `GatewayBundle.period_history_provider`：`Callable[[Sequence[str], str, int], list[Bar]] | None`（默认 `None`）。broker 插件可选实现：给各标的拉最近 count 根指定周期的已收盘 bar（参数依次为标的列表、周期、根数），按 `(timestamp, symbol)` 升序返回。框架目前只以 `"1d"` 调用，复权口径须与实时 K 线一致；不支持的周期请抛异常。
 *   详见[自定义指标指南](../guide/custom_indicator.md)「实盘历史预热」一节。
 
 ### `Strategy.replace_history`（实盘运行中替换历史） {: #replace-history }
@@ -1572,7 +1575,7 @@ print(day, session)  # 2024-01-08 TradingSession.Continuous（属下周一）
 
 ### `akquant.WindowAggregator` {: #akquant-window-aggregator }
 
-单周期窗口聚合器：把基础 bar 流聚合成 `freq` 周期的窗口 bar，规则与引擎 `subscribe_bars` 相同（日内窗口按交易日与交易块切分、标签不超过块结束；日线窗口按交易日切分、标签为交易日收盘）。适合在引擎之外复用同一套聚合口径。
+单周期窗口聚合器：把基础 bar 流聚合成 `freq` 周期的窗口 bar，规则与引擎 `subscribe_bars` 相同（日内窗口按交易日与交易块切分、标签不超过块结束；日线窗口按交易日切分、标签为交易日收盘；周线 `"1w"`、月线 `"1mon"` 窗口按交易日所在的自然周、自然月分组、标签为该周、月最后一个交易日收盘）。适合在引擎之外复用同一套聚合口径。
 
 ```python
 WindowAggregator(
