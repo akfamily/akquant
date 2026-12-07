@@ -1,4 +1,7 @@
-"""用现成的日线给日线、周线、月线窗口预热(``run_backtest(window_preload=)``).
+"""用现成的日线给日线、周线、月线窗口预热.
+
+回测入口是 ``run_backtest(window_preload=)``; 实盘由 ``run_live`` 在启动时向行情源
+的 ``period_history_provider`` 取日线, 或由调用方用 ``run_live(window_preload=)`` 给。
 
 ``subscribe_bars("1d" / "1w" / "1mon")`` 的窗口历史原本只能在运行中从基础 bar 聚合:
 基础数据是 1 分钟线时, 月线指标要预热就得加载很多个月的分钟数据。这里把基础数据
@@ -29,6 +32,16 @@ SEED_FREQ = "1d"
 
 #: 能由日线预热的窗口周期。
 SEEDABLE_FREQS = frozenset({"1d", "1w", "1mon"})
+
+#: 每个窗口周期折合的交易日数(月按 23 个交易日计)。
+_DAYS_PER_PERIOD = {"1d": 1, "1w": 5, "1mon": 23}
+
+#: 自动预热至少覆盖的窗口根数: 推断不出指标周期(或周期很短)时也给够常见回看深度。
+AUTO_WINDOW_PRELOAD_MIN_PERIODS = 30
+#: 推断出的指标周期的放大倍数。
+AUTO_WINDOW_PRELOAD_MULTIPLIER = 1.5
+#: 自动预热的日线根数上限。
+AUTO_WINDOW_PRELOAD_MAX_DAYS = 10000
 
 _INDICATOR_PHASE_PRELOAD = "preload"
 _INDICATOR_PHASE_RUN = "run"
@@ -85,6 +98,40 @@ def normalize_window_preload(
     return bars
 
 
+def seedable_window_freqs(strategies: Sequence[Any]) -> set[str]:
+    """各策略订阅的窗口周期里, 能由日线预热的那些."""
+    subscribed: set[str] = set()
+    for strategy in strategies:
+        subscribed |= window_freqs(strategy)
+    return subscribed & SEEDABLE_FREQS
+
+
+def auto_window_preload_days(strategies: Sequence[Any], freqs: set[str]) -> int:
+    """实盘自动预热要拉的日线根数.
+
+    ``min(上限, ceil(max(30, 1.5 × 指标周期) × 最粗订阅周期折合的交易日数))``。指标
+    周期取各策略的推断 warmup(与回测同款的 AST 静态分析)与 ``__init__`` 里已声明的
+    ``self.I(..., freq=)`` 指标的预热根数中的最大值。
+    """
+    from .utils.inspector import infer_warmup_period  # 局部导入避免环
+
+    periods = 0
+    for strategy in strategies:
+        try:
+            periods = max(periods, int(infer_warmup_period(type(strategy))))
+        except Exception:  # noqa: BLE001 - 推断失败不影响启动
+            pass
+        declared = getattr(strategy, "_incremental_indicators", None) or {}
+        for item in declared.values():
+            if getattr(item, "freq", None) in SEEDABLE_FREQS:
+                periods = max(periods, int(getattr(item, "warmup_bars", 0) or 0))
+    per_period = max((_DAYS_PER_PERIOD[freq] for freq in freqs), default=1)
+    wanted = max(
+        AUTO_WINDOW_PRELOAD_MIN_PERIODS, AUTO_WINDOW_PRELOAD_MULTIPLIER * periods
+    )
+    return min(AUTO_WINDOW_PRELOAD_MAX_DAYS, int(-(-wanted * per_period // 1)))
+
+
 def replay_window_preload(strategy: Any, events: Sequence[Bar]) -> None:
     """按闭合序列推进 ``self.I(..., freq=)`` 指标, 不触发任何用户回调.
 
@@ -126,10 +173,7 @@ def apply_window_preload(
     if window_preload is None:
         return 0
     bars = normalize_window_preload(window_preload, allowed_symbols, tz)
-    subscribed: set[str] = set()
-    for strategy in strategies:
-        subscribed |= window_freqs(strategy)
-    targets = sorted(subscribed & SEEDABLE_FREQS)
+    targets = sorted(seedable_window_freqs(strategies))
     if not targets:
         logger.warning(
             "window_preload 已给出, 但没有策略订阅日线、周线或月线窗口"

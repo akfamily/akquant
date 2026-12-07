@@ -243,6 +243,12 @@ class HistoryRefresher:
     timeout: float = DEFAULT_PROVIDER_TIMEOUT_SECONDS
     #: 已处理过的最近一个交易日: 每个交易日只做一次, 失败了当天也不再试
     done_day: Any = None
+    #: 行情源的按周期历史拉取函数(``GatewayBundle.period_history_provider``)
+    window_provider: Optional[Callable[[Sequence[str], str, int], Any]] = None
+    #: 替换历史时为各标的重拉的日线根数; 0 表示启动时的日线不是自动拉的
+    window_days: int = 0
+    #: 会话启动时是否用日线预热过窗口(自动拉取或 ``window_preload``)
+    window_seeded: bool = False
     #: 超时后仍在工作线程里跑的那次调用; 它返回之前不再调 provider
     _stale: Optional[_Fetch] = None
 
@@ -310,37 +316,12 @@ class HistoryRefresher:
             )
             return None
         timeout = float(self.timeout)
-        box = _Fetch(request=f"请求 {len(symbols)} 个标的, 每标的 {count} 根")
         provider = self.provider
-
-        def work() -> None:
-            # 只碰本次调用自己的结果盒: 超时后引擎线程不再读它, 迟到的结果就此作废。
-            try:
-                box.bars = list(provider(list(symbols), count))
-            except BaseException as exc:  # noqa: BLE001 - 带回引擎线程记日志
-                # 含 KeyboardInterrupt / SystemExit: 那是 provider 线程里的异常,
-                # 不在引擎线程上重新抛出, 只按拉取失败处理。
-                box.error = exc
-            finally:
-                box.done.set()
-
-        threading.Thread(
-            target=work, name="akquant-history-refresh", daemon=True
-        ).start()
-        started = time.monotonic()
-        deadline = started + timeout
-        try:
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0 or box.done.wait(min(_WAIT_SLICE_SECONDS, remaining)):
-                    break
-        except BaseException:
-            # 停止请求打断了等待: 这次调用的结果同样作废
-            self._stale = box
-            raise
-        box.waited = time.monotonic() - started
+        box = self._call(
+            lambda: provider(list(symbols), count),
+            f"请求 {len(symbols)} 个标的, 每标的 {count} 根",
+        )
         if not box.done.is_set():
-            self._stale = box
             logger.warning(
                 "自动刷新历史: 交易日 %s history_provider 在 %g 秒的时限内没有返回"
                 "(%s, 已等 %.1f 秒), 当天不刷新(这次调用的结果作废; 下一个交易日再试)",
@@ -372,6 +353,100 @@ class HistoryRefresher:
             )
             return None
         return box
+
+    def _call(self, call: Callable[[], Any], request: str) -> _Fetch:
+        """在工作线程里执行一次拉取, 限时等它返回; 超时则记为还在跑的调用.
+
+        等待分成小段: 期间的停止请求在一小段之内向外抛出。返回的结果盒里
+        ``done`` 未置位表示超时。
+        """
+        box = _Fetch(request=request)
+
+        def work() -> None:
+            # 只碰本次调用自己的结果盒: 超时后引擎线程不再读它, 迟到的结果就此作废。
+            try:
+                box.bars = list(call())
+            except BaseException as exc:  # noqa: BLE001 - 带回引擎线程记日志
+                # 含 KeyboardInterrupt / SystemExit: 那是 provider 线程里的异常,
+                # 不在引擎线程上重新抛出, 只按拉取失败处理。
+                box.error = exc
+            finally:
+                box.done.set()
+
+        threading.Thread(
+            target=work, name="akquant-history-refresh", daemon=True
+        ).start()
+        started = time.monotonic()
+        deadline = started + float(self.timeout)
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or box.done.wait(min(_WAIT_SLICE_SECONDS, remaining)):
+                    break
+        except BaseException:
+            # 停止请求打断了等待: 这次调用的结果同样作废
+            self._stale = box
+            raise
+        box.waited = time.monotonic() - started
+        if not box.done.is_set():
+            self._stale = box
+        return box
+
+    def _fetch_window_seed(self, symbols: List[str], day: Any) -> Optional[List[Any]]:
+        """替换历史前为这些标的重拉日线(给日线、周线、月线窗口重建用).
+
+        拿不到(没有提供方、超时、失败、为空)时返回 ``None``: 替换照常进行, 这些
+        窗口沿用会话里已有的日线重建, 并告警复权口径可能与新历史不一致。
+        """
+        if not self.window_seeded:
+            return None
+        provider = self.window_provider
+        extra = build_log_extra(phase="live")
+        note = (
+            "日线、周线、月线窗口沿用会话里已有的日线重建, 复权口径可能与新历史不一致"
+        )
+        if provider is None or self.window_days <= 0:
+            logger.warning(
+                "自动刷新历史: 交易日 %s 窗口预热用的日线来自 window_preload, 无法"
+                "重拉: %s",
+                day,
+                note,
+                extra=extra,
+            )
+            return None
+        if self.busy:
+            logger.warning(
+                "自动刷新历史: 交易日 %s 上一次拉取超时后还没有返回, 不重拉日线: %s",
+                day,
+                note,
+                extra=extra,
+            )
+            return None
+        days = int(self.window_days)
+        box = self._call(
+            lambda: provider(list(symbols), "1d", days),
+            f"请求 {len(symbols)} 个标的, 每标的 {days} 根日线",
+        )
+        if not box.done.is_set() or box.error is not None or not box.bars:
+            reason = (
+                "超时"
+                if not box.done.is_set()
+                else f"{type(box.error).__name__}: {box.error}"
+                if box.error is not None
+                else "未返回日线"
+            )
+            logger.warning(
+                "自动刷新历史: 交易日 %s period_history_provider 重拉日线未成功"
+                "(%s; %s): %s",
+                day,
+                box.request,
+                reason,
+                note,
+                extra=extra,
+            )
+            return None
+        wanted = set(symbols)
+        return [bar for bar in box.bars if str(bar.symbol) in wanted]
 
     def _refresh(self, strategy: Any, session: LiveSession, day: Any) -> None:
         # 局部导入: live 包在导入期依赖 strategy 模块。
@@ -551,7 +626,15 @@ class HistoryRefresher:
                 extra=extra,
             )
             return
-        apply_replacement(strategy, plans, subset, now_ns, reason=REASON_AUTO)
+        window_seed = self._fetch_window_seed(list(changed), day)
+        apply_replacement(
+            strategy,
+            plans,
+            subset,
+            now_ns,
+            reason=REASON_AUTO,
+            window_seed=window_seed,
+        )
         logger.info(
             "自动刷新历史: 交易日 %s 比对 %d 个标的, %d 个口径已变并已替换(%s)%s%s(%s)",
             day,

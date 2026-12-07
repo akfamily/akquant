@@ -1343,6 +1343,8 @@ run_live(..., preload_history=history)
 *   **热启动**：从存档恢复的策略跳过指标回放，历史缓冲仍会灌入。
 *   `preload_bars`：`int` / `None`（默认）。行情 broker 在 `GatewayBundle.history_provider` 上提供了历史拉取函数（如 `klinedata`）且未传 `preload_history` 时生效，拉到的历史走与 `preload_history` 相同的路径。`None` 自动：每标的取 `min(10000, max(3 × 推断 warmup, 500, warmup_period, 历史深度))` 根（各项对主策略与全部 slot 取最大值），tick 驱动的行情源不开启；`0` 关闭；`N > 0` 取 N 根（截到 10000，tick 驱动也生效）；负数或非整数抛 `ValueError`。显式 `preload_history` 优先，此时不调用行情源。拉取抛异常告警后照常启动，返回空记 INFO。
 *   `GatewayBundle.history_provider`：`Callable[[Sequence[str], int], list[Bar]] | None`（默认 `None`）。broker 插件可选实现：给各标的拉最近 count 根已收盘 bar，按 `(timestamp, symbol)` 升序返回，周期由行情源自身决定；建议逐标的拉取，单标的失败只跳过它并告警。
+*   `window_preload`：`dict` / `None`（默认）。用现成的日线给 `subscribe_bars("1d" / "1w" / "1mon")` 的窗口预热，写成 `{"1d": 日线数据}`，数据形态与 `run_backtest(window_preload=)` 相同。不传时，行情 broker 提供了 `GatewayBundle.period_history_provider` 且有策略订阅了这些窗口，就自动取日线预热：每标的 `min(10000, ceil(max(30, 1.5 × 指标周期) × 最粗订阅周期折合的交易日数))` 根（周按 5、月按 23 个交易日计），`preload_bars=0` 关闭。只采用早于各标的第一根基础历史 bar 的日线（该 bar 所在交易日已被基础历史走完时也采用），没有基础历史的标的采用早于当前时刻的。会话中历史被替换时这段窗口历史随之重建。详见[多周期指南](../advanced/multi_timeframe_feed_api.md)。
+*   `GatewayBundle.period_history_provider`：`Callable[[Sequence[str], str, int], list[Bar]] | None`（默认 `None`）。broker 插件可选实现：给各标的拉最近 count 根指定周期的已收盘 bar（参数依次为标的列表、周期、根数），按 `(timestamp, symbol)` 升序返回。框架目前只以 `"1d"` 调用，复权口径须与实时 K 线一致；不支持的周期请抛异常。
 *   详见[自定义指标指南](../guide/custom_indicator.md)「实盘历史预热」一节。
 
 ### `Strategy.replace_history`（实盘运行中替换历史） {: #replace-history }

@@ -132,7 +132,15 @@ run_backtest(
 - Missing trading days between the daily bars and the base data raise no error; the window history simply lacks those days.
 - Price adjustment and units must match the base data; the framework does not check.
 - Date-only bars on non-trading days and bars outside the trading calendar are skipped with a warning.
-- Only `run_backtest` supports this for now; `run_live` and `run_from_checkpoint` do not.
+- `run_from_checkpoint` does not support this.
+
+In live sessions (`run_live`) you do not have to prepare daily bars yourself: when the market source offers a per-period history fetcher on `GatewayBundle.period_history_provider` and any strategy subscribes to `"1d"`, `"1w"` or `"1mon"` windows, daily bars are fetched from it at startup.
+
+- Count: `min(10000, ceil(max(30, 1.5 * indicator period) * trading days per coarsest subscribed period))` per symbol, counting a week as 5 and a month as 23 trading days. The indicator period is the maximum of each strategy's inferred warmup and the warmup of `self.I(..., freq=)` indicators declared in `__init__`. Subscribing to monthly bars with a 20-period indicator fetches `30 * 23 = 690` daily bars.
+- `preload_bars=0` turns the automatic warm-up off; `run_live(window_preload={"1d": daily_data})` supplies the daily bars directly and the source is not called.
+- Alongside base-interval preload (`preload_history` / `history_provider`): for each symbol only daily bars earlier than its first preloaded base bar are used. Base history usually starts in the middle of a trading day; when the base history runs through the end of that day, the day is taken from the daily bar instead of being built from a partial set of base bars. Symbols without base history use daily bars earlier than the current time.
+- When history is replaced during the session (`replace_history`, `history_refresh="pre_open"`), the daily, weekly and monthly windows before the new data are rebuilt from the daily bars kept by the session. The automatic refresh refetches daily bars as well so that price adjustment matches the new history; if that fails, or the daily bars came from `window_preload`, the old ones are reused with a warning.
+- A failed fetch only logs a warning; the session starts and windows build up from live bars.
 
 ## Limits
 

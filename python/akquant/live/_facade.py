@@ -101,6 +101,7 @@ def run_live(
         Union[pd.DataFrame, Dict[str, pd.DataFrame], List[Bar]]
     ] = None,
     preload_bars: Optional[int] = None,
+    window_preload: Optional[Mapping[str, Any]] = None,
     sessions: Optional[SessionsArg] = None,
     trading_calendar: Optional[Iterable[Any]] = None,
     timezone: Optional[str] = "Asia/Shanghai",
@@ -290,6 +291,20 @@ def run_live(
         logged as INFO. Only depth set before session start (class attribute or
         ``__init__``) is seen; ``set_history_depth`` called in ``on_start`` is
         covered by the 500 floor or needs an explicit ``preload_bars``.
+
+        ``0`` also turns off the automatic daily-bar warm-up of
+        ``subscribe_bars("1d" / "1w" / "1mon")`` windows (see ``window_preload``).
+    :param window_preload: 用现成的日线给 ``subscribe_bars("1d" / "1w" / "1mon")`` 的
+        窗口预热, 形如 ``{"1d": 日线数据}``(DataFrame、``{symbol: DataFrame}`` 或
+        ``List[Bar]``; 键只能是 ``"1d"``)。早于基础历史起点(没有基础历史预热时为
+        当前时刻)的日线写入日线窗口历史并聚合出周线、月线窗口, 同时推进
+        ``self.I(..., freq=)`` 指标; 衔接处在形成的周、月窗口由基础 bar 接着并入。
+        不触发回调、不撮合、不写基础周期历史。不传时, 行情源的 ``GatewayBundle``
+        提供 ``period_history_provider`` 且有策略订阅了这些窗口, 就自动拉日线预热
+        (根数 ``min(10000, ceil(max(30, 1.5 × 指标周期) × 最粗订阅周期折合的交易
+        日数))``, 周按 5、月按 23 个交易日计); ``preload_bars=0`` 关闭自动预热。
+        会话中历史被整体替换(``replace_history`` / ``history_refresh``)时, 这段
+        窗口历史随之重建。
     :param sessions: 代码前缀 → 时段模板名或自定义时段表（"default" 为全局默认）；
                      不传时中国时区按资产类型取默认（股票 CN_STOCK、
                      期货 CN_FUTURES_DAY、期权 CN_OPTION），其他时区全天连续。
@@ -457,6 +472,7 @@ def run_live(
         session_tag=session_tag,
         preload_history=preload_history,
         preload_bars=preload_bars,
+        window_preload=window_preload,
         sessions=sessions,
         trading_calendar=trading_calendar,
         timezone=timezone,

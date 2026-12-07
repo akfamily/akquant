@@ -37,6 +37,9 @@ const NS_PER_SEC: i64 = 1_000_000_000;
 /// "bar 落在时段表之外"告警全局最多逐条输出的品种数, 其余在 flush 时汇总。
 const OUT_OF_BLOCK_WARN_LIMIT: usize = 20;
 
+/// 预热日线账本每个品种最多保留的根数(超出时丢最早的)。
+const SEED_LEDGER_LIMIT: usize = 10_000;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowFreq {
     Minutes(u32),
@@ -381,6 +384,18 @@ pub struct WindowAggregator {
     /// 本次 `update` 喂入的是预热日线(只在 [`Self::update_seed`] 调用期间为真):
     /// 只喂日线、周线、月线订阅, 且按基础周期已知处理(一根日线就是完整的一天)。
     seed_mode: bool,
+    /// 是否保留预热日线账本(实盘会话打开): 历史被整体替换时窗口历史要重建, 靠它
+    /// 找回基础数据覆盖不到的那段日线。
+    keep_seed_ledger: bool,
+    /// 预热日线账本: 品种 -> 归一后的日线(升序)。预热时写入, 之后每个交易日由基础
+    /// bar 攒出的日线接着追加。只有做过预热的品种才有。
+    seed_ledger: HashMap<String, Vec<Bar>>,
+    /// 账本里正在形成的那一天(由基础 bar 攒出, 换日时并入账本)。
+    ledger_forming: HashMap<String, Bar>,
+    /// 品种 -> 预热日线已覆盖到的时刻: 时间戳不晚于它的基础 bar 不再并入日线、周线、
+    /// 月线窗口与账本(那些交易日以预热日线为准)。基础历史从盘中开始时, 第一天的
+    /// 日线由预热日线提供, 不用残缺的基础 bar 攒。
+    seed_floor: HashMap<String, i64>,
 }
 
 /// bar 区间终点: 旧口径的终点戳 bar 打在边界前 1ns(`ts + 1` 是整秒, 如旧存档),
@@ -919,6 +934,129 @@ impl WindowAggregator {
         Some(out)
     }
 
+    /// 一根已归一的预热日线是否该采用。`first`、`last` 是随后要喂入的基础数据的首、
+    /// 末时间戳(`last` 未知为 `None`)。早于 `first` 的采用; 基础数据第一根 bar 所在
+    /// 的那个交易日, 在基础数据已走完这一天(`last` 不早于该日收盘)时也采用 —— 基础
+    /// 数据常从盘中开始, 这一天以日线为准, 调用方须随后 [`Self::set_seed_floor`]。
+    pub fn seed_admitted(seed: &Bar, first: i64, last: Option<i64>) -> bool {
+        seed.timestamp < first
+            || (last.is_some_and(|l| l >= seed.timestamp)
+                && seed.interval_start.is_none_or(|start| start < first))
+    }
+
+    /// 记下预热日线已覆盖到的时刻(见 `seed_floor` 字段)。
+    pub fn set_seed_floor(&mut self, symbol: &str, timestamp: i64) {
+        self.seed_floor.insert(symbol.to_string(), timestamp);
+    }
+
+    /// 打开预热日线账本(只开不关): 之后 [`Self::record_seed`] 才真正记账。
+    pub fn enable_seed_ledger(&mut self) {
+        self.keep_seed_ledger = true;
+    }
+
+    /// 把一根已归一的预热日线记入账本(未打开账本时不做事)。
+    pub fn record_seed(&mut self, seed: &Bar) {
+        if !self.keep_seed_ledger {
+            return;
+        }
+        let ledger = self.seed_ledger.entry(seed.symbol.clone()).or_default();
+        if ledger
+            .last()
+            .is_none_or(|last| last.timestamp < seed.timestamp)
+        {
+            ledger.push(seed.clone());
+            if ledger.len() > SEED_LEDGER_LIMIT {
+                let excess = ledger.len() - SEED_LEDGER_LIMIT;
+                ledger.drain(..excess);
+            }
+        }
+    }
+
+    /// 基础 bar 并入账本里正在形成的那一天; 换日时把上一天记入账本。
+    fn track_ledger(&mut self, bar: &Bar, point: i64) {
+        let Some(span) = self.day_for(&bar.symbol, point) else {
+            return;
+        };
+        if let Some(forming) = self.ledger_forming.get_mut(&bar.symbol)
+            && forming.timestamp == span.label
+        {
+            if bar.high > forming.high {
+                forming.high = bar.high;
+            }
+            if bar.low < forming.low {
+                forming.low = bar.low;
+            }
+            forming.close = bar.close;
+            forming.volume += bar.volume;
+            return;
+        }
+        let day = Bar {
+            timestamp: span.label,
+            open: bar.open,
+            high: bar.high,
+            low: bar.low,
+            close: bar.close,
+            volume: bar.volume,
+            symbol: bar.symbol.clone(),
+            extra: HashMap::new(),
+            freq: None,
+            interval_start: span.prev_label,
+        };
+        if let Some(done) = self.ledger_forming.insert(bar.symbol.clone(), day) {
+            self.record_seed(&done);
+        }
+    }
+
+    /// 历史被整体替换后, 用账本重建某品种的日线、周线、月线窗口: 返回闭合的窗口 bar。
+    ///
+    /// 须在该品种的窗口历史已清空、在形成窗口已丢弃之后, 新的基础 bar 喂入之前调用。
+    /// `boundary`、`through` 是新基础数据首、末两根 bar 的时间戳: 账本里按
+    /// [`Self::seed_admitted`] 不采用的日线丢弃(那些交易日由新基础数据聚合)。`fresh`
+    /// 给出时先用它整体换掉该品种的账本(重新拉取的日线, 复权口径与新基础数据一致)。
+    /// 该品种没做过预热且没给 `fresh` 时返回空。
+    pub fn reseed(
+        &mut self,
+        symbol: &str,
+        boundary: i64,
+        through: i64,
+        fresh: Option<Vec<Bar>>,
+    ) -> Vec<Bar> {
+        self.seed_floor.remove(symbol);
+        if let Some(mut fresh) = fresh {
+            self.ledger_forming.remove(symbol);
+            fresh.sort_by_key(|b| b.timestamp);
+            let mut ledger: Vec<Bar> = Vec::with_capacity(fresh.len());
+            for bar in &fresh {
+                if let Some(seed) = self.normalize_daily_seed(bar)
+                    && ledger
+                        .last()
+                        .is_none_or(|last| last.timestamp < seed.timestamp)
+                {
+                    ledger.push(seed);
+                }
+            }
+            self.keep_seed_ledger = true;
+            self.seed_ledger.insert(symbol.to_string(), ledger);
+        } else if let Some(done) = self.ledger_forming.remove(symbol) {
+            self.record_seed(&done);
+        }
+        let Some(ledger) = self.seed_ledger.get_mut(symbol) else {
+            return Vec::new();
+        };
+        ledger.retain(|b| Self::seed_admitted(b, boundary, Some(through)));
+        let seeds = ledger.clone();
+        if let Some(last) = seeds.last()
+            && last.timestamp >= boundary
+        {
+            self.seed_floor.insert(symbol.to_string(), last.timestamp);
+        }
+        let mut closed = Vec::new();
+        for seed in &seeds {
+            closed.extend(self.update_seed(seed));
+        }
+        closed
+    }
+
     /// 喂入一根预热日线(须先经 [`Self::normalize_daily_seed`] 归一, 同一品种按时间
     /// 升序), 返回闭合的窗口 bar。只喂日线、周线、月线订阅: 日线推不出日内窗口。
     /// 末尾在形成的周、月窗口留在聚合器里, 由随后的基础 bar 接着并入。
@@ -940,8 +1078,16 @@ impl WindowAggregator {
         let end = bar_end(bar);
         let base_known =
             self.seed_mode || self.base_interval_min.is_some() || bar.interval_start.is_some();
+        let covered = !self.seed_mode
+            && self
+                .seed_floor
+                .get(&bar.symbol)
+                .is_some_and(|floor| bar.timestamp <= *floor);
         if !self.seed_mode {
             self.check_out_of_block(&bar.symbol, point, bar.timestamp);
+            if !covered && self.keep_seed_ledger && self.seed_ledger.contains_key(&bar.symbol) {
+                self.track_ledger(bar, point);
+            }
         }
         if !base_known && self.warn_deferred_close && !self.deferred_close_warned {
             self.deferred_close_warned = true;
@@ -962,6 +1108,9 @@ impl WindowAggregator {
             }
             let freq = self.subscriptions[idx].freq;
             if self.seed_mode && freq.period_seconds().is_some() {
+                continue;
+            }
+            if covered && freq.period_seconds().is_none() {
                 continue;
             }
             let freq_label = self.subscriptions[idx].freq_label.clone();
@@ -1421,6 +1570,102 @@ mod tests {
         let month = a.current("S", "1mon").unwrap();
         assert_eq!(month.open, Decimal::from(4));
         assert_eq!(month.volume, Decimal::from(40));
+    }
+
+    #[test]
+    fn reseed_rebuilds_windows_from_ledger_and_tracked_days() {
+        let mut a = resolved_agg(&[("1d", None), ("1w", None)], vec![], "S", AssetType::Stock);
+        a.enable_seed_ledger();
+        // 预热日线 01-02 ～ 01-04
+        for d in [2, 3, 4] {
+            let seed = a
+                .normalize_daily_seed(&bar(ns(2024, 1, d, 15, 0), i64::from(d), "S"))
+                .unwrap();
+            a.record_seed(&seed);
+            a.update_seed(&seed);
+        }
+        // 运行中: 01-05、01-08 的分钟线(账本接着记这两天)
+        a.update(&bar(ns(2024, 1, 5, 9, 31), 50, "S"));
+        a.update(&bar(ns(2024, 1, 5, 15, 0), 51, "S"));
+        a.update(&bar(ns(2024, 1, 8, 9, 31), 80, "S"));
+        // 历史整体替换: 新基础数据从 01-08 09:31 起
+        a.discard_forming("S");
+        let closed = a.reseed("S", ns(2024, 1, 8, 9, 31), ns(2024, 1, 8, 9, 31), None);
+        let got: Vec<(Option<&str>, i64, Decimal)> = closed
+            .iter()
+            .map(|b| (b.freq.as_deref(), b.timestamp, b.close))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (Some("1d"), ns(2024, 1, 2, 15, 0), Decimal::from(2)),
+                (Some("1d"), ns(2024, 1, 3, 15, 0), Decimal::from(3)),
+                (Some("1d"), ns(2024, 1, 4, 15, 0), Decimal::from(4)),
+                (Some("1d"), ns(2024, 1, 5, 15, 0), Decimal::from(51)),
+                (Some("1w"), ns(2024, 1, 5, 15, 0), Decimal::from(51)),
+            ],
+            "01-05 来自账本里由分钟线攒出的日线, 01-08 不早于新数据起点被丢弃"
+        );
+        assert_eq!(closed[3].volume, Decimal::from(20));
+        // 没做过预热的品种不重建
+        assert!(
+            a.reseed("T", ns(2024, 1, 8, 9, 31), ns(2024, 1, 8, 9, 31), None)
+                .is_empty()
+        );
+        // 重新拉取的日线整体换掉账本
+        a.discard_forming("S");
+        let fresh = vec![bar(ns(2024, 1, 5, 15, 0), 500, "S")];
+        let closed = a.reseed(
+            "S",
+            ns(2024, 1, 8, 9, 31),
+            ns(2024, 1, 8, 9, 31),
+            Some(fresh),
+        );
+        assert_eq!(closed.len(), 2);
+        assert_eq!(closed[0].close, Decimal::from(500));
+    }
+
+    #[test]
+    fn seed_covers_first_base_day_when_base_starts_mid_day() {
+        let mut a = resolved_agg(&[("1d", None), ("1h", None)], vec![], "S", AssetType::Stock);
+        // 基础数据从 01-03 14:59 起、走到 01-04: 01-03 这一天以日线为准
+        let first = ns(2024, 1, 3, 14, 59);
+        let last = ns(2024, 1, 4, 9, 31);
+        let mut closed = Vec::new();
+        for d in [2, 3, 4] {
+            let seed = a
+                .normalize_daily_seed(&bar(ns(2024, 1, d, 15, 0), i64::from(d), "S"))
+                .unwrap();
+            if WindowAggregator::seed_admitted(&seed, first, Some(last)) {
+                a.set_seed_floor("S", seed.timestamp);
+                closed.extend(a.update_seed(&seed));
+            }
+        }
+        let days: Vec<i64> = closed.iter().map(|b| b.timestamp).collect();
+        assert_eq!(
+            days,
+            vec![ns(2024, 1, 2, 15, 0), ns(2024, 1, 3, 15, 0)],
+            "01-04 未走完, 不采用它的日线"
+        );
+        // 01-03 的基础 bar 不再并入日线窗口, 但照常聚合小时线
+        let mut later = Vec::new();
+        later.extend(a.update(&bar(first, 30, "S")));
+        later.extend(a.update(&bar(ns(2024, 1, 3, 15, 0), 31, "S")));
+        later.extend(a.update(&bar(ns(2024, 1, 4, 9, 31), 40, "S")));
+        later.extend(a.update(&bar(ns(2024, 1, 5, 9, 31), 50, "S")));
+        let daily: Vec<(i64, Decimal)> = later
+            .iter()
+            .filter(|b| b.freq.as_deref() == Some("1d"))
+            .map(|b| (b.timestamp, b.open))
+            .collect();
+        assert_eq!(daily, vec![(ns(2024, 1, 4, 15, 0), Decimal::from(40))]);
+        assert!(later.iter().any(|b| b.freq.as_deref() == Some("1h")));
+        // 基础数据没走完第一天: 那一天的日线不采用
+        let seed = a
+            .normalize_daily_seed(&bar(ns(2024, 1, 3, 15, 0), 3, "S"))
+            .unwrap();
+        assert!(!WindowAggregator::seed_admitted(&seed, first, Some(first)));
+        assert!(!WindowAggregator::seed_admitted(&seed, first, None));
     }
 
     #[test]

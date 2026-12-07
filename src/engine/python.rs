@@ -1086,14 +1086,27 @@ impl Engine {
     /// 日线丢弃(那一天由基础数据自己聚合, 不能算两遍)。
     ///
     /// :param bars: 日线列表(各品种可交错, 内部按时间排序)
+    /// :param before: 品种 -> 截止时间戳(UTC 纳秒): 该品种不早于它的日线丢弃。给出的
+    ///     品种以它为准, 其余品种按行情源第一个事件(实盘数据源不截断)
+    /// :param keep_ledger: 保留预热日线账本, 供会话中 `replace_bar_history` 重建
+    ///     窗口历史(实盘会话传 True)
+    /// :param through: 品种 -> 随后要灌入的基础历史的末尾时间戳。给出时, `before`
+    ///     所在的那个交易日若已被基础历史走完, 该日的日线也采用, 并且该日的基础 bar
+    ///     不再并入日线、周线、月线窗口(基础历史常从盘中开始, 这一天以日线为准)
     /// :return: `(闭合的窗口 bar 序列, 因不早于基础数据而丢弃的根数, 因不是交易日、
     ///     无法归属或同品种时间不递增而跳过的根数)`
     /// :raises ValueError: 会话解析器构造失败(sessions / trading_calendar 配置错误)
+    #[pyo3(signature = (bars, before=None, keep_ledger=false, through=None))]
     pub fn preload_window_history(
         &mut self,
         mut bars: Vec<Bar>,
+        before: Option<HashMap<String, i64>>,
+        keep_ledger: bool,
+        through: Option<HashMap<String, i64>>,
     ) -> PyResult<(Vec<Bar>, usize, usize)> {
         self.ensure_session_resolver()?;
+        let before = before.unwrap_or_default();
+        let through = through.unwrap_or_default();
         let boundary = if self.state.feed.is_live() {
             None
         } else {
@@ -1109,6 +1122,9 @@ impl Engine {
             .window_aggregator
             .write()
             .expect("window_aggregator 写锁被污染");
+        if keep_ledger {
+            aggregator.enable_seed_ledger();
+        }
         let mut last_seen: HashMap<String, i64> = HashMap::new();
         let mut events = Vec::new();
         let (mut clipped, mut skipped) = (0usize, 0usize);
@@ -1117,9 +1133,16 @@ impl Engine {
                 skipped += 1;
                 continue;
             };
-            if boundary.is_some_and(|b| seed.timestamp >= b) {
-                clipped += 1;
-                continue;
+            let limit = before.get(&seed.symbol).copied().or(boundary);
+            if let Some(first) = limit {
+                let last = through.get(&seed.symbol).copied();
+                if !crate::data::WindowAggregator::seed_admitted(&seed, first, last) {
+                    clipped += 1;
+                    continue;
+                }
+                if seed.timestamp >= first {
+                    aggregator.set_seed_floor(&seed.symbol, seed.timestamp);
+                }
             }
             if last_seen
                 .get(&seed.symbol)
@@ -1129,6 +1152,7 @@ impl Engine {
                 continue;
             }
             last_seen.insert(seed.symbol.clone(), seed.timestamp);
+            aggregator.record_seed(&seed);
             for window_bar in aggregator.update_seed(&seed) {
                 buffer.update_window(&window_bar);
                 events.push(window_bar);

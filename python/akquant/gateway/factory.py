@@ -107,4 +107,5 @@ def create_gateway_bundle(
         # 历史属于行情侧: 混搭(如 klinedata 行情 + middleware 交易)时随行情
         # bundle 保留, 否则自动预加载在最常见的组合里静默失效。
         history_provider=market_bundle.history_provider,
+        period_history_provider=market_bundle.period_history_provider,
     )

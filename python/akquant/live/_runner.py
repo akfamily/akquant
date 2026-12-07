@@ -80,6 +80,12 @@ from ..strategy_run_info import (
 from ..strategy_runtime_config import apply_strategy_runtime_config
 from ..strategy_window import configure_engine_window_subscriptions
 from ..utils import format_metric_value
+from ..window_preload import (
+    SEED_FREQ,
+    auto_window_preload_days,
+    normalize_window_preload,
+    seedable_window_freqs,
+)
 from ._gateway_setup import (
     start_gateway_thread,
 )
@@ -507,6 +513,7 @@ class LiveRunner:
         session_tag: Optional[str] = None,
         preload_history: Any = None,
         preload_bars: Optional[int] = None,
+        window_preload: Optional[Mapping[str, Any]] = None,
         sessions: Optional[SessionsArg] = None,
         trading_calendar: Optional[Iterable[Any]] = None,
         timezone: Optional[str] = DEFAULT_INPUT_TIMEZONE,
@@ -699,6 +706,7 @@ class LiveRunner:
         self.session_tag = session_tag
         self.preload_history = preload_history
         self.preload_bars = validate_preload_bars(preload_bars)
+        self.window_preload = window_preload
         self.history_refresh = validate_history_refresh(history_refresh)
         self.history_refresh_timeout = validate_history_refresh_timeout(
             history_refresh_timeout
@@ -942,11 +950,14 @@ class LiveRunner:
         # 调用方没给 preload_history 时, 由行情源的 history_provider 自动补
         # (同一条灌入路径, 只是数据来源不同)。
         preload_targets = [strategy_instance, *slot_strategy_instances.values()]
+        window_seed = self._resolve_window_seed(preload_targets, bundle, symbols)
         auto_bars = self._resolve_auto_preload(preload_targets, bundle, symbols)
         if auto_bars is None:
-            self._apply_preload_history(preload_targets)
+            self._apply_preload_history(preload_targets, window_seed=window_seed)
         else:
-            self._apply_preload_history(preload_targets, preload=auto_bars, auto=True)
+            self._apply_preload_history(
+                preload_targets, preload=auto_bars, auto=True, window_seed=window_seed
+            )
         # Broker callbacks + submit/state/cancel overrides are broker_live-only.
         # A non-broker_live run (e.g. paper) uses simulated execution, so must not
         # route submit/reads/cancel to a real trader gateway even if one was built.
@@ -1332,7 +1343,135 @@ class LiveRunner:
             provider=provider,
             symbols=list(symbols),
             timeout=self.history_refresh_timeout,
+            # 启动时自动拉过日线预热窗口的会话: 刷新时同样重拉日线(复权口径一致)。
+            window_provider=getattr(bundle, "period_history_provider", None),
+            window_days=int(getattr(self, "_window_seed_days", 0) or 0),
+            window_seeded=bool(getattr(self, "_window_seeded", False)),
         )
+
+    def _resolve_window_seed(
+        self,
+        strategies: list[Strategy],
+        bundle: Any,
+        symbols: list[str],
+    ) -> Optional[list[Bar]]:
+        """取给日线、周线、月线窗口预热用的日线.
+
+        显式 ``window_preload`` 优先; 否则在行情源提供 ``period_history_provider``、
+        且有策略订阅了这些窗口时自动拉取(``preload_bars=0`` 关闭)。失败一律告警、
+        照常启动。
+
+        :return: 日线列表; ``None`` 表示不预热窗口。
+        """
+        extra = self._runner_log_extra(phase="live")
+        freqs = seedable_window_freqs(strategies)
+        explicit = getattr(self, "window_preload", None)
+        if explicit is not None:
+            bars = normalize_window_preload(
+                explicit, set(symbols), self._session_timezone()
+            )
+            if not freqs:
+                logger.warning(
+                    "window_preload 已给出, 但没有策略订阅日线、周线或月线窗口"
+                    '(subscribe_bars("1d" / "1w" / "1mon")): 本次不预热窗口',
+                    extra=extra,
+                )
+                return None
+            if not bars:
+                logger.warning(
+                    "window_preload['1d'] 里没有本会话标的的日线: 本次不预热窗口",
+                    extra=extra,
+                )
+                return None
+            return bars
+        provider = getattr(bundle, "period_history_provider", None)
+        if provider is None or not freqs or getattr(self, "preload_bars", None) == 0:
+            return None
+        count = auto_window_preload_days(strategies, freqs)
+        try:
+            bars = list(provider(list(symbols), SEED_FREQ, count))
+        except Exception as exc:  # noqa: BLE001 - 预热失败不阻止启动
+            logger.warning(
+                "period_history_provider 拉取日线失败, 本次不预热 %s 窗口: %s: %s",
+                sorted(freqs),
+                type(exc).__name__,
+                exc,
+                extra=extra,
+            )
+            return None
+        # 开盘前自动刷新历史时按同样的根数重拉日线。
+        self._window_seed_days = count
+        wanted = set(symbols)
+        bars = [bar for bar in bars if str(bar.symbol) in wanted]
+        if not bars:
+            logger.info(
+                "period_history_provider 未返回日线(每标的请求 %s 根), 本次不预热 "
+                "%s 窗口",
+                count,
+                sorted(freqs),
+                extra=extra,
+            )
+            return None
+        logger.info(
+            "自动预热窗口: 订阅周期 %s, %s 个标的, 每标的请求 %s 根日线, 实得 %s 根",
+            sorted(freqs),
+            len(symbols),
+            count,
+            len(bars),
+            extra=extra,
+        )
+        return bars
+
+    def _seed_window_history(
+        self, window_seed: list[Bar], base_bars: Sequence[Bar]
+    ) -> list[Bar]:
+        """用日线预热窗口历史, 返回闭合出的窗口 bar 序列(失败告警、返回空).
+
+        每个标的只取早于它第一根基础预热 bar 的日线(那之后的交易日由基础 bar
+        聚合), 外加第一根基础预热 bar 所在的交易日 —— 基础预热常从盘中开始, 那一天
+        只要已被基础预热走完就以日线为准。没有基础预热的标的取早于当前时刻的。
+        """
+        now_ns = time.time_ns()
+        before: Dict[str, int] = {str(bar.symbol): now_ns for bar in window_seed}
+        through: Dict[str, int] = {}
+        for bar in base_bars:
+            symbol, stamp = str(bar.symbol), int(bar.timestamp)
+            if stamp < before.get(symbol, now_ns):
+                before[symbol] = stamp
+            if stamp > through.get(symbol, -1):
+                through[symbol] = stamp
+        extra = self._runner_log_extra(phase="live")
+        try:
+            events, clipped, skipped = self.engine.preload_window_history(
+                window_seed, before, True, through
+            )
+        except Exception as exc:  # noqa: BLE001 - 预热失败不阻止启动
+            logger.warning(
+                "用日线预热窗口历史失败, 本次不预热: %s: %s",
+                type(exc).__name__,
+                exc,
+                extra=extra,
+            )
+            return []
+        if skipped:
+            logger.warning(
+                "窗口预热: %s 根日线被跳过(只有日期但不是交易日、超出交易日历范围, "
+                "或同一标的同一交易日重复)",
+                skipped,
+                extra=extra,
+            )
+        self._window_seeded = True
+        counts: Dict[str, int] = {}
+        for event in events:
+            counts[str(event.freq)] = counts.get(str(event.freq), 0) + 1
+        logger.info(
+            "窗口历史预热完成: 写入 %s(另有 %s 根日线不早于基础历史的起点, 由基础 "
+            "K 线聚合)",
+            ", ".join(f"{freq} {n} 根" for freq, n in sorted(counts.items())) or "0 根",
+            clipped,
+            extra=extra,
+        )
+        return list(events)
 
     def _resolve_auto_preload(
         self,
@@ -1409,6 +1548,7 @@ class LiveRunner:
         strategies: list[Strategy],
         preload: Any = None,
         auto: bool = False,
+        window_seed: Optional[list[Bar]] = None,
     ) -> None:
         """会话启动前把调用方给的历史 bar 灌进引擎, 并把回放序列交给各策略.
 
@@ -1436,41 +1576,64 @@ class LiveRunner:
         :param auto: 数据来自 ``history_provider`` 自动预加载。此时规范化阶段
             的 fail-fast(如标的一个都对不上)降级为告警、不预加载 —— 那是行情
             源的数据问题, 不是调用方的配置错, 不该挡住启动(设计 H4)。
+        :param window_seed: 给日线、周线、月线窗口预热的日线(见
+            ``_resolve_window_seed``)。先于基础历史灌入: 窗口聚合器按时间先吃
+            日线, 再由基础 bar 接着并入在形成的周、月窗口; 回放序列里窗口预热
+            产出的窗口 bar 排在最前。
         """
         if preload is None:
             preload = getattr(self, "preload_history", None)
-        if preload is None:
+        result = None
+        if preload is not None:
+            try:
+                result = normalize_preload_history(
+                    preload,
+                    self._subscribed_symbol_set(),
+                    time.time_ns(),
+                    tz=self._session_timezone(),
+                )
+            except ValueError as exc:
+                if not auto:
+                    raise
+                logger.warning(
+                    "history_provider 返回的历史无法使用, 本次不预加载: %s",
+                    exc,
+                    extra=self._runner_log_extra(phase="live"),
+                )
+            if result is not None and not result.bars:
+                result = None
+        if result is None and not window_seed:
             return
-        try:
-            result = normalize_preload_history(
-                preload,
-                self._subscribed_symbol_set(),
-                time.time_ns(),
-                tz=self._session_timezone(),
+        base_depth = result.depth if result is not None else 0
+        seed_depth = 0
+        if window_seed:
+            per_symbol: Dict[str, int] = {}
+            for bar in window_seed:
+                per_symbol[str(bar.symbol)] = per_symbol.get(str(bar.symbol), 0) + 1
+            seed_depth = max(per_symbol.values())
+        depth = max(base_depth, seed_depth)
+        self.engine.configure_history_depth(max(depth, _DEFAULT_HISTORY_CAPACITY))
+        events: list[Bar] = []
+        if window_seed:
+            events.extend(
+                self._seed_window_history(
+                    window_seed, result.bars if result is not None else ()
+                )
             )
-        except ValueError as exc:
-            if not auto:
-                raise
-            logger.warning(
-                "history_provider 返回的历史无法使用, 本次不预加载: %s",
-                exc,
-                extra=self._runner_log_extra(phase="live"),
-            )
-            return
-        if result is None or not result.bars:
-            return
-        self.engine.configure_history_depth(
-            max(result.depth, _DEFAULT_HISTORY_CAPACITY)
-        )
-        events = self.engine.preload_history(result.bars)
         # 多个策略共享同一个 dict: 首根实盘 bar 的重叠检查按标的只报一次。
-        overlap_guard = dict(result.last_timestamp_ns)
+        overlap_guard: Dict[str, int] = {}
+        if result is not None:
+            events.extend(self.engine.preload_history(result.bars))
+            overlap_guard = dict(result.last_timestamp_ns)
+        if not events:
+            return
         for strategy in strategies:
             current = int(getattr(strategy, "_history_depth", 0) or 0)
-            if result.depth > current:
-                strategy.set_history_depth(result.depth)
+            if depth > current:
+                strategy.set_history_depth(depth)
             strategy._preload_events = events
-            strategy._preload_overlap_guard = overlap_guard
+            if overlap_guard:
+                strategy._preload_overlap_guard = overlap_guard
         # 指标回放统一排在主策略 on_start 之后: slot 的 on_start 先于主策略
         # (后者由 Rust 在 engine.run() 内触发), 若 slot 在自己 on_start 末尾就
         # 回放, 主策略 on_start 里的同名 self.I 还没登记, slot 的预热点会以
@@ -1481,6 +1644,8 @@ class LiveRunner:
             slot_strategy._defer_preload_replay = True
         if slot_strategies:
             main_strategy._preload_followers = list(slot_strategies)
+        if result is None:
+            return
         self._preload_result = result
         logger.info(
             "历史预热完成: %s 个标的, 每标的最多 %s 根, 回放事件 %s 个",
