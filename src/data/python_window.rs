@@ -19,7 +19,7 @@ use std::sync::Arc;
 /// ``subscribe_bars`` 相同。bar 落在品种时段表全部交易块之外时(如期货误用股票时段表),
 /// 每个品种告警一次。
 ///
-/// :param freq: 窗口周期, ``"Nmin"`` / ``"Nh"`` / ``"1d"``。
+/// :param freq: 窗口周期, ``"Nmin"`` / ``"Nh"`` / ``"1d"`` / ``"1w"`` / ``"1mon"``。
 /// :param session_windows: 手写本地交易时段 ``[(start, end), ...]``(``"HH:MM"``),
 ///     给定则覆盖时段表; ``end`` 早于 ``start`` 表示跨午夜。
 /// :param base_interval_min: 基础 bar 周期(分钟)。给定(或 bar 带 ``interval_start``)

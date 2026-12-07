@@ -2214,6 +2214,8 @@ class Strategy:
             and active_start_time_ns is not None
             and int(getattr(bar, "timestamp", active_start_time_ns))
             < int(active_start_time_ns)
+            # 引导只覆盖基础周期指标; 窗口 bar 驱动的 freq 指标没有被引导过。
+            and getattr(bar, "freq", None) is None
         ):
             return
         is_tick_payload = isinstance(bar, Tick)
@@ -3126,8 +3128,9 @@ class Strategy:
 
         必须在 ``__init__`` 里调用。回测与实盘同一份代码。
 
-        :param freq: ``"5min"`` / ``"15min"`` / ``"1h"`` / ``"1d"``
-            (整数分钟、整数小时或 1d)
+        :param freq: ``"5min"`` / ``"15min"`` / ``"1h"`` / ``"1d"`` / ``"1w"`` /
+            ``"1mon"``(整数分钟、整数小时、1d、1w 或 1mon)。周线、月线按交易日
+            所在的自然周、自然月分组, 时间戳为该周/月最后一个交易日的收盘时刻
         :param callback: 窗口闭合时的回调; 省略则调用 :meth:`on_window_bar`
         :param symbols: 只对这些标的聚合; 省略覆盖本次运行的全部标的
         :param session_windows: 本地交易时段

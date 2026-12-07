@@ -62,13 +62,17 @@ Key API:
 
 - `subscribe_bars(freq, callback=None, symbols=None, *, session_windows=None)`:
   declares a subscription. `freq` accepts integer minutes (`"Nmin"`), integer
-  hours (`"Nh"`), or daily (`"1d"`). `symbols=None` means all symbols. Without
+  hours (`"Nh"`), daily (`"1d"`), weekly (`"1w"`), or monthly (`"1mon"`). `symbols=None` means all symbols. Without
   `session_windows` (recommended), windows are split by the trading blocks of
   the symbol's session table: the opening call auction joins the morning block
   (A-shares 09:15–11:30) and the closing call auction shares the afternoon
   continuous block (13:00–15:00); intraday windows never span blocks: the built-in stock, fund and option session tables count from the start of continuous trading in each block and merge the opening call auction into the first window (A-share 1h: 10:30, 11:30, 14:00, 15:00, as charting software does); other session tables (futures, custom) label by the local clock ceiled to the period, never past the block end (index futures 1h: 10:00, 11:00, 11:30, 14:00, 15:00); daily windows
   are split by trading day (night sessions belong to the next trading day) and
-  labelled with the trading day's close. Hand-write `session_windows` only to
+  labelled with the trading day's close; weekly and monthly windows group
+  trading days by calendar week (starting Monday) and calendar month and are
+  labelled with the close of the last trading day of that week or month (a
+  holiday-shortened week is labelled on its last trading day), and a Friday
+  night session follows its trading day into the next week. Hand-write `session_windows` only to
   override the session table.
 - `callback`: when omitted, closed window bars are routed to the strategy's
   `on_window_bar(bar)`; passing a specific function (as in example 14's
@@ -107,11 +111,47 @@ When a window closes depends on whether the **base data frequency**
   depends solely on whether the base frequency is known. Example 14 passes
   `run_backtest(freq="1min")`, so its windows close immediately.
 
+## Warming up daily, weekly and monthly windows from daily bars
+
+By default window history can only be aggregated from base bars while running: with 1-minute base data, a 20-period indicator on monthly bars needs 20 months of minute data before it has a value. A backtest can supply that history from ready-made daily bars instead:
+
+```python
+run_backtest(
+    data=minute_data,            # only needs to cover the backtest range
+    freq="1min",
+    strategy=MyStrategy,
+    window_preload={"1d": daily_data},   # daily bars before the backtest range
+)
+```
+
+- The only accepted key is `"1d"`. Daily bars can produce weekly and monthly bars; weekly bars cannot produce monthly ones (a week may span two months), and intraday windows such as hourly need little history, so warm those up with base data (pass base data from before `start_time`).
+- Data shapes: a long table with a symbol column, `{symbol: DataFrame}` or `List[Bar]`; a single DataFrame without a symbol column requires `symbols` to name exactly one symbol. Date-only daily bars are treated as stamped at that trading day's close; other stamps are assigned to the trading day they fall in.
+- Effect: writes `"1d"` window history, aggregates `"1w"` and `"1mon"` windows into history, and drives `self.I(..., freq=)` indicators. It fires no `on_bar` / `on_window_bar` callbacks, matches no orders, writes no base-interval history and does not count toward `warmup_period`.
+- Seam: daily bars not earlier than the first base bar are dropped; those trading days are aggregated from base data and are never counted twice. The weekly and monthly windows still forming at the seam are kept and continued by base bars. For example, with daily bars through Tuesday and minute bars from Wednesday, the weekly bar closing on Friday covers all five days.
+- With several symbols the cut is made at the earliest base bar across all of them: a symbol whose base data starts later does not get the daily bars in between.
+- Missing trading days between the daily bars and the base data raise no error; the window history simply lacks those days.
+- Price adjustment and units must match the base data; the framework does not check.
+- Date-only bars on non-trading days and bars outside the trading calendar are skipped with a warning.
+- Only `run_backtest` supports this for now; `run_live` and `run_from_checkpoint` do not.
+
 ## Limits
 
-- `freq` only accepts integer minutes (`"Nmin"`), integer hours (`"Nh"`), and
-  daily (`"1d"`) — no seconds, weekly, or monthly periods; use
-  `feed.resample` for those.
+- `freq` only accepts integer minutes (`"Nmin"`), integer hours (`"Nh"`),
+  daily (`"1d"`), weekly (`"1w"`), and monthly (`"1mon"`) — no seconds,
+  multi-week, multi-month, quarterly, or yearly periods; use `feed.resample`
+  for those. Month cannot be written as `"1m"` or `"1M"`.
+- Weekly and monthly windows rely on the trading calendar to know the last
+  trading day of the week or month: they close immediately at that day's close
+  (or at that day's end-of-day when data stops before the close). Without a
+  usable calendar (e.g. beyond calendar coverage) they fall back to grouping
+  by the local date's week or month, labelled with the close of the trading
+  day of the last base bar, and close only when the first bar of the next week
+  or month arrives.
+- An unfinished weekly or monthly window force-closed at the end of a backtest
+  or session keeps the label of the last trading day of that week or month,
+  which may be later than the last base bar.
+- When the base data itself is weekly, monthly, quarterly, or yearly
+  (`run_backtest(freq="1w")` etc.), window periods cannot be declared.
 - The window period must be strictly greater than the base data frequency, or
   `subscribe_bars` raises `ValueError` at engine configuration time.
 - Multiple subscriptions of the same period with overlapping symbol scopes

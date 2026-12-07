@@ -113,6 +113,7 @@ from ..strategy_window import (
     freeze_window_subscriptions,
 )
 from ..utils.inspector import infer_warmup_period
+from ..window_preload import apply_window_preload
 from .fill_mode import FillMode
 from .result import BacktestResult
 from .tick_input import (
@@ -3523,6 +3524,7 @@ def run_backtest(
     simulate_ticks: bool = False,
     run_info: Optional[Mapping[str, Any]] = None,
     pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
+    window_preload: Optional[Mapping[str, Any]] = None,
     **kwargs: Any,
 ) -> BacktestResult:
     """
@@ -3585,6 +3587,13 @@ def run_backtest(
         (开盘价、两个极值、收盘价)驱动 ``on_tick``。``on_tick`` 里下的单按模拟
         tick 撮合; ``on_bar`` 等处下的单仍按 K 线撮合, 结果与关闭时相同。数据里
         已有真实 tick 时不能使用。精度上限见文档。
+    :param window_preload: 用现成的日线给 ``subscribe_bars("1d" / "1w" / "1mon")``
+        的窗口预热, 形如 ``{"1d": 日线数据}``(数据为 DataFrame、``{symbol: DataFrame}``
+        或 ``List[Bar]``; 只有日期的日线按交易日收盘时刻处理)。基础数据第一根 bar
+        之前的日线写入日线窗口历史并聚合出周线、月线窗口, 同时推进
+        ``self.I(..., freq=)`` 指标; 不早于基础数据第一根 bar 的日线丢弃, 衔接处
+        在形成的周、月窗口由基础 bar 接着并入。不触发回调、不撮合、不写基础周期
+        历史。键只能是 ``"1d"``。
     :param run_info: 运行信息(可选), 策略经只读的 ``self.run_info`` 读取。键为字符串,
         值为 str/int/float/bool/None 及由它们组成的 list/tuple/dict; 其他类型报
         ``TypeError``, NaN/无穷大报 ``ValueError``。框架不解释其中的键, 深拷贝后
@@ -6112,6 +6121,23 @@ def run_backtest(
     if effective_depth > 0:
         for current_strategy in all_strategy_instances:
             current_strategy.set_history_depth(effective_depth)
+
+    # 7.4 用日线给日线、周线、月线窗口预热。排在基础周期指标引导(7.5)之前:
+    # 引导之后, 早于 start_time 的 bar 不再推进增量指标。
+    if window_preload is not None:
+        apply_window_preload(
+            engine,
+            all_strategy_instances,
+            window_preload,
+            allowed_symbols=(
+                set(effective_symbols)
+                if symbols_explicit and effective_symbols
+                else None
+            ),
+            tz=timezone,
+            history_depth=max(int(effective_depth), int(history_depth)),
+            logger=logger,
+        )
 
     # 7.5 Prepare Indicators (Precompute mode only)
     if data_map_for_indicators:

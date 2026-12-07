@@ -913,6 +913,28 @@ impl SessionResolver {
         self.calendar_for(&schedule).before(day)
     }
 
+    /// `day` 是否为品种所用交易日历上的交易日。
+    pub fn is_trading_day_for(
+        &self,
+        symbol: &str,
+        asset_type: Option<AssetType>,
+        day: NaiveDate,
+    ) -> bool {
+        let schedule = self.schedule_for(symbol, asset_type);
+        self.calendar_for(&schedule).is_trading_day(day)
+    }
+
+    /// 品种所用交易日历上 `day` 的下一个交易日（超出日历范围时返回错误）。
+    pub fn next_trading_day(
+        &self,
+        symbol: &str,
+        asset_type: Option<AssetType>,
+        day: NaiveDate,
+    ) -> Result<NaiveDate, CalendarError> {
+        let schedule = self.schedule_for(symbol, asset_type);
+        self.calendar_for(&schedule).after(day)
+    }
+
     /// `set_active` 登记的标的资产类型（键按 `trim().lower()` 匹配）；未登记为 `None`。
     pub(crate) fn registered_asset_type(&self, symbol: &str) -> Option<AssetType> {
         self.asset_types

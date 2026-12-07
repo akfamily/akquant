@@ -17,7 +17,10 @@ from typing import Any, Callable, Iterable, Optional
 from .akquant import Bar, StrategyContext
 from .strategy_framework_hooks import call_window_bar_callback, ensure_framework_state
 
-_FREQ_RE = re.compile(r"^(\d+)(min|h|d)$")
+_FREQ_RE = re.compile(r"^(\d+)(min|h|d|w|mon)$")
+
+#: 日历窗口周期(长度不固定)的名义分钟数: 只用于与基础周期比高低。
+_CALENDAR_WINDOW_MINUTES = {"w": 7 * 1440, "mon": 31 * 1440}
 
 #: 回调定档前缀: 窗口回调期间 `_framework_current_callback` 取 "window:<freq>"。
 WINDOW_CALLBACK_PREFIX = "window:"
@@ -40,20 +43,29 @@ class WindowSubscription:
 def parse_window_freq(freq: Any) -> tuple[str, int]:
     """规范化周期并返回 (label, 总分钟数).
 
-    :raises ValueError: 非整数分钟/小时, 或非 '1d'
+    周线 ``'1w'``、月线 ``'1mon'`` 长度不固定, 返回名义分钟数(7 天、31 天)。
+
+    :raises ValueError: 非整数分钟/小时, 或非 '1d' / '1w' / '1mon'
     """
     text = str(freq).strip().lower()
     match = _FREQ_RE.match(text)
     if match is None:
         raise ValueError(
             f"subscribe_bars(freq={freq!r}) 无法解析: 仅支持整数分钟 'Nmin'、"
-            "整数小时 'Nh' 与日线 '1d'。秒级或周/月周期请改用 "
-            "akquant.feed_adapter 的 resample()"
+            "整数小时 'Nh'、日线 '1d'、周线 '1w' 与月线 '1mon'(月不能写成 m 或 M, "
+            "以免与分钟混淆)。秒级周期请改用 akquant.feed_adapter 的 resample()"
         )
     value = int(match.group(1))
     unit = match.group(2)
     if value <= 0:
         raise ValueError(f"subscribe_bars(freq={freq!r}) 数值必须为正")
+    if unit in _CALENDAR_WINDOW_MINUTES:
+        if value != 1:
+            name = "周" if unit == "w" else "月"
+            raise ValueError(
+                f"subscribe_bars(freq={freq!r}): {name}周期仅支持 '1{unit}'"
+            )
+        return text, _CALENDAR_WINDOW_MINUTES[unit]
     if unit == "d":
         if value != 1:
             raise ValueError(f"subscribe_bars(freq={freq!r}): 日周期仅支持 '1d'")
@@ -62,13 +74,19 @@ def parse_window_freq(freq: Any) -> tuple[str, int]:
 
 
 def base_interval_minutes(base_freq: Optional[str]) -> Optional[int]:
-    """把 ``self.freq`` 口径的基础周期转成分钟; 拿不到或不可解析返回 None."""
+    """把 ``self.freq`` 口径的基础周期转成分钟; 拿不到或不可解析返回 None.
+
+    周、月等日历周期长度不固定, 同样返回 None。
+    """
     if base_freq is None:
         return None
     try:
-        return parse_window_freq(base_freq)[1]
+        label, minutes = parse_window_freq(base_freq)
     except ValueError:
         return None
+    if label.endswith(tuple(_CALENDAR_WINDOW_MINUTES)):
+        return None
+    return minutes
 
 
 def _validate_sessions(
@@ -258,8 +276,8 @@ def _reject_calendar_base_freq(base_freq: Optional[str], window_freq: str) -> No
     if period is not None and period.calendar:
         raise ValueError(
             f"基础数据是日历周期 freq={base_freq!r}(周/月/季/年), 不支持再声明窗口"
-            f"周期 subscribe_bars({window_freq!r}) 或 I(freq=...): 窗口周期只能"
-            "由分钟、小时、日线聚合而来。请去掉窗口订阅, 或改用更细的基础数据"
+            f"周期 subscribe_bars({window_freq!r}) 或 I(freq=...): 窗口周期(含周线、"
+            "月线)只能由分钟、小时、日线聚合而来。请去掉窗口订阅, 或改用更细的基础数据"
         )
 
 
@@ -347,6 +365,13 @@ def on_window_bar_event(strategy: Any, bar: Bar, ctx: StrategyContext) -> None:
     if not matched:
         return
     if _is_before_active_start(strategy, int(bar.timestamp)):
+        # 用了 window_preload: 预热日线之后、start_time 之前由基础数据聚合出的窗口
+        # 同样推进按周期驱动的指标(不回调), 否则指标输入在这一段断档。
+        if strategy.__dict__.get("_window_preload_applied") and hasattr(
+            strategy, "_update_incremental_indicators"
+        ):
+            strategy._update_incremental_indicators(bar)
+            _flush_indicator_snapshots(strategy)
         return
     if hasattr(strategy, "_update_incremental_indicators"):
         strategy._update_incremental_indicators(bar)

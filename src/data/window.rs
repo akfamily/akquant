@@ -12,12 +12,17 @@
 //!   `interval_start` = 前一交易日收盘。
 //! - 基础 bar 归属按区间内一点 `ts - 1` 判断。
 //!
+//! - 周、月窗口(`1w`/`1mon`)按交易日所在的自然周(周一起)、自然月分组, 标签 = 该周/月
+//!   最后一个交易日的收盘, `interval_start` = 上一周/月最后一个交易日的收盘。夜盘 bar
+//!   随所属交易日归组(周五夜盘归下一周)。
+//!
 //! 没有解析器(或解析出错, 如日历越界)时退回本地时钟: 日内按 ceil 标签, 日线按
-//! 本地日期、标签取当日最后一根基础 bar 的时间戳。
+//! 本地日期、标签取当日最后一根基础 bar 的时间戳; 周、月按本地日期所在的周/月分组,
+//! 标签跟随最后一根基础 bar, 等下一周/月的第一根 bar 到达才闭合。
 //!
 //! 即时闭合: 基础周期已知(`base_interval_min`)或 bar 带 `interval_start` 时, bar 的
 //! 区间终点到达窗口标签即闭合; 否则等下一根落入新窗口的 bar 到达才闭合。
-use chrono::{Duration, NaiveDate, NaiveDateTime, NaiveTime};
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -37,15 +42,41 @@ pub enum WindowFreq {
     Minutes(u32),
     Hours(u32),
     Day,
+    Week,
+    Month,
+}
+
+/// 日历周期的单位: 长度不固定, 按交易日所在的自然周/月分组。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CalendarUnit {
+    Week,
+    Month,
+}
+
+impl CalendarUnit {
+    /// `day` 所在周期的首日(周一 / 当月 1 日), 作分组键。
+    fn start_of(self, day: NaiveDate) -> NaiveDate {
+        match self {
+            Self::Week => day - Duration::days(i64::from(day.weekday().num_days_from_monday())),
+            Self::Month => day.with_day(1).unwrap_or(day),
+        }
+    }
+
+    fn slot(self) -> usize {
+        match self {
+            Self::Week => 0,
+            Self::Month => 1,
+        }
+    }
 }
 
 impl WindowFreq {
-    /// 解析 `"5min"` / `"1h"` / `"1d"`(大小写不敏感)。
+    /// 解析 `"5min"` / `"1h"` / `"1d"` / `"1w"` / `"1mon"`(大小写不敏感)。
     pub fn parse(text: &str) -> Result<Self, String> {
         let s = text.trim().to_ascii_lowercase();
-        let split = s
-            .find(|c: char| !c.is_ascii_digit())
-            .ok_or_else(|| format!("freq={text:?} 缺少单位, 仅支持 '5min' / '1h' / '1d' 形式"))?;
+        let split = s.find(|c: char| !c.is_ascii_digit()).ok_or_else(|| {
+            format!("freq={text:?} 缺少单位, 仅支持 '5min' / '1h' / '1d' / '1w' / '1mon' 形式")
+        })?;
         let (num, unit) = s.split_at(split);
         let n: u32 = num.parse().map_err(|_| format!("freq={text:?} 数值无效"))?;
         if n == 0 {
@@ -56,9 +87,14 @@ impl WindowFreq {
             "h" => Ok(Self::Hours(n)),
             "d" if n == 1 => Ok(Self::Day),
             "d" => Err(format!("freq={text:?}: 日周期仅支持 '1d'")),
+            "w" if n == 1 => Ok(Self::Week),
+            "w" => Err(format!("freq={text:?}: 周周期仅支持 '1w'")),
+            "mon" if n == 1 => Ok(Self::Month),
+            "mon" => Err(format!("freq={text:?}: 月周期仅支持 '1mon'")),
             _ => Err(format!(
-                "freq={text:?} 单位无效: 仅支持整数分钟 'Nmin'、整数小时 'Nh' 与 '1d'; \
-                 秒级/周月请用 akquant.feed_adapter 的 resample()"
+                "freq={text:?} 单位无效: 仅支持整数分钟 'Nmin'、整数小时 'Nh'、日线 '1d'、\
+                 周线 '1w' 与月线 '1mon'(月不能写成 m); 秒级请用 akquant.feed_adapter 的 \
+                 resample()"
             )),
         }
     }
@@ -68,6 +104,17 @@ impl WindowFreq {
             Self::Minutes(n) => n,
             Self::Hours(n) => n * 60,
             Self::Day => 1440,
+            // 名义长度, 只用于同一步闭合的多根窗口排序与周期高低比较。
+            Self::Week => 7 * 1440,
+            Self::Month => 31 * 1440,
+        }
+    }
+
+    fn calendar_unit(self) -> Option<CalendarUnit> {
+        match self {
+            Self::Week => Some(CalendarUnit::Week),
+            Self::Month => Some(CalendarUnit::Month),
+            _ => None,
         }
     }
 
@@ -75,7 +122,7 @@ impl WindowFreq {
         match self {
             Self::Minutes(n) => Some(i64::from(n) * 60),
             Self::Hours(n) => Some(i64::from(n) * 3600),
-            Self::Day => None,
+            Self::Day | Self::Week | Self::Month => None,
         }
     }
 }
@@ -168,6 +215,7 @@ pub struct WindowStateSnapshot {
     /// 0.3.71 及更早的存档里是 (本地日期, 手写时段序号)。
     pub session_key: Option<(NaiveDate, i32)>,
     /// 日线窗口的分组键: 交易日(无解析器时为本地日期; 旧存档为本地日期)。
+    /// 周、月窗口为所在周期的首日(周一 / 当月 1 日)。
     pub local_date: NaiveDate,
     pub open: Decimal,
     pub high: Decimal,
@@ -178,7 +226,8 @@ pub struct WindowStateSnapshot {
     /// 分组键里的块序号(与 `session_key` 第二项相同)。
     #[serde(default)]
     pub block_index: Option<i32>,
-    /// 由会话解析器求得的交易日; 旧存档与无解析器时为 `None`。
+    /// 由会话解析器求得的交易日; 旧存档与无解析器时为 `None`。周、月窗口为该周期的
+    /// 最后一个交易日。
     #[serde(default)]
     pub trading_day: Option<NaiveDate>,
     /// 窗口区间起点(UTC 纳秒)。
@@ -279,6 +328,19 @@ struct DaySpan {
     prev_label: Option<i64>,
 }
 
+/// 品种所在周/月的区间缓存。
+#[derive(Debug, Clone, Copy)]
+struct PeriodSpan {
+    /// 分组键: 周期首日。
+    start: NaiveDate,
+    /// 周期内最后一个交易日。
+    last_day: NaiveDate,
+    /// 窗口标签: 最后一个交易日的日线标签。
+    label: i64,
+    /// 上一周期最后一个交易日的日线标签, 作本周期窗口的 `interval_start`。
+    prev_label: Option<i64>,
+}
+
 /// 会话解析器句柄(`SessionResolver` 没有实现 `Debug`)。
 #[derive(Clone)]
 struct ResolverHandle(Arc<SessionResolver>);
@@ -302,6 +364,8 @@ pub struct WindowAggregator {
     block_cache: HashMap<String, TradingBlock>,
     /// 按品种缓存上一次命中的交易日区间。
     day_cache: HashMap<String, DaySpan>,
+    /// 按品种缓存上一次命中的周、月区间(下标见 [`CalendarUnit::slot`])。
+    period_cache: HashMap<String, [Option<PeriodSpan>; 2]>,
     /// bar 落在品种时段表全部交易块之外时是否告警(策略侧 `BarGenerator` 与离线
     /// replay 打开; 引擎另有闭市时段告警, 不重复)。
     warn_out_of_block: bool,
@@ -314,6 +378,9 @@ pub struct WindowAggregator {
     deferred_close_warned: bool,
     /// 本次 `update_in_day` 由引擎指定的归属交易日(只在该调用期间有值)。
     forced_day: Option<NaiveDate>,
+    /// 本次 `update` 喂入的是预热日线(只在 [`Self::update_seed`] 调用期间为真):
+    /// 只喂日线、周线、月线订阅, 且按基础周期已知处理(一根日线就是完整的一天)。
+    seed_mode: bool,
 }
 
 /// bar 区间终点: 旧口径的终点戳 bar 打在边界前 1ns(`ts + 1` 是整秒, 如旧存档),
@@ -348,6 +415,7 @@ impl WindowAggregator {
         self.clock = LocalClock::new(tz_name, offset_secs);
         self.block_cache.clear();
         self.day_cache.clear();
+        self.period_cache.clear();
     }
 
     /// 设置会话解析器与各品种资产类型(决定时段表)。`None` 退回本地时钟切分。
@@ -360,6 +428,7 @@ impl WindowAggregator {
         self.asset_types = asset_types;
         self.block_cache.clear();
         self.day_cache.clear();
+        self.period_cache.clear();
     }
 
     /// 运行中补登记(或改写)单个品种的资产类型, 只作废该品种的区间缓存。
@@ -370,6 +439,7 @@ impl WindowAggregator {
         self.asset_types.insert(symbol.to_string(), asset_type);
         self.block_cache.remove(symbol);
         self.day_cache.remove(symbol);
+        self.period_cache.remove(symbol);
     }
 
     /// 品种是否已登记资产类型。
@@ -663,6 +733,117 @@ impl WindowAggregator {
         }
     }
 
+    /// 交易日 `day` 所在周/月的区间(按品种缓存); 无解析器、解析出错或周期的最后一个
+    /// 交易日超出日历范围时返回 `None`。
+    fn period_for(
+        &mut self,
+        symbol: &str,
+        unit: CalendarUnit,
+        day: NaiveDate,
+    ) -> Option<PeriodSpan> {
+        let start = unit.start_of(day);
+        if let Some(p) = self
+            .period_cache
+            .get(symbol)
+            .and_then(|slots| slots[unit.slot()])
+            && p.start == start
+        {
+            return Some(p);
+        }
+        let resolver = &self.resolver.as_ref()?.0;
+        let asset_type = self.asset_types.get(symbol).copied();
+        let mut last_day = day;
+        loop {
+            let next = resolver
+                .next_trading_day(symbol, asset_type, last_day)
+                .ok()?;
+            if unit.start_of(next) != start {
+                break;
+            }
+            last_day = next;
+        }
+        let mut first_day = day;
+        let prev_day = loop {
+            match resolver.previous_trading_day(symbol, asset_type, first_day) {
+                Ok(prev) if unit.start_of(prev) == start => first_day = prev,
+                Ok(prev) => break Some(prev),
+                // 日历首日之前没有交易日: 起点未知
+                Err(_) => break None,
+            }
+        };
+        let (_, close) = resolver.day_bounds(symbol, asset_type, last_day).ok()?;
+        let prev_label = prev_day.and_then(|prev| {
+            resolver
+                .day_bounds(symbol, asset_type, prev)
+                .ok()
+                .map(|(_, c)| self.day_label(prev, c))
+        });
+        let span = PeriodSpan {
+            start,
+            last_day,
+            label: self.day_label(last_day, close),
+            prev_label,
+        };
+        self.period_cache.entry(symbol.to_string()).or_default()[unit.slot()] = Some(span);
+        Some(span)
+    }
+
+    /// 手写时段下日线(及周、月)窗口的闭合时刻: 外层 `None` = 没有手写时段; 内层为 bar
+    /// 落在"最后一段"内时该段这一次的结束时刻, 否则 `None`。段终点按段起点所在日期
+    /// 换算(跨午夜段的终点在起点次日), 不按交易日 D 的日期。
+    fn manual_day_close(&self, sub_idx: usize, point: i64) -> Option<Option<i64>> {
+        let sub = &self.subscriptions[sub_idx];
+        sub.last_session.map(|last| {
+            sub.session_at(self.clock.to_local(point))
+                .filter(|(idx, _, _)| *idx as usize == last)
+                .map(|(_, _, end)| self.clock.from_local(end))
+        })
+    }
+
+    /// 周、月窗口的归属。
+    fn place_calendar(
+        &mut self,
+        sub_idx: usize,
+        bar: &Bar,
+        point: i64,
+        local_ts: NaiveDateTime,
+        unit: CalendarUnit,
+    ) -> Placement {
+        let span = self.day_for(&bar.symbol, point);
+        // 无解析器时按 bar 时间戳的本地日期所在的周/月分组。
+        let day = span.map_or(local_ts.date(), |s| s.day);
+        let period = span.and_then(|_| self.period_for(&bar.symbol, unit, day));
+        match (span, period) {
+            (Some(s), Some(p)) => {
+                // 只在周期的最后一个交易日收盘时即时闭合。
+                let close_at = (s.day == p.last_day)
+                    .then(|| {
+                        self.manual_day_close(sub_idx, point)
+                            .unwrap_or(Some(s.close))
+                    })
+                    .flatten();
+                Placement {
+                    label: p.label,
+                    session_key: None,
+                    date: p.start,
+                    trading_day: Some(p.last_day),
+                    interval_start: p.prev_label,
+                    close_at,
+                }
+            }
+            // 不知道周期的最后一个交易日: 标签跟随最后一根 bar(有交易日时取其收盘),
+            // 等下一周期的第一根 bar 到达才闭合。
+            _ => Placement {
+                label: span.map_or(bar.timestamp, |s| s.label),
+                session_key: None,
+                date: unit.start_of(day),
+                trading_day: None,
+                interval_start: None,
+                close_at: None,
+            },
+        }
+    }
+
     /// 日线窗口的归属。
     fn place_daily(
         &mut self,
@@ -674,14 +855,8 @@ impl WindowAggregator {
         let span = self.day_for(&bar.symbol, point);
         // 无解析器时按 bar 时间戳的本地日期分组(旧行为)。
         let date = span.map_or(local_ts.date(), |s| s.day);
-        let sub = &self.subscriptions[sub_idx];
-        // 手写时段: bar 落在"最后一段"内时, 在该段这一次的结束时刻闭合。段终点按段
-        // 起点所在日期换算(跨午夜段的终点在起点次日), 不按交易日 D 的日期。
-        let manual = sub.last_session.map(|last| {
-            sub.session_at(self.clock.to_local(point))
-                .filter(|(idx, _, _)| *idx as usize == last)
-                .map(|(_, _, end)| self.clock.from_local(end))
-        });
+        // 手写时段: bar 落在"最后一段"内时, 在该段这一次的结束时刻闭合。
+        let manual = self.manual_day_close(sub_idx, point);
         match span {
             Some(s) => Placement {
                 label: s.label,
@@ -713,6 +888,47 @@ impl WindowAggregator {
         closed
     }
 
+    /// 把一根预热日线归一到所属交易日: 时间戳改为该交易日的日线标签(收盘时刻),
+    /// `interval_start` 为前一交易日的标签。只有日期(本地 0 点)的按该日期归属, 其余
+    /// 按时间戳前 1ns 所在的交易日归属。没有解析器、解析出错或只有日期的那天不是
+    /// 交易日时返回 `None`。
+    pub fn normalize_daily_seed(&mut self, bar: &Bar) -> Option<Bar> {
+        let local = self.clock.to_local(bar.timestamp);
+        let span = if local.time() == NaiveTime::MIN {
+            let day = local.date();
+            let asset_type = self.asset_types.get(&bar.symbol).copied();
+            let is_trading_day =
+                self.resolver
+                    .as_ref()?
+                    .0
+                    .is_trading_day_for(&bar.symbol, asset_type, day);
+            if !is_trading_day {
+                return None;
+            }
+            self.forced_day = Some(day);
+            let span = self.day_for(&bar.symbol, bar.timestamp);
+            self.forced_day = None;
+            span
+        } else {
+            self.day_for(&bar.symbol, bar.timestamp.saturating_sub(1))
+        }?;
+        let mut out = bar.clone();
+        out.timestamp = span.label;
+        out.interval_start = span.prev_label;
+        out.freq = None;
+        Some(out)
+    }
+
+    /// 喂入一根预热日线(须先经 [`Self::normalize_daily_seed`] 归一, 同一品种按时间
+    /// 升序), 返回闭合的窗口 bar。只喂日线、周线、月线订阅: 日线推不出日内窗口。
+    /// 末尾在形成的周、月窗口留在聚合器里, 由随后的基础 bar 接着并入。
+    pub fn update_seed(&mut self, bar: &Bar) -> Vec<Bar> {
+        self.seed_mode = true;
+        let closed = self.update(bar);
+        self.seed_mode = false;
+        closed
+    }
+
     /// 喂入一根基础 bar, 返回本步闭合的窗口 bar(按周期从小到大)。
     pub fn update(&mut self, bar: &Bar) -> Vec<Bar> {
         if self.subscriptions.is_empty() {
@@ -722,8 +938,11 @@ impl WindowAggregator {
         // 区间内一点: 终点戳 bar 的 ts 是区间右端, 归属看 ts 前 1ns。
         let point = bar.timestamp.saturating_sub(1);
         let end = bar_end(bar);
-        let base_known = self.base_interval_min.is_some() || bar.interval_start.is_some();
-        self.check_out_of_block(&bar.symbol, point, bar.timestamp);
+        let base_known =
+            self.seed_mode || self.base_interval_min.is_some() || bar.interval_start.is_some();
+        if !self.seed_mode {
+            self.check_out_of_block(&bar.symbol, point, bar.timestamp);
+        }
         if !base_known && self.warn_deferred_close && !self.deferred_close_warned {
             self.deferred_close_warned = true;
             log::warn!(
@@ -742,11 +961,15 @@ impl WindowAggregator {
                 continue;
             }
             let freq = self.subscriptions[idx].freq;
+            if self.seed_mode && freq.period_seconds().is_some() {
+                continue;
+            }
             let freq_label = self.subscriptions[idx].freq_label.clone();
             let daily = freq.period_seconds().is_none();
-            let place = match freq.period_seconds() {
-                Some(period) => self.place_intraday(idx, &bar.symbol, point, local_ts, period),
-                None => self.place_daily(idx, bar, point, local_ts),
+            let place = match (freq.period_seconds(), freq.calendar_unit()) {
+                (Some(period), _) => self.place_intraday(idx, &bar.symbol, point, local_ts, period),
+                (None, Some(unit)) => self.place_calendar(idx, bar, point, local_ts, unit),
+                (None, None) => self.place_daily(idx, bar, point, local_ts),
             };
             let key = (bar.symbol.clone(), freq_label.clone());
             if let Some(st) = self.states.get(&key) {
@@ -777,6 +1000,10 @@ impl WindowAggregator {
                         // 日线标签与起点随交易日确定; 无解析器时标签跟随最后一根 bar。
                         s.label_ns = place.label;
                         s.interval_start = place.interval_start;
+                        if freq.calendar_unit().is_some() {
+                            // 周、月: 最后交易日随解析结果更新(日终闭合的判据)。
+                            s.trading_day = place.trading_day;
+                        }
                     } else {
                         // 块外与块内 bar 合并时: 起点取两者较早者, 分组键取块内的。
                         if let (Some(a), Some(b)) = (s.interval_start, place.interval_start) {
@@ -838,7 +1065,10 @@ impl WindowAggregator {
             .states
             .iter()
             .filter(|(_, st)| match st.freq {
-                WindowFreq::Day => st.trading_day.is_some_and(|d| d <= day),
+                // 周、月窗口的 `trading_day` 是该周期的最后一个交易日。
+                WindowFreq::Day | WindowFreq::Week | WindowFreq::Month => {
+                    st.trading_day.is_some_and(|d| d <= day)
+                }
                 // 标签晚于收盘、但归 `day` 的日内窗口(实盘收盘宽限期内的 bar)同样闭合。
                 _ => st.label_ns <= close_ts || st.trading_day.is_some_and(|d| d <= day),
             })
@@ -981,8 +1211,229 @@ mod tests {
         assert_eq!(WindowFreq::parse("1d").unwrap(), WindowFreq::Day);
         assert!(WindowFreq::parse("30s").is_err());
         assert!(WindowFreq::parse("2d").is_err());
-        assert!(WindowFreq::parse("1w").is_err());
+        assert!(WindowFreq::parse("1q").is_err());
         assert!(WindowFreq::parse("0min").is_err());
+    }
+
+    #[test]
+    fn parse_accepts_week_and_month_only_as_single_period() {
+        assert_eq!(WindowFreq::parse("1w").unwrap(), WindowFreq::Week);
+        assert_eq!(WindowFreq::parse("1MON").unwrap(), WindowFreq::Month);
+        assert!(WindowFreq::parse("2w").is_err());
+        assert!(WindowFreq::parse("3mon").is_err());
+        assert!(WindowFreq::parse("1m").is_err());
+        assert!(WindowFreq::parse("1q").is_err());
+    }
+
+    /// 喂入各日 15:00 的日线 bar(收盘价 = 日期号), 返回闭合窗口。
+    fn feed_days(a: &mut WindowAggregator, symbol: &str, days: &[(i32, u32, u32)]) -> Vec<Bar> {
+        let mut out = Vec::new();
+        for &(y, m, d) in days {
+            out.extend(a.update(&bar(ns(y, m, d, 15, 0), i64::from(d), symbol)));
+        }
+        out
+    }
+
+    #[test]
+    fn week_window_closes_at_last_trading_day_close() {
+        let mut a = resolved_agg(&[("1w", None)], vec![], "S", AssetType::Stock);
+        // 2024-01-01 元旦休市: 当周交易日为 01-02 ～ 01-05
+        let closed = feed_days(&mut a, "S", &[(2024, 1, 2), (2024, 1, 3), (2024, 1, 4)]);
+        assert!(closed.is_empty());
+        let cur = a.current("S", "1w").unwrap();
+        assert_eq!(
+            cur.timestamp,
+            ns(2024, 1, 5, 15, 0),
+            "标签为当周最后交易日收盘"
+        );
+        let closed = feed_days(&mut a, "S", &[(2024, 1, 5)]);
+        assert_eq!(closed.len(), 1, "周五收盘那根即时闭合");
+        let w = &closed[0];
+        assert_eq!(w.freq.as_deref(), Some("1w"));
+        assert_eq!(w.timestamp, ns(2024, 1, 5, 15, 0));
+        assert_eq!(w.interval_start, Some(ns(2023, 12, 29, 15, 0)));
+        assert_eq!(w.open, Decimal::from(2));
+        assert_eq!(w.high, Decimal::from(6));
+        assert_eq!(w.low, Decimal::from(1));
+        assert_eq!(w.close, Decimal::from(5));
+        assert_eq!(w.volume, Decimal::from(40));
+        assert!(a.current("S", "1w").is_none());
+    }
+
+    #[test]
+    fn week_window_closes_early_before_holiday() {
+        // 2024-04-04(周四)、04-05(周五)清明休市: 当周在周三 04-03 收盘
+        let mut a = resolved_agg(&[("1w", None)], vec![], "S", AssetType::Stock);
+        let closed = feed_days(&mut a, "S", &[(2024, 4, 1), (2024, 4, 2), (2024, 4, 3)]);
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0].timestamp, ns(2024, 4, 3, 15, 0));
+        assert_eq!(closed[0].interval_start, Some(ns(2024, 3, 29, 15, 0)));
+    }
+
+    #[test]
+    fn month_window_from_minute_bars() {
+        let mut a = resolved_agg(&[("1mon", None)], vec![], "S", AssetType::Stock);
+        assert!(a.update(&bar(ns(2024, 1, 2, 9, 31), 10, "S")).is_empty());
+        assert!(a.update(&bar(ns(2024, 1, 30, 14, 59), 12, "S")).is_empty());
+        assert!(a.update(&bar(ns(2024, 1, 31, 14, 59), 11, "S")).is_empty());
+        assert_eq!(
+            a.current("S", "1mon").unwrap().timestamp,
+            ns(2024, 1, 31, 15, 0)
+        );
+        let closed = a.update(&bar(ns(2024, 1, 31, 15, 0), 13, "S"));
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0].timestamp, ns(2024, 1, 31, 15, 0));
+        assert_eq!(closed[0].interval_start, Some(ns(2023, 12, 29, 15, 0)));
+        assert_eq!(closed[0].volume, Decimal::from(40));
+        // 02-01 开新的月窗口, 标签为 02-29 收盘
+        assert!(a.update(&bar(ns(2024, 2, 1, 9, 31), 14, "S")).is_empty());
+        assert_eq!(
+            a.current("S", "1mon").unwrap().timestamp,
+            ns(2024, 2, 29, 15, 0)
+        );
+    }
+
+    #[test]
+    fn friday_night_session_belongs_to_next_week() {
+        let mut a = resolved_agg(
+            &[("1w", None)],
+            vec![("au", "CN_FUTURES_NIGHT_0230")],
+            "au2406",
+            AssetType::Futures,
+        );
+        assert!(
+            a.update(&bar(ns(2024, 1, 5, 14, 59), 10, "au2406"))
+                .is_empty()
+        );
+        let closed = a.update(&bar(ns(2024, 1, 5, 15, 0), 11, "au2406"));
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0].timestamp, ns(2024, 1, 5, 15, 0));
+        // 周五夜盘归下一交易日 01-08, 属于下一周
+        assert!(
+            a.update(&bar(ns(2024, 1, 5, 21, 1), 12, "au2406"))
+                .is_empty()
+        );
+        let cur = a.current("au2406", "1w").unwrap();
+        assert_eq!(cur.timestamp, ns(2024, 1, 12, 15, 0));
+        assert_eq!(cur.interval_start, Some(ns(2024, 1, 5, 15, 0)));
+    }
+
+    #[test]
+    fn close_through_day_closes_week_only_on_its_last_trading_day() {
+        let mut a = resolved_agg(&[("1w", None)], vec![], "S", AssetType::Stock);
+        // 数据止于周五 14:56(收盘 bar 缺失)
+        a.update(&bar(ns(2024, 1, 4, 15, 0), 10, "S"));
+        a.update(&bar(ns(2024, 1, 5, 14, 56), 11, "S"));
+        let thu = NaiveDate::from_ymd_opt(2024, 1, 4).unwrap();
+        let fri = NaiveDate::from_ymd_opt(2024, 1, 5).unwrap();
+        assert!(
+            a.close_through_day(thu, ns(2024, 1, 4, 15, 0)).is_empty(),
+            "周四日终不闭合周窗口"
+        );
+        let closed = a.close_through_day(fri, ns(2024, 1, 5, 15, 0));
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0].timestamp, ns(2024, 1, 5, 15, 0));
+        assert_eq!(closed[0].volume, Decimal::from(20));
+        assert!(a.flush().is_empty());
+    }
+
+    #[test]
+    fn week_window_without_resolver_closes_on_first_bar_of_next_week() {
+        let mut a = agg(&[("1w", None)], Some(1440));
+        let closed = feed_days(&mut a, "S", &[(2024, 1, 2), (2024, 1, 5)]);
+        assert!(closed.is_empty(), "无解析器不知道哪天是当周最后交易日");
+        let closed = feed_days(&mut a, "S", &[(2024, 1, 8)]);
+        assert_eq!(closed.len(), 1);
+        assert_eq!(
+            closed[0].timestamp,
+            ns(2024, 1, 5, 15, 0),
+            "标签为当周最后一根 bar"
+        );
+        assert_eq!(closed[0].volume, Decimal::from(20));
+        assert!(a.current("S", "1w").is_some());
+    }
+
+    #[test]
+    fn day_week_month_closing_on_same_bar_are_ordered_by_period() {
+        // 2024-05-31 是周五, 也是当月最后交易日
+        let mut a = resolved_agg(
+            &[("1mon", None), ("1w", None), ("1d", None)],
+            vec![],
+            "S",
+            AssetType::Stock,
+        );
+        a.update(&bar(ns(2024, 5, 31, 14, 59), 10, "S"));
+        let closed = a.update(&bar(ns(2024, 5, 31, 15, 0), 11, "S"));
+        let got: Vec<Option<&str>> = closed.iter().map(|b| b.freq.as_deref()).collect();
+        assert_eq!(got, vec![Some("1d"), Some("1w"), Some("1mon")]);
+        assert!(closed.iter().all(|b| b.timestamp == ns(2024, 5, 31, 15, 0)));
+    }
+
+    #[test]
+    fn daily_seed_feeds_day_week_month_but_not_intraday() {
+        let mut a = resolved_agg(
+            &[("1h", None), ("1d", None), ("1w", None), ("1mon", None)],
+            vec![],
+            "S",
+            AssetType::Stock,
+        );
+        let midnight = |d: u32| {
+            chrono_tz::Asia::Shanghai
+                .with_ymd_and_hms(2024, 1, d, 0, 0, 0)
+                .unwrap()
+                .timestamp_nanos_opt()
+                .unwrap()
+        };
+        // 只有日期的 01-06(周六)不是交易日
+        assert!(a.normalize_daily_seed(&bar(midnight(6), 1, "S")).is_none());
+        let mut closed = Vec::new();
+        // 01-04 只有日期, 01-05 打在 15:00, 01-08 打在 09:00(按前 1ns 归 01-08)
+        for (ts, px) in [
+            (midnight(4), 4),
+            (ns(2024, 1, 5, 15, 0), 5),
+            (ns(2024, 1, 8, 9, 0), 8),
+        ] {
+            let seed = a.normalize_daily_seed(&bar(ts, px, "S")).unwrap();
+            closed.extend(a.update_seed(&seed));
+        }
+        let got: Vec<(Option<&str>, i64)> = closed
+            .iter()
+            .map(|b| (b.freq.as_deref(), b.timestamp))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (Some("1d"), ns(2024, 1, 4, 15, 0)),
+                (Some("1d"), ns(2024, 1, 5, 15, 0)),
+                (Some("1w"), ns(2024, 1, 5, 15, 0)),
+                (Some("1d"), ns(2024, 1, 8, 15, 0)),
+            ]
+        );
+        assert_eq!(closed[0].interval_start, Some(ns(2024, 1, 3, 15, 0)));
+        assert!(a.current("S", "1h").is_none(), "日线不喂日内窗口");
+        assert!(a.current("S", "1d").is_none(), "日线窗口当根闭合");
+        // 衔接: 01-09 起的分钟线接着并入在形成的周、月窗口
+        assert!(a.update(&bar(ns(2024, 1, 9, 9, 31), 9, "S")).is_empty());
+        let week = a.current("S", "1w").unwrap();
+        assert_eq!(week.open, Decimal::from(8));
+        assert_eq!(week.volume, Decimal::from(20));
+        assert_eq!(week.timestamp, ns(2024, 1, 12, 15, 0));
+        let month = a.current("S", "1mon").unwrap();
+        assert_eq!(month.open, Decimal::from(4));
+        assert_eq!(month.volume, Decimal::from(40));
+    }
+
+    #[test]
+    fn week_snapshot_restore_keeps_forming_window() {
+        let mut a = resolved_agg(&[("1w", None)], vec![], "S", AssetType::Stock);
+        feed_days(&mut a, "S", &[(2024, 1, 2), (2024, 1, 3)]);
+        let snap = a.snapshot();
+        let mut b = resolved_agg(&[("1w", None)], vec![], "S", AssetType::Stock);
+        b.restore(snap);
+        let closed = feed_days(&mut b, "S", &[(2024, 1, 4), (2024, 1, 5)]);
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0].volume, Decimal::from(40));
+        assert_eq!(closed[0].open, Decimal::from(2));
     }
 
     #[test]

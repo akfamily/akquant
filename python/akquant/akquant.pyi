@@ -254,7 +254,7 @@ class WindowAggregator:
     块结束；日线窗口按交易日切分、标签为交易日收盘。bar 落在品种时段表全部
     交易块之外时（如期货误用股票时段表），每个品种告警一次。
 
-    :param freq: 窗口周期，``"Nmin"`` / ``"Nh"`` / ``"1d"``
+    :param freq: 窗口周期，``"Nmin"`` / ``"Nh"`` / ``"1d"`` / ``"1w"`` / ``"1mon"``
     :param session_windows: 手写本地交易时段，给定则覆盖时段表
     :param base_interval_min: 基础 bar 周期（分钟），给定时按 bar 区间即时闭合
     :param resolver: 会话解析器；不传时按 ``timezone`` 新建默认解析器
@@ -909,6 +909,21 @@ class Engine:
         :param bars: 历史 K 线列表
         :return: 回放序列: 每根基础 bar 之后紧跟它闭合出的窗口 bar
             (``freq`` 为窗口周期), 与实盘 on_bar 先于 on_window_bar 的顺序一致
+        """
+        ...
+
+    def preload_window_history(self, bars: list[Bar]) -> tuple[list[Bar], int, int]:
+        r"""
+        用现成的日线给日线、周线、月线窗口预热, 只写窗口历史与聚合器, 不进 pipeline.
+
+        每根日线先归一到所属交易日(时间戳改为该日收盘时刻), 再喂给不细于日线的窗口
+        订阅; 末尾在形成的周、月窗口留在聚合器里, 由随后的基础 bar 接着并入。不写
+        基础周期历史、不触发策略回调、不撮合、不动账户。须在
+        ``configure_window_subscriptions()``、``add_data()`` 之后、``run()`` 之前调用。
+
+        :param bars: 日线列表(各品种可交错, 内部按时间排序)
+        :return: (闭合的窗口 bar 序列, 因不早于基础数据而丢弃的根数, 被跳过的根数)
+        :raises ValueError: 会话解析器构造失败
         """
         ...
 

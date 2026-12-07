@@ -871,7 +871,7 @@ fn resolve_history_source(
         Some(other) => match crate::data::window::WindowFreq::parse(other) {
             Ok(_) => Ok(HistorySource::Window(other.trim().to_ascii_lowercase())),
             Err(_) => Err(PyValueError::new_err(format!(
-                "不支持的 freq={other:?}; 当前支持 'tick' / 'bar' / 已订阅的窗口周期(如 '5min' / '1h' / '1d')"
+                "不支持的 freq={other:?}; 当前支持 'tick' / 'bar' / 已订阅的窗口周期(如 '5min' / '1h' / '1d' / '1w' / '1mon')"
             ))),
         },
     }
@@ -1370,7 +1370,7 @@ impl StrategyContext {
     /// pymethod 会 "Already borrowed"; ctx 走共享的 Arc<RwLock> 读锁即可。
     ///
     /// :param symbol: 标的代码
-    /// :param freq: 已订阅的窗口周期(如 "5min" / "1h" / "1d")
+    /// :param freq: 已订阅的窗口周期(如 "5min" / "1h" / "1d" / "1w")
     /// :return: 在形成窗口的 Bar 快照, 无则 None
     pub fn current_window(&self, symbol: &str, freq: &str) -> Option<Bar> {
         let lock = self.window_aggregator.as_ref()?;

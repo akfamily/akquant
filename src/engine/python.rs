@@ -1074,6 +1074,69 @@ impl Engine {
         })
     }
 
+    /// 用现成的日线给日线、周线、月线窗口预热, 只写窗口历史与聚合器, 不进 pipeline.
+    ///
+    /// 每根日线先归一到所属交易日(时间戳改为该日收盘时刻), 再喂给不细于日线的窗口
+    /// 订阅: 日线窗口当根闭合, 周、月窗口照常聚合; 末尾在形成的周、月窗口留在聚合器
+    /// 里, 由随后的基础 bar 接着并入。**不写基础周期历史、不触发策略回调、不撮合、
+    /// 不动账户**。
+    ///
+    /// 须在 `configure_window_subscriptions()`、`add_data()` 与历史容量设置之后、
+    /// `run()` 之前调用。行情源不是实盘数据源时, 时间戳不早于行情源第一个事件的
+    /// 日线丢弃(那一天由基础数据自己聚合, 不能算两遍)。
+    ///
+    /// :param bars: 日线列表(各品种可交错, 内部按时间排序)
+    /// :return: `(闭合的窗口 bar 序列, 因不早于基础数据而丢弃的根数, 因不是交易日、
+    ///     无法归属或同品种时间不递增而跳过的根数)`
+    /// :raises ValueError: 会话解析器构造失败(sessions / trading_calendar 配置错误)
+    pub fn preload_window_history(
+        &mut self,
+        mut bars: Vec<Bar>,
+    ) -> PyResult<(Vec<Bar>, usize, usize)> {
+        self.ensure_session_resolver()?;
+        let boundary = if self.state.feed.is_live() {
+            None
+        } else {
+            self.state.feed.peek_timestamp()
+        };
+        bars.sort_by(|a, b| {
+            a.timestamp
+                .cmp(&b.timestamp)
+                .then_with(|| a.symbol.cmp(&b.symbol))
+        });
+        let mut buffer = self.history_buffer.write().unwrap();
+        let mut aggregator = self
+            .window_aggregator
+            .write()
+            .expect("window_aggregator 写锁被污染");
+        let mut last_seen: HashMap<String, i64> = HashMap::new();
+        let mut events = Vec::new();
+        let (mut clipped, mut skipped) = (0usize, 0usize);
+        for bar in &bars {
+            let Some(seed) = aggregator.normalize_daily_seed(bar) else {
+                skipped += 1;
+                continue;
+            };
+            if boundary.is_some_and(|b| seed.timestamp >= b) {
+                clipped += 1;
+                continue;
+            }
+            if last_seen
+                .get(&seed.symbol)
+                .is_some_and(|last| seed.timestamp <= *last)
+            {
+                skipped += 1;
+                continue;
+            }
+            last_seen.insert(seed.symbol.clone(), seed.timestamp);
+            for window_bar in aggregator.update_seed(&seed) {
+                buffer.update_window(&window_bar);
+                events.push(window_bar);
+            }
+        }
+        Ok((events, clipped, skipped))
+    }
+
     /// 配置多周期窗口订阅(由 Python 侧 `Strategy.subscribe_bars` 收集后下发)。
     ///
     /// :param specs: `(symbol 或 None=全部, freq, session_windows 或 None)` 列表
