@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.18] - 2026-12-08
+
 ### Added
 - **`run_backtest(window_preload=)` 可以传函数按需取日线**：调用方事先不知道策略是否订阅了日线、周线、月线窗口时（如回测平台），传 `f(symbols, freq, count)`，只有策略确实订阅了这些窗口才调用一次（`freq` 恒为 `"1d"`，`count` 为建议根数，算法同实盘自动预热），返回基础数据之前的日线；函数抛出的异常原样向外抛。`run_grid_search` 同样接受：在派发参数组合之前调用一次，取到的日线供全部组合共用，函数不进工作进程。建议根数除静态分析外，还会在全新的指标副本上试喂数出就绪根数，周期来自策略参数（如 `SMA(self.params.n)`）时也能取够，实盘自动预热同样受益。
 - **实盘自动用日线预热日线、周线、月线窗口**：行情源在 `GatewayBundle.period_history_provider`（`(symbols, freq, count) -> list[Bar]`）上提供按周期取历史的函数时，只要有策略订阅了 `"1d"`、`"1w"` 或 `"1mon"` 窗口，`run_live` 启动时就向它取日线预热，根数为 `min(10000, ceil(max(30, 1.5 × 指标周期) × 最粗订阅周期折合的交易日数))`（周按 5、月按 23 个交易日计），`preload_bars=0` 关闭；也可以用 `run_live(window_preload={"1d": 日线数据})` 直接给。与基础周期历史预热并存时，基础历史第一根 bar 所在的交易日只要已被基础历史走完，就以日线为准，不用盘中开始的残缺 bar 攒。会话中历史被整体替换（`replace_history`、`history_refresh="pre_open"`）时，新数据之前的窗口历史由会话保留的日线重建，自动刷新会连同日线一起重拉。取日线失败只告警。
