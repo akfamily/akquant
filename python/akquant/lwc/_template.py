@@ -136,29 +136,37 @@ _APP_JS = """
   var markerPrim = LWC.createSeriesMarkers(candle, []);
   var curIdx = cfg.initial_symbol_index||0;
 
-  // ---- 策略绘图层(self.draw): line/box/label/polyline/fib 用挂在 K 线 series 上的
+  // ---- 策略绘图层(self.draw): line/box/label/polyline/fib 用挂在 series 上的
   // primitive 在 canvas 上画, table 用 HTML 浮层。这也是给平台前端的参考实现。
+  // 主图(pane 0)的图形挂在 K 线 series 上; 附图的图形挂在同一 owner、同一 pane 的
+  // 指标 series 上(见 attachSubDrawings), 纵坐标按那条 series 的刻度换算, 画布
+  // 就是那个附图, 天然裁剪在附图之内。
   // 点的 time 已在 Python 侧吸附到某根 bar, timeToCoordinate 才不会返回 null。
   // 颜色在 Python 侧已校验为 #hex; 这里再校验一次(数据可能来自别处), 空串取主题色。
-  var drawingsHidden = false, curShapes = [];
-  // 预测点可能落在 K 线价格区间之外: 只扩时间轴不够, 纵向会被画布裁掉。
-  // 把当前图形的所有点价并入 original() 的默认范围; 无图形/无有效价时原样返回。
-  function autoscaleForecast(original){
-    var res = original();
-    if(!res || !res.priceRange || !curShapes.length) return res;
-    var lo = res.priceRange.minValue, hi = res.priceRange.maxValue;
-    if(typeof lo!=='number' || typeof hi!=='number') return res;
-    curShapes.forEach(function(d){
-      (d.points||[]).forEach(function(p){
-        if(typeof p.price!=='number' || !isFinite(p.price)) return;
-        if(p.price<lo) lo = p.price;
-        if(p.price>hi) hi = p.price;
+  // curShapes: 主图的图形; subPrims: 各附图宿主 series 上的 primitive。
+  var drawingsHidden = false, curShapes = [], subPrims = [];
+  // 图形的点可能落在所在 pane 的数值区间之外(主图的预测点、附图的阈值线): 只扩
+  // 时间轴不够, 纵向会被画布裁掉。把 shapesFn() 的所有点值并入 original() 的默认
+  // 范围; 无图形/无有效值时原样返回。
+  function autoscaleWith(shapesFn){
+    return function(original){
+      var res = original(), shapes = shapesFn();
+      if(!res || !res.priceRange || !shapes.length) return res;
+      var lo = res.priceRange.minValue, hi = res.priceRange.maxValue;
+      if(typeof lo!=='number' || typeof hi!=='number') return res;
+      shapes.forEach(function(d){
+        (d.points||[]).forEach(function(p){
+          if(typeof p.price!=='number' || !isFinite(p.price)) return;
+          if(p.price<lo) lo = p.price;
+          if(p.price>hi) hi = p.price;
+        });
       });
-    });
-    res.priceRange.minValue = lo;
-    res.priceRange.maxValue = hi;
-    return res;
+      res.priceRange.minValue = lo;
+      res.priceRange.maxValue = hi;
+      return res;
+    };
   }
+  var autoscaleForecast = autoscaleWith(function(){ return curShapes; });
   var FIB = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
   var LABEL_SIZE = {small:11, normal:12, large:14};
   var TABLE_POS = ['top_left','top_center','top_right','middle_left',
@@ -259,14 +267,19 @@ _APP_JS = """
       fillLines(ctx, lb.lines, rx+pad, ry+pad, lH);
     }
   }
-  var drawRenderer = {
+  // LWC v5 series primitive: attachPrimitive 时回调 attached({chart, series,
+  // requestUpdate}), 每帧取 paneViews()[i].renderer().draw(target)。
+  // series 决定画在哪个 pane、纵坐标用谁的刻度; isMain 只有 K 线那一个为真。
+  function makeDrawPrim(series, shapesFn, isMain){
+   var renderer = {
     draw: function(target){
       // 主图每次重绘(autoSize 改尺寸、拖动 pane 分隔条、副图增删)都会走到这里,
       // 顺便核对主图尺寸; 变了就下一帧同步表格浮层, 不在绘制回调里改 DOM。
-      target.useMediaCoordinateSpace(function(m){
+      if(isMain) target.useMediaCoordinateSpace(function(m){
         notePaneSize(m.mediaSize.width, m.mediaSize.height);
       });
-      if(drawingsHidden || !curShapes.length) return;
+      var shapes = shapesFn();
+      if(drawingsHidden || !shapes.length) return;
       target.useBitmapCoordinateSpace(function(scope){
         var ctx = scope.context, r = scope.horizontalPixelRatio;
         var vr = scope.verticalPixelRatio, ts = chart.timeScale();
@@ -279,9 +292,9 @@ _APP_JS = """
           return (x + (typeof off==='number' ? off : 0)*sp)*r;
         }
         function Y(p){
-          var y = candle.priceToCoordinate(p); return y===null ? null : y*vr;
+          var y = series.priceToCoordinate(p); return y===null ? null : y*vr;
         }
-        curShapes.forEach(function(d){
+        shapes.forEach(function(d){
           var pts = d.points.map(function(p){
             return [X(p.time, p.offset), Y(p.price)];
           });
@@ -293,18 +306,22 @@ _APP_JS = """
       });
     }
   };
-  var drawView = {renderer: function(){ return drawRenderer; }};
-  // LWC v5 series primitive: attachPrimitive 时回调 attached({chart, series,
-  // requestUpdate}), 每帧取 paneViews()[i].renderer().draw(target)。
-  var drawPrim = {
+   var view = {renderer: function(){ return renderer; }};
+   return {
     _req: null,
     attached: function(p){ this._req = p.requestUpdate; },
     detached: function(){ this._req = null; },
     updateAllViews: function(){},
-    paneViews: function(){ return [drawView]; },
+    paneViews: function(){ return [view]; },
     refresh: function(){ if(this._req) this._req(); }
-  };
+   };
+  }
+  var drawPrim = makeDrawPrim(candle, function(){ return curShapes; }, true);
   candle.attachPrimitive(drawPrim);
+  function refreshDrawings(){
+    drawPrim.refresh();
+    subPrims.forEach(function(p){ p.refresh(); });
+  }
   var tablesHost = document.getElementById('akq-tables');
   // 表格浮层只覆盖主图 pane: 位置/尺寸取自 LWC 公开 API(paneSize(0) 不含价格
   // 刻度; 左侧刻度默认隐藏, 宽度为 0, 显示时浮层随之右移)。
@@ -378,7 +395,7 @@ _APP_JS = """
   drawBtn.addEventListener('click', function(){
     drawingsHidden = !drawingsHidden;
     drawBtn.textContent = drawingsHidden ? '显示绘图' : '隐藏绘图';
-    drawTables(all[curIdx]); drawPrim.refresh();
+    drawTables(all[curIdx]); refreshDrawings();
   });
   // 指标 series 随标的切换重建; 元素 {series, ind, idx}。signal 类不建 series,
   // 作为 marker 与买卖点一起交给 markerPrim。
@@ -393,6 +410,37 @@ _APP_JS = """
   function clearIndicators(){
     indSeries.forEach(function(x){ try{ chart.removeSeries(x.series); }catch(e){} });
     indSeries = [];
+  }
+  // 附图上的图形(d.pane 与指标 series 的 pane 同为 LWC 口径, >=2)挂到该附图的
+  // 一条指标 series 上: 优先同一 owner 的, 没有就取该附图第一条。宿主 series 随
+  // clearIndicators 一起移除, primitive 不用单独卸载。Python 侧已丢弃没有宿主的
+  // 图形, 这里找不到宿主时同样不画。
+  function attachSubDrawings(s){
+    subPrims = [];
+    var groups = [];
+    (s.drawings||[]).forEach(function(d){
+      if(!(d.pane >= 2)) return;
+      var host = null;
+      indSeries.forEach(function(x){
+        if(x.ind.pane !== d.pane) return;
+        var own = x.ind.owner_strategy_id === d.owner_strategy_id;
+        if(!host || (own && host.ind.owner_strategy_id !== d.owner_strategy_id)){
+          host = x;
+        }
+      });
+      if(!host) return;
+      var g = null;
+      groups.forEach(function(q){ if(q.host === host) g = q; });
+      if(!g){ g = {host:host, shapes:[]}; groups.push(g); }
+      g.shapes.push(d);
+    });
+    groups.forEach(function(g){
+      var fn = function(){ return g.shapes; };
+      var prim = makeDrawPrim(g.host.series, fn, false);
+      g.host.series.attachPrimitive(prim);
+      g.host.series.applyOptions({autoscaleInfoProvider: autoscaleWith(fn)});
+      subPrims.push(prim);
+    });
   }
   function indOptions(ind, i){
     var c = indColor(ind, i);
@@ -526,7 +574,9 @@ _APP_JS = """
     });
     applyPriceVisibility();
     markerPrim.setMarkers(allMarkers(s, curSignals));
-    curShapes = s.drawings||[]; drawTables(s); drawPrim.refresh();
+    curShapes = (s.drawings||[]).filter(function(d){ return !(d.pane >= 2); });
+    attachSubDrawings(s);
+    drawTables(s); refreshDrawings();
     // 图形换了就要重算价格轴: applyOptions 会重新 autoscale(读 curShapes)。
     candle.applyOptions({autoscaleInfoProvider:autoscaleForecast});
     chart.timeScale().fitContent();
@@ -544,7 +594,7 @@ _APP_JS = """
     vol.setData(colorVol(s));
     recolorIndicators();
     markerPrim.setMarkers(allMarkers(s, curSignals));
-    drawPrim.refresh();  // 缺省色取自主题
+    refreshDrawings();  // 缺省色取自主题
   }
   sel.addEventListener('change',function(){draw(parseInt(sel.value,10)||0);});
   priceBtn.addEventListener('click',function(){

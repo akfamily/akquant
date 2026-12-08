@@ -1742,7 +1742,8 @@ class Strategy:
         ``self.I()`` 指标还停在旧口径; 调用本方法换成新口径, 不必重启进程。
 
         对 ``data`` 里出现的每个标的: 基础周期历史清空后按新数据重灌; 多周期窗口
-        历史(``subscribe_bars`` 订阅的周期)与正在形成的窗口由新数据重新聚合;
+        历史(``subscribe_bars`` 订阅的周期)与正在形成的窗口由新数据重新聚合(启动
+        时用日线预热过的日线、周线、月线窗口, 新数据之前的那段由会话保留的日线重建);
         会话内**所有**策略实例(主策略、各槽位策略、``indicators=`` 的指标脚本)
         里与它有关的 ``self.I()`` 指标换成全新状态的实例, 再按新历史逐根推进;
         warmup 计数改为新基础 bar 的根数。返回后 ``get_history`` /
@@ -3349,6 +3350,10 @@ class Strategy:
         owner_strategy_id = str(
             getattr(self, "_owner_strategy_id", "_default") or "_default"
         )
+        # self.draw 据此判断某个附图上有没有曲线(没有时图形无处可画, 要告警)
+        recorded_panes = self.__dict__.setdefault("_recorded_indicator_panes", set())
+        if isinstance(pane, int):
+            recorded_panes.add(pane)
         recorder.record(
             name=name,
             value=value,

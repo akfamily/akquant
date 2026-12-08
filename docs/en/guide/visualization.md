@@ -118,11 +118,11 @@ class MyStrategy(aq.Strategy):
         self.draw.table("perf", self.stats.as_rows(), header=["Metric", "Value"], symbol="*")
 ```
 
-See `examples/78_chart_drawings.py` for a full example.
+See `examples/78_chart_drawings.py` for a full example, and `examples/85_sub_pane_drawings.py` for drawing on a sub pane.
 
 ### Objects and parameters
 
-The first argument of every method is a non-empty `id`; the normalized `id` is returned. The common optional argument `symbol` defaults to the symbol of the current callback.
+The first argument of every method is a non-empty `id`; the normalized `id` is returned. The common optional argument `symbol` defaults to the symbol of the current callback; the shape methods (`line` / `box` / `label` / `polyline` / `fib`) also share the optional argument `pane`, which selects the main chart or a sub pane, see [Drawing on a sub pane](#drawing-on-a-sub-pane) below.
 
 | Method | Parameters | Notes |
 |---|---|---|
@@ -147,6 +147,31 @@ Forecast points: `time` still names the anchor bar; the dict form of a point may
 - After normalization every cell is `{value, text, bg_color, text_color}`: `value` keeps the original value, `text` is the display text (numbers are formatted with `precision`, `None` and `NaN` show as "—", an explicit `text` wins).
 - Short rows are padded with empty cells on the right; `header` is treated as row 0, recorded in `table.header_rows` (the number of leading header rows: 1 with a `header`, otherwise 0).
 - `symbol="*"` makes a global table that appears on every symbol's chart; only `table` accepts it.
+
+### Drawing on a sub pane
+
+`line` / `box` / `label` / `polyline` / `fib` all accept `pane`, with the same meaning as `self.I(pane=)`: `0` is the main chart, `>=1` is a sub pane number local to the script. On a sub pane the points' `price` is a value on that pane's scale (e.g. RSI 0-100), not an instrument price.
+
+```python
+class RsiZones(aq.Indicator, title="RSI zones"):     # default overlay=False: a sub-pane script
+    def on_start(self):
+        self.rsi = self.I(aq.RSI(14), name="rsi")     # the curve lands on this script's sub pane 1
+
+    def on_bar(self, bar):
+        # pane omitted: follows the script, drawn on the RSI sub pane
+        self.draw.line("ob", (t0, 70.0), (bar.timestamp, 70.0), color="#e03131", style="dashed")
+        # explicit pane=0: drawn on the candles, price is a price
+        self.draw.label(f"sig-{bar.timestamp}", (bar.timestamp, bar.high), "overbought", pane=0)
+```
+
+- **When `pane` is omitted the default follows the same rule as `self.I`**: an `aq.Indicator` script with `overlay=False` gets `1` (its own sub pane); strategies and `overlay=True` scripts get `0` (the main chart). An explicit value wins.
+- **A shape needs a curve to attach to**: the object is drawn on the sub pane that holds the indicator curves of the same owner with the same `pane`; no empty sub pane is opened for shapes alone. If that pane has no plotted indicator (`self.I(plot=True)` or `record_indicator(pane=)`), the shape is not shown and a `warning` is logged at run time. To draw on the main chart from a sub-pane script, pass `pane=0`; to overlay the whole script on the main chart, write `overlay=True` on the class line.
+- `pane` accepts only an integer from `0` to the sub pane cap (8 by default, same as `self.I`); anything else raises `ValueError`.
+- `table` has no `pane` argument; tables always sit on the main chart.
+- `pane` is part of the object's content, not its identity: drawing the same id with another `pane` moves the whole object.
+
+!!! warning "Behavior change in 0.4.19"
+    `self.draw` shapes used to go to the main chart unconditionally. An indicator script with `overlay=False` now draws on its own sub pane when `pane` is omitted. Shapes such a script draws at price level on the main chart need `pane=0`, or `overlay=True` on the class line.
 
 ### Overwrite, delete and limits
 
@@ -214,23 +239,24 @@ result.export_indicators("out.json")   # the export carries a "drawings" key (fo
 result.viz.review(df, include_drawings=True)   # on by default
 ```
 
-- `viz.review` draws lines, boxes, polylines, Fibonacci levels and labels on the main candlestick pane. Tables are HTML overlays on the main pane only, placed at the nine positions; switching symbol shows that symbol's tables plus the global ones. The top bar has a "hide drawings" button.
+- `viz.review` draws lines, boxes, polylines, Fibonacci levels and labels on the main candlestick pane, and those with `pane>=1` on the sub pane of the matching indicator curves (the value axis is widened to include the shapes, so a threshold line is never clipped; with `include_indicators=False`, or when that pane has no curve for the current symbol, those shapes are skipped with a `warning`). Tables are HTML overlays on the main pane only, placed at the nine positions; switching symbol shows that symbol's tables plus the global ones. The top bar has a "hide drawings" button.
 - Points whose time falls outside the data range are handled by the renderer as follows: a point later than the last bar snaps to the last bar (so the slope of a trend line projected into the future changes); a point earlier than the first bar is dropped, and an object left with fewer points than its kind needs is dropped entirely. For a forecast, use a point's `offset` (see "Forecast points" above) instead of a future timestamp.
 - `merge_results` de-duplicates the `drawings` of all segments by `(owner_strategy_id, symbol, drawing_id)`, keeping the object from the last segment (latest state); the result is ordered by `(owner_strategy_id, symbol, created_seq)`, with ties broken by segment order.
 
-### Live stream messages (schema 1.10)
+### Live stream messages (schema 1.11)
 
 In live trading, drawing calls reach the sink as `indicator_drawing` events, converted by the two functions below:
 
 ```python
 if aq.is_drawing_stream_event(event):
     message = aq.to_drawing_message(event)
-    # {"channel": "indicator", "type": "drawing", "schema_version": "1.10",
+    # {"channel": "indicator", "type": "drawing", "schema_version": "1.11",
     #  "op": "upsert" | "delete", "drawing": {...}, "symbol": ..., ...}
 ```
 
 - With `op="delete"`, `drawing` carries only the identity fields `owner_strategy_id` / `drawing_id` / `symbol` / `kind`. Identity is `(owner_strategy_id, symbol, drawing_id)`; a later upsert replaces an earlier one entirely. A global table has `drawing.symbol == "*"`.
 - Each entry of `drawing.points` may carry `offset`, a signed bar count relative to `ts` (positive goes into the future), which places the point to the right of the last bar; absent means 0, so older consumers are unaffected.
+- `drawing.pane` may be `>=1` from 1.11 on (it was always `0` before): `0` is the main chart, `>=1` is a sub pane number local to the owner, so the object belongs to the sub pane holding the indicator series of the same `owner_strategy_id` with the same `pane`, and the points' `price` is a value on that pane's scale. Skip the object when no such pane exists instead of opening an empty one; consumers built for 1.10 should ignore objects whose `pane` is not `0`.
 - **The old entry points never receive drawing messages**: `is_indicator_stream_event` and `to_indicator_message` are unchanged and only know point and snapshot, so downstream code that understands only those two will not forward drawing messages to the frontend as they are.
 - Peers below schema 1.7 produce no drawing messages; consumers should ignore unknown `type` values.
 - If the sink has no `record_drawing` method, drawing calls are silently dropped and one `info` log is written the first time.

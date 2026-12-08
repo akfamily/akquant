@@ -965,6 +965,10 @@ derives the millisecond value.
     `freq` (on points and every snapshot item) ships from `1.9`: an empty
     string means the base feed interval, otherwise it is the `subscribe_bars`
     label (`"1d"`, `"5min"`, ...); older messages decode to the empty string.
+    The `pane` of the drawing object in `type="drawing"` messages may be `>=1`
+    from `1.11` on (drawn on a sub pane of that owner; it was always `0`
+    before); consumers built for earlier versions should ignore objects whose
+    `pane` is not `0`.
 
 This is not a new transport layer. It is just a normalization layer that turns AKQuant stream events into steadier frontend message objects.
 
@@ -1140,6 +1144,26 @@ run_live(
   is covered by the 500-bar floor, otherwise pass `preload_bars` explicitly.
 - The bar period is the source's own, the same as its live bars.
 
+**Warming up daily, weekly and monthly windows.** The preload above is
+base-period history: with a 1-minute base period, 500 bars are about two trading
+days, nowhere near enough for an indicator on `subscribe_bars("1mon")`. When the
+market source offers a per-period history fetcher on
+`GatewayBundle.period_history_provider` (for example `klinedata` 0.7.0 and
+later) and a strategy subscribes to `"1d"`, `"1w"` or `"1mon"` windows, daily
+bars are fetched as well at startup, written to the history of those windows and
+used to drive `self.I(..., freq=)` indicators:
+
+- the count is `max(30, 1.5 * indicator period) * trading days per coarsest
+  subscribed period` (a week counts as 5, a month as 23, capped at 10000); a
+  20-period indicator on monthly bars fetches 690 daily bars;
+- `preload_bars=0` turns this off too; `run_live(window_preload={"1d": daily})`
+  supplies the daily bars yourself;
+- it joins up with the base-period preload so no trading day is counted twice;
+  a failed fetch only logs a warning and the session starts.
+
+See "Warming up daily, weekly and monthly windows from daily bars" in
+[Multi-Timeframe Strategies](../advanced/multi_timeframe_feed_api.md).
+
 ### Replacing history in a running session: `replace_history` {: #replace-history }
 
 A live session loads history only once, at startup. With forward-adjusted
@@ -1183,7 +1207,9 @@ For every symbol present in `data`:
 
 - the base-period history is cleared and refilled; window history
   (`subscribe_bars`) and the window currently forming are re-aggregated from
-  the new bars. `get_history` / `current_window` return the new data as soon
+  the new bars; for daily, weekly and monthly windows warmed up from daily
+  bars at startup, the part before the new data is rebuilt from the daily bars
+  kept by the session, so it is not lost. `get_history` / `current_window` return the new data as soon
   as the call returns, and the history capacity grows when the new data is
   longer (it never shrinks);
 - in **every** strategy instance of the session (main strategy, slots,
@@ -1212,7 +1238,7 @@ points:
 ```python
 {"channel": "indicator", "type": "reset", "run_id": "_default", "seq": 128,
  "ts": 1704675600000000000, "symbol": "600000.SH", "level": "info",
- "schema_version": "1.10", "reason": "replace_history", "series_keys": ["ma20"],
+ "schema_version": "1.11", "reason": "replace_history", "series_keys": ["ma20"],
  "series": [{"owner_strategy_id": "_default", "indicator_key": "ma20",
              "series_key": "ma20"}]}
 ```
@@ -1411,6 +1437,11 @@ Limitations:
 - The history returned by the market source should include the bar closed on
   the previous trading day; otherwise a re-adjustment is only applied once
   the source has caught up (see "Lagging data is not applied" above).
+- In a session that fetched daily bars at startup to warm up windows, the
+  daily bars are refetched together with the replacement so that daily, weekly
+  and monthly windows match the price adjustment of the new history; if that
+  fails, or the daily bars came from `window_preload`, those windows are
+  rebuilt from the daily bars already kept and a warning is logged.
 - The refresh covers the symbols in `run_live(instruments=)`; symbols only
   subscribed in `on_start` are not included.
 - With the switch on, the pre-open event is dispatched every trading day, so

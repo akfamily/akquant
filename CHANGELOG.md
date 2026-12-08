@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.19] - 2026-12-08
+
+### Added
+- **`self.draw` 的图形可以画在附图上**：`draw.line` / `box` / `label` / `polyline` / `fib` 新增 `pane` 参数，含义与 `self.I(pane=)` 相同（`0` 主图，`>=1` 本脚本内的附图编号）；画在附图上时点的 `price` 是该附图刻度上的数值。对象画在同一个 owner、同一个 `pane` 的指标曲线所在的附图上，该附图没有任何要画的指标时图形不显示并告警一次。`draw.table` 不变，始终在主图。`result.viz.review()` 已支持：附图上的图形按该附图的刻度绘制，纵轴范围并入图形的数值。示例 `examples/85_sub_pane_drawings.py`。
+- **流协议 1.10 → 1.11**：drawing 消息里 `drawing.pane` 可以 `>=1`（此前恒为 `0`）；按 1.10 实现的消费方应忽略 `pane` 不为 `0` 的对象。
+
+### Changed
+- **`overlay=False` 的指标脚本里，`self.draw` 省略 `pane` 时画在自己的附图上**（此前一律画在主图），与 `self.I` 共用同一条默认规则。这类脚本里按价格画在主图的图形需要补 `pane=0`，或在类定义行写 `overlay=True`。策略和 `overlay=True` 的指标脚本不受影响。
+
 ## [0.4.18] - 2026-12-08
 
 ### Added

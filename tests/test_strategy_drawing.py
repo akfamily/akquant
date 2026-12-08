@@ -356,3 +356,119 @@ def test_eviction_order_after_delete_and_recreate() -> None:
     s.draw.label("e", (NS, 1), "E")
     deleted = [d["drawing_id"] for op, d in sink.calls if op == "delete"]
     assert deleted == ["b", "c"]
+
+
+# ---- pane：主图 / 附图 ----------------------------------------------------
+
+
+def _script(sink: Any, **class_kwargs: Any) -> Strategy:
+    """造一个指标脚本实例（类定义行参数经 class_kwargs 传入）."""
+    import akquant as aq
+
+    cls = type("Script", (aq.Indicator,), {}, **class_kwargs)
+    s: Strategy = cls()
+    s._indicator_recorder = sink
+    s._owner_strategy_id = "script"
+    s._resolve_symbol = lambda symbol=None: symbol or "AAA"  # type: ignore[method-assign]
+    s._resolve_record_timestamp = lambda: NS  # type: ignore[method-assign]
+    return s
+
+
+def test_pane_defaults_follow_script_kind() -> None:
+    """省略 pane：策略与 overlay=True 的指标脚本画主图，附图脚本画自己的附图."""
+    for make, expected in (
+        (_strategy, 0),
+        (lambda sink: _script(sink, overlay=True), 0),
+        (_script, 1),
+    ):
+        sink = FakeSink()
+        strategy = make(sink)
+        strategy.draw.line("l", (NS, 1), (NS + 1, 2))
+        strategy.draw.box("b", (NS, 2), (NS + 1, 1))
+        strategy.draw.label("t", (NS, 1), "x")
+        strategy.draw.polyline("p", [(NS, 1), (NS + 1, 2)])
+        strategy.draw.fib("f", (NS, 1), (NS + 1, 2))
+        assert [d["pane"] for _, d in sink.calls] == [expected] * 5
+
+
+def test_explicit_pane_overrides_default_and_table_stays_on_main() -> None:
+    """显式 pane 优先于默认；表格始终在主图且不接受 pane."""
+    sink = FakeSink()
+    s = _script(sink)
+    s.draw.line("main", (NS, 1), (NS + 1, 2), pane=0)
+    s.draw.label("sub2", (NS, 50), "x", pane=2)
+    s.draw.table("t", [["a", 1]])
+    by_id = {d["drawing_id"]: d for _, d in sink.calls}
+    assert by_id["main"]["pane"] == 0
+    assert by_id["sub2"]["pane"] == 2
+    assert by_id["t"]["pane"] == 0
+    with pytest.raises(TypeError):
+        s.draw.table("t2", [["a", 1]], pane=1)  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize("bad", [-1, 99, True, "1", 1.0])
+def test_invalid_pane_rejected(bad: Any) -> None:
+    """Pane 只接受范围内的整数."""
+    s = _strategy(FakeSink())
+    with pytest.raises(ValueError, match="pane"):
+        s.draw.line("x", (NS, 1), (NS + 1, 2), pane=bad)
+
+
+def test_same_id_moves_between_panes() -> None:
+    """同 id 换 pane 再画即整体覆盖（pane 属于内容，不属于身份）."""
+    sink = FakeSink()
+    s = _strategy(sink)
+    s.draw.line("x", (NS, 1), (NS + 1, 2), pane=0)
+    s.draw.line("x", (NS, 1), (NS + 1, 2), pane=1)
+    s.draw.line("x", (NS, 1), (NS + 1, 2), pane=1)  # 未变：不发
+    assert [(op, d["pane"]) for op, d in sink.calls] == [("upsert", 0), ("upsert", 1)]
+    assert sink.calls[0][1]["created_seq"] == sink.calls[1][1]["created_seq"]
+
+
+def _pane_warnings(caplog: pytest.LogCaptureFixture) -> int:
+    return sum("没有任何指标曲线" in r.getMessage() for r in caplog.records)
+
+
+def _with_clock(s: Strategy) -> list[int]:
+    """把策略的当前时间换成可改的单元素列表."""
+    now = [NS]
+    s._resolve_record_timestamp = lambda: now[0]  # type: ignore[method-assign]
+    return now
+
+
+def test_sub_pane_without_indicator_warns_once_on_next_bar(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """附图上没有曲线：首次画图的那根 bar 不报，之后报一次."""
+    s = _script(FakeSink())
+    now = _with_clock(s)
+    with caplog.at_level(logging.WARNING):
+        s.draw.line("a", (NS, 1), (NS + 1, 2))
+        s.draw.line("b", (NS, 1), (NS + 1, 2))
+        assert _pane_warnings(caplog) == 0
+        for step in (1, 2, 3):
+            now[0] = NS + step * 60_000_000_000
+            s.draw.line("a", (NS, 1), (NS + 1, 2 + step))
+    assert _pane_warnings(caplog) == 1
+    assert "overlay=True" in caplog.text and "pane=0" in caplog.text
+
+
+def test_sub_pane_with_indicator_does_not_warn(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """附图上有 self.I 声明或手写点时不告警；主图从不告警."""
+    import akquant as aq
+
+    declared = _script(FakeSink())
+    declared.I(aq.RSI(14), name="rsi")
+    recorded = _script(FakeSink())
+    main = _strategy(FakeSink())
+    with caplog.at_level(logging.WARNING):
+        for s in (declared, recorded, main):
+            now = _with_clock(s)
+            s.draw.line("a", (NS, 1), (NS + 1, 2))
+            if s is recorded:  # 同一根 bar 里先画图、后记点
+                s.record_indicator("x", 1.0, pane=1)
+            now[0] = NS + 60_000_000_000
+            s.draw.line("a", (NS, 1), (NS + 1, 3))
+    assert _pane_warnings(caplog) == 0

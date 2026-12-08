@@ -14,7 +14,7 @@ from typing import Any, Callable, Optional
 import numpy as np
 import pandas as pd
 
-from ._normalize import timestamp_ms_from_ns
+from ._normalize import normalize_pane_index, timestamp_ms_from_ns
 
 DRAWING_KINDS = ("line", "box", "label", "polyline", "fib", "table")
 TABLE_POSITIONS = (
@@ -256,6 +256,18 @@ def normalize_table(rows: Any, header: Any, precision: int) -> dict[str, Any]:
     return _normalize_table_flag(rows, header, precision)[0]
 
 
+def normalize_drawing_pane(pane: Any) -> int:
+    """Normalize a drawing pane: ``0`` main chart, ``1..MAX_SUB_PANES`` sub panes.
+
+    Same integer semantics as ``Strategy.I(pane=)``, but only a real ``int`` is
+    accepted (no ``None``, ``bool`` or digit strings): the default is resolved
+    by the caller, and a drawing has no legacy string form to stay compatible with.
+    """
+    if isinstance(pane, bool) or not isinstance(pane, int):
+        raise ValueError(f"pane 必须是整数(0 主图, >=1 附图编号)，当前为 {pane!r}")
+    return normalize_pane_index(pane)
+
+
 def _base(
     kind: str,
     points: list[dict[str, Any]],
@@ -263,10 +275,11 @@ def _base(
     style: dict[str, Any],
     table: Optional[dict[str, Any]] = None,
     truncated: bool = False,
+    pane: Any = 0,
 ) -> dict[str, Any]:
     return {
         "kind": kind,
-        "pane": 0,
+        "pane": normalize_drawing_pane(pane),
         "points": points,
         "text": text,
         "style": style,
@@ -285,6 +298,7 @@ def build_line(
     color: Any,
     width: Any,
     style: str,
+    pane: Any = 0,
 ) -> dict[str, Any]:
     """Build a normalized ``line`` drawing."""
     return _base(
@@ -297,6 +311,7 @@ def build_line(
             "line_style": _choice(style, LINE_STYLES, "style"),
             "extend": _choice(extend, LINE_EXTENDS, "extend"),
         },
+        pane=pane,
     )
 
 
@@ -310,6 +325,7 @@ def build_box(
     fill_color: Any,
     width: Any,
     text: Any,
+    pane: Any = 0,
 ) -> dict[str, Any]:
     """Build a normalized ``box`` drawing."""
     body, cut = normalize_text(text, field="text")
@@ -326,6 +342,7 @@ def build_box(
             "width": _positive_width(width),
         },
         truncated=cut,
+        pane=pane,
     )
 
 
@@ -339,6 +356,7 @@ def build_label(
     color: Any,
     text_color: Any,
     size: str,
+    pane: Any = 0,
 ) -> dict[str, Any]:
     """Build a normalized ``label`` drawing."""
     body, cut = normalize_text(text, field="text")
@@ -353,6 +371,7 @@ def build_label(
             "size": _choice(size, LABEL_SIZES, "size"),
         },
         truncated=cut,
+        pane=pane,
     )
 
 
@@ -366,6 +385,7 @@ def build_polyline(
     width: Any,
     fill_color: Any,
     style: str = "solid",
+    pane: Any = 0,
 ) -> dict[str, Any]:
     """Build a normalized ``polyline`` drawing (2 to 1000 points)."""
     raw = list(points)
@@ -384,6 +404,7 @@ def build_polyline(
             "fill_color": normalize_color(fill_color, field="fill_color"),
             "line_style": _choice(style, LINE_STYLES, "style"),
         },
+        pane=pane,
     )
 
 
@@ -394,6 +415,7 @@ def build_fib(
     tz: str,
     to_end_ns: Callable[[int], int],
     color: Any,
+    pane: Any = 0,
 ) -> dict[str, Any]:
     """Build a normalized ``fib`` drawing; levels are expanded by the renderer."""
     return _base(
@@ -401,6 +423,7 @@ def build_fib(
         [normalize_point(p, tz=tz, to_end_ns=to_end_ns) for p in (p1, p2)],
         "",
         {"color": normalize_color(color, field="color")},
+        pane=pane,
     )
 
 

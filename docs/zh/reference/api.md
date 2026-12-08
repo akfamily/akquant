@@ -1167,7 +1167,7 @@ def on_pre_open(self, event: Dict[str, Any]) -> None:
 
 **策略绘图与运行时统计:**
 
-*   `draw`: 绑定到当前策略的绘图入口（`DrawingApi`），提供 `line` / `box` / `label` / `polyline` / `fib` / `table` / `delete` / `clear`。第一个参数是非空 `id`，同一 `(owner, symbol, id)` 再次调用整体覆盖，内容不变不发事件；不同 kind 不能共用 id（`ValueError`）；颜色只接受 `#RRGGBB` / `#RRGGBBAA`。`aq.Indicator` 继承同一入口。参数与上限见[可视化指南](../guide/visualization.md#策略绘图与统计表)。
+*   `draw`: 绑定到当前策略的绘图入口（`DrawingApi`），提供 `line` / `box` / `label` / `polyline` / `fib` / `table` / `delete` / `clear`。第一个参数是非空 `id`，同一 `(owner, symbol, id)` 再次调用整体覆盖，内容不变不发事件；不同 kind 不能共用 id（`ValueError`）；颜色只接受 `#RRGGBB` / `#RRGGBBAA`。图形方法（`table` 除外）接受 `pane`（`0` 主图，`>=1` 本脚本内的附图编号，与 `self.I(pane=)` 同义）；省略时 `overlay=False` 的 `aq.Indicator` 脚本取 `1`，其余取 `0`。`aq.Indicator` 继承同一入口。参数与上限见[可视化指南](../guide/visualization.md#策略绘图与统计表)。
 *   `max_drawings_per_kind`: 类属性，默认 `500`；每个 `(owner, symbol, kind)` 的存活对象数上限，超出时淘汰最早创建的对象并记一条 `warning`。
 *   `stats -> StrategyStats`: 运行时绩效统计快照，每次访问重新计算；口径与 `result.metrics` 一致（`on_stop` 中同名字段完全相等），账户级。不在回调或 `on_stop` 中访问抛 `RuntimeError`；接真实柜台的实盘（`broker_live`）下由柜台成交驱动，口径与限制见[可视化指南](../guide/visualization.md#运行时统计-selfstats)。
 
@@ -1231,7 +1231,7 @@ def is_drawing_stream_event(event) -> bool
 def to_drawing_message(event) -> Optional[dict]
 ```
 
-流协议 1.7 新增的绘图消息入口。`is_drawing_stream_event` 判断事件是否为 `indicator_drawing`；`to_drawing_message` 转成前端消息 `{"channel": "indicator", "type": "drawing", "schema_version": "1.10", "op": "upsert" | "delete", "drawing": {...}, "run_id", "seq", "ts", "symbol", "level"}`，`op="delete"` 时 `drawing` 只含身份字段；不是绘图事件或 `op` 非法时返回 `None`。`is_indicator_stream_event` / `to_indicator_message` 不变，不会收到 drawing 消息。
+流协议 1.7 新增的绘图消息入口。`is_drawing_stream_event` 判断事件是否为 `indicator_drawing`；`to_drawing_message` 转成前端消息 `{"channel": "indicator", "type": "drawing", "schema_version": "1.11", "op": "upsert" | "delete", "drawing": {...}, "run_id", "seq", "ts", "symbol", "level"}`，`op="delete"` 时 `drawing` 只含身份字段；不是绘图事件或 `op` 非法时返回 `None`。`is_indicator_stream_event` / `to_indicator_message` 不变，不会收到 drawing 消息。
 
 ### `akquant.inspect_strategy`
 
@@ -1354,7 +1354,7 @@ def replace_history(self, data) -> None
 ```
 
 *   `data`：`dict[str, pd.DataFrame]` / 带 symbol 列的 `pd.DataFrame` / `list[Bar]`，形态与规范化同 `run_live(preload_history=)`：不在本会话订阅集里的标的逐条告警后忽略，晚于当前时刻的行裁掉。
-*   **会做**：对 `data` 里出现的每个标的，清空基础周期历史后重灌，窗口历史（`subscribe_bars`）与正在形成的窗口由新数据重新聚合，历史容量不够时加长（只增不减）；会话内所有策略实例（主策略、各槽位、`indicators=` 的指标脚本）里与它有关的 `self.I()` 指标换成全新状态的实例后按新历史逐根推进，回放点带 `phase="preload"`；`warmup_period` 的计数改为新基础 bar 的根数。返回后 `get_history` / `current_window` 即为新数据。从存档恢复的策略同样重建。
+*   **会做**：对 `data` 里出现的每个标的，清空基础周期历史后重灌，窗口历史（`subscribe_bars`）与正在形成的窗口由新数据重新聚合（启动时用日线预热过的日线、周线、月线窗口，新数据之前的那段由会话保留的日线重建），历史容量不够时加长（只增不减）；会话内所有策略实例（主策略、各槽位、`indicators=` 的指标脚本）里与它有关的 `self.I()` 指标换成全新状态的实例后按新历史逐根推进，回放点带 `phase="preload"`；`warmup_period` 的计数改为新基础 bar 的根数。返回后 `get_history` / `current_window` 即为新数据。从存档恢复的策略同样重建。
 *   **不会做**：不触发 `on_bar` / `on_tick` / `on_bars` / `on_window_bar`，不撮合，不动账户、持仓与订单，不重跑 `on_start`；其余标的与 tick 历史不变；已有持仓的最大浮盈、浮亏不重算。
 *   **异常**：回测里调用、或没有引擎上下文时（`__init__`、`on_start`）调用抛 `RuntimeError`；一个标的都对不上或没有可用数据抛 `ValueError`；直接传实例声明的指标没有留下初始状态（自写指标不可复制，或策略由存档恢复且该指标在 `__init__` 里声明）时在动手之前抛 `RuntimeError`，请改用 `self.I(factory=...)`。 重建中途抛错不回滚。
 *   **指标流**：重建之前对每个被替换的标的发一条 `to_indicator_message` 的 `type="reset"` 消息（流协议 1.8）：`{"channel": "indicator", "type": "reset", "symbol", "reason": "replace_history", "series_keys": [...], "series": [{"owner_strategy_id", "indicator_key", "series_key"}, ...], "run_id", "seq", "ts", "level", "schema_version"}`，表示该标的上这些线此前的点已作废。`IndicatorRecorder` 同时删掉这些旧点；自定义 `IndicatorSink` 可实现可选方法 `reset_series(*, symbol, series, reason, timestamp)`。
@@ -1588,7 +1588,7 @@ WindowAggregator(
 )
 ```
 
-*   `freq`：窗口周期，`"Nmin"` / `"Nh"` / `"1d"`。
+*   `freq`：窗口周期，`"Nmin"` / `"Nh"` / `"1d"` / `"1w"` / `"1mon"`。
 *   `session_windows`：手写本地交易时段，给定则覆盖时段表；一般不需要传。
 *   `base_interval_min`：基础 bar 周期（分钟），给定时按 bar 区间即时闭合。
 *   `resolver` / `timezone`：不传 `resolver` 时按 `timezone`（缺省 `"Asia/Shanghai"`）新建默认解析器；两者时区不一致时报错。

@@ -1,4 +1,4 @@
-"""drawing 流消息（schema 1.10）与实盘 StreamingIndicatorSink."""
+"""drawing 流消息（schema 1.11）与实盘 StreamingIndicatorSink."""
 
 from typing import Any, cast
 
@@ -174,3 +174,20 @@ def test_backtest_drawing_event_roundtrips() -> None:
     assert msg["type"] == "drawing" and msg["schema_version"] == STREAM_SCHEMA_VERSION
     assert msg["drawing"]["kind"] == "label" and msg["symbol"] == "AAA"
     assert not is_indicator_stream_event(drawings[0])
+
+
+def test_schema_version_is_at_least_1_11() -> None:
+    """Schema version is at least 1.11 (drawing ``pane`` may be >= 1 since 1.11)."""
+    major, _, minor = STREAM_SCHEMA_VERSION.partition(".")
+    assert (int(major), int(minor)) >= (1, 11), STREAM_SCHEMA_VERSION
+
+
+def test_drawing_message_keeps_sub_pane() -> None:
+    """附图上的绘图对象 pane 原样进入 drawing 流消息."""
+    drawing = dict(DRAWING)
+    drawing["pane"] = 2
+    events: list[Any] = []
+    StreamingIndicatorSink(events.append).record_drawing(op="upsert", drawing=drawing)
+    msg = to_drawing_message(events[0])
+    assert msg is not None
+    assert msg["drawing"]["pane"] == 2

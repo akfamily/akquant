@@ -2,6 +2,8 @@
 
 身份键 ``(owner_strategy_id, symbol, drawing_id)``；同 id 再画即整体覆盖，
 内容未变不发事件；
+图形（表格除外）可用 ``pane=`` 指定画在主图还是本脚本的附图，省略时与 ``self.I``
+同一条默认规则（``overlay=False`` 的指标脚本画在自己的附图，其余画在主图）；
 每个 ``(symbol, kind)`` 最多 ``strategy.max_drawings_per_kind`` 个，超出时淘汰最早创建的
 （与 Pine 的 ``max_labels_count`` 行为一致）。见 spec 第 3、4 节。
 """
@@ -13,6 +15,7 @@ from typing import Any, Callable, Optional
 
 from .chart import _drawing as D
 from .chart import bar_end_ns, timestamp_ms_from_ns
+from .indicator_declaration import resolve_plot_defaults
 from .log import get_logger as _get_logger
 
 logger = _get_logger("drawing")
@@ -32,6 +35,8 @@ class DrawingApi:
         self._index: dict[tuple[str, str], OrderedDict[str, None]] = {}
         self._seq = 0
         self._warned: set[str] = set()
+        # 附图编号 -> 首次在该附图上画图时的 updated_ts；核对过有指标后移除
+        self._unchecked_panes: dict[int, int] = {}
 
     # ---- 公共方法 -------------------------------------------------------
     def line(
@@ -45,8 +50,14 @@ class DrawingApi:
         color: Optional[str] = None,
         width: float = 1,
         style: str = "solid",
+        pane: Optional[int] = None,
     ) -> str:
-        """画线段 / 射线 / 直线；同 id 整体覆盖."""
+        """画线段 / 射线 / 直线；同 id 整体覆盖.
+
+        ``pane``：0 主图，>=1 本脚本内的附图编号（与 ``self.I(pane=)`` 同义，此时
+        点的 ``price`` 是该附图刻度上的数值）；省略时 ``overlay=False`` 的指标脚本
+        取 1，其余取 0。其余图形方法的 ``pane`` 同此。
+        """
         return self._draw(
             "line",
             id,
@@ -60,6 +71,7 @@ class DrawingApi:
                 color=color,
                 width=width,
                 style=style,
+                pane=self._pane(pane),
             ),
         )
 
@@ -74,6 +86,7 @@ class DrawingApi:
         fill_color: Optional[str] = None,
         width: float = 1,
         text: str = "",
+        pane: Optional[int] = None,
     ) -> str:
         """画矩形框."""
         return self._draw(
@@ -89,6 +102,7 @@ class DrawingApi:
                 fill_color=fill_color,
                 width=width,
                 text=text,
+                pane=self._pane(pane),
             ),
         )
 
@@ -103,6 +117,7 @@ class DrawingApi:
         color: Optional[str] = None,
         text_color: Optional[str] = None,
         size: str = "normal",
+        pane: Optional[int] = None,
     ) -> str:
         """画文字标注."""
         return self._draw(
@@ -118,6 +133,7 @@ class DrawingApi:
                 color=color,
                 text_color=text_color,
                 size=size,
+                pane=self._pane(pane),
             ),
         )
 
@@ -132,6 +148,7 @@ class DrawingApi:
         width: float = 1,
         fill_color: Optional[str] = None,
         style: str = "solid",
+        pane: Optional[int] = None,
     ) -> str:
         """画折线 / 多边形."""
         return self._draw(
@@ -147,6 +164,7 @@ class DrawingApi:
                 width=width,
                 fill_color=fill_color,
                 style=style,
+                pane=self._pane(pane),
             ),
         )
 
@@ -158,13 +176,16 @@ class DrawingApi:
         *,
         symbol: Optional[str] = None,
         color: Optional[str] = None,
+        pane: Optional[int] = None,
     ) -> str:
         """画斐波那契回撤."""
         return self._draw(
             "fib",
             id,
             symbol,
-            lambda tz, end: D.build_fib(p1, p2, tz=tz, to_end_ns=end, color=color),
+            lambda tz, end: D.build_fib(
+                p1, p2, tz=tz, to_end_ns=end, color=color, pane=self._pane(pane)
+            ),
         )
 
     def table(
@@ -179,7 +200,7 @@ class DrawingApi:
         bg_color: Optional[str] = None,
         border_color: Optional[str] = None,
     ) -> str:
-        """画屏幕固定位置的表格（symbol="*" 为全局表）."""
+        """画屏幕固定位置的表格（symbol="*" 为全局表）；表格始终属于主图."""
         return self._draw(
             "table",
             id,
@@ -234,6 +255,51 @@ class DrawingApi:
             return D.GLOBAL_SYMBOL
         return str(self._strategy._resolve_symbol(symbol))
 
+    def _pane(self, pane: Optional[int]) -> int:
+        """解析图形所在的 pane；省略时与 ``self.I`` 共用 ``resolve_plot_defaults``."""
+        if pane is not None:
+            return D.normalize_drawing_pane(pane)
+        cls = type(self._strategy)
+        _, resolved = resolve_plot_defaults(
+            is_indicator_script=bool(getattr(cls, "_aq_is_indicator_script", False)),
+            overlay=bool(getattr(cls, "_aq_overlay", False)),
+            plot=None,
+            pane=None,
+        )
+        return resolved
+
+    def _pane_has_indicator(self, pane: int) -> bool:
+        """本策略在该附图上是否有要画的指标（``self.I`` 声明或手写点）."""
+        declared = getattr(self._strategy, "_incremental_indicators", None) or {}
+        if any(d.plot and d.pane == pane for d in declared.values()):
+            return True
+        return pane in (
+            getattr(self._strategy, "_recorded_indicator_panes", None) or ()
+        )
+
+    def _check_pane(self, pane: int, updated_ts: int) -> None:
+        """附图上没有指标曲线时告警一次：渲染端找不到这个附图，图形不会显示.
+
+        推迟到首次画图之后的下一个时间点再核对：同一根 bar 里先画图、后
+        ``record_indicator`` 的写法不该被误报。
+        """
+        if pane <= 0 or f"pane:{pane}" in self._warned:
+            return
+        if self._pane_has_indicator(pane):
+            self._unchecked_panes.pop(pane, None)
+            return
+        first_ts = self._unchecked_panes.setdefault(pane, updated_ts)
+        if updated_ts == first_ts:
+            return
+        del self._unchecked_panes[pane]
+        self._warn_once(
+            f"pane:{pane}",
+            "%s 在附图 pane=%d 上画了图，但该附图没有任何指标曲线，图形不会显示；"
+            "要画在主图请写 pane=0，指标脚本整体叠在主图请在类定义行写 overlay=True",
+            self._owner(),
+            pane,
+        )
+
     def _tz(self) -> str:
         return str(getattr(self._strategy, "timezone", None) or "Asia/Shanghai")
 
@@ -267,6 +333,7 @@ class DrawingApi:
         drawing_id = self._check_id(id)
         sym = self._symbol(symbol, allow_global=(kind == "table"))
         body = build(self._tz(), self._end_ns_fn())
+        self._check_pane(body["pane"], self._updated_ts())
         if body.pop("truncated", False):
             self._warn_once(
                 f"truncate:{kind}",

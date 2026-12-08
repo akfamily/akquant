@@ -412,6 +412,10 @@ The `examples/` directory contains more scripts demonstrating AKShare integratio
     *   **Mixed Frequency**: Combining Daily (for trend) and Minute (for execution) data.
     *   Note: Uses synthetic minute data derived from AKShare daily data for demonstration.
 
+*   **[84_weekly_monthly_window_preload.py](https://github.com/akfamily/akquant/blob/main/examples/84_weekly_monthly_window_preload.py)**:
+    *   **Weekly and monthly windows with a daily-bar warm-up**: trades on 1-minute bars while moving averages on `subscribe_bars("1w")` / `subscribe_bars("1mon")` set the direction. Window history normally builds up only from the minute bars inside the backtest range, so a 6-period monthly average needs six months; `run_backtest(window_preload={"1d": daily})` warms the windows up from daily bars before the range and the indicators have values on the first minute bar.
+    *   Also shows `window_preload` as a function that fetches on demand (called once, only when the strategy subscribes to those windows).
+
 *   **[80_live_replace_history.py](https://github.com/akfamily/akquant/blob/main/examples/80_live_replace_history.py)**:
     *   **Replacing history in a running live session**: replays daily bars offline with `broker="replay"` and calls `self.replace_history(...)` in `on_pre_open` on the ex-dividend day, switching the history to the new forward adjustment; `self.I()` indicators are rebuilt accordingly.
     *   Runs the same strategy with and without the replacement and prints the SMA around the ex-dividend day; a last run switches to `run_live(history_refresh="pre_open")`, with no replacement code in the strategy: the framework re-fetches, compares and replaces before the open. See the [custom indicator guide](custom_indicator.md#replace-history).
