@@ -1167,7 +1167,7 @@ def on_pre_open(self, event: Dict[str, Any]) -> None:
 
 **策略绘图与运行时统计:**
 
-*   `draw`: 绑定到当前策略的绘图入口（`DrawingApi`），提供 `line` / `box` / `label` / `polyline` / `fib` / `table` / `delete` / `clear`。第一个参数是非空 `id`，同一 `(owner, symbol, id)` 再次调用整体覆盖，内容不变不发事件；不同 kind 不能共用 id（`ValueError`）；颜色只接受 `#RRGGBB` / `#RRGGBBAA`。`aq.Indicator` 继承同一入口。参数与上限见[可视化指南](../guide/visualization.md#策略绘图与统计表)。
+*   `draw`: 绑定到当前策略的绘图入口（`DrawingApi`），提供 `line` / `box` / `label` / `polyline` / `fib` / `table` / `delete` / `clear`。第一个参数是非空 `id`，同一 `(owner, symbol, id)` 再次调用整体覆盖，内容不变不发事件；不同 kind 不能共用 id（`ValueError`）；颜色只接受 `#RRGGBB` / `#RRGGBBAA`。图形方法（`table` 除外）接受 `pane`（`0` 主图，`>=1` 本脚本内的附图编号，与 `self.I(pane=)` 同义）；省略时 `overlay=False` 的 `aq.Indicator` 脚本取 `1`，其余取 `0`。`aq.Indicator` 继承同一入口。参数与上限见[可视化指南](../guide/visualization.md#策略绘图与统计表)。
 *   `max_drawings_per_kind`: 类属性，默认 `500`；每个 `(owner, symbol, kind)` 的存活对象数上限，超出时淘汰最早创建的对象并记一条 `warning`。
 *   `stats -> StrategyStats`: 运行时绩效统计快照，每次访问重新计算；口径与 `result.metrics` 一致（`on_stop` 中同名字段完全相等），账户级。不在回调或 `on_stop` 中访问抛 `RuntimeError`；接真实柜台的实盘（`broker_live`）下由柜台成交驱动，口径与限制见[可视化指南](../guide/visualization.md#运行时统计-selfstats)。
 
@@ -1231,7 +1231,7 @@ def is_drawing_stream_event(event) -> bool
 def to_drawing_message(event) -> Optional[dict]
 ```
 
-流协议 1.7 新增的绘图消息入口。`is_drawing_stream_event` 判断事件是否为 `indicator_drawing`；`to_drawing_message` 转成前端消息 `{"channel": "indicator", "type": "drawing", "schema_version": "1.10", "op": "upsert" | "delete", "drawing": {...}, "run_id", "seq", "ts", "symbol", "level"}`，`op="delete"` 时 `drawing` 只含身份字段；不是绘图事件或 `op` 非法时返回 `None`。`is_indicator_stream_event` / `to_indicator_message` 不变，不会收到 drawing 消息。
+流协议 1.7 新增的绘图消息入口。`is_drawing_stream_event` 判断事件是否为 `indicator_drawing`；`to_drawing_message` 转成前端消息 `{"channel": "indicator", "type": "drawing", "schema_version": "1.11", "op": "upsert" | "delete", "drawing": {...}, "run_id", "seq", "ts", "symbol", "level"}`，`op="delete"` 时 `drawing` 只含身份字段；不是绘图事件或 `op` 非法时返回 `None`。`is_indicator_stream_event` / `to_indicator_message` 不变，不会收到 drawing 消息。
 
 ### `akquant.inspect_strategy`
 

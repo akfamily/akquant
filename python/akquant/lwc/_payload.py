@@ -268,7 +268,17 @@ def build_review_payload(
             else []
         )
         shapes, tables = (
-            to_lwc_drawings(drawings, sym, index, intraday, tz=tz)
+            to_lwc_drawings(
+                drawings,
+                sym,
+                index,
+                intraday,
+                tz=tz,
+                # signal 类指标不建 series(并入买卖点标记), 不能当附图的宿主
+                indicator_panes={
+                    int(s["pane"]) for s in indicators if s["series_type"] != "Marker"
+                },
+            )
             if drawings
             else ([], [])
         )

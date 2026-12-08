@@ -7,6 +7,10 @@ bar 的基准、或基准加 offset 后仍为负的点丢弃; 点数不够的对
 不复用 :func:`._payload._snap_time`: 它对早于首根 bar 的时间退回首根(交易标记
 需要这个兜底), 而绘图对象要丢弃这类点。
 
+附图: 对象的 ``pane >= 1`` 时画在同一 owner、同一 ``pane`` 的指标曲线所在的附图
+上(``price`` 是该附图刻度上的数值)。该附图在这个标的上没有任何指标 series 时
+无处可画, 对象丢弃并告警; 不为图形单独建空附图。
+
 时区: 点的 ``ts`` 是 UTC 毫秒。行情索引带时区时直接比较; 索引不带时区时按
 ``tz``(回测的策略时区, 引擎正是按它本地化无时区行情的)换成本地墙钟时间再比较,
 缺省按 UTC。
@@ -14,12 +18,16 @@ bar 的基准、或基准加 offset 后仍为负的点丢弃; 点数不够的对
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Collection, Optional
 
 import numpy as np
 import pandas as pd
 
+from ..log import get_logger
+from ._indicators import lwc_pane_index
 from ._payload import _bar_times
+
+logger = get_logger("lwc")
 
 #: 各 kind 渲染所需的最少点数; 未知 kind 不渲染(spec 9.5: 未知 kind 忽略)。
 _MIN_POINTS = {"line": 2, "box": 2, "label": 1, "polyline": 2, "fib": 2}
@@ -72,6 +80,7 @@ def to_lwc_drawings(
     intraday: bool,
     *,
     tz: Optional[str] = None,
+    indicator_panes: Optional[Collection[int]] = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """把 ``result.drawings`` 转成某个标的的 LWC 图形与表格.
 
@@ -80,9 +89,13 @@ def to_lwc_drawings(
     :param bar_index: 该标的 K 线的时间索引(已去重、升序).
     :param intraday: 与 K 线同一口径的日内标记, 决定时间值格式.
     :param tz: 策略时区; 只在 ``bar_index`` 无时区时用于解释墙钟时间.
-    :return: ``(shapes, tables)``。shape 为 ``{drawing_id, kind, text, style,
-        points: [{time, price, offset?}]}``, 其中 ``offset`` 是相对锚点 bar 的
-        根数, 非零时才出现; table 为 ``{drawing_id, symbol, table, style}``,
+    :param indicator_panes: 该标的有指标 series 的 LWC pane 下标集合; 给出时,
+        画在附图上而该附图不在集合里的图形丢弃并告警。``None`` 不做这项过滤.
+    :return: ``(shapes, tables)``。shape 为 ``{drawing_id, owner_strategy_id,
+        kind, pane, text, style, points: [{time, price, offset?}]}``, 其中
+        ``pane`` 是 LWC pane 下标(0 主图, akquant 的 ``k>=1`` 为 ``k+1``, 与指标
+        series 同口径), ``offset`` 是相对锚点 bar 的根数, 非零时才出现; table 为
+        ``{drawing_id, symbol, table, style}``,
         按 ``(position, 全局表在前, created_seq)`` 排序。
     """
     shapes: list[dict[str, Any]] = []
@@ -91,6 +104,7 @@ def to_lwc_drawings(
     # 索引的纳秒数组与 LWC 时间值都按标的只算一次(日内可能数万根 bar)。
     index_ns = _utc_ns(bar_index)
     bar_times: Optional[list[Any]] = None
+    orphaned: dict[tuple[str, int], int] = {}
     for d in drawings:
         sym = str(d.get("symbol", ""))
         kind = str(d.get("kind", ""))
@@ -101,6 +115,12 @@ def to_lwc_drawings(
                     tables.append(d)
             continue
         if sym != symbol or kind not in _MIN_POINTS:
+            continue
+        owner = str(d.get("owner_strategy_id") or "_default")
+        pane = lwc_pane_index(d.get("pane"))
+        if pane and indicator_panes is not None and pane not in indicator_panes:
+            key = (owner, int(d.get("pane") or 0))
+            orphaned[key] = orphaned.get(key, 0) + 1
             continue
         raw_points = list(d.get("points") or [])
         offsets = [int(p.get("offset", 0) or 0) for p in raw_points]
@@ -122,11 +142,22 @@ def to_lwc_drawings(
         shapes.append(
             {
                 "drawing_id": d.get("drawing_id"),
+                "owner_strategy_id": owner,
                 "kind": kind,
+                "pane": pane,
                 "text": d.get("text") or "",
                 "style": dict(d.get("style") or {}),
                 "points": points,
             }
+        )
+    for (owner, declared), count in sorted(orphaned.items()):
+        logger.warning(
+            "%s 在附图 pane=%d 上的 %d 个绘图对象未画出: 标的 %s 的这个附图上没有"
+            "指标曲线(画在主图请写 pane=0)",
+            owner,
+            declared,
+            count,
+            symbol,
         )
     tables.sort(
         key=lambda t: (

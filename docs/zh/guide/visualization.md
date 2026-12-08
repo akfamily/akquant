@@ -117,11 +117,11 @@ class MyStrategy(aq.Strategy):
         self.draw.table("perf", self.stats.as_rows(), header=["指标", "数值"], symbol="*")
 ```
 
-完整示例见 `examples/78_chart_drawings.py`。
+完整示例见 `examples/78_chart_drawings.py`；画在附图上的示例见 `examples/85_sub_pane_drawings.py`。
 
 ### 对象与参数
 
-每个方法的第一个参数是非空的 `id`，返回归一后的 `id`。公共可选参数 `symbol` 缺省取当前回调的标的。
+每个方法的第一个参数是非空的 `id`，返回归一后的 `id`。公共可选参数 `symbol` 缺省取当前回调的标的；图形方法（`line` / `box` / `label` / `polyline` / `fib`）还有公共可选参数 `pane`，决定画在主图还是附图，见下文[画在附图上](#画在附图上)。
 
 | 方法 | 参数 | 说明 |
 |---|---|---|
@@ -146,6 +146,31 @@ class MyStrategy(aq.Strategy):
 - 归一后每个单元格是 `{value, text, bg_color, text_color}`：`value` 保留原值，`text` 是显示文本（数值按 `precision` 格式化，`None` 和 `NaN` 显示为“—”，自己给了 `text` 则以自己的为准）。
 - 各行列数不齐时右侧补空单元格；`header` 视为第 0 行，归一结果里用 `table.header_rows`（开头的表头行数，有 `header` 时为 1，否则为 0）标记。
 - `symbol="*"` 是全局表，在每个标的的图上都显示，只有 `table` 允许。
+
+### 画在附图上
+
+`line` / `box` / `label` / `polyline` / `fib` 都接受 `pane`，含义与 `self.I(pane=)` 相同：`0` 是主图，`>=1` 是本脚本内的附图编号。画在附图上时，坐标点的 `price` 是该附图刻度上的数值（如 RSI 的 0～100），不是价格。
+
+```python
+class RsiZones(aq.Indicator, title="RSI 区间"):      # 缺省 overlay=False：附图脚本
+    def on_start(self):
+        self.rsi = self.I(aq.RSI(14), name="rsi")     # 曲线落在本脚本的附图 1
+
+    def on_bar(self, bar):
+        # pane 省略：跟随脚本，画在 RSI 所在的附图上
+        self.draw.line("ob", (t0, 70.0), (bar.timestamp, 70.0), color="#e03131", style="dashed")
+        # 显式 pane=0：画在主图 K 线上，price 是价格
+        self.draw.label(f"sig-{bar.timestamp}", (bar.timestamp, bar.high), "超买", pane=0)
+```
+
+- **省略 `pane` 时的默认值与 `self.I` 是同一条规则**：`overlay=False` 的 `aq.Indicator` 脚本取 `1`（自己的附图），策略和 `overlay=True` 的指标脚本取 `0`（主图）。显式传值优先。
+- **图形要有曲线可依附**：对象画在“同一个 owner、同一个 `pane`”的指标曲线所在的附图上，不会为图形单独开一个空附图。该附图上没有任何要画的指标（`self.I(plot=True)` 或 `record_indicator(pane=)`）时，图形不会显示，运行时记一条 `warning`。附图脚本想把图形画在主图上，写 `pane=0`；整个脚本都叠在主图上，在类定义行写 `overlay=True`。
+- `pane` 只接受 `0` 到附图上限（默认 8，同 `self.I`）之间的整数，其余抛 `ValueError`。
+- `table` 没有 `pane` 参数，表格始终叠在主图上。
+- `pane` 属于对象内容，不属于身份：同一个 id 换 `pane` 再画，就是把对象整体挪过去。
+
+!!! warning "0.4.19 起的行为变化"
+    此前 `self.draw` 的图形一律画在主图。现在 `overlay=False` 的指标脚本省略 `pane` 时画在自己的附图上。这类脚本里按价格画在主图的图形，需要补上 `pane=0`，或者在类定义行写 `overlay=True`。
 
 ### 覆盖、删除与上限
 
@@ -213,23 +238,24 @@ result.export_indicators("out.json")   # 导出文件里带 drawings 键（forma
 result.viz.review(df, include_drawings=True)   # 默认开启
 ```
 
-- `viz.review` 把线、框、折线、斐波那契、标注画在主图 K 线上；表格是 HTML 浮层，只叠在主图 pane 上，按 9 个位置摆放，切换标的时显示该标的的表加全局表。顶部工具栏有“隐藏绘图”按钮。
+- `viz.review` 把线、框、折线、斐波那契、标注画在主图 K 线上，`pane>=1` 的画在对应指标曲线所在的附图上（纵轴范围会并入图形的数值，阈值线不会被裁掉；`include_indicators=False` 或该附图在当前标的上没有曲线时，这些图形不画并记一条 `warning`）；表格是 HTML 浮层，只叠在主图 pane 上，按 9 个位置摆放，切换标的时显示该标的的表加全局表。顶部工具栏有“隐藏绘图”按钮。
 - 点的时间超出数据范围时，渲染端按下面的规则处理：时间晚于最后一根 bar 的点吸附到最后一根 bar（向未来延伸的趋势线斜率会因此改变）；时间早于第一根 bar 的点被丢弃，剩余点数不够该类对象最少点数的对象整个丢弃。预测请用点的 `offset`（见上文“预测点”），不要依赖未来时间戳。
 - `merge_results` 合并各段结果的 `drawings` 时按 `(owner_strategy_id, symbol, drawing_id)` 去重，同一身份保留最后一段里的对象（最新状态）；结果按 `(owner_strategy_id, symbol, created_seq)` 排序，`created_seq` 相同时按段序。
 
-### 实盘流消息（schema 1.10）
+### 实盘流消息（schema 1.11）
 
 实盘时，绘图调用经 sink 发出 `indicator_drawing` 事件，用下面两个函数转换：
 
 ```python
 if aq.is_drawing_stream_event(event):
     message = aq.to_drawing_message(event)
-    # {"channel": "indicator", "type": "drawing", "schema_version": "1.10",
+    # {"channel": "indicator", "type": "drawing", "schema_version": "1.11",
     #  "op": "upsert" | "delete", "drawing": {...}, "symbol": ..., ...}
 ```
 
 - `op="delete"` 时 `drawing` 只含身份字段 `owner_strategy_id` / `drawing_id` / `symbol` / `kind`；身份键是 `(owner_strategy_id, symbol, drawing_id)`，后到的 upsert 整体替换先到的。全局表的 `drawing.symbol` 为 `"*"`。
 - `drawing.points` 的每个点可带 `offset`（相对 `ts` 的有符号 bar 数，正数向未来），用来把点画到最后一根 bar 右侧；没有该字段时按 0 处理，旧消费方不受影响。
+- `drawing.pane` 自 1.11 起可以 `>=1`（此前恒为 `0`）：`0` 是主图，`>=1` 是该 owner 自己的附图编号，对象属于“同一 `owner_strategy_id`、同一 `pane`”的指标序列所在的附图，此时点的 `price` 是该附图刻度上的数值。找不到对应附图时跳过该对象，不要另开空附图；按 1.10 实现的消费方应忽略 `pane` 不为 `0` 的对象。
 - **旧入口不会收到 drawing 消息**：`is_indicator_stream_event` 和 `to_indicator_message` 保持原样，只认 point 和 snapshot，这样只认这两种消息的旧版下游不会把 drawing 原样转发给前端。
 - `schema_version` 小于 1.7 的一方不会产生 drawing 消息；消费方对未知 `type` 忽略即可。
 - sink 没有 `record_drawing` 方法时，绘图调用静默丢弃，首次丢弃记一条 `info` 日志。

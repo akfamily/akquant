@@ -965,6 +965,10 @@ derives the millisecond value.
     `freq` (on points and every snapshot item) ships from `1.9`: an empty
     string means the base feed interval, otherwise it is the `subscribe_bars`
     label (`"1d"`, `"5min"`, ...); older messages decode to the empty string.
+    The `pane` of the drawing object in `type="drawing"` messages may be `>=1`
+    from `1.11` on (drawn on a sub pane of that owner; it was always `0`
+    before); consumers built for earlier versions should ignore objects whose
+    `pane` is not `0`.
 
 This is not a new transport layer. It is just a normalization layer that turns AKQuant stream events into steadier frontend message objects.
 
@@ -1140,10 +1144,6 @@ run_live(
   is covered by the 500-bar floor, otherwise pass `preload_bars` explicitly.
 - The bar period is the source's own, the same as its live bars.
 
-### Replacing history in a running session: `replace_history` {: #replace-history }
-
-A live session loads history only once, at startup. With forward-adjusted
-prices, a dividend or split re-computes the whole history; a long-running
 **Warming up daily, weekly and monthly windows.** The preload above is
 base-period history: with a 1-minute base period, 500 bars are about two trading
 days, nowhere near enough for an indicator on `subscribe_bars("1mon")`. When the
@@ -1164,6 +1164,10 @@ used to drive `self.I(..., freq=)` indicators:
 See "Warming up daily, weekly and monthly windows from daily bars" in
 [Multi-Timeframe Strategies](../advanced/multi_timeframe_feed_api.md).
 
+### Replacing history in a running session: `replace_history` {: #replace-history }
+
+A live session loads history only once, at startup. With forward-adjusted
+prices, a dividend or split re-computes the whole history; a long-running
 process keeps the old adjustment in its history buffer and `self.I()`
 indicators, leaving a step between them and today's real prices — no error,
 just skewed signals. There is no need to restart: call
@@ -1234,7 +1238,7 @@ points:
 ```python
 {"channel": "indicator", "type": "reset", "run_id": "_default", "seq": 128,
  "ts": 1704675600000000000, "symbol": "600000.SH", "level": "info",
- "schema_version": "1.10", "reason": "replace_history", "series_keys": ["ma20"],
+ "schema_version": "1.11", "reason": "replace_history", "series_keys": ["ma20"],
  "series": [{"owner_strategy_id": "_default", "indicator_key": "ma20",
              "series_key": "ma20"}]}
 ```
@@ -1433,15 +1437,15 @@ Limitations:
 - The history returned by the market source should include the bar closed on
   the previous trading day; otherwise a re-adjustment is only applied once
   the source has caught up (see "Lagging data is not applied" above).
-- The refresh covers the symbols in `run_live(instruments=)`; symbols only
-  subscribed in `on_start` are not included.
-- With the switch on, the pre-open event is dispatched every trading day, so
-  timers registered in `on_start` with `schedule_daily` and the like get
 - In a session that fetched daily bars at startup to warm up windows, the
   daily bars are refetched together with the replacement so that daily, weekly
   and monthly windows match the price adjustment of the new history; if that
   fails, or the daily bars came from `window_preload`, those windows are
   rebuilt from the daily bars already kept and a warning is logged.
+- The refresh covers the symbols in `run_live(instruments=)`; symbols only
+  subscribed in `on_start` are not included.
+- With the switch on, the pre-open event is dispatched every trading day, so
+  timers registered in `on_start` with `schedule_daily` and the like get
   their first registration on that event rather than on the first market
   event; `on_portfolio_update`, order callbacks and expiry callbacks also
   get one more delivery point at pre-open.

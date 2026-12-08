@@ -241,3 +241,101 @@ def test_review_html_renders_forecast_offset(tmp_path: Path) -> None:
     assert "X(p.time, p.offset)" in html
     assert "autoscaleInfoProvider" in html
     assert "setVisibleLogicalRange" in html
+
+
+def _sub(d: dict[str, Any], pane: int, owner: str = "_default") -> dict[str, Any]:
+    d["pane"] = pane
+    d["owner_strategy_id"] = owner
+    return d
+
+
+def test_sub_pane_shape_carries_lwc_pane_and_owner() -> None:
+    """附图图形带出 owner 与 LWC 口径的 pane(akquant k>=1 → k+1); 主图为 0."""
+    shapes, _ = to_lwc_drawings(
+        [
+            _d("line", [(MS[0], 1.0), (MS[1], 2.0)], id="main"),
+            _sub(_d("line", [(MS[0], 30.0), (MS[1], 70.0)], id="sub"), 1, "rsi"),
+        ],
+        "AAA",
+        IDX,
+        intraday=False,
+        indicator_panes={2},
+    )
+    by_id = {s["drawing_id"]: s for s in shapes}
+    main, sub = by_id["main"], by_id["sub"]
+    assert (main["pane"], main["owner_strategy_id"]) == (0, "_default")
+    assert (sub["pane"], sub["owner_strategy_id"]) == (2, "rsi")
+
+
+def test_sub_pane_shape_without_host_series_dropped_with_warning(
+    caplog: Any,
+) -> None:
+    """附图上没有指标 series: 图形丢弃并告警; 主图图形不受影响; 不传集合时不过滤."""
+    import logging
+
+    items = [
+        _d("line", [(MS[0], 1.0), (MS[1], 2.0)], id="main"),
+        _sub(_d("line", [(MS[0], 30.0), (MS[1], 70.0)], id="sub"), 1),
+        _sub(_d("label", [(MS[0], 30.0)], id="sub2"), 1),
+    ]
+    with caplog.at_level(logging.WARNING):
+        shapes, _ = to_lwc_drawings(
+            items, "AAA", IDX, intraday=False, indicator_panes={3}
+        )
+    assert [s["drawing_id"] for s in shapes] == ["main"]
+    hits = [r.getMessage() for r in caplog.records if "未画出" in r.getMessage()]
+    assert len(hits) == 1 and "pane=1" in hits[0] and "2 个" in hits[0]
+    shapes, _ = to_lwc_drawings(items, "AAA", IDX, intraday=False)
+    assert len(shapes) == 3
+
+
+def test_review_payload_puts_script_drawings_on_indicator_pane(tmp_path: Path) -> None:
+    """指标脚本(overlay=False)省略 pane: 图形与 self.I 的曲线落在同一个 LWC pane."""
+    import akquant as aq
+    from akquant import Bar, run_backtest
+    from akquant.lwc._payload import build_review_payload
+
+    class Rsi(aq.Indicator, title="RSI"):
+        def on_start(self) -> None:
+            self.rsi = self.I(aq.RSI(3), name="rsi")
+
+        def on_bar(self, bar: Bar) -> None:
+            self.draw.line("ob", (bar.timestamp, 70.0), (bar.timestamp, 70.0))
+            self.draw.label("px", (bar.timestamp, bar.high), "主图", pane=0)
+
+    idx = pd.date_range("2024-01-02", periods=12, freq="D", tz="Asia/Shanghai")
+    closes = [10, 11, 10.5, 12, 11, 13, 12, 14, 13, 15, 14, 16]
+    bars = [
+        Bar(
+            timestamp=int(t.value),
+            open=c,
+            high=c + 1,
+            low=c - 1,
+            close=c,
+            volume=1e5,
+            symbol="AAA",
+        )
+        for t, c in zip(idx, closes)
+    ]
+    result = run_backtest(data=bars, strategy=Rsi(), show_progress=False)
+    df = pd.DataFrame(
+        {
+            "open": closes,
+            "high": [c + 1 for c in closes],
+            "low": [c - 1 for c in closes],
+            "close": closes,
+            "volume": 1e5,
+        },
+        index=idx,
+    )
+    seg = build_review_payload(result, {"AAA": df})["symbols"][0]
+    ind_pane = {s["indicator_key"]: s["pane"] for s in seg["indicators"]}["rsi"]
+    by_id = {s["drawing_id"]: s for s in seg["drawings"]}
+    assert ind_pane >= 2
+    assert by_id["ob"]["pane"] == ind_pane
+    assert by_id["px"]["pane"] == 0
+    html = open(
+        result.viz.review({"AAA": df}, filename=str(tmp_path / "r.html")),
+        encoding="utf-8",
+    ).read()
+    assert "attachSubDrawings" in html

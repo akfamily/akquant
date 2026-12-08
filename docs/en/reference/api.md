@@ -1109,7 +1109,7 @@ Notes:
 
 **Strategy Drawings and Runtime Stats:**
 
-*   `draw`: The drawing entry bound to the strategy (`DrawingApi`), with `line` / `box` / `label` / `polyline` / `fib` / `table` / `delete` / `clear`. The first argument is a non-empty `id`; calling again with the same `(owner, symbol, id)` overwrites the whole object and emits nothing if the content is unchanged; a kind cannot reuse another kind's id (`ValueError`); colors accept only `#RRGGBB` / `#RRGGBBAA`. `aq.Indicator` inherits the same entry. See the [visualization guide](../guide/visualization.md#strategy-drawings-and-stats-tables) for parameters and limits.
+*   `draw`: The drawing entry bound to the strategy (`DrawingApi`), with `line` / `box` / `label` / `polyline` / `fib` / `table` / `delete` / `clear`. The first argument is a non-empty `id`; calling again with the same `(owner, symbol, id)` overwrites the whole object and emits nothing if the content is unchanged; a kind cannot reuse another kind's id (`ValueError`); colors accept only `#RRGGBB` / `#RRGGBBAA`. The shape methods (all but `table`) accept `pane` (`0` main chart, `>=1` a sub pane number local to the script, same meaning as `self.I(pane=)`); when omitted, an `aq.Indicator` script with `overlay=False` gets `1` and everything else gets `0`. `aq.Indicator` inherits the same entry. See the [visualization guide](../guide/visualization.md#strategy-drawings-and-stats-tables) for parameters and limits.
 *   `max_drawings_per_kind`: Class attribute, default `500`; maximum alive objects per `(owner, symbol, kind)`. When exceeded, the earliest created object is evicted and one `warning` is logged.
 *   `stats -> StrategyStats`: Runtime performance snapshot, recomputed on each access; same definitions as `result.metrics` (fields in `on_stop` are exactly equal), account level. Reading it outside callbacks and `on_stop` raises `RuntimeError`; with a real broker in live trading (`broker_live`) it is driven by the broker's fills; see the [visualization guide](../guide/visualization.md#runtime-stats-selfstats) for definitions and limitations.
 
@@ -1173,7 +1173,7 @@ def is_drawing_stream_event(event) -> bool
 def to_drawing_message(event) -> Optional[dict]
 ```
 
-Entry points for the drawing message added in stream schema 1.7. `is_drawing_stream_event` tells whether an event is `indicator_drawing`; `to_drawing_message` converts it to the frontend message `{"channel": "indicator", "type": "drawing", "schema_version": "1.10", "op": "upsert" | "delete", "drawing": {...}, "run_id", "seq", "ts", "symbol", "level"}`. With `op="delete"` `drawing` carries only the identity fields. It returns `None` for non-drawing events or an invalid `op`. `is_indicator_stream_event` / `to_indicator_message` are unchanged and never receive drawing messages.
+Entry points for the drawing message added in stream schema 1.7. `is_drawing_stream_event` tells whether an event is `indicator_drawing`; `to_drawing_message` converts it to the frontend message `{"channel": "indicator", "type": "drawing", "schema_version": "1.11", "op": "upsert" | "delete", "drawing": {...}, "run_id", "seq", "ts", "symbol", "level"}`. With `op="delete"` `drawing` carries only the identity fields. It returns `None` for non-drawing events or an invalid `op`. `is_indicator_stream_event` / `to_indicator_message` are unchanged and never receive drawing messages.
 
 ### `akquant.inspect_strategy`
 

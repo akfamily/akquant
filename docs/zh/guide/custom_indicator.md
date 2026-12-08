@@ -866,6 +866,8 @@ def on_event(event):
     不认识它的消费方直接忽略即可。
     `freq`（point 与每个 snapshot item）自 `1.9` 起提供：空串表示基础行情周期，否则是
     `subscribe_bars` 的标签（如 `"1d"`、`"5min"`）；读到更早的消息时按空串处理。
+    `type="drawing"` 消息里绘图对象的 `pane` 自 `1.11` 起可以 `>=1`（画在该 owner 的附图上，
+    此前恒为 `0`）；按更早版本实现的消费方应忽略 `pane` 不为 `0` 的对象。
 
 它不是新的传输层，只是把 AKQuant 的事件结构整理成更稳定的“前端消息对象”。
 
@@ -1009,8 +1011,6 @@ run_live(
   在 `on_start` 里才设的历史深度由 500 根下限兜底，不够时显式传 `preload_bars`；
 - 周期由行情源决定，与它推送的实时 bar 同周期。
 
-### 运行中替换历史：`replace_history` {: #replace-history }
-
 **日线、周线、月线窗口的预热。** 上面预加载的是基础周期历史：基础周期是 1 分钟时，500 根只有两个
 交易日，`subscribe_bars("1mon")` 上的指标远远不够。行情源在 `GatewayBundle.period_history_provider`
 上提供了按周期取历史的函数时（如 `klinedata` 0.7.0 起），只要有策略订阅了 `"1d"`、`"1w"` 或
@@ -1022,6 +1022,8 @@ run_live(
 - 与基础周期预加载并存时自动衔接，同一个交易日不会算两遍；取日线失败只告警、照常启动。
 
 细节见[多周期策略](../advanced/multi_timeframe_feed_api.md)的“用日线预热日线、周线、月线窗口”一节。
+
+### 运行中替换历史：`replace_history` {: #replace-history }
 
 实盘会话的历史只在启动时灌一次。前复权口径下，除权除息之后整段历史价格会被重算，常驻进程里的
 历史缓冲与 `self.I()` 指标还停在旧口径，与当天的真实价格之间出现一个台阶——没有报错，只是信号
@@ -1074,7 +1076,7 @@ class MyStrategy(Strategy):
 ```python
 {"channel": "indicator", "type": "reset", "run_id": "_default", "seq": 128,
  "ts": 1704675600000000000, "symbol": "600000.SH", "level": "info",
- "schema_version": "1.10", "reason": "replace_history", "series_keys": ["ma20"],
+ "schema_version": "1.11", "reason": "replace_history", "series_keys": ["ma20"],
  "series": [{"owner_strategy_id": "_default", "indicator_key": "ma20",
              "series_key": "ma20"}]}
 ```
@@ -1190,10 +1192,10 @@ run_live(
   时点被判定为“口径已变”并换成行情源的历史；
 - 行情源返回的历史应包含上一个交易日已收盘的 K 线，否则口径变了也要等它补齐才替换（见上文
   “新数据滞后时不替换”）；
-- 刷新名单是 `run_live(instruments=)` 里的标的；`on_start` 里才 `subscribe` 的标的不在其中；
-- 开启后盘前事件每个交易日都会派发：`on_start` 里用 `schedule_daily` 等登记的定时任务因此在盘前
 - 启动时自动取过日线预热窗口的会话，替换时连同日线一起重拉，使日线、周线、月线窗口与新历史的
   复权口径一致；重拉失败，或日线来自 `window_preload` 时，这些窗口沿用会话里已有的日线重建并告警；
+- 刷新名单是 `run_live(instruments=)` 里的标的；`on_start` 里才 `subscribe` 的标的不在其中；
+- 开启后盘前事件每个交易日都会派发：`on_start` 里用 `schedule_daily` 等登记的定时任务因此在盘前
   事件上就完成首次登记，而不是等到首个行情事件；`on_portfolio_update`、订单与到期回调也多一个
   盘前的送达时点；
 - 回测没有这个参数。

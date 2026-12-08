@@ -3350,6 +3350,10 @@ class Strategy:
         owner_strategy_id = str(
             getattr(self, "_owner_strategy_id", "_default") or "_default"
         )
+        # self.draw 据此判断某个附图上有没有曲线(没有时图形无处可画, 要告警)
+        recorded_panes = self.__dict__.setdefault("_recorded_indicator_panes", set())
+        if isinstance(pane, int):
+            recorded_panes.add(pane)
         recorder.record(
             name=name,
             value=value,

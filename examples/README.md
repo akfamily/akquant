@@ -75,6 +75,7 @@
 - [78_chart_drawings.py](./78_chart_drawings.py): 策略绘图与统计表：双均线策略用 `self.draw` 画金叉/死叉标注（`label`）、近 20 根区间（`box`）、趋势线（`line(extend="right")`）、斐波那契回撤（`fib`）、最近 5 根收盘连线（`polyline`），并用 `self.stats.as_rows()` 做全局统计表（`table(symbol="*")`）和带单元格底色的标的表；回测结束读 `result.drawings`，`viz.review` 复盘页渲染（HTML 写到临时目录，路径会打印）。
 - [79_multi_symbol_indicator_timer.py](./79_multi_symbol_indicator_timer.py): 多标的指标在定时器里按标的取值：ETF 轮动策略用 `PrecomputedIndicator` 算 20 日动量（直接传实例，天然多标的）、`factory=` 声明 20 日均线，每周一 14:50 的 `on_timer` 里用 `self.mom.of(symbol)[0]` / `self.ma.of(symbol)[5]` 读各标的、排序调仓；先卖后买（`on_trade` 里等卖单成交再买）。合成数据，不联网。
 - [84_weekly_monthly_window_preload.py](./84_weekly_monthly_window_preload.py): 周线、月线窗口与日线预热示例，1 分钟线执行、`subscribe_bars("1w" / "1mon")` 上的均线定方向；对比不预热、`run_backtest(window_preload={"1d": 日线})` 与传函数按需取数三种跑法，预热后指标在第一根分钟线上就有值。
+- [85_sub_pane_drawings.py](./85_sub_pane_drawings.py): 在附图上绘图示例，RSI 指标脚本（`overlay=False`）用 `self.draw` 在自己的附图上画超买/超卖区间（`box`）、70/30 阈值线（`line`）和进入区间的标注（`label`），并用 `pane=0` 把同一个信号标在主图 K 线上；演示 `pane` 省略时跟随脚本的默认规则。
 - [71_native_multi_timeframe_live.py](./71_native_multi_timeframe_live.py): 实盘（`broker="replay"`）多周期示例，行情网关声明 `metadata["freq"]` 后 `subscribe_bars("5min")` 零延迟闭合，`on_window_bar` 与 `run_backtest` 同一份策略代码不改一行。
 - [80_live_replace_history.py](./80_live_replace_history.py): 实盘（`broker="replay"`）运行中替换历史：除权日的 `on_pre_open` 里调用 `self.replace_history(...)` 把历史换成新的前复权口径，`self.I()` 指标随之重建；替换与不替换各跑一遍，对比除权日前后的 SMA；最后改用 `run_live(history_refresh="pre_open")`，策略里不写替换代码，由框架在开盘前自动重拉、比对并替换。
 

@@ -102,6 +102,19 @@ History:
   an int subclass), written only when non-zero. Absent means ``0`` (the point
   sits on the anchor bar), so consumers built for 1.9 keep their current
   behavior.
+- ``1.11`` — the ``pane`` field of the indicator-channel ``type="drawing"``
+  object may now be ``>= 1`` (it was always ``0`` before). Same meaning as the
+  indicator ``pane``: ``0`` is the main chart, ``1..MAX_SUB_PANES`` is a sub
+  pane number **local to the owner** (``owner_strategy_id``), so the object
+  belongs to the sub pane that holds the indicator series of the same owner
+  with the same declared ``pane``. On a sub pane the points' ``price`` is a
+  value on that pane's scale, not an instrument price. ``Strategy.draw.*``
+  takes ``pane=``; when omitted it follows the ``Strategy.I`` default
+  (an ``aq.Indicator`` script with ``overlay=False`` draws on its own sub pane
+  ``1``, everything else on ``0``). ``kind="table"`` stays on ``0``. A consumer
+  that finds no indicator series on the target sub pane should skip the
+  object rather than open an empty pane; consumers built for 1.10 should
+  ignore objects whose ``pane`` is not ``0``.
 """
 
-STREAM_SCHEMA_VERSION = "1.10"
+STREAM_SCHEMA_VERSION = "1.11"
