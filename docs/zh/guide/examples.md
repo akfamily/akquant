@@ -459,6 +459,10 @@ class TargetPositionsDemoStrategy(Strategy):
     *   **引擎原生多周期**: `subscribe_bars("1d")` 由引擎从分钟 bar 直接聚合出日线窗口（用于 SMA 趋势判断），分钟线负责执行；不再需要伪标的或手工 resample。
     *   三条多周期路径怎么选、闭合时机（即时 vs 延迟）等细节见 [多周期策略：三条路径](../advanced/multi_timeframe_feed_api.md)。
 
+*   **[84_weekly_monthly_window_preload.py](https://github.com/akfamily/akquant/blob/main/examples/84_weekly_monthly_window_preload.py)**:
+    *   **周线、月线窗口与日线预热**: 1 分钟线执行，`subscribe_bars("1w")` / `subscribe_bars("1mon")` 上的均线定方向。窗口历史默认只能从回测区间内的分钟线攒，月线上的 6 周期均线要 6 个月才有值；`run_backtest(window_preload={"1d": 日线})` 用回测区间之前的日线预热，指标在第一根分钟线上就有值。
+    *   同时演示 `window_preload` 传函数按需取数的写法（只有策略订阅了这些窗口才调用一次）。
+
 *   **[71_native_multi_timeframe_live.py](https://github.com/akfamily/akquant/blob/main/examples/71_native_multi_timeframe_live.py)**:
     *   **实盘多周期（同一份策略代码）**: `broker="replay"` 离线回放行情，网关声明 `metadata["freq"]` 后 `subscribe_bars("5min")` 在基础周期已知时零延迟闭合，通过 `on_window_bar` 派发。
     *   与 14 号示例共用同一套 `subscribe_bars` API，回测/实盘切换不改策略逻辑。

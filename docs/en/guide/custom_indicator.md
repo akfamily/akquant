@@ -1144,6 +1144,26 @@ run_live(
 
 A live session loads history only once, at startup. With forward-adjusted
 prices, a dividend or split re-computes the whole history; a long-running
+**Warming up daily, weekly and monthly windows.** The preload above is
+base-period history: with a 1-minute base period, 500 bars are about two trading
+days, nowhere near enough for an indicator on `subscribe_bars("1mon")`. When the
+market source offers a per-period history fetcher on
+`GatewayBundle.period_history_provider` (for example `klinedata` 0.7.0 and
+later) and a strategy subscribes to `"1d"`, `"1w"` or `"1mon"` windows, daily
+bars are fetched as well at startup, written to the history of those windows and
+used to drive `self.I(..., freq=)` indicators:
+
+- the count is `max(30, 1.5 * indicator period) * trading days per coarsest
+  subscribed period` (a week counts as 5, a month as 23, capped at 10000); a
+  20-period indicator on monthly bars fetches 690 daily bars;
+- `preload_bars=0` turns this off too; `run_live(window_preload={"1d": daily})`
+  supplies the daily bars yourself;
+- it joins up with the base-period preload so no trading day is counted twice;
+  a failed fetch only logs a warning and the session starts.
+
+See "Warming up daily, weekly and monthly windows from daily bars" in
+[Multi-Timeframe Strategies](../advanced/multi_timeframe_feed_api.md).
+
 process keeps the old adjustment in its history buffer and `self.I()`
 indicators, leaving a step between them and today's real prices — no error,
 just skewed signals. There is no need to restart: call
@@ -1183,7 +1203,9 @@ For every symbol present in `data`:
 
 - the base-period history is cleared and refilled; window history
   (`subscribe_bars`) and the window currently forming are re-aggregated from
-  the new bars. `get_history` / `current_window` return the new data as soon
+  the new bars; for daily, weekly and monthly windows warmed up from daily
+  bars at startup, the part before the new data is rebuilt from the daily bars
+  kept by the session, so it is not lost. `get_history` / `current_window` return the new data as soon
   as the call returns, and the history capacity grows when the new data is
   longer (it never shrinks);
 - in **every** strategy instance of the session (main strategy, slots,
@@ -1415,6 +1437,11 @@ Limitations:
   subscribed in `on_start` are not included.
 - With the switch on, the pre-open event is dispatched every trading day, so
   timers registered in `on_start` with `schedule_daily` and the like get
+- In a session that fetched daily bars at startup to warm up windows, the
+  daily bars are refetched together with the replacement so that daily, weekly
+  and monthly windows match the price adjustment of the new history; if that
+  fails, or the daily bars came from `window_preload`, those windows are
+  rebuilt from the daily bars already kept and a warning is logged.
   their first registration on that event rather than on the first market
   event; `on_portfolio_update`, order callbacks and expiry callbacks also
   get one more delivery point at pre-open.

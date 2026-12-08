@@ -1354,7 +1354,7 @@ def replace_history(self, data) -> None
 ```
 
 *   `data`：`dict[str, pd.DataFrame]` / 带 symbol 列的 `pd.DataFrame` / `list[Bar]`，形态与规范化同 `run_live(preload_history=)`：不在本会话订阅集里的标的逐条告警后忽略，晚于当前时刻的行裁掉。
-*   **会做**：对 `data` 里出现的每个标的，清空基础周期历史后重灌，窗口历史（`subscribe_bars`）与正在形成的窗口由新数据重新聚合，历史容量不够时加长（只增不减）；会话内所有策略实例（主策略、各槽位、`indicators=` 的指标脚本）里与它有关的 `self.I()` 指标换成全新状态的实例后按新历史逐根推进，回放点带 `phase="preload"`；`warmup_period` 的计数改为新基础 bar 的根数。返回后 `get_history` / `current_window` 即为新数据。从存档恢复的策略同样重建。
+*   **会做**：对 `data` 里出现的每个标的，清空基础周期历史后重灌，窗口历史（`subscribe_bars`）与正在形成的窗口由新数据重新聚合（启动时用日线预热过的日线、周线、月线窗口，新数据之前的那段由会话保留的日线重建），历史容量不够时加长（只增不减）；会话内所有策略实例（主策略、各槽位、`indicators=` 的指标脚本）里与它有关的 `self.I()` 指标换成全新状态的实例后按新历史逐根推进，回放点带 `phase="preload"`；`warmup_period` 的计数改为新基础 bar 的根数。返回后 `get_history` / `current_window` 即为新数据。从存档恢复的策略同样重建。
 *   **不会做**：不触发 `on_bar` / `on_tick` / `on_bars` / `on_window_bar`，不撮合，不动账户、持仓与订单，不重跑 `on_start`；其余标的与 tick 历史不变；已有持仓的最大浮盈、浮亏不重算。
 *   **异常**：回测里调用、或没有引擎上下文时（`__init__`、`on_start`）调用抛 `RuntimeError`；一个标的都对不上或没有可用数据抛 `ValueError`；直接传实例声明的指标没有留下初始状态（自写指标不可复制，或策略由存档恢复且该指标在 `__init__` 里声明）时在动手之前抛 `RuntimeError`，请改用 `self.I(factory=...)`。 重建中途抛错不回滚。
 *   **指标流**：重建之前对每个被替换的标的发一条 `to_indicator_message` 的 `type="reset"` 消息（流协议 1.8）：`{"channel": "indicator", "type": "reset", "symbol", "reason": "replace_history", "series_keys": [...], "series": [{"owner_strategy_id", "indicator_key", "series_key"}, ...], "run_id", "seq", "ts", "level", "schema_version"}`，表示该标的上这些线此前的点已作废。`IndicatorRecorder` 同时删掉这些旧点；自定义 `IndicatorSink` 可实现可选方法 `reset_series(*, symbol, series, reason, timestamp)`。
@@ -1588,7 +1588,7 @@ WindowAggregator(
 )
 ```
 
-*   `freq`：窗口周期，`"Nmin"` / `"Nh"` / `"1d"`。
+*   `freq`：窗口周期，`"Nmin"` / `"Nh"` / `"1d"` / `"1w"` / `"1mon"`。
 *   `session_windows`：手写本地交易时段，给定则覆盖时段表；一般不需要传。
 *   `base_interval_min`：基础 bar 周期（分钟），给定时按 bar 区间即时闭合。
 *   `resolver` / `timezone`：不传 `resolver` 时按 `timezone`（缺省 `"Asia/Shanghai"`）新建默认解析器；两者时区不一致时报错。
