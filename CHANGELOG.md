@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **`run_backtest` 收到用不上的关键字参数时不再静默丢弃**：传策略实例或函数式策略时，多余的关键字参数（参数名拼错，或把只能经 `config` 传入的配置直接传进来）过去被直接丢掉，回测照常跑完但配置没有生效。现在与传策略类时一致：`strict_strategy_params=True`（默认）抛 `TypeError`，为 `False` 时告警后忽略。引擎经 `**kwargs` 读取的参数（`multiplier`、`margin_ratio`、`tick_size`、`asset_type`、`instruments` 等）不受影响，并且传策略类时不再被误判为未知策略参数。把 `instruments_config` 直接传给 `run_backtest` 时，报错会指出正确传法 `config=BacktestConfig(instruments_config=...)`。
+
+### Fixed
+- `run_backtest` 的文档字符串把 `instruments_config` 列为直接参数，实际只能经 `BacktestConfig` 传入，已更正。
+
 ## [0.4.19] - 2026-12-08
 
 ### Added

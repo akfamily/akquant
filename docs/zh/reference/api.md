@@ -261,6 +261,7 @@ def run_from_checkpoint(
 *   `legacy_execution_policy_compat`（通过 `**kwargs`）: 已移除。
 *   迁移建议：legacy 执行参数已不再接受，统一使用 `FillMode` 对象。
 *   `strict_strategy_params`: 是否严格校验策略构造参数（默认 `True`）。
+*   `**kwargs`: 少数引擎参数经它传入（`multiplier`、`margin_ratio`、`tick_size`、`asset_type`、`instruments` 等），其余按策略参数处理。传策略类时须是该类声明过的参数字段；传策略实例或函数式策略时不接受其他参数。无法识别的参数在 `strict_strategy_params=True` 时抛 `TypeError`，为 `False` 时告警后忽略。标的配置不在此列，用 `config=BacktestConfig(instruments_config=...)`。
     *   当传入策略不接受的参数时会立即抛错；
     *   推荐保持默认值，避免参数错配被静默忽略导致回测结果偏差。
 *   `freq`: 数据周期，默认 `None`。`data` 为含 `Tick` 的列表时是 tick 聚合周期（只支持整数分钟，如 `"1min"`），把 tick 合成 bar 并同时触发 `on_bar`；bar 数据（DataFrame、`List[Bar]`、catalog）也可传，用来声明 bar 周期并填 bar 的区间起点（`interval_start = 时间戳 − 周期`），写法为“正整数 + 单位”，单位 `min` / `h` / `d`（或 `day`），如 `"1min"`、`"5min"`、`"1h"`、`"1d"`。周、月、季、年线写成 `"1w"`、`"1mon"`、`"1q"`、`"1y"`（单位 `w` / `mon` / `q` / `y`，也接受全称 `week` / `month` / `quarter` / `year`，大小写不敏感，可带倍数如 `"2w"`；月不能写成 `m` / `M`，以免与分钟混淆）：这些周期长度不固定，每根 bar 的区间是“同一品种上一根 bar 的时间戳到本根时间戳”，该品种第一根取名义长度（周 7 天、月 31 天、季 92 天、年 366 天）；整周停牌等缺根时区间相应变长。打在 15:00 的周、月线传了这些写法后按连续竞价撮合（市价单按下一根开盘价成交、挂单按最高最低价比对、`is_market_open()` 为真、`simulate_ticks` 每根生成四个模拟 tick）；不传时整根按 15:00 所在的收盘集合竞价处理。基础数据是周、月、季、年线时不支持再用 `subscribe_bars` / `I(freq=...)` 声明窗口周期（报错）。`run_from_checkpoint` 续跑时，续接数据带上存档前最后一根 bar 才能按它取区间，否则续接段每个品种的第一根退回名义长度。只有日期（本地 0 点）的日线不需要传，会自动改写到交易日收盘时刻；打在 15:00 等固定非 0 点时刻的日线要传 `freq="1d"`，否则每根 bar 按该时刻所在时段撮合（15:00 按“时间戳前 1ns”即 14:59:59.999… 判为收盘集合竞价），订单排到下一根 bar，并告警一次。策略的 `self.freq` 即该值。
