@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.20] - 2026-12-09
+
 ### Added
 - **流协议 1.11 → 1.12**：指标流的 point 与每个 snapshot item 新增 `color` 字段，值与 `result.indicator_definitions` 的 `color` 列相同，空串表示没有声明颜色。candle 指标的四个分量带同一个颜色，表示整根 K 线用这一种颜色画。按 1.11 实现的消费方可以忽略该字段。
 
