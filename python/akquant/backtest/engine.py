@@ -2149,17 +2149,97 @@ def _accepts_strategy_kwarg(
     return kwarg_name in _strategy_param_field_names(strategy_input)
 
 
+#: ``run_backtest`` 经 ``**kwargs`` 读取的引擎参数(签名里没有单列的那些)。这些键
+#: 归引擎, 不是策略参数: 既不当成"未知策略参数"报错, 也不注入策略(策略自己声明了
+#: 同名参数字段时除外)。新增一个经 ``kwargs`` 读取的引擎参数时要同步登记到这里。
+_ENGINE_KWARG_NAMES = frozenset(
+    {
+        "instruments",
+        "asset_type",
+        "multiplier",
+        "margin_ratio",
+        "tick_size",
+        "option_type",
+        "option_margin_model",
+        "strike_price",
+        "expiry_date",
+        "implied_volatility",
+        "reference_volatility",
+        "settlement_type",
+        "settlement_price",
+        "fund_commission",
+        "fund_transfer_fee",
+        "fund_min_commission",
+    }
+)
+
+#: 常被误当成 ``run_backtest`` 直接参数的名字 -> 正确的传法。
+_MISPLACED_KWARG_HINTS = {
+    "instruments_config": (
+        "instruments_config 不是 run_backtest 的直接参数, 请放进 "
+        "BacktestConfig(instruments_config=...) 后经 config= 传入"
+    ),
+}
+
+
+def _misplaced_kwarg_hint(keys: Sequence[str]) -> str:
+    """给出误传参数的正确传法(没有对应提示时返回空串)."""
+    hints = [_MISPLACED_KWARG_HINTS[k] for k in keys if k in _MISPLACED_KWARG_HINTS]
+    return "; " + "; ".join(hints) if hints else ""
+
+
 def _split_strategy_kwargs(
     strategy_input: Union[Type[Strategy], Strategy, Callable[[Any, Bar], None], None],
     strategy_kwargs: Dict[str, Any],
 ) -> Tuple[Dict[str, Any], List[str]]:
-    """Split kwargs by __param_model__ field membership."""
+    """把 kwargs 拆成"策略接受的"与"无法识别的"两部分.
+
+    引擎参数(:data:`_ENGINE_KWARG_NAMES`)两边都不进, 除非策略类自己声明了同名
+    参数字段。策略类按 ``__param_model__`` 字段判断; 策略实例与函数式策略不再接受
+    外部参数, 剩下的键全部算无法识别。
+    """
     if not isinstance(strategy_input, type) or not issubclass(strategy_input, Strategy):
-        return strategy_kwargs, []
+        unknown = sorted(k for k in strategy_kwargs if k not in _ENGINE_KWARG_NAMES)
+        return {}, unknown
     field_names = _strategy_param_field_names(strategy_input)
     accepted = {k: v for k, v in strategy_kwargs.items() if k in field_names}
-    unknown = sorted(k for k in strategy_kwargs if k not in field_names)
+    unknown = sorted(
+        k
+        for k in strategy_kwargs
+        if k not in field_names and k not in _ENGINE_KWARG_NAMES
+    )
     return accepted, unknown
+
+
+def _reject_unusable_kwargs(
+    strategy: Any,
+    strategy_kwargs: Dict[str, Any],
+    strict_strategy_params: bool,
+    logger: Any,
+) -> None:
+    """策略实例或函数式策略收到用不上的参数时报错(非严格模式下告警).
+
+    这两种写法没有"构造策略"这一步, 多余的参数既不是引擎参数也注入不了策略,
+    过去被静默丢弃: 参数名拼错、或把只能经 ``config`` 传入的配置直接传进来时,
+    回测照常跑完但配置没有生效。
+    """
+    _, unknown_keys = _split_strategy_kwargs(strategy, strategy_kwargs)
+    if not unknown_keys:
+        return
+    if isinstance(strategy, Strategy):
+        kind = "策略实例"
+        how = "策略参数请在构造实例时给出, 或改传策略类"
+    else:
+        kind = "函数式策略"
+        how = "要交给策略的值请放进 context={...}"
+    message = (
+        f"Unknown run_backtest argument(s): {', '.join(unknown_keys)}. 传入的是"
+        f"{kind}, 这些参数既不是引擎参数, 也无法作为策略参数注入; 请检查参数名"
+        f"拼写, {how}{_misplaced_kwarg_hint(unknown_keys)}"
+    )
+    if strict_strategy_params:
+        raise TypeError(message)
+    logger.warning("%s (已忽略这些参数)", message)
 
 
 def _resolve_broker_profile(profile: Optional[str]) -> Dict[str, Any]:
@@ -2999,7 +3079,7 @@ def _build_strategy_instance(
                 declared_fields=sorted(_strategy_param_field_names(strategy)),
                 strategy_label=f"{strategy.__module__}.{strategy.__name__}",
                 init_signature_names=_strategy_own_init_arg_names(strategy),
-            )
+            ) + _misplaced_kwarg_hint(unknown_keys)
             if strict_strategy_params:
                 raise TypeError(message)
             logger.warning("%s (已忽略这些参数, 策略将使用字段默认值)", message)
@@ -3017,8 +3097,14 @@ def _build_strategy_instance(
             )
             return cast(Strategy, strategy())
     if isinstance(strategy, Strategy):
+        _reject_unusable_kwargs(
+            strategy, strategy_kwargs, strict_strategy_params, logger
+        )
         return strategy
     if callable(strategy):
+        _reject_unusable_kwargs(
+            strategy, strategy_kwargs, strict_strategy_params, logger
+        )
         return FunctionalStrategy(
             initialize,
             cast(Callable[[Any, Bar], None], strategy),
@@ -3699,7 +3785,11 @@ def run_backtest(
                            用于快速注入一组回测参数默认值。
     故障速查可参考 docs/zh/advanced/runtime_config.md，
     英文文档参考 docs/en/advanced/runtime_config.md
-    :param instruments_config: 标的配置列表或字典 (可选)
+    :param kwargs: 少数引擎参数经它传入(如 ``multiplier``、``margin_ratio``、
+        ``asset_type``、``instruments``), 其余按策略参数处理: 传策略类时须是该类
+        声明过的参数字段; 传策略实例或函数式策略时不接受其他参数。无法识别的参数
+        在 ``strict_strategy_params=True`` 时抛 ``TypeError``, 否则告警后忽略。
+        标的配置不在此列: 用 ``config=BacktestConfig(instruments_config=...)``。
     :return: 回测结果 Result 对象
 
     配置优先级说明 (Parameter Priority):

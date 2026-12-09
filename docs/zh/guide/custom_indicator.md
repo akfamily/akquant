@@ -868,6 +868,10 @@ def on_event(event):
     `subscribe_bars` 的标签（如 `"1d"`、`"5min"`）；读到更早的消息时按空串处理。
     `type="drawing"` 消息里绘图对象的 `pane` 自 `1.11` 起可以 `>=1`（画在该 owner 的附图上，
     此前恒为 `0`）；按更早版本实现的消费方应忽略 `pane` 不为 `0` 的对象。
+    `color`（point 与每个 snapshot item）自 `1.12` 起提供：`self.I(color=...)` 声明的颜色，
+    与 `result.indicator_definitions` 的 `color` 列是同一个值；空串表示没有声明，由消费方
+    取默认色。candle 指标的四个分量带同一个颜色，表示整根 K 线用这一种颜色画；读到更早的
+    消息时按空串处理。
 
 它不是新的传输层，只是把 AKQuant 的事件结构整理成更稳定的“前端消息对象”。
 
@@ -1076,7 +1080,7 @@ class MyStrategy(Strategy):
 ```python
 {"channel": "indicator", "type": "reset", "run_id": "_default", "seq": 128,
  "ts": 1704675600000000000, "symbol": "600000.SH", "level": "info",
- "schema_version": "1.11", "reason": "replace_history", "series_keys": ["ma20"],
+ "schema_version": "1.12", "reason": "replace_history", "series_keys": ["ma20"],
  "series": [{"owner_strategy_id": "_default", "indicator_key": "ma20",
              "series_key": "ma20"}]}
 ```

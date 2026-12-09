@@ -517,6 +517,9 @@ class IndicatorRecorder:
             )
         self._series_registry.register(strategy_id, indicator_key)
         if self._stream_emitter is not None:
+            # 颜色(1.12)属于定义: 流里带的与 indicator_definitions 是同一个值,
+            # 只靠流建图的消费方(实盘)才拿得到 self.I(color=) 声明的颜色。
+            stream_color = str(definition.get("color") or "")
             self._stream_emitter(
                 "indicator_point",
                 None if symbol_text == "_unknown" else symbol_text,
@@ -541,6 +544,7 @@ class IndicatorRecorder:
                     "group": group_text,
                     "role": role_text,
                     "freq": effective_freq,
+                    "color": stream_color,
                     "meta_json": meta_json,
                 },
             )
@@ -559,6 +563,7 @@ class IndicatorRecorder:
                     "group": group_text,
                     "role": role_text,
                     "freq": effective_freq,
+                    "color": stream_color,
                     "meta_json": meta_json,
                 }
             )

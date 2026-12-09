@@ -969,6 +969,12 @@ derives the millisecond value.
     from `1.11` on (drawn on a sub pane of that owner; it was always `0`
     before); consumers built for earlier versions should ignore objects whose
     `pane` is not `0`.
+    `color` (on points and every snapshot item) ships from `1.12`: the color
+    declared by `self.I(color=...)`, the same value as the `color` column of
+    `result.indicator_definitions`; an empty string means none was declared
+    and the consumer picks its default. The four components of a candle
+    indicator carry the same color, meaning the whole candle is drawn in that
+    one color; older messages decode to the empty string.
 
 This is not a new transport layer. It is just a normalization layer that turns AKQuant stream events into steadier frontend message objects.
 
@@ -1238,7 +1244,7 @@ points:
 ```python
 {"channel": "indicator", "type": "reset", "run_id": "_default", "seq": 128,
  "ts": 1704675600000000000, "symbol": "600000.SH", "level": "info",
- "schema_version": "1.11", "reason": "replace_history", "series_keys": ["ma20"],
+ "schema_version": "1.12", "reason": "replace_history", "series_keys": ["ma20"],
  "series": [{"owner_strategy_id": "_default", "indicator_key": "ma20",
              "series_key": "ma20"}]}
 ```

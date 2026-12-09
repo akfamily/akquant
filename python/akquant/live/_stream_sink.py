@@ -119,6 +119,8 @@ class StreamingIndicatorSink:
         _, timestamp_ns = timestamp_to_ms_and_ns(timestamp)
         timestamp_ms = timestamp_ms_from_ns(bar_end_ns(timestamp_ns, interval_start))
         phase_text = str(phase or "").strip() or "run"
+        # 颜色(1.12): 与回测录制器同一口径, 未声明为空串, 由消费方取默认色
+        color_text = str(color or "").strip()
         freq_text = self._freq_registry.settle(
             strategy_id, indicator_key, normalize_freq_label(freq)
         )
@@ -151,6 +153,7 @@ class StreamingIndicatorSink:
                 "group": group_text,
                 "role": role_text,
                 "freq": freq_text,
+                "color": color_text,
                 "meta_json": meta_json,
             },
             timestamp_ns,
@@ -169,6 +172,7 @@ class StreamingIndicatorSink:
                 "group": group_text,
                 "role": role_text,
                 "freq": freq_text,
+                "color": color_text,
                 "meta_json": meta_json,
             }
         )

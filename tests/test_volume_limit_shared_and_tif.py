@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Tuple
 import pandas as pd
 import pytest
 from akquant import Bar, CurrentClose, Strategy, TimeInForce, run_backtest
+from akquant.config import RiskConfig
 
 SYMBOL = "T"
 BAR_VOLUME = 10_000.0
@@ -114,10 +115,13 @@ def test_buy_and_sell_share_one_budget() -> None:
     """买卖两个方向共用同一根 bar 的成交量(先卖后买)."""
     result, _ = _run(
         [("buy", 2000, None), ("sell", 1000, None)],
-        enable_short_sell=True,
-        account_mode="margin",
+        risk_config=RiskConfig(account_mode="margin", enable_short_sell=True),
     )
-    assert _fills_by_bar(result)[0] <= 2500.0
+    # 卖单先成交 1000, 买单在同一根 bar 只剩 1500 的额度, 余下 500 顺延到下一根
+    assert result.orders_df["status"].tolist() == ["filled", "filled"]
+    assert _fills_by_bar(result) == [2500.0, 500.0]
+    quantities = [float(t.quantity) for t in result.executions]
+    assert quantities == [1000.0, 1500.0, 500.0]
 
 
 def test_single_order_behaviour_is_unchanged() -> None:

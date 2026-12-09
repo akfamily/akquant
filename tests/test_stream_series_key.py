@@ -309,6 +309,8 @@ def test_single_owner_payload_only_adds_series_key(kind: str) -> None:
         "role": "",
         # 1.9 新增; 基础行情周期为空串
         "freq": "",
+        # 1.12 新增; 未声明颜色为空串
+        "color": "",
         "meta_json": "",
     }
     item = json.loads(payloads[1]["items_json"])[0]
@@ -326,6 +328,7 @@ def test_single_owner_payload_only_adds_series_key(kind: str) -> None:
         "group": "",
         "role": "",
         "freq": "",
+        "color": "",
         "meta_json": "",
     }
 

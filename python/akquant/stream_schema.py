@@ -115,6 +115,16 @@ History:
   that finds no indicator series on the target sub pane should skip the
   object rather than open an empty pane; consumers built for 1.10 should
   ignore objects whose ``pane`` is not ``0``.
+- ``1.12`` — added ``color`` to the indicator channel's ``indicator`` (point) object
+  and to each snapshot item: the color declared by ``Strategy.I(color=...)`` /
+  ``record_indicator(color=...)``, the same value as the ``color`` column of
+  ``result.indicator_definitions``. ``""`` (absent) means no color was declared and
+  the consumer picks its own default. The four components of a ``candle``
+  indicator carry the same color, meaning the whole candle is drawn in that one
+  color (not the theme's up/down colors). Before 1.12 the declared color only
+  reached the batch definitions, so a consumer building its chart from the stream
+  alone (live sessions) never saw it. Backward compatible: consumers built for
+  1.11 can ignore the field.
 """
 
-STREAM_SCHEMA_VERSION = "1.11"
+STREAM_SCHEMA_VERSION = "1.12"

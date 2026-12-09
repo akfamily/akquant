@@ -173,6 +173,9 @@ def to_indicator_message(event: BacktestStreamEvent) -> Optional[dict[str, Any]]
             # 驱动周期(1.9): "" 表示基础行情周期, 否则是 subscribe_bars 的标签
             # (如 "1d"); 1.8 及更早的事件与旧协议 sink 没有该字段, 按基础周期处理。
             "freq": _to_text(payload.get("freq")),
+            # self.I(color=) 声明的颜色(1.12): "" 表示未声明, 由消费方取默认色;
+            # 1.11 及更早的事件与旧协议 sink 没有该字段。
+            "color": _to_text(payload.get("color")),
             "meta": _json_loads_or_default(payload.get("meta_json"), {}),
         }
         return base_message
@@ -204,6 +207,7 @@ def to_indicator_message(event: BacktestStreamEvent) -> Optional[dict[str, Any]]
                     "group": _to_text(raw_item.get("group")),
                     "role": _to_text(raw_item.get("role")),
                     "freq": _to_text(raw_item.get("freq")),
+                    "color": _to_text(raw_item.get("color")),
                     "meta": _json_loads_or_default(raw_item.get("meta_json"), {}),
                 }
             )
