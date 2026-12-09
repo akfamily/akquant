@@ -242,14 +242,14 @@ result.viz.review(df, include_drawings=True)   # 默认开启
 - 点的时间超出数据范围时，渲染端按下面的规则处理：时间晚于最后一根 bar 的点吸附到最后一根 bar（向未来延伸的趋势线斜率会因此改变）；时间早于第一根 bar 的点被丢弃，剩余点数不够该类对象最少点数的对象整个丢弃。预测请用点的 `offset`（见上文“预测点”），不要依赖未来时间戳。
 - `merge_results` 合并各段结果的 `drawings` 时按 `(owner_strategy_id, symbol, drawing_id)` 去重，同一身份保留最后一段里的对象（最新状态）；结果按 `(owner_strategy_id, symbol, created_seq)` 排序，`created_seq` 相同时按段序。
 
-### 实盘流消息（schema 1.11）
+### 实盘流消息（schema 1.12）
 
 实盘时，绘图调用经 sink 发出 `indicator_drawing` 事件，用下面两个函数转换：
 
 ```python
 if aq.is_drawing_stream_event(event):
     message = aq.to_drawing_message(event)
-    # {"channel": "indicator", "type": "drawing", "schema_version": "1.11",
+    # {"channel": "indicator", "type": "drawing", "schema_version": "1.12",
     #  "op": "upsert" | "delete", "drawing": {...}, "symbol": ..., ...}
 ```
 

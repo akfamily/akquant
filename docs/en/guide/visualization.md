@@ -243,14 +243,14 @@ result.viz.review(df, include_drawings=True)   # on by default
 - Points whose time falls outside the data range are handled by the renderer as follows: a point later than the last bar snaps to the last bar (so the slope of a trend line projected into the future changes); a point earlier than the first bar is dropped, and an object left with fewer points than its kind needs is dropped entirely. For a forecast, use a point's `offset` (see "Forecast points" above) instead of a future timestamp.
 - `merge_results` de-duplicates the `drawings` of all segments by `(owner_strategy_id, symbol, drawing_id)`, keeping the object from the last segment (latest state); the result is ordered by `(owner_strategy_id, symbol, created_seq)`, with ties broken by segment order.
 
-### Live stream messages (schema 1.11)
+### Live stream messages (schema 1.12)
 
 In live trading, drawing calls reach the sink as `indicator_drawing` events, converted by the two functions below:
 
 ```python
 if aq.is_drawing_stream_event(event):
     message = aq.to_drawing_message(event)
-    # {"channel": "indicator", "type": "drawing", "schema_version": "1.11",
+    # {"channel": "indicator", "type": "drawing", "schema_version": "1.12",
     #  "op": "upsert" | "delete", "drawing": {...}, "symbol": ..., ...}
 ```
 
