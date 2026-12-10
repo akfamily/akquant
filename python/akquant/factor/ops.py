@@ -1,6 +1,6 @@
 from typing import Any, Callable, Dict, Union, cast
 
-import polars as pl
+from ._deps import pl
 
 
 def _to_expr(x: Any) -> pl.Expr:

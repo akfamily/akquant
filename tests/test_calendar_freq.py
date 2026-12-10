@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, cast
 
@@ -19,6 +20,9 @@ from akquant import Bar, IntParam, Strategy, Tick, run_backtest
 from akquant.backtest.engine import _parse_bar_period
 from akquant.checkpoint import save_checkpoint
 from akquant.data import ParquetDataCatalog
+
+# polars 是选装依赖（akquant[factor]）：未安装时不跑 polars 输入形态。
+_HAS_POLARS = importlib.util.find_spec("polars") is not None
 
 TZ = "Asia/Shanghai"
 A = "600000.SH"
@@ -232,7 +236,7 @@ def _data_forms(tmp_path: Path) -> Dict[str, Dict[str, Any]]:
         "long",
         "long_shuffled",
         "bars",
-        "polars",
+        *(["polars"] if _HAS_POLARS else []),
         "pyarrow",
         "catalog",
         "adapter",

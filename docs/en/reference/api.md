@@ -1929,7 +1929,7 @@ event_stats = result.get_event_stats()
 `run_backtest(data=...)` accepts several inputs, normalized uniformly before entering the engine:
 
 *   `pandas.DataFrame` / `Dict[str, pandas.DataFrame]`
-*   `polars.DataFrame` / `polars.LazyFrame` / `pyarrow.Table` (first-class inputs, coerced onto the pandas path at no cost)
+*   `polars.DataFrame` / `polars.LazyFrame` / `pyarrow.Table` (first-class inputs, coerced onto the pandas path at no cost; `polars` is optional: `pip install "akquant[factor]"`)
 *   `List[Bar]`
 *   `DataFeed` (including the streaming `DataFeed.from_parquet`, see 7.3) / `DataFeedAdapter`
 

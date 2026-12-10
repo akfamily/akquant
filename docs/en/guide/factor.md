@@ -2,6 +2,8 @@
 
 AKQuant includes a high-performance factor expression engine (`akquant.factor`) that allows users to define complex Alpha factors using concise string formulas. It is built on **Polars** (Rust), providing extreme performance and parallel processing capabilities.
 
+> **Install**: the factor engine depends on polars, which ships as an optional extra: `pip install "akquant[factor]"` (or `pip install polars`). Without it, `import akquant.factor` raises an ImportError with the same hint.
+
 ## Key Features
 
 *   **High Performance**: Based on Polars Lazy API, optimizing query plans and utilizing Rust multi-threaded execution.

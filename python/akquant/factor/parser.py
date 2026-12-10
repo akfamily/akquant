@@ -1,8 +1,7 @@
 import ast
 from typing import Any, List, Tuple, cast
 
-import polars as pl
-
+from ._deps import pl
 from .ops import OP_CATEGORY, OPS_MAP
 
 

@@ -6,7 +6,7 @@
 
 AKQuant 的核心引擎（Rust）和 Python 接口层主要通过 `pandas.DataFrame` 或 `List[Bar]` 进行交互。最推荐的方式是使用 **Pandas DataFrame**。
 
-除 pandas 外，`run_backtest(data=...)` 也接受 **`polars.DataFrame` / `polars.LazyFrame` / `pyarrow.Table`** 作为一等输入（内部会零成本转为 pandas 数据路径），无需你手动 `.to_pandas()`：
+除 pandas 外，`run_backtest(data=...)` 也接受 **`polars.DataFrame` / `polars.LazyFrame` / `pyarrow.Table`** 作为一等输入（内部会零成本转为 pandas 数据路径），无需你手动 `.to_pandas()`。polars 是选装依赖，需另行安装 `pip install "akquant[factor]"`（或 `pip install polars`）；未安装时只会影响 polars 输入与因子引擎：
 
 ```python
 import polars as pl

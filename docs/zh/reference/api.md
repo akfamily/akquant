@@ -2065,7 +2065,7 @@ event_stats = result.get_event_stats()
 `run_backtest(data=...)` 接受多种输入,内部统一归一化后进入引擎:
 
 *   `pandas.DataFrame` / `Dict[str, pandas.DataFrame]`
-*   `polars.DataFrame` / `polars.LazyFrame` / `pyarrow.Table`(一等输入,内部零成本转 pandas 路径)
+*   `polars.DataFrame` / `polars.LazyFrame` / `pyarrow.Table`(一等输入,内部零成本转 pandas 路径;`polars` 为选装依赖,需 `pip install "akquant[factor]"`)
 *   `List[Bar]`
 *   `DataFeed`(含流式 `DataFeed.from_parquet`,见 7.3)/ `DataFeedAdapter`
 

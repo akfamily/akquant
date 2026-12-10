@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **polars 改为选装依赖 `akquant[factor]`**：polars 只被因子表达式引擎使用，已从必装依赖移到选装 extra。`import akquant` 与回测主路径不受影响（实测导入时不加载 polars）；未安装 polars 时 `import akquant.factor` 抛出带 `pip install "akquant[factor]"` 提示的 `ImportError`。`run_backtest` 传入 `polars.DataFrame` 或使用 `akquant.factor` 需自行安装该 extra；`akquant[full]` 与开发依赖仍包含 polars。这一改动对依赖 polars 被顺带安装的用户是破坏性的。
+
 ### Documentation
 - 策略指南新增「给函数式策略传参数」一节（经 `context` 传入，0.4.20 起写成 `run_backtest` 关键字参数会报错）；教材第 5、11 章与常见误区附录同步；教材第 5 章说明 `self.I(color=...)` 的颜色随指标流下发
 - 更正 API 参考里绘图消息示例的 `schema_version`（1.11 → 1.12），以及英文策略指南里 `instruments_config` 的传法说明

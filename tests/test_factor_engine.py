@@ -4,9 +4,14 @@ import unittest
 from pathlib import Path
 
 import pandas as pd
-import polars as pl
+import pytest
 from akquant.data import ParquetDataCatalog
 from akquant.factor import FactorEngine
+
+try:
+    import polars as pl
+except ImportError:  # pragma: no cover - 选装依赖缺失时整体跳过
+    pytest.skip("polars 未安装：pip install akquant[factor]", allow_module_level=True)
 
 logging.basicConfig(level=logging.INFO)
 
