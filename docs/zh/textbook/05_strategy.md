@@ -118,6 +118,23 @@ result = aq.run_backtest(
 
 当你需要 `on_start/on_stop/on_order/on_trade` 等完整生命周期并封装为可复用组件时，优先使用类风格；当你需要快速验证交易逻辑和参数时，函数式入口更轻量。
 
+两种入口传参数的方式不同。类风格在类体里声明参数字段（见 5.2.1 与第 11 章），值作为 `run_backtest` 的关键字参数传入；函数式没有参数字段，值经 `context` 传入，每个键成为 `ctx` 上的属性，从 `initialize` 起可读：
+
+```python
+def on_bar(ctx, bar):
+    if bar.close > ctx.threshold and ctx.get_position(bar.symbol) == 0:
+        ctx.buy(bar.symbol, 100)
+
+result = aq.run_backtest(
+    data=data_feed,
+    strategy=on_bar,
+    symbols="TEST",
+    context={"threshold": 10.5},
+)
+```
+
+把 `threshold=10.5` 直接写成 `run_backtest` 的关键字参数是常见的误用：0.4.20 之前它被静默丢弃，回测照常跑完但参数没有生效；0.4.20 起直接抛 `TypeError`，报错信息会提示改用 `context`。
+
 ### 5.2.4 全量 `on_xxx` 回调速查表
 
 如果把 `AKQuant` 的策略接口只理解为 `on_start -> on_bar -> on_stop`，很容易在盘前准备、日终归档、拒单处理、恢复续跑等场景里把逻辑塞错地方。更好的做法是按“事件来源”来理解回调族：
@@ -557,6 +574,8 @@ class PrecomputeMomentumStrategy(Strategy):
 
 策略里写了 `plot=True` 的指标，框架会在每次更新后自动上报绘图点，不必在 `on_bar` 里手写 `record_indicator`。`pane` / `color` / `label` / `render_type` / `reference_lines` / `scale_group` 只决定“怎么画”，**不再隐含 `plot=True`**。
 
+`color` 声明的颜色会跟着绘图点一起下发：回测结果的 `result.indicator_definitions` 里有 `color` 列，回测与实盘的指标流事件里也带同名字段（0.4.20 起，流协议 1.12），空串表示没有声明、由图表端取默认色。所以同一个策略在回测报告和实盘图表上是同一种颜色，不需要在图表端再配一遍。
+
 **策略里默认不上报**——与 Pine 一致（`ta.sma()` 只算、`plot()` 才画）。这不只是风格：实盘的指标 sink 是每点一个事件，多标的 × 多指标默认全开会淹没前端链路。只画图不交易的单元可以写成指标脚本 `aq.Indicator`（对标 Pine 的 `indicator()`），那里的 `self.I` 默认就画，`overlay` 决定主图还是附图，见 5.5.6。
 
 多值指标用 `outputs` 拆成多条独立的线：
@@ -973,3 +992,4 @@ result = aq.run_backtest(
 3. 回测结果异常抖动：确认是否存在未来函数或未对齐的数据字段。
 4. 策略里写了 `self.I(..., pane=1)` 却没有画出来：策略里 `self.I` 默认不画，绘图参数不再隐含画图，要画须写 `plot=True`；只画图的逻辑可改写成 `aq.Indicator`。
 5. 指标脚本报 `IndicatorCannotTradeError`：`aq.Indicator` 禁止调用交易接口，下单逻辑放回 `aq.Strategy`。
+6. 报 `Unknown run_backtest argument(s): ...`：传的是函数式策略或策略实例，却把策略参数写成了 `run_backtest` 的关键字参数。函数式策略改用 `context={...}`；策略实例在构造时给参数，或改传策略类。标的配置 `instruments_config` 也不是直接参数，要放进 `config=BacktestConfig(instruments_config=...)`。

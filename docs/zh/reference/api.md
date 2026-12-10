@@ -1232,7 +1232,7 @@ def is_drawing_stream_event(event) -> bool
 def to_drawing_message(event) -> Optional[dict]
 ```
 
-流协议 1.7 新增的绘图消息入口。`is_drawing_stream_event` 判断事件是否为 `indicator_drawing`；`to_drawing_message` 转成前端消息 `{"channel": "indicator", "type": "drawing", "schema_version": "1.11", "op": "upsert" | "delete", "drawing": {...}, "run_id", "seq", "ts", "symbol", "level"}`，`op="delete"` 时 `drawing` 只含身份字段；不是绘图事件或 `op` 非法时返回 `None`。`is_indicator_stream_event` / `to_indicator_message` 不变，不会收到 drawing 消息。
+流协议 1.7 新增的绘图消息入口。`is_drawing_stream_event` 判断事件是否为 `indicator_drawing`；`to_drawing_message` 转成前端消息 `{"channel": "indicator", "type": "drawing", "schema_version": "1.12", "op": "upsert" | "delete", "drawing": {...}, "run_id", "seq", "ts", "symbol", "level"}`，`op="delete"` 时 `drawing` 只含身份字段；不是绘图事件或 `op` 非法时返回 `None`。`is_indicator_stream_event` / `to_indicator_message` 不变，不会收到 drawing 消息。
 
 ### `akquant.inspect_strategy`
 

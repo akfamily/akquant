@@ -168,6 +168,7 @@ class SmaStrategy(Strategy):
 *   `strict_strategy_params`（`run_backtest`，默认 `True`）：
     *   严格校验策略内联参数字段（`IntParam`/`FloatParam`/... 声明）；
     *   当 `param_grid` 中存在策略未声明的参数、或取值越界时，立即抛错，避免静默回退导致“看似跑完但结果无效”。
+    *   0.4.20 起，传策略实例或函数式策略时同样校验：用不上的关键字参数不再被静默丢弃，而是抛 `TypeError`。函数式策略的参数经 `context={...}` 传入（`run_grid_search` 对函数式策略就是把每组参数并入 `context`）。
 *   `run_walk_forward` 也支持通过 `**kwargs` 透传这两个参数：
     *   `forward_worker_logs` 作用于样本内优化阶段（内部 `run_grid_search`）；
     *   `strict_strategy_params` 在样本内优化与样本外验证阶段都生效。

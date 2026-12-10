@@ -253,12 +253,12 @@ _DRAWING_IDENTITY_KEYS = ("owner_strategy_id", "drawing_id", "kind", "symbol")
 
 
 def is_drawing_stream_event(event: BacktestStreamEvent) -> bool:
-    """Return whether the event is a strategy drawing event (schema 1.11)."""
+    """Return whether the event is a strategy drawing event (schema 1.7+)."""
     return str(event.get("event_type", "")) == "indicator_drawing"
 
 
 def to_drawing_message(event: BacktestStreamEvent) -> Optional[dict[str, Any]]:
-    """Convert one ``indicator_drawing`` event into a frontend message (schema 1.11)."""
+    """Convert one ``indicator_drawing`` event into a frontend message (schema 1.7+)."""
     if not is_drawing_stream_event(event):
         return None
     payload = event.get("payload", {})

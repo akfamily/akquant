@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+- 策略指南新增「给函数式策略传参数」一节（经 `context` 传入，0.4.20 起写成 `run_backtest` 关键字参数会报错）；教材第 5、11 章与常见误区附录同步；教材第 5 章说明 `self.I(color=...)` 的颜色随指标流下发
+- 更正 API 参考里绘图消息示例的 `schema_version`（1.11 → 1.12），以及英文策略指南里 `instruments_config` 的传法说明
+
 ## [0.4.20] - 2026-12-09
 
 ### Added

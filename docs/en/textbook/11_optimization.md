@@ -18,6 +18,7 @@ Key optimization parameters (new):
 - `strict_strategy_params` in `run_backtest` (default `True`):
   - enforces strict constructor parameter validation;
   - fails fast on unknown strategy parameters to avoid silent fallback and misleading optimization results.
+  - from 0.4.20 on this also covers strategy instances and function-style strategies: keyword arguments that cannot be used raise `TypeError` instead of being dropped silently. Function-style strategies take their parameters via `context={...}` (`run_grid_search` merges each parameter combination into `context` for them).
 - `run_walk_forward` accepts these options via `**kwargs` passthrough:
   - `forward_worker_logs` applies to in-sample optimization (`run_grid_search`);
   - `strict_strategy_params` stays effective in both optimization and OOS validation.
