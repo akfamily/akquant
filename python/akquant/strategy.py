@@ -49,6 +49,7 @@ from .indicator_declaration import (
     end_stamp_label,
     is_reportable_value,
     peek_indicator,
+    resolve_intrabar_default,
     resolve_plot_defaults,
 )
 from .indicator_identity import normalize_freq_label
@@ -1864,7 +1865,7 @@ class Strategy:
         precision: Optional[int] = None,
         reference_lines: Optional[list[Dict[str, Any]]] = None,
         scale_group: Optional[str] = None,
-        intrabar: bool = False,
+        intrabar: Optional[bool] = None,
     ) -> IndicatorBinding:
         """声明一个指标: 自动增量更新 + 序列回溯.
 
@@ -1896,9 +1897,14 @@ class Strategy:
             每笔 tick 上用形成中的 bar 试算——此时 **tick 不再 update() 它**,
             只有 bar 闭合才推进状态。行情源经 ``DataFeed.add_forming_bar`` 推来
             未收盘 K 线时(bar 驱动的实盘会话), 基础周期指标同样在它上面试算。
-            默认 False 时: tick/bar 双流的标的上基础
+            关闭时: tick/bar 双流的标的上基础
             周期指标只由 bar 推进(tick 不 update); 纯 tick 会话(无 bar)里 tick
             照旧 update, 纯 tick 策略依赖此行为。
+            省略(``None``)时按脚本类型取默认: ``aq.Strategy`` 里关闭;
+            ``aq.Indicator`` 指标脚本里, 基础周期的增量指标开启(``on_bar`` 里读到的
+            仍是确认值), 窗口周期指标与预计算指标关闭。由默认值开启的只在真实行情上
+            试算: 纯 tick 会话里 tick 照旧 update, ``simulate_ticks`` 的模拟 tick 上
+            不试算; 要在这两种场合试算或关闭默认, 显式传 ``True``/``False``。
         :return: 可下标回溯的绑定代理
         """
         freq_label: Optional[str] = None
@@ -1994,7 +2000,14 @@ class Strategy:
                 "I(warmup_bars=) 对向量化预计算指标无意义: 它在数据加载后整段算完, "
                 "没有需要预热的增量状态"
             )
-        if intrabar and freq_label is None:
+        cls = type(self)
+        resolved_intrabar, intrabar_implicit = resolve_intrabar_default(
+            is_indicator_script=bool(cls._aq_is_indicator_script),
+            intrabar=intrabar,
+            base_freq=freq_label is None,
+            precomputed=is_precomputed,
+        )
+        if resolved_intrabar and freq_label is None:
             self._has_base_intrabar = True
         if is_precomputed:
             if freq_label is not None:
@@ -2003,7 +2016,6 @@ class Strategy:
                     "窗口周期请改用增量指标(有 update() 的对象)"
                 )
             self._precomputed_indicators.append(indicator)
-        cls = type(self)
         resolved_plot, resolved_pane = resolve_plot_defaults(
             is_indicator_script=bool(cls._aq_is_indicator_script),
             overlay=bool(getattr(cls, "_aq_overlay", False)),
@@ -2021,7 +2033,8 @@ class Strategy:
             freq=freq_label,
             lookback=int(lookback),
             precomputed=is_precomputed,
-            intrabar=bool(intrabar),
+            intrabar=resolved_intrabar,
+            intrabar_implicit=intrabar_implicit,
             outputs=outs,
             plot=resolved_plot,
             pane=resolved_pane,
@@ -2247,9 +2260,19 @@ class Strategy:
                 and item.freq is None
                 and not item.precomputed
                 and partial is not None
+                and (
+                    not item.intrabar_implicit
+                    or (
+                        not self._framework_simulated_ticks
+                        and is_dual_stream_symbol(self, bar_symbol)
+                    )
+                )
             ):
                 # intrabar 的基础周期指标: tick 只试算不提交, bar 闭合才 update。
                 # 放在 H/L 跳过之前——形成中 bar 有真实 H/L, ATR 之类也能试算。
+                # 指标脚本里由默认值开启的(intrabar_implicit)只在真实的双流行情上
+                # 试算: 纯 tick 会话没有 bar 来确认, tick 照旧走下面的 update;
+                # 模拟 tick 上的临时值没有显示价值, 按未开启处理(下面的双流分支跳过)。
                 self._peek_base_intrabar(name, item, cast(Tick, bar), partial)
                 continue
             if (
@@ -3199,7 +3222,7 @@ class Strategy:
         """未收盘 K 线每次更新时触发（实盘, 服务端 K 线约每秒一帧）.
 
         只用于实时显示，典型用法是在这里调用 ``self.draw``。回调在 ``intrabar``
-        指标试算之后执行：声明了 ``intrabar=True`` 的基础周期指标，
+        指标试算之后执行：开启了 ``intrabar`` 的基础周期指标（指标脚本里默认开启），
         ``self.I(name)[0]`` 是该标的未收盘 bar 上的临时值；其余指标的取值仍是
         上一根已收盘 bar。``bar.timestamp`` 与收盘后 ``on_bar`` 收到的一致。
         ``self.current_bar`` 仍是最近一根已收盘 bar。图形在下一帧没再画时被删除

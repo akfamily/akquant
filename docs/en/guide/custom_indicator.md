@@ -442,7 +442,7 @@ later with the same `time`, so a frontend overwrites by `(owner_strategy_id, ind
 (`akquant.lwc.to_lwc_update()` already does). Provisional points **never** enter
 `indicator_df()` / `export_indicators()` - those exits hold confirmed values only.
 
-Four notes:
+Notes:
 
 - **Base-period indicators (no `freq=`) peek on every tick**: the framework builds the forming
   bar from the ticks itself (real open/high/low/close, so ATR-style H/L indicators work too);
@@ -453,12 +453,22 @@ Four notes:
   same session resolver, otherwise `((ts - 1) // interval + 1) * interval`); if a closing bar
   disagrees (a source stamping at
   interval start), streaming stops for that symbol with one warning while `[0]` keeps working.
-  **With the default `intrabar=False` ticks still `update()` base indicators** - pure-tick
-  strategies rely on that and it is unchanged.
+  **With `intrabar` off, ticks still `update()` base indicators in a pure-tick session (no
+  bars)** - pure-tick strategies rely on that and it is unchanged.
+- **When `intrabar` is omitted the default follows the script type**: off in `aq.Strategy`,
+  where trading logic reads confirmed values by default; on for base-period incremental
+  indicators in an `aq.Indicator` script, so the last bar on the chart refreshes with the
+  market while `on_bar` still reads confirmed values. Window-period indicators (`freq=`) and
+  precomputed indicators are not switched on by the script type: with a window-period
+  indicator, `[0]` in `on_bar` would become the provisional value of the forming window, so
+  write `intrabar=True` when you want that. An indicator switched on by default is only
+  peeked on real market data: in a pure-tick session ticks still `update()` it, and the
+  simulated ticks of `simulate_ticks` are not peeked. Write `intrabar=False` in an indicator
+  script to turn provisional values off.
 - **When the market gateway pushes the forming bar itself, base-period indicators are peeked
   on it**: in a bar-driven live session a gateway may call `feed.add_forming_bar(bar)` with
   the bar that is still forming (`bar.timestamp` equals the timestamp its closed bar will
-  carry). The framework only peeks base-period indicators declared with `intrabar=True` and
+  carry). The framework only peeks base-period indicators with `intrabar` on and
   emits `confirmed=false` points; it **does not call `on_bar`, match orders, write history or
   advance the clock**. The same bucket may be pushed repeatedly (the latest wins) and the
   closed bar later overwrites it with the confirmed value. All earlier closed bars of the
@@ -481,7 +491,7 @@ Four notes:
 
 - **Drawings can reach the forming bar too**: in a live session override `on_forming_bar(bar)` and
   call `self.draw` on the bar that is still forming. The callback runs after the `intrabar` peek, so
-  for base-period indicators declared with `intrabar=True`, `self.I(...)[0]` already holds the
+  for base-period indicators with `intrabar` on (the default in indicator scripts), `self.I(...)[0]` already holds the
   provisional value (other indicators still read the last closed bar), and `bar.timestamp` matches
   the timestamp the closed bar will carry. Drawings made there are provisional: objects not redrawn
   on the next frame are removed, modified ones are restored, and everything is rolled back right

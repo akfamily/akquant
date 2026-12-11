@@ -708,6 +708,32 @@ def test_intrabar_indicator_previews_on_simulated_ticks() -> None:
         assert value == pytest.approx(confirmed[ts])
 
 
+def test_indicator_script_default_intrabar_skips_simulated_ticks() -> None:
+    """指标脚本的默认试算只对真实行情生效: 模拟 tick 上不出临时点, 确认点不变."""
+
+    class _Script(aq.Indicator):
+        def __init__(self) -> None:
+            super().__init__()
+            self.ticks = 0
+
+        def on_start(self) -> None:
+            self.sma = self.I(aq.SMA(2), name="sma")
+
+        def on_tick(self, tick: Tick) -> None:
+            self.ticks += 1
+
+    frame = _frame(6)
+    off: List[Any] = []
+    _run(_Script(), frame, on_event=off.append)
+    on: List[Any] = []
+    script_on = _Script()
+    _run(script_on, frame, on_event=on.append, simulate_ticks=True)
+
+    assert script_on.ticks > 0
+    assert _indicator_points(off), "基线应有指标点"
+    assert _indicator_points(on) == _indicator_points(off)
+
+
 class _OverridesOnTick(Strategy):
     def on_tick(self, tick: Tick) -> None:
         pass
