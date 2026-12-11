@@ -1,0 +1,96 @@
+name: MCP Registry
+
+# 把 server.json 登记到 MCP 官方注册表（registry.modelcontextprotocol.io），
+# 各 MCP 客户端的市场据此收录 AKQuant。两种触发方式：
+# - 发版时由 release.yml 的 publish-mcp-registry 作业复用（workflow_call）；
+# - 补登记：gh workflow run mcp-registry.yml --ref main -f ref=vX.Y.Z
+# 注册表会到 PyPI 读取该版本的项目说明，核对 mcp-name 标记，因此必须在 PyPI 发布之后运行。
+# 流程与 akfamily/aktools 相同，见 https://modelcontextprotocol.io/registry/github-actions
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: '要登记的 tag 或提交；留空用调用方的 ref'
+        required: false
+        default: ''
+        type: string
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: '要登记的 tag（如 v0.4.22）；留空用当前分支'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish to MCP Registry
+    runs-on: ubuntu-latest
+    permissions:
+      # 通过 OIDC 证明本仓库属于 akfamily，从而获得 io.github.akfamily/* 命名空间，无需任何 secret
+      id-token: write
+      contents: read
+    env:
+      # 升级时同步修改；下载的二进制会用 cosign 校验签名
+      MCP_PUBLISHER_VERSION: v1.8.6
+      TARGET_REF: ${{ inputs.ref || github.ref }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      # 登记的版本取自 server.json，这里核对它与目标 tag 一致，避免把别的版本登记上去
+      - name: Verify server.json matches the target tag
+        run: |
+          set -euo pipefail
+          target="${TARGET_REF#refs/tags/}"
+          case "$target" in
+            v*) want="${target#v}" ;;
+            *) echo "目标 $TARGET_REF 不是 tag，跳过版本核对"; exit 0 ;;
+          esac
+          version="$(python3 -c 'import json;print(json.load(open("server.json"))["version"])')"
+          if [ "$version" != "$want" ]; then
+            echo "::error::server.json 版本 $version 与 tag $TARGET_REF 不符"
+            exit 1
+          fi
+          echo "server.json 版本 $version，与 tag 一致"
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+
+      - name: Validate server.json
+        run: ./mcp-publisher validate server.json
+
+      - name: Authenticate to MCP Registry
+        run: ./mcp-publisher login github-oidc
+
+      # PyPI 刚发布时，新版本的项目说明可能要过一会儿才能被读取，失败时等待后重试
+      - name: Publish server to MCP Registry
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if ./mcp-publisher publish server.json; then
+              exit 0
+            fi
+            echo "第 ${attempt} 次登记失败，60 秒后重试"
+            sleep 60
+          done
+          exit 1
