@@ -261,6 +261,8 @@ def ListParam(
             default_factory=lambda: list(items),
             title=title,
             description=description,
+            # default_factory 的默认值不会进 JSON Schema, 这里补上, 供界面回填
+            json_schema_extra=lambda schema: schema.update(default=list(items)),
         ),
     )
 
