@@ -17,6 +17,23 @@
 
 坐标点写 `(时间, 价格)` 元组，如 `(bar.timestamp, bar.low)`；也可以写字典 `{"time": ..., "price": ..., "offset": 根数}`，`offset` 按根数把点向右（未来）外推，用于画预测线。多标的策略不传 `symbol` 时默认画在当前标的上。
 
+## 未收盘 K 线（实盘）
+
+实时会话可以重写 `on_forming_bar(bar)`，在正在形成的那一根上画图。它在 `intrabar` 指标试算之后执行：声明了 `intrabar=True` 的基础周期指标 `self.I(...)[0]` 是临时值（其余指标仍是上一根已收盘值）；`bar.timestamp` 与收盘后 `on_bar` 收到的一致。里面画的图形是临时的：下一帧没再画的会被删除、改过的恢复原样，收盘前全部回滚，再由 `on_bar` 画确认图形（多标的会话按标的隔离）。这里不能下单（抛 `RuntimeError`），回测、`replay`、历史回放不触发。
+
+```python
+import akquant as aq
+
+
+class Probe(aq.Indicator, overlay=True):
+    def on_forming_bar(self, bar) -> None:
+        self.draw.label("now", (bar.timestamp, bar.high), "…")
+
+    def on_bar(self, bar) -> None:
+        if bar.close > bar.open:
+            self.draw.label("now", (bar.timestamp, bar.high), "确认")
+```
+
 ## self.stats
 
 `self.stats` 是一次读取的快照，常用字段有 `total_return_pct`、`total_pnl`、`max_drawdown_pct`、`win_rate`、`profit_factor`、`trade_count`、`equity` 等（全部字段用 `search_api("StrategyStats")` 查）。`self.stats.as_rows()` 返回 `[名称, 数值]` 两列的二维单元格，正是 `draw.table` 的 `rows` 格式。

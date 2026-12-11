@@ -479,6 +479,17 @@ Four notes:
   `copy` / `deepcopy` / `pickle` all raise `TypeError` on them); user-written Python
   indicators go through `copy.deepcopy`.
 
+- **Drawings can reach the forming bar too**: in a live session override `on_forming_bar(bar)` and
+  call `self.draw` on the bar that is still forming. The callback runs after the `intrabar` peek, so
+  for base-period indicators declared with `intrabar=True`, `self.I(...)[0]` already holds the
+  provisional value (other indicators still read the last closed bar), and `bar.timestamp` matches
+  the timestamp the closed bar will carry. Drawings made there are provisional: objects not redrawn
+  on the next frame are removed, modified ones are restored, and everything is rolled back right
+  before `on_bar` runs, which draws the confirmed objects (Pine realtime-bar drawing semantics).
+  Rollback is scoped per symbol: in a multi-symbol session a frame for one symbol never touches
+  another symbol's provisional drawings. Display only: placing orders raises `RuntimeError`, and
+  user-written state is not rolled back. Not triggered in backtests, `replay`, or history replay.
+
 Runnable examples: [75_intrabar_indicators.py](https://github.com/akfamily/akquant/blob/main/examples/75_intrabar_indicators.py)
 (window period) and [76_tick_intrabar_indicators.py](https://github.com/akfamily/akquant/blob/main/examples/76_tick_intrabar_indicators.py)
 (base period, tick-driven).

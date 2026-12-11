@@ -1,3 +1,4 @@
+# 依赖 polars（选装）：pip install "akquant[factor]"
 import logging
 import shutil
 from pathlib import Path

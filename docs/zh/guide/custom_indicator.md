@@ -431,6 +431,14 @@ class S(Strategy):
   `#[derive(Clone)]` 暴露 `__copy__`，`copy` / `deepcopy` / `pickle` 对它们一律 TypeError），
   用户自写的 Python 指标走 `copy.deepcopy`。
 
+- **未收盘 K 线上也能画图**：实盘会话里可以重写 `on_forming_bar(bar)`，在正在形成的那一根上调用
+  `self.draw`。回调在 `intrabar` 试算之后执行，声明了 `intrabar=True` 的基础周期指标
+  `self.I(...)[0]` 读到的就是临时值（其余指标仍是上一根已收盘值）；`bar.timestamp`
+  与收盘后 `on_bar` 收到的一致。里面画的图形是临时的：下一帧没再画的对象会被删除，改过的恢复原样，
+  收盘派发 `on_bar` 之前全部回滚，由 `on_bar` 画确认图形（Pine 的 realtime bar 图形语义）。这个
+  回调只用于显示，不能下单（抛 `RuntimeError`）；用户自己写入的状态不会被回滚。回测、`replay`
+  与历史回放不触发。多标的会话里回滚按标的隔离，一个标的的帧不会动其他标的的临时图形。
+
 可运行示例：[75_intrabar_indicators.py](https://github.com/akfamily/akquant/blob/main/examples/75_intrabar_indicators.py)（窗口周期）、
 [76_tick_intrabar_indicators.py](https://github.com/akfamily/akquant/blob/main/examples/76_tick_intrabar_indicators.py)（基础周期，tick 驱动）。
 

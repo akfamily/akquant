@@ -59,6 +59,9 @@ from .pre_trade import exempt_next_order_from_pre_trade_checks
 from .sizer import FixedSize, Sizer
 from .state_store import STATE_SESSION_ATTR
 from .strategy_events import (
+    _close_forming_drawings,
+)
+from .strategy_events import (
     flush_pending_order_events as _flush_pending_order_events_impl,
 )
 from .strategy_events import (
@@ -782,6 +785,10 @@ class Strategy:
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         """初始化（参数已在 __new__ 注入 self.params，此处吞掉多余 kwargs）."""
         self._owner_strategy_id: Optional[str] = None
+        # 类是否覆盖了 on_forming_bar: 决定是否维护未收盘帧的过期水位
+        self._has_forming_callback = (
+            type(self).on_forming_bar is not Strategy.on_forming_bar
+        )
 
     def __getstate__(self) -> Dict[str, Any]:
         """
@@ -1219,6 +1226,7 @@ class Strategy:
         self._check_warmup_symbol_coverage()
         self._check_incremental_hl_bar_coverage()
         self._stats_final = True
+        _close_forming_drawings(self)
         _call_user_callback_impl(self, "on_stop")
 
     def _on_stop_live_internal(self) -> None:
@@ -1240,6 +1248,7 @@ class Strategy:
         self._framework_live_stop_dispatched = True
         _flush_bars_at_replay_end(self)
         self._stats_final = True
+        _close_forming_drawings(self)
         _call_user_callback_impl(self, "on_stop")
 
     def log(self, msg: str, level: int = logging.INFO) -> None:
@@ -2196,6 +2205,9 @@ class Strategy:
 
     def _update_incremental_indicators(self, bar: Union[Bar, Tick]) -> None:
         if not self._incremental_indicators:
+            # 只画图、不声明 self.I 的策略也要维护未收盘帧的过期水位
+            if getattr(self, "_has_forming_callback", False):
+                self._note_confirmed_base_bar(bar)
             return
         bar_symbol = getattr(bar, "symbol", None)
         covered = self.__dict__.get("_replaced_history_tails")
@@ -2296,12 +2308,11 @@ class Strategy:
                     interval_start=getattr(bar, "interval_start", None),
                 )
         if isinstance(bar, Bar) and bar.freq is None:
-            if bar_symbol is not None and getattr(self, "_has_base_intrabar", False):
-                # 未收盘 bar 的过期判据(见 _peek_forming_bar): 实时与预热回放
-                # 的基础 bar 都经过这里。只有声明了基础周期 intrabar 指标才用得到。
-                self.__dict__.setdefault("_last_confirmed_base_ts", {})[
-                    str(bar_symbol)
-                ] = int(bar.timestamp)
+            if bar_symbol is not None and (
+                getattr(self, "_has_base_intrabar", False)
+                or getattr(self, "_has_forming_callback", False)
+            ):
+                self._note_confirmed_base_bar(bar)
             self._peek_intrabar_indicators(bar)
 
     def _track_intrabar_partial(
@@ -2413,12 +2424,24 @@ class Strategy:
             name, item, resolved_symbol, value, timestamp=label, confirmed=False
         )
 
-    def _peek_forming_bar(self, bar: Bar) -> None:
+    def _note_confirmed_base_bar(self, bar: Any) -> None:
+        """记下该标的最新已收盘基础 bar 的时间戳(未收盘帧的过期判据)."""
+        if isinstance(bar, Tick):
+            return
+        symbol = getattr(bar, "symbol", None)
+        if symbol is None or getattr(bar, "freq", None) is not None:
+            return
+        self.__dict__.setdefault("_last_confirmed_base_ts", {})[str(symbol)] = int(
+            bar.timestamp
+        )
+
+    def _peek_forming_bar(self, bar: Bar) -> bool:
         """行情源推来的未收盘基础 bar: 给 ``intrabar`` 的基础周期指标试算临时值.
 
         ``bar.timestamp`` 就是这一桶将来收盘 bar 的时间戳, 临时点与确认点同 time,
         前端按 time 覆盖。时间戳不晚于该标的最近一根已确认基础 bar 的, 是迟到的
-        旧帧, 丢弃。试算用指标**副本**(见 :func:`peek_indicator`), 原状态不变。
+        旧帧, 丢弃并返回 ``False``。试算用指标**副本**(见 :func:`peek_indicator`),
+        原状态不变。
 
         单个指标试算失败时跳过本次并只告警一次(之后每帧仍会重试): 试算点是锦上添花,
         不能因为它中断会话(同一个错误若出在确认 bar 上, 仍按原路径报错)。
@@ -2438,7 +2461,7 @@ class Strategy:
                     label,
                     int(last_confirmed),
                 )
-            return
+            return False
         for name in list(self._incremental_indicators.keys()):
             item = self._get_incremental_registration(name)
             if not item.intrabar or item.freq is not None or item.precomputed:
@@ -2476,6 +2499,7 @@ class Strategy:
                     confirmed=False,
                     interval_start=getattr(bar, "interval_start", None),
                 )
+        return True
 
     def _peek_intrabar_indicators(self, bar: Bar) -> None:
         """基础 bar 闭合后, 给开了 ``intrabar`` 的窗口指标试算临时值.
@@ -3168,6 +3192,20 @@ class Strategy:
         策略逻辑入口 (Tick 数据).
 
         用户应重写此方法.
+        """
+        pass
+
+    def on_forming_bar(self, bar: Bar) -> None:
+        """未收盘 K 线每次更新时触发（实盘, 服务端 K 线约每秒一帧）.
+
+        只用于实时显示，典型用法是在这里调用 ``self.draw``。回调在 ``intrabar``
+        指标试算之后执行：声明了 ``intrabar=True`` 的基础周期指标，
+        ``self.I(name)[0]`` 是该标的未收盘 bar 上的临时值；其余指标的取值仍是
+        上一根已收盘 bar。``bar.timestamp`` 与收盘后 ``on_bar`` 收到的一致。
+        ``self.current_bar`` 仍是最近一根已收盘 bar。图形在下一帧没再画时被删除
+        或还原，收盘前全部回滚，由 ``on_bar`` 画确认图形。不能下单（抛
+        ``RuntimeError``）；用户自己写入的状态不会被回滚。回测、``replay`` 与
+        历史回放不触发。不受 ``warmup_period`` 限制。
         """
         pass
 

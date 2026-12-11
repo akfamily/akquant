@@ -3,7 +3,7 @@ from typing import Annotated, get_args, get_origin
 
 import akquant
 import pytest
-from akquant import Strategy
+from akquant import Strategy, get_strategy_param_schema
 from akquant.params import (
     PARAM_DOC_ANCHOR,
     BoolParam,
@@ -206,6 +206,30 @@ def test_list_param_none_default_is_empty_list() -> None:
         tags = ListParam(item_type=str)
 
     assert EmptyStrategy().params.tags == []
+
+
+def test_list_param_schema_carries_default() -> None:
+    """参数 schema 里要带上列表默认值, 否则界面只能显示空列表."""
+
+    class PoolStrategy(Strategy):
+        pool = ListParam(["AAA", "BBB"], item_type=str, title="标的池")
+        periods = ListParam([5, 10], item_type=int)
+        tags = ListParam(item_type=str)
+
+    props = get_strategy_param_schema(PoolStrategy)["properties"]
+    assert props["pool"]["type"] == "array"
+    assert props["pool"]["items"] == {"type": "string"}
+    assert props["pool"]["default"] == ["AAA", "BBB"]
+    assert props["periods"]["default"] == [5, 10]
+    assert props["tags"]["default"] == []
+
+    # schema 里的默认值是副本, 改它不影响策略实际拿到的默认值
+    props["pool"]["default"].append("CCC")
+    assert PoolStrategy().params.pool == ["AAA", "BBB"]
+    assert get_strategy_param_schema(PoolStrategy)["properties"]["pool"]["default"] == [
+        "AAA",
+        "BBB",
+    ]
 
 
 def test_str_param_default_and_external_value() -> None:

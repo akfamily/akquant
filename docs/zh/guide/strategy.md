@@ -856,7 +856,38 @@ AKQuant 提供了两种风格的策略开发接口：
 *   如果你做 ML walk-forward，函数式入口现在也支持 `on_train_signal(ctx)`，可用于自定义训练或仅记录训练窗口，参考 `examples/55_functional_ml_walk_forward.py`。
 *   如果你偏好脚本式策略，函数式入口现在也支持 `on_reject/on_before_trading/on_after_trading/on_cross_section/on_portfolio_update` 这批框架级钩子。
 
-### 5.3 相关示例
+### 5.3 给函数式策略传参数 {: #functional-params }
+
+函数式策略没有参数字段，要交给策略的值经 `context` 传入。每个键会成为 `ctx` 上的属性，从 `initialize` 起就能读到：
+
+```python
+import akquant as aq
+
+
+def initialize(ctx):
+    ctx.counter = 0
+
+
+def on_bar(ctx, bar):
+    ctx.counter += 1
+    if bar.close > ctx.threshold and ctx.get_position(bar.symbol) == 0:
+        ctx.buy(bar.symbol, 100)
+
+
+result = aq.run_backtest(
+    data=data_feed,
+    strategy=on_bar,
+    initialize=initialize,
+    symbols="TEST",
+    context={"threshold": 10.5},
+)
+```
+
+不要把值直接写成关键字参数（`run_backtest(..., threshold=10.5)`）。0.4.20 之前这样的参数会被静默丢弃，回测照常跑完但策略收不到；0.4.20 起抛 `TypeError: Unknown run_backtest argument(s): threshold`（`strict_strategy_params=False` 时告警后忽略，策略同样收不到）。`strategy` 传策略实例时也一样：参数在构造实例时给出，或者改传策略类。
+
+`context` 的键不能以 `_framework_` 或双下划线开头，也不能是 `run_info`、`is_live`。
+
+### 5.4 相关示例
 
 *   函数式回调基础示例：`examples/23_functional_callbacks_demo.py`
 *   函数式 Tick 回调模拟示例：`examples/24_functional_tick_simulation_demo.py`

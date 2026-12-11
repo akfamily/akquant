@@ -37,6 +37,11 @@ class DrawingApi:
         self._warned: set[str] = set()
         # 附图编号 -> 首次在该附图上画图时的 updated_ts；核对过有指标后移除
         self._unchecked_panes: dict[int, int] = {}
+        # 形成期（未收盘 K 线）：本次回调里改过的对象 -> 改动前的状态（None 表示新建）
+        self._forming_active = False
+        self._forming_symbol: Optional[str] = None
+        self._forming_seen: set[tuple[str, str]] = set()
+        self._forming_prev: dict[tuple[str, str], Optional[dict[str, Any]]] = {}
 
     # ---- 公共方法 -------------------------------------------------------
     def line(
@@ -220,6 +225,8 @@ class DrawingApi:
         drawing_id = self._check_id(id)
         key = (self._symbol(symbol, allow_global=True), drawing_id)
         existing = self._store.pop(key, None)
+        if existing is not None and self._forming_active:
+            self._forming_prev.setdefault(key, existing)
         if existing is not None:
             self._unindex(key, existing["kind"])
             self._emit("delete", self._identity(existing))
@@ -237,9 +244,65 @@ class DrawingApi:
                 continue
             if symbol is not None and key[0] != symbol:
                 continue
+            if self._forming_active:
+                self._forming_prev.setdefault(key, existing)
             del self._store[key]
             self._unindex(key, existing["kind"])
             self._emit("delete", self._identity(existing))
+
+    # ---- 形成期窗口(未收盘 K 线) -----------------------------------------
+    def begin_forming(self, symbol: Optional[str] = None) -> None:
+        """进入未收盘回调: 之后的绘图都是临时的.
+
+        ``symbol`` 是这一帧所属的标的。回滚只作用于该标的: 多标的会话里
+        各标的的未收盘帧交错到达, 一个标的的帧不能动其他标的正在显示的图形。
+        """
+        self._forming_active = True
+        self._forming_symbol = None if symbol is None else str(symbol)
+        self._forming_seen = set()
+
+    def end_forming(self) -> None:
+        """本帧结束: 该标的本帧没再画的临时改动恢复(新建的删除、改过的还原)."""
+        self._forming_active = False
+        symbol = self._forming_symbol
+        self._restore_forming(
+            lambda key: (
+                key not in self._forming_seen and (symbol is None or key[0] == symbol)
+            )
+        )
+
+    def close_forming(self, symbol: Optional[str] = None) -> None:
+        """收盘/收尾: 该标的的临时改动全部恢复, 再由 on_bar 画确认图形.
+
+        ``symbol`` 为 ``None`` 时恢复全部标的(会话结束/收尾)。
+        """
+        self._forming_active = False
+        self._forming_seen = set()
+        target = None if symbol is None else str(symbol)
+        self._restore_forming(
+            (lambda key: True) if target is None else (lambda key: key[0] == target)
+        )
+
+    def _restore_forming(
+        self, should_restore: Callable[[tuple[str, str]], bool]
+    ) -> None:
+        for key, previous in list(self._forming_prev.items()):
+            if not should_restore(key):
+                continue
+            del self._forming_prev[key]
+            current = self._store.get(key)
+            if previous is None:
+                if current is None:
+                    continue
+                del self._store[key]
+                self._unindex(key, current["kind"])
+                self._emit("delete", self._identity(current))
+                continue
+            self._store[key] = previous
+            self._index.setdefault((key[0], previous["kind"]), OrderedDict())[
+                key[1]
+            ] = None
+            self._emit("upsert", previous)
 
     # ---- 内部 -----------------------------------------------------------
     def _check_id(self, id: Any) -> str:
@@ -349,6 +412,10 @@ class DrawingApi:
                 f"id {drawing_id!r} 已被 {existing['kind']} 使用，"
                 f"改画 {kind} 请先 draw.delete({drawing_id!r})"
             )
+        if self._forming_active:
+            # 校验通过、本帧确实画了这个对象才登记: 抛错的那次不算画过
+            self._forming_seen.add(key)
+            self._forming_prev.setdefault(key, existing)
         if existing is not None and all(existing[k] == body[k] for k in _CONTENT_KEYS):
             return drawing_id
         if existing is None:
@@ -362,6 +429,7 @@ class DrawingApi:
             "drawing_id": drawing_id,
             "symbol": sym,
             **body,
+            "confirmed": not self._forming_active,
             "created_seq": created_seq,
             "updated_ts": self._updated_ts(),
             "phase": str(getattr(self._strategy, "_indicator_phase", "run") or "run"),
@@ -391,6 +459,8 @@ class DrawingApi:
         while bucket and len(bucket) >= limit:
             oldest_id, _ = bucket.popitem(last=False)
             oldest = self._store.pop((sym, oldest_id))
+            self._forming_prev.pop((sym, oldest_id), None)
+            self._forming_seen.discard((sym, oldest_id))
             self._emit("delete", self._identity(oldest))
             self._warn_once(
                 f"evict:{kind}",

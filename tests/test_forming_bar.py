@@ -16,6 +16,7 @@ from akquant.akquant import Bar, DataFeed
 from akquant.gateway import GatewayBundle
 from akquant.gateway.brokers.replay.gateway import build_replay_bundle
 from akquant.gateway.registry import register_broker, unregister_broker
+from akquant.indicator_stream import is_drawing_stream_event, to_drawing_message
 
 _SYMBOL = "600000"
 _BROKER = "replay_forming_test"
@@ -565,3 +566,228 @@ def test_failing_preview_does_not_stop_the_session(
     warnings = [r for r in caplog.records if "未收盘 K 线" in r.getMessage()]
     assert len(warnings) == 1
     assert "fragile" in warnings[0].getMessage()
+
+
+# ---------------------------------------------------------------------------
+# 用户回调 on_forming_bar: 每帧派发、迟到帧丢弃
+# ---------------------------------------------------------------------------
+
+
+class _FormingCallbackProbe(Strategy):
+    """记录 on_forming_bar 与 on_bar 各自收到的 bar."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.forming: List[Tuple[int, float]] = []
+        self.bars: List[int] = []
+
+    def on_forming_bar(self, bar: Bar) -> None:
+        self.forming.append((int(bar.timestamp), float(bar.close)))
+
+    def on_bar(self, bar: Bar) -> None:
+        self.bars.append(int(bar.timestamp))
+
+
+def test_on_forming_bar_receives_every_frame(script: _Script) -> None:
+    """未收盘 K 线每帧都进 on_forming_bar, on_bar 仍只收到收盘 bar."""
+    bars = _bars()
+    script.before[_key(bars[3])] = [_forming(bars[3], 99.0), _forming(bars[3], 98.0)]
+    probe = _FormingCallbackProbe()
+
+    _run(probe, bars)
+
+    ts3 = int(bars[3].timestamp)
+    assert probe.forming == [(ts3, 99.0), (ts3, 98.0)]
+    assert probe.bars == [int(bar.timestamp) for bar in bars]
+
+
+def test_stale_forming_frame_is_not_dispatched_to_callback(script: _Script) -> None:
+    """时间戳不晚于最近已收盘 bar 的迟到帧不触发回调."""
+    bars = _bars()
+    script.after[_key(bars[4])] = [_forming(bars[3], 97.0)]
+    probe = _FormingCallbackProbe()
+
+    _run(probe, bars)
+
+    assert probe.forming == []
+
+
+class _FormingOrderProbe(Strategy):
+    """在 on_forming_bar 里下单, 记录 on_error 与成交."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.errors: List[Tuple[str, str]] = []
+        self.trades: List[Any] = []
+
+    def on_forming_bar(self, bar: Bar) -> None:
+        self.buy(bar.symbol, 100)
+
+    def on_trade(self, trade: Any) -> None:
+        self.trades.append(trade)
+
+    def on_error(self, error: Exception, source: str, payload: Any = None) -> None:
+        self.errors.append((source, str(error)))
+
+
+def test_order_in_forming_callback_is_blocked_and_reported_once(
+    script: _Script,
+) -> None:
+    """未收盘回调里下单被拦; 同一错误只报一次; 不产生成交."""
+    bars = _bars()
+    script.before[_key(bars[2])] = [_forming(bars[2], 99.0), _forming(bars[2], 98.0)]
+    probe = _FormingOrderProbe()
+
+    _run(probe, bars)
+
+    assert len(probe.errors) == 1
+    assert probe.errors[0][0] == "on_forming_bar"
+    assert "on_forming_bar 里不能下单" in probe.errors[0][1]
+    assert probe.trades == []
+
+
+# ---------------------------------------------------------------------------
+# 端到端: 临时绘图上流、收盘回滚(F8～F10)
+# ---------------------------------------------------------------------------
+
+
+def _drawing_messages() -> Tuple[List[Dict[str, Any]], Any]:
+    """收集绘图流事件的消息."""
+    messages: List[Dict[str, Any]] = []
+
+    def on_event(event: Any) -> None:
+        if not is_drawing_stream_event(event):
+            return
+        message = to_drawing_message(event)
+        if message is not None:
+            messages.append(message)
+
+    return messages, on_event
+
+
+class _FormingDrawProbe(aq.Indicator):
+    """未收盘帧按 bar 时间戳画标签; 收盘时只在偶数根替换成确认图形."""
+
+    overlay = True
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._bars = 0
+
+    def on_forming_bar(self, bar: Bar) -> None:
+        ts_ms = int(bar.timestamp) // 1_000_000
+        self.draw.label(
+            f"mark-{ts_ms}", (int(bar.timestamp), float(bar.high)), "forming", pane=0
+        )
+
+    def on_bar(self, bar: Bar) -> None:
+        self._bars += 1
+        if self._bars % 2 == 0:
+            ts_ms = int(bar.timestamp) // 1_000_000
+            self.draw.label(
+                f"mark-{ts_ms}", (int(bar.timestamp), float(bar.high)), "closed", pane=0
+            )
+
+
+def test_forming_drawing_streams_provisional_and_rolls_back(
+    script: _Script,
+) -> None:
+    """两帧相同只发一次; 收盘不重画则删除, 重画则确认图形接替."""
+    bars = _bars()
+    # 下标 2(_bars 计数 3, 奇数): 收盘不重画 -> 临时图形应删除
+    script.before[_key(bars[2])] = [_forming(bars[2], 99.0), _forming(bars[2], 99.0)]
+    # 下标 3(_bars 计数 4, 偶数): 收盘重画 -> 确认图形接替
+    script.before[_key(bars[3])] = [_forming(bars[3], 97.0)]
+    probe = _FormingDrawProbe()
+    messages, on_event = _drawing_messages()
+
+    _run(probe, bars, on_event=on_event)
+
+    ts2 = int(bars[2].timestamp) // 1_000_000
+    ts3 = int(bars[3].timestamp) // 1_000_000
+    id2, id3 = f"mark-{ts2}", f"mark-{ts3}"
+
+    upserts2 = [
+        m for m in messages if m["op"] == "upsert" and m["drawing"]["drawing_id"] == id2
+    ]
+    # 两帧相同内容只发一次, 且是临时对象
+    assert len(upserts2) == 1
+    assert upserts2[0]["drawing"].get("confirmed") is False
+    assert upserts2[0]["drawing"]["points"][0]["ts"] == ts2
+    # 收盘不重画: 临时图形被删除, 不会出现确认版本
+    assert [m["op"] for m in messages if m["drawing"]["drawing_id"] == id2] == [
+        "upsert",
+        "delete",
+    ]
+
+    # 收盘重画: 先删临时, 再写入确认版本
+    assert [m["op"] for m in messages if m["drawing"]["drawing_id"] == id3] == [
+        "upsert",
+        "delete",
+        "upsert",
+    ]
+    confirmed3 = [
+        m
+        for m in messages
+        if m["op"] == "upsert"
+        and m["drawing"]["drawing_id"] == id3
+        and m["drawing"].get("confirmed") is True
+    ]
+    assert len(confirmed3) == 1
+    assert confirmed3[0]["drawing"]["text"] == "closed"
+
+
+class _PerSymbolDrawProbe(aq.Indicator):
+    """未收盘帧按 (标的, 时间戳) 画标签; 收盘不重画."""
+
+    def on_forming_bar(self, bar: Bar) -> None:
+        ts_ms = int(bar.timestamp) // 1_000_000
+        self.draw.label(
+            f"mark-{bar.symbol}-{ts_ms}",
+            (int(bar.timestamp), float(bar.high)),
+            "forming",
+            pane=0,
+        )
+
+    def on_bar(self, bar: Bar) -> None:
+        pass
+
+
+def test_forming_drawings_roll_back_per_symbol(script: _Script) -> None:
+    """多标的: 另一个标的的未收盘帧不能删掉本标的还在显示的临时图形."""
+    other = "600001"
+    a0, a1 = _bars(count=2)
+    b1 = _bars(symbol=other)[1]
+    bars = [a0, a1, b1]
+    # a0 收盘后, A 与 B 各自推一帧 t1 的未收盘 bar; B 推两帧(内容不同, 各上流一次)
+    script.after[_key(a0)] = [_forming(a1), _forming(b1, 21.0), _forming(b1, 22.0)]
+
+    messages, on_event = _drawing_messages()
+    _run(
+        _PerSymbolDrawProbe(),
+        bars,
+        on_event=on_event,
+        instruments=[_instrument(), _instrument(other)],
+    )
+
+    a_id = f"mark-{_SYMBOL}-{int(a1.timestamp) // 1_000_000}"
+    b_id = f"mark-{other}-{int(b1.timestamp) // 1_000_000}"
+
+    def _indices(*, drawing_id: str, op: str) -> List[int]:
+        return [
+            i
+            for i, m in enumerate(messages)
+            if m["op"] == op and m["drawing"]["drawing_id"] == drawing_id
+        ]
+
+    a_upserts = _indices(drawing_id=a_id, op="upsert")
+    b_upserts = _indices(drawing_id=b_id, op="upsert")
+    a_deletes = _indices(drawing_id=a_id, op="delete")
+    # A 的临时图形画出来了
+    assert len(a_upserts) == 1
+    assert messages[a_upserts[0]]["drawing"].get("confirmed") is False
+    # B 的两帧都上流了
+    assert len(b_upserts) >= 2
+    # A 的临时图形一直留到它自己收盘(A 的 close_forming), B 的帧不碰它
+    assert len(a_deletes) == 1
+    assert a_deletes[0] > max(b_upserts)

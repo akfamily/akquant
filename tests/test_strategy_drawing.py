@@ -472,3 +472,54 @@ def test_sub_pane_with_indicator_does_not_warn(
             now[0] = NS + 60_000_000_000
             s.draw.line("a", (NS, 1), (NS + 1, 3))
     assert _pane_warnings(caplog) == 0
+
+
+# ---------------------------------------------------------------------------
+# 形成期窗口(未收盘 K 线): 临时对象、差量回滚
+# ---------------------------------------------------------------------------
+
+
+def _ops(sink: FakeSink) -> list[tuple[str, str, Any]]:
+    """(op, drawing_id, confirmed); delete 事件没有 confirmed."""
+    return [(op, d["drawing_id"], d.get("confirmed")) for op, d in sink.calls]
+
+
+def test_forming_drawing_is_provisional_and_deduped_across_frames() -> None:
+    """形成期对象带 confirmed=False; 两帧内容相同只发一次."""
+    sink = FakeSink()
+    s = _strategy(sink)
+    s.draw.begin_forming()
+    s.draw.line("temp", (NS, 1), (NS + 1, 2))
+    s.draw.end_forming()
+    s.draw.begin_forming()
+    s.draw.line("temp", (NS, 1), (NS + 1, 2))
+    s.draw.end_forming()
+    assert _ops(sink) == [("upsert", "temp", False)]
+
+
+def test_close_forming_deletes_provisional_and_restores_modified() -> None:
+    """收盘时: 临时新建的删除, 形成期改过的确认对象恢复原样."""
+    sink = FakeSink()
+    s = _strategy(sink)
+    s.draw.line("base", (NS, 1), (NS + 1, 2))
+    s.draw.begin_forming()
+    s.draw.line("temp", (NS, 1), (NS + 1, 3))
+    s.draw.line("base", (NS, 1), (NS + 1, 9))
+    s.draw.close_forming()
+    assert _ops(sink)[-3:] == [
+        ("upsert", "base", False),
+        ("delete", "temp", None),
+        ("upsert", "base", True),
+    ]
+    assert s.draw._store[("AAA", "base")]["points"][1]["price"] == 2.0
+
+
+def test_forming_delete_is_temporary() -> None:
+    """形成期删除的确认对象, 收盘时恢复."""
+    sink = FakeSink()
+    s = _strategy(sink)
+    s.draw.line("keep", (NS, 1), (NS + 1, 2))
+    s.draw.begin_forming()
+    s.draw.delete("keep")
+    s.draw.close_forming()
+    assert _ops(sink)[-1] == ("upsert", "keep", True)

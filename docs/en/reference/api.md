@@ -943,6 +943,7 @@ Strategy base class. Users should inherit from this class and override callback 
 *   `on_start()`: Triggered when the strategy starts. Used for subscription (`subscribe`) and indicator registration.
 *   `on_bar(bar: Bar)`: Triggered when a Bar closes.
 *   `on_tick(tick: Tick)`: Triggered when a Tick arrives.
+*   `on_forming_bar(bar: Bar)`: Triggered on every update of the forming (unclosed) bar in live sessions (server-side bars arrive about once per second). Display only: `self.current_bar` stays on the last closed bar; for base-period indicators declared with `intrabar=True`, `self.I(...)[0]` is the forming bar's provisional value (other indicators still read the last closed bar); and placing orders raises `RuntimeError`. Drawings made here are provisional and are rolled back automatically at bar close (per symbol in multi-symbol sessions), then `on_bar` draws the confirmed objects. Not triggered in backtests, `replay`, or history replay. See the [custom indicator guide](../guide/custom_indicator.md#realtime-values-intrabar-on-the-forming-window).
 *   `on_order(order)`: Triggered when order state changes.
 *   `on_trade(trade)`: Triggered when trade report arrives.
 *   `on_reject(order)`: Triggered once when an order becomes `Rejected`. In live trading (`broker_live`), orders explicitly rejected by the broker are also reported through this callback — `buy()`/`sell()`/`order_target_*` **do not raise**. If the order's outcome is unknown because of a timeout or disconnect, the framework instead calls `on_error(error, "order_submit", request)` rather than faking a rejection.
@@ -1174,7 +1175,7 @@ def is_drawing_stream_event(event) -> bool
 def to_drawing_message(event) -> Optional[dict]
 ```
 
-Entry points for the drawing message added in stream schema 1.7. `is_drawing_stream_event` tells whether an event is `indicator_drawing`; `to_drawing_message` converts it to the frontend message `{"channel": "indicator", "type": "drawing", "schema_version": "1.11", "op": "upsert" | "delete", "drawing": {...}, "run_id", "seq", "ts", "symbol", "level"}`. With `op="delete"` `drawing` carries only the identity fields. It returns `None` for non-drawing events or an invalid `op`. `is_indicator_stream_event` / `to_indicator_message` are unchanged and never receive drawing messages.
+Entry points for the drawing message added in stream schema 1.7. `is_drawing_stream_event` tells whether an event is `indicator_drawing`; `to_drawing_message` converts it to the frontend message `{"channel": "indicator", "type": "drawing", "schema_version": "1.12", "op": "upsert" | "delete", "drawing": {...}, "run_id", "seq", "ts", "symbol", "level"}`. With `op="delete"` `drawing` carries only the identity fields. It returns `None` for non-drawing events or an invalid `op`. `is_indicator_stream_event` / `to_indicator_message` are unchanged and never receive drawing messages.
 
 ### `akquant.inspect_strategy`
 
@@ -1929,7 +1930,7 @@ event_stats = result.get_event_stats()
 `run_backtest(data=...)` accepts several inputs, normalized uniformly before entering the engine:
 
 *   `pandas.DataFrame` / `Dict[str, pandas.DataFrame]`
-*   `polars.DataFrame` / `polars.LazyFrame` / `pyarrow.Table` (first-class inputs, coerced onto the pandas path at no cost)
+*   `polars.DataFrame` / `polars.LazyFrame` / `pyarrow.Table` (first-class inputs, coerced onto the pandas path at no cost; `polars` is optional: `pip install "akquant[factor]"`)
 *   `List[Bar]`
 *   `DataFeed` (including the streaming `DataFeed.from_parquet`, see 7.3) / `DataFeedAdapter`
 

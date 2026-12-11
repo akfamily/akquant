@@ -1,4 +1,3 @@
-import polars as pl
 import pytest
 from akquant.factor.ops import (
     cs_neutralize,
@@ -7,6 +6,11 @@ from akquant.factor.ops import (
     cs_winsorize_quantile,
 )
 from akquant.factor.parser import ExpressionParser
+
+try:
+    import polars as pl
+except ImportError:  # pragma: no cover - 选装依赖缺失时整体跳过
+    pytest.skip("polars 未安装：pip install akquant[factor]", allow_module_level=True)
 
 
 @pytest.fixture

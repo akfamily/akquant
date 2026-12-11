@@ -637,7 +637,38 @@ Recommendations:
 *   Choose class-based style when you want the most discoverable place to organize many framework hooks in one strategy object.
 *   Choose function-style when you prefer lightweight scripting; it also supports framework hooks such as `on_before_trading`, `on_after_trading`, `on_cross_section`, `on_portfolio_update`, and `on_error`.
 
-### 4.3 Related Examples
+### 4.3 Passing Parameters to a Function-style Strategy {: #functional-params }
+
+A function-style strategy has no parameter fields, so values go in through `context`. Every key becomes an attribute on `ctx`, readable from `initialize` onwards:
+
+```python
+import akquant as aq
+
+
+def initialize(ctx):
+    ctx.counter = 0
+
+
+def on_bar(ctx, bar):
+    ctx.counter += 1
+    if bar.close > ctx.threshold and ctx.get_position(bar.symbol) == 0:
+        ctx.buy(bar.symbol, 100)
+
+
+result = aq.run_backtest(
+    data=data_feed,
+    strategy=on_bar,
+    initialize=initialize,
+    symbols="TEST",
+    context={"threshold": 10.5},
+)
+```
+
+Do not pass the value as a keyword argument (`run_backtest(..., threshold=10.5)`). Before 0.4.20 such an argument was dropped silently and the backtest still finished; from 0.4.20 on it raises `TypeError: Unknown run_backtest argument(s): threshold` (with `strict_strategy_params=False` it is ignored with a warning, and the strategy still does not receive it). The same applies when `strategy` is a strategy instance: give its parameters when constructing the instance, or pass the class instead.
+
+Keys in `context` must not start with `_framework_` or a double underscore, and must not be `run_info` or `is_live`.
+
+### 4.4 Related Examples
 
 *   Function-style callback baseline: `examples/23_functional_callbacks_demo.py`
 *   Function-style tick callback simulation: `examples/24_functional_tick_simulation_demo.py`
@@ -1482,7 +1513,7 @@ Using `InstrumentConfig` allows you to conveniently configure these attributes f
 
 1.  **Prepare Data**: Prepare data (DataFrame or CSV) for each instrument.
 2.  **Create Config**: Use `InstrumentConfig` to define parameters for non-stock assets.
-3.  **Run Backtest**: Pass the configuration to the `instruments_config` parameter of `run_backtest`.
+3.  **Run Backtest**: Put the configs into `BacktestConfig(instruments_config=[...])` and pass that object as `run_backtest(config=...)`. `instruments_config` is not a direct `run_backtest` argument; passing it there raises `TypeError`.
 
 ### 8.2 Configuration Example
 

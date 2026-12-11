@@ -61,6 +61,21 @@ def _flush_indicator_snapshots(strategy: Any) -> None:
         recorder.flush_stream_snapshot()
 
 
+def _has_forming_bar_callback(strategy: Any) -> bool:
+    """类是否覆盖了 ``Strategy.on_forming_bar``（基础实现为空, 不派发）."""
+    return bool(getattr(strategy, "_has_forming_callback", False))
+
+
+def _close_forming_drawings(strategy: Any, symbol: Optional[str] = None) -> None:
+    """收盘/收尾: 还原形成期的临时图形（没有画过图时是空操作）.
+
+    ``symbol`` 限定只回滚该标的; 不传时回滚全部标的（会话结束/收尾）。
+    """
+    api = strategy.__dict__.get("_drawing_api")
+    if api is not None:
+        api.close_forming(symbol)
+
+
 def _next_symbol_warmup_count(strategy: Any, symbol: str) -> int:
     """返回该 symbol 处理完当前 bar 后的 warmup 计数.
 
@@ -191,6 +206,7 @@ def _restore_before_simulated_ticks(strategy: Any, saved: _SimTickSaved) -> None
 def on_bar_event(strategy: Any, bar: Bar, ctx: StrategyContext) -> None:
     """引擎调用的 Bar 回调 (Internal)."""
     ensure_framework_state(strategy)
+    _close_forming_drawings(strategy, getattr(bar, "symbol", None))
     strategy.ctx = ctx
     # simulate_ticks: 本组第一根 K 线到来时还原模拟 tick 写过的最新价、组合快照去重
     # 状态与 current_bar / current_tick(见 on_tick_event): 订单回调里看到的行情、
@@ -365,15 +381,32 @@ def on_tick_event(strategy: Any, tick: Tick, ctx: StrategyContext) -> None:
 def on_forming_bar_event(strategy: Any, bar: Bar) -> None:
     """引擎调用的未收盘 K 线入口 (Internal).
 
-    只给声明了 ``intrabar=True`` 的基础周期指标试算临时值并刷出快照; 不是行情:
-    不设 ``current_bar``、不更新最新价、不调用任何用户回调。
+    先给 ``intrabar=True`` 的基础周期指标试算临时值, 再调用用户回调
+    ``on_forming_bar``（只画图, 不能下单）。不是行情: 不设 ``current_bar``、
+    不更新最新价、不撮合。
     """
     ensure_framework_state(strategy)
     if _is_before_active_start(strategy, int(bar.timestamp)):
         return
-    if not getattr(strategy, "_incremental_indicators", None):
+    has_callback = _has_forming_bar_callback(strategy)
+    if not has_callback and not getattr(strategy, "_incremental_indicators", None):
         return
-    strategy._peek_forming_bar(bar)
+    if not strategy._peek_forming_bar(bar):
+        return
+    if has_callback:
+        api = strategy.draw
+        strategy._forming_bar_active = True
+        api.begin_forming(getattr(bar, "symbol", None))
+        try:
+            call_user_callback(
+                strategy, "on_forming_bar", bar, payload=bar, dedupe_errors=True
+            )
+        except Exception:
+            # on_error 已转发第一次; 纯显示回调出错不中断实盘会话
+            pass
+        finally:
+            api.end_forming()
+            strategy._forming_bar_active = False
     _flush_indicator_snapshots(strategy)
 
 

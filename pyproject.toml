@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "akquant"
-version = "0.4.20"
+version = "0.4.21"
 description = "High-performance quantitative trading framework based on Rust and Python"
 readme = "README.md"
 license = {text = "MIT License"}
@@ -42,7 +42,6 @@ dependencies = [
     "pyarrow>=14.0.0",
     "tqdm>=4.0.0",
     "plotly>=5.0.0",
-    "polars>=0.20.0",
     "pydantic>=2.0.0",
 ]
 
@@ -64,6 +63,11 @@ quantstats = [
 ]
 plot = [
     "plotly>=5.0.0",
+]
+# 因子表达式引擎（akquant.factor）。polars 只被它使用，已从必装依赖移到这里;
+# 缺包时 import akquant.factor 会提示安装本 extra。
+factor = [
+    "polars>=0.20.0",
 ]
 ml = [
     "scikit-learn>=1.0.0",
@@ -87,6 +91,7 @@ mcp = [
 ]
 full = [
     "plotly>=5.0.0",
+    "polars>=0.20.0",
     "scikit-learn>=1.0.0",
     "torch>=2.0.0",
     "quantstats>=0.0.60",
@@ -97,6 +102,7 @@ dev = [
     "pandas-stubs>=2.3.3.260113",
     "pre-commit>=3.0.0",
     "pytest>=7.0.0",
+    "polars>=0.20.0",  # 仅测试: 因子引擎测试; 运行时不依赖(见 factor extra)
     "ruff==0.17.1",  # 与 .pre-commit-config.yaml 的 ruff-pre-commit rev 保持一致
     "ta-lib==0.8.2; python_version >= '3.11'",  # 仅测试: 指标与 TA-Lib 逐值对拍的基准(tests/test_talib_alignment.py), 升级即口径变更; 无 cp310 wheel
     "types-pytz>=2025.2.0.20251108",

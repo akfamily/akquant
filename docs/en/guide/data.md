@@ -6,7 +6,7 @@ Data is the cornerstone of quantitative backtesting. As a high-performance backt
 
 AKQuant's core engine (Rust) and Python interface layer primarily interact via `pandas.DataFrame` or `List[Bar]`. The most recommended way is to use **Pandas DataFrame**.
 
-Besides pandas, `run_backtest(data=...)` also accepts **`polars.DataFrame` / `polars.LazyFrame` / `pyarrow.Table`** as first-class inputs (internally coerced onto the pandas data path at no cost), so you do not need to call `.to_pandas()` yourself:
+Besides pandas, `run_backtest(data=...)` also accepts **`polars.DataFrame` / `polars.LazyFrame` / `pyarrow.Table`** as first-class inputs (internally coerced onto the pandas data path at no cost), so you do not need to call `.to_pandas()` yourself. Polars is an optional dependency: install it with `pip install "akquant[factor]"` (or `pip install polars`); without it only polars inputs and the factor engine are unavailable:
 
 ```python
 import polars as pl

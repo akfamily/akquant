@@ -19,6 +19,8 @@
 - 进阶示例：[examples/16_adj_returns_signal.py](https://github.com/akfamily/akquant/blob/main/examples/16_adj_returns_signal.py)
 - 对应指南：[因子指南](../guide/factor.md)
 
+> 因子引擎依赖 polars，属选装依赖：运行本章示例前先 `pip install "akquant[factor]"`（或 `pip install polars`）。
+
 ## 快速运行与验收
 
 ```bash

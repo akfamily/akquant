@@ -3,10 +3,14 @@
 from datetime import date, timedelta
 from typing import Any, List, cast
 
-import polars as pl
 import pytest
 from akquant.factor import FactorEngine
 from akquant.factor.parser import ExpressionParser
+
+try:
+    import polars as pl
+except ImportError:  # pragma: no cover - 选装依赖缺失时整体跳过
+    pytest.skip("polars 未安装：pip install akquant[factor]", allow_module_level=True)
 
 # 单标的 6 行：
 #   close > open  -> T F T F T F

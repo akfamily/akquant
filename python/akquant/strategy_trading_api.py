@@ -962,6 +962,11 @@ def _resolve_auto_position_effect_legs(
 
 def submit_order(strategy: Any, **kwargs: Any) -> OrderReceipt:
     """统一下单接口（经执行后端）."""
+    if getattr(strategy, "_forming_bar_active", False):
+        raise RuntimeError(
+            "on_forming_bar 里不能下单: 这个回调每收到一帧未收盘 K 线就执行一次, "
+            "订单会被重复提交; 需要交易请把逻辑放到 on_bar 里"
+        )
     return cast(OrderReceipt, strategy.execution.submit_order(**kwargs))
 
 

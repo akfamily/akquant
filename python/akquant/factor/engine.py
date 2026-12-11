@@ -1,9 +1,8 @@
 from typing import List, Optional
 
-import polars as pl
-
 from ..data import ParquetDataCatalog
 from ..log import get_logger
+from ._deps import pl
 from .parser import ExpressionParser
 
 logger = get_logger("factor")
