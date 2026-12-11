@@ -125,6 +125,12 @@ History:
   reached the batch definitions, so a consumer building its chart from the stream
   alone (live sessions) never saw it. Backward compatible: consumers built for
   1.11 can ignore the field.
+- ``1.13`` — added ``confirmed`` to strategy drawings (the indicator-channel
+  ``type="drawing"`` object, ``upsert`` only). ``false`` marks a provisional object
+  drawn on the forming (unclosed) bar from ``Strategy.on_forming_bar``: the
+  framework removes or restores it at the next frame / bar close. Consumers must
+  not persist a ``confirmed=false`` drawing as history. Absent means ``true``.
+  Backward compatible: consumers built for 1.12 can ignore the field.
 """
 
-STREAM_SCHEMA_VERSION = "1.12"
+STREAM_SCHEMA_VERSION = "1.13"

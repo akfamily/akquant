@@ -249,7 +249,7 @@ def _run_in_framework_phase(
 
 
 #: 回调本身属于某个标的的行情: 期间不指定标的取指标值取该标的
-_SYMBOL_SCOPED_CALLBACKS = frozenset({"on_bar", "on_tick"})
+_SYMBOL_SCOPED_CALLBACKS = frozenset({"on_bar", "on_tick", "on_forming_bar"})
 
 
 def _payload_symbol(payload: Any) -> Optional[str]:
@@ -258,9 +258,17 @@ def _payload_symbol(payload: Any) -> Optional[str]:
 
 
 def call_user_callback(
-    strategy: Any, callback_name: str, *args: Any, payload: Optional[Any] = None
+    strategy: Any,
+    callback_name: str,
+    *args: Any,
+    payload: Optional[Any] = None,
+    dedupe_errors: bool = False,
 ) -> Any:
-    """调用用户回调，并在异常时转发到 on_error."""
+    """调用用户回调，并在异常时转发到 on_error.
+
+    ``dedupe_errors=True`` 时同一（回调名 + 异常类型 + 消息）只转发一次，之后
+    静默返回；用于每帧都要执行的实时回调（``on_forming_bar``），避免刷屏。
+    """
     callback = getattr(strategy, callback_name)
     previous_callback = getattr(strategy, "_framework_current_callback", None)
     previous_order = getattr(strategy, "_framework_current_order", None)
@@ -279,6 +287,12 @@ def call_user_callback(
     try:
         return callback(*args)
     except Exception as exc:
+        if dedupe_errors:
+            seen = strategy.__dict__.setdefault("_deduped_callback_errors", set())
+            key = (callback_name, type(exc).__name__, str(exc))
+            if key in seen:
+                return None
+            seen.add(key)
         if callback_name != "on_error":
             error_payload = (
                 payload if payload is not None else (args[0] if args else None)

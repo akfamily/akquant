@@ -999,6 +999,7 @@ def set_log_level(level: Union[str, int]) -> None
 *   `on_start()`: 策略启动时触发。用于订阅 (`subscribe`) 和注册指标。
 *   `on_bar(bar: Bar)`: K 线闭合时触发。
 *   `on_tick(tick: Tick)`: Tick 到达时触发。
+*   `on_forming_bar(bar: Bar)`: 实盘会话中未收盘 K 线每次更新时触发（服务端 K 线约每秒一帧）。只用于实时显示：`self.current_bar` 仍是最近一根已收盘 bar，`self.I(...)[0]` 是这根未收盘 bar 的临时值；不能下单（抛 `RuntimeError`）；里面画的图形是临时的，收盘时自动回滚，由 `on_bar` 画确认图形。回测、`replay` 与历史回放不触发。见[自定义指标指南](../guide/custom_indicator.md#实时值未闭合窗口上的-intrabar)。
 *   `on_order(order: Order)`: 订单状态更新时触发（如成交、取消、拒绝）。
 *   `on_trade(trade: Trade)`: 订单成交时触发。
 *   `on_reject(order: Order)`: 订单首次进入 `Rejected` 时触发一次。实盘（`broker_live`）下，柜台明确回绝的报单也经此回调回吐，`buy()`/`sell()`/

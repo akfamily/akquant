@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`Strategy.on_forming_bar` 把 `self.draw` 的图形画到未收盘 K 线上**：实盘每收到一帧未收盘基础 K 线调用一次（与 `intrabar` 指标试算同一入口，在其之后），`bar.timestamp` 与收盘后 `on_bar` 收到的一致，`self.I(name)[0]` 是该标的未收盘 bar 上的临时值。只用于实时显示：回调里画的图形是临时的，下一帧没再画就被删除或还原（改过的对象恢复成上一帧的状态），收盘前全部回滚，再由 `on_bar` 画确认图形；回调里不能下单（抛 `RuntimeError`），用户自己写入的状态不会被回滚。回调异常只经 `on_error` 转发一次，不中断实盘会话。不受 `warmup_period` 限制；回测、`replay` 与历史回放不触发；没覆盖该回调的策略行为不变。
+- **流协议 1.12 → 1.13**：绘图消息的 `drawing` 对象新增 `confirmed` 字段，`false` 表示画在未收盘 K 线上的临时图形（框架在下一帧或收盘时删除/还原），消费方不应把它落库为历史；字段缺省视为 `true`。按 1.12 实现的消费方可以忽略该字段。
+
 ### Changed
 - **polars 改为选装依赖 `akquant[factor]`**：polars 只被因子表达式引擎使用，已从必装依赖移到选装 extra。`import akquant` 与回测主路径不受影响（实测导入时不加载 polars）；未安装 polars 时 `import akquant.factor` 抛出带 `pip install "akquant[factor]"` 提示的 `ImportError`。`run_backtest` 传入 `polars.DataFrame` 或使用 `akquant.factor` 需自行安装该 extra；`akquant[full]` 与开发依赖仍包含 polars。这一改动对依赖 polars 被顺带安装的用户是破坏性的。
 
