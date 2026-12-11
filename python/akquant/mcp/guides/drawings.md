@@ -22,12 +22,15 @@
 实时会话可以重写 `on_forming_bar(bar)`，在正在形成的那一根上画图。它在 `intrabar` 指标试算之后执行：声明了 `intrabar=True` 的基础周期指标 `self.I(...)[0]` 是临时值（其余指标仍是上一根已收盘值）；`bar.timestamp` 与收盘后 `on_bar` 收到的一致。里面画的图形是临时的：下一帧没再画的会被删除、改过的恢复原样，收盘前全部回滚，再由 `on_bar` 画确认图形（多标的会话按标的隔离）。这里不能下单（抛 `RuntimeError`），回测、`replay`、历史回放不触发。
 
 ```python
+import akquant as aq
+
+
 class Probe(aq.Indicator, overlay=True):
     def on_forming_bar(self, bar) -> None:
         self.draw.label("now", (bar.timestamp, bar.high), "…")
 
     def on_bar(self, bar) -> None:
-        if 条件:
+        if bar.close > bar.open:
             self.draw.label("now", (bar.timestamp, bar.high), "确认")
 ```
 
