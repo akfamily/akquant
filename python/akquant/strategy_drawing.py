@@ -39,6 +39,7 @@ class DrawingApi:
         self._unchecked_panes: dict[int, int] = {}
         # 形成期（未收盘 K 线）：本次回调里改过的对象 -> 改动前的状态（None 表示新建）
         self._forming_active = False
+        self._forming_symbol: Optional[str] = None
         self._forming_seen: set[tuple[str, str]] = set()
         self._forming_prev: dict[tuple[str, str], Optional[dict[str, Any]]] = {}
 
@@ -250,21 +251,37 @@ class DrawingApi:
             self._emit("delete", self._identity(existing))
 
     # ---- 形成期窗口(未收盘 K 线) -----------------------------------------
-    def begin_forming(self) -> None:
-        """进入未收盘回调: 之后的绘图都是临时的."""
+    def begin_forming(self, symbol: Optional[str] = None) -> None:
+        """进入未收盘回调: 之后的绘图都是临时的.
+
+        ``symbol`` 是这一帧所属的标的。回滚只作用于该标的: 多标的会话里
+        各标的的未收盘帧交错到达, 一个标的的帧不能动其他标的正在显示的图形。
+        """
         self._forming_active = True
+        self._forming_symbol = None if symbol is None else str(symbol)
         self._forming_seen = set()
 
     def end_forming(self) -> None:
-        """本帧结束: 本帧没再画的临时改动恢复(新建的删除、改过的还原)."""
+        """本帧结束: 该标的本帧没再画的临时改动恢复(新建的删除、改过的还原)."""
         self._forming_active = False
-        self._restore_forming(lambda key: key not in self._forming_seen)
+        symbol = self._forming_symbol
+        self._restore_forming(
+            lambda key: (
+                key not in self._forming_seen and (symbol is None or key[0] == symbol)
+            )
+        )
 
-    def close_forming(self) -> None:
-        """收盘/收尾: 全部临时改动恢复, 再由 on_bar 画确认图形."""
+    def close_forming(self, symbol: Optional[str] = None) -> None:
+        """收盘/收尾: 该标的的临时改动全部恢复, 再由 on_bar 画确认图形.
+
+        ``symbol`` 为 ``None`` 时恢复全部标的(会话结束/收尾)。
+        """
         self._forming_active = False
         self._forming_seen = set()
-        self._restore_forming(lambda key: True)
+        target = None if symbol is None else str(symbol)
+        self._restore_forming(
+            (lambda key: True) if target is None else (lambda key: key[0] == target)
+        )
 
     def _restore_forming(
         self, should_restore: Callable[[tuple[str, str]], bool]
@@ -390,14 +407,15 @@ class DrawingApi:
             )
         key = (sym, drawing_id)
         existing = self._store.get(key)
-        if self._forming_active:
-            self._forming_seen.add(key)
-            self._forming_prev.setdefault(key, existing)
         if existing is not None and existing["kind"] != kind:
             raise ValueError(
                 f"id {drawing_id!r} 已被 {existing['kind']} 使用，"
                 f"改画 {kind} 请先 draw.delete({drawing_id!r})"
             )
+        if self._forming_active:
+            # 校验通过、本帧确实画了这个对象才登记: 抛错的那次不算画过
+            self._forming_seen.add(key)
+            self._forming_prev.setdefault(key, existing)
         if existing is not None and all(existing[k] == body[k] for k in _CONTENT_KEYS):
             return drawing_id
         if existing is None:

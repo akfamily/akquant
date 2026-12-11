@@ -3199,12 +3199,13 @@ class Strategy:
         """未收盘 K 线每次更新时触发（实盘, 服务端 K 线约每秒一帧）.
 
         只用于实时显示，典型用法是在这里调用 ``self.draw``。回调在 ``intrabar``
-        指标试算之后执行，``self.I(name)[0]`` 是该标的未收盘 bar 上的临时值；
-        ``bar.timestamp`` 与收盘后 ``on_bar`` 收到的一致。``self.current_bar``
-        仍是最近一根已收盘 bar。图形在下一帧没再画时被删除或还原，收盘前全部
-        回滚，由 ``on_bar`` 画确认图形。不能下单（抛 ``RuntimeError``）；用户
-        自己写入的状态不会被回滚。回测、``replay`` 与历史回放不触发。
-        不受 ``warmup_period`` 限制。
+        指标试算之后执行：声明了 ``intrabar=True`` 的基础周期指标，
+        ``self.I(name)[0]`` 是该标的未收盘 bar 上的临时值；其余指标的取值仍是
+        上一根已收盘 bar。``bar.timestamp`` 与收盘后 ``on_bar`` 收到的一致。
+        ``self.current_bar`` 仍是最近一根已收盘 bar。图形在下一帧没再画时被删除
+        或还原，收盘前全部回滚，由 ``on_bar`` 画确认图形。不能下单（抛
+        ``RuntimeError``）；用户自己写入的状态不会被回滚。回测、``replay`` 与
+        历史回放不触发。不受 ``warmup_period`` 限制。
         """
         pass
 

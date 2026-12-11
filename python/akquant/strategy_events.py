@@ -66,11 +66,14 @@ def _has_forming_bar_callback(strategy: Any) -> bool:
     return bool(getattr(strategy, "_has_forming_callback", False))
 
 
-def _close_forming_drawings(strategy: Any) -> None:
-    """收盘/收尾: 还原形成期的临时图形（没有画过图时是空操作）."""
+def _close_forming_drawings(strategy: Any, symbol: Optional[str] = None) -> None:
+    """收盘/收尾: 还原形成期的临时图形（没有画过图时是空操作）.
+
+    ``symbol`` 限定只回滚该标的; 不传时回滚全部标的（会话结束/收尾）。
+    """
     api = strategy.__dict__.get("_drawing_api")
     if api is not None:
-        api.close_forming()
+        api.close_forming(symbol)
 
 
 def _next_symbol_warmup_count(strategy: Any, symbol: str) -> int:
@@ -203,7 +206,7 @@ def _restore_before_simulated_ticks(strategy: Any, saved: _SimTickSaved) -> None
 def on_bar_event(strategy: Any, bar: Bar, ctx: StrategyContext) -> None:
     """引擎调用的 Bar 回调 (Internal)."""
     ensure_framework_state(strategy)
-    _close_forming_drawings(strategy)
+    _close_forming_drawings(strategy, getattr(bar, "symbol", None))
     strategy.ctx = ctx
     # simulate_ticks: 本组第一根 K 线到来时还原模拟 tick 写过的最新价、组合快照去重
     # 状态与 current_bar / current_tick(见 on_tick_event): 订单回调里看到的行情、
@@ -393,7 +396,7 @@ def on_forming_bar_event(strategy: Any, bar: Bar) -> None:
     if has_callback:
         api = strategy.draw
         strategy._forming_bar_active = True
-        api.begin_forming()
+        api.begin_forming(getattr(bar, "symbol", None))
         try:
             call_user_callback(
                 strategy, "on_forming_bar", bar, payload=bar, dedupe_errors=True

@@ -735,3 +735,59 @@ def test_forming_drawing_streams_provisional_and_rolls_back(
     ]
     assert len(confirmed3) == 1
     assert confirmed3[0]["drawing"]["text"] == "closed"
+
+
+class _PerSymbolDrawProbe(aq.Indicator):
+    """未收盘帧按 (标的, 时间戳) 画标签; 收盘不重画."""
+
+    def on_forming_bar(self, bar: Bar) -> None:
+        ts_ms = int(bar.timestamp) // 1_000_000
+        self.draw.label(
+            f"mark-{bar.symbol}-{ts_ms}",
+            (int(bar.timestamp), float(bar.high)),
+            "forming",
+            pane=0,
+        )
+
+    def on_bar(self, bar: Bar) -> None:
+        pass
+
+
+def test_forming_drawings_roll_back_per_symbol(script: _Script) -> None:
+    """多标的: 另一个标的的未收盘帧不能删掉本标的还在显示的临时图形."""
+    other = "600001"
+    a0, a1 = _bars(count=2)
+    b1 = _bars(symbol=other)[1]
+    bars = [a0, a1, b1]
+    # a0 收盘后, A 与 B 各自推一帧 t1 的未收盘 bar; B 推两帧(内容不同, 各上流一次)
+    script.after[_key(a0)] = [_forming(a1), _forming(b1, 21.0), _forming(b1, 22.0)]
+
+    messages, on_event = _drawing_messages()
+    _run(
+        _PerSymbolDrawProbe(),
+        bars,
+        on_event=on_event,
+        instruments=[_instrument(), _instrument(other)],
+    )
+
+    a_id = f"mark-{_SYMBOL}-{int(a1.timestamp) // 1_000_000}"
+    b_id = f"mark-{other}-{int(b1.timestamp) // 1_000_000}"
+
+    def _indices(*, drawing_id: str, op: str) -> List[int]:
+        return [
+            i
+            for i, m in enumerate(messages)
+            if m["op"] == op and m["drawing"]["drawing_id"] == drawing_id
+        ]
+
+    a_upserts = _indices(drawing_id=a_id, op="upsert")
+    b_upserts = _indices(drawing_id=b_id, op="upsert")
+    a_deletes = _indices(drawing_id=a_id, op="delete")
+    # A 的临时图形画出来了
+    assert len(a_upserts) == 1
+    assert messages[a_upserts[0]]["drawing"].get("confirmed") is False
+    # B 的两帧都上流了
+    assert len(b_upserts) >= 2
+    # A 的临时图形一直留到它自己收盘(A 的 close_forming), B 的帧不碰它
+    assert len(a_deletes) == 1
+    assert a_deletes[0] > max(b_upserts)
