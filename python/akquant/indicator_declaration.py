@@ -188,6 +188,30 @@ def resolve_plot_defaults(
     return resolved_plot, resolved_pane
 
 
+def resolve_intrabar_default(
+    *,
+    is_indicator_script: bool,
+    intrabar: Optional[bool],
+    base_freq: bool,
+    precomputed: bool,
+) -> Tuple[bool, bool]:
+    """解析 self.I 的最终 ``(intrabar, 是否由默认值开启)``.
+
+    - 显式传值: 照用。
+    - 省略: 只有指标脚本里的基础周期增量指标开启——它只多出未收盘期间的临时值,
+      ``on_bar`` 里读到的仍是确认值。窗口周期指标(开启后 ``on_bar`` 里的 ``[0]``
+      变成未闭合窗口的临时值)、预计算指标(没有可试算的增量状态)与策略里的指标
+      (交易逻辑默认只看确认值)保持关闭。
+
+    由默认值开启的只在真实行情上试算, 见
+    ``Strategy._update_incremental_indicators``。
+    """
+    if intrabar is not None:
+        return bool(intrabar), False
+    enabled = bool(is_indicator_script) and base_freq and not precomputed
+    return enabled, enabled
+
+
 class ReportEntry(NamedTuple):
     """一条待上报的单值绘图点.
 
@@ -237,6 +261,10 @@ class IndicatorDeclaration:
     #: 行情源推来的未收盘 K 线(``Strategy._peek_forming_bar``)是基础周期指标的
     #: 另一种来源。
     intrabar: bool = False
+    #: True 表示 ``intrabar`` 不是用户写的, 而是指标脚本里省略时的默认值(见
+    #: :func:`resolve_intrabar_default`)。这类指标只在真实行情上试算: 纯 tick
+    #: 会话(无 bar)里 tick 照旧 ``update``, 模拟 tick 上不试算。
+    intrabar_implicit: bool = False
     #: symbol -> 当前未确认的临时值。有临时值时 ``[0]`` 是它, ``[1]`` 是
     #: ``history[-1]`` —— 与 Pine 里 realtime bar 占据 index 0 一致。
     provisional: Dict[str, Any] = field(default_factory=dict)

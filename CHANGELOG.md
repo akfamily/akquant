@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.22] - 2026-12-11
+
+### Changed
+
+- **`aq.Indicator` 指标脚本里，基础周期指标省略 `intrabar` 时默认开启**：`self.I(..., intrabar=)` 的缺省值由 `False` 改为 `None`（按脚本类型取默认）。指标脚本里不写 `freq=` 的增量指标，在未收盘 K 线（行情网关 `add_forming_bar`）与 tick/bar 双流的真实 tick 上给出临时值，发出 `confirmed=false` 的指标点，`on_forming_bar` / `on_tick` 里 `[0]` 是临时值；`on_bar` 里读到的仍是确认值，`indicator_df()` 等出口不变。不受影响的：`aq.Strategy` 里省略仍是关闭；窗口周期指标（`freq=`）与预计算指标不随脚本类型开启；纯 tick 会话里 tick 照旧 `update()`；`simulate_ticks` 的模拟 tick、纯 K 线回测、`replay` 与历史回放上不试算。指标脚本里不想要临时值写 `intrabar=False`。规则版本与指标流协议版本不变。
+
 ## [0.4.21] - 2026-12-11
 
 ### Added

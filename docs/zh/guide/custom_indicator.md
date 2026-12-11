@@ -404,7 +404,7 @@ class S(Strategy):
 `(owner_strategy_id, indicator_key, symbol, timestamp)` 覆盖即可（`akquant.lwc.to_lwc_update()` 已按此处理）。
 临时点**不进** `indicator_df()` / `export_indicators()`，那两个出口只含确认值。
 
-四点说明：
+几点说明：
 
 - **基础周期指标（不给 `freq=`）在每笔 tick 上试算**：框架从 tick 自己累出形成中的 bar
   （真实的 open/high/low/close，ATR 之类 H/L 指标也能试算），tick **不再 `update()`** 该指标，
@@ -412,11 +412,17 @@ class S(Strategy):
   终点 `E`，恰在整分的 tick 属于以它结尾的 bar；回测 `freq=` 聚合与实盘网关按交易时段
   分桶时用同一个时段解析器，否则按 `((ts − 1) // 间隔 + 1) * 间隔`），
   bar 真闭合时若与实际不符（行情源按起点打戳），该标的
-  停发临时点并告警一次，`[0]` 仍可读。**默认 `intrabar=False` 时 tick 照旧 `update()` 基础
-  指标**——纯 tick 策略依赖这个行为，未改动。
+  停发临时点并告警一次，`[0]` 仍可读。**未开启 `intrabar` 时，纯 tick 会话（无 bar）里 tick
+  照旧 `update()` 基础指标**——纯 tick 策略依赖这个行为，未改动。
+- **省略 `intrabar` 时按脚本类型取默认**：`aq.Strategy` 里关闭，交易逻辑默认只看确认值；
+  `aq.Indicator` 指标脚本里，基础周期的增量指标默认开启，图上最后一根会随行情刷新，
+  `on_bar` 里读到的仍是确认值。窗口周期指标（`freq=`）与预计算指标不随脚本类型开启：
+  前者开启后 `on_bar` 里的 `[0]` 会变成未闭合窗口的临时值，需要时显式写 `intrabar=True`。
+  由默认值开启的只在真实行情上试算：纯 tick 会话里 tick 照旧 `update()`，
+  `simulate_ticks` 的模拟 tick 上不试算。指标脚本里不想要临时值，写 `intrabar=False`。
 - **行情源直接推来未收盘 K 线时，基础周期指标在它上面试算**：bar 驱动的实盘会话里，行情
   网关可以调用 `feed.add_forming_bar(bar)` 推送正在形成的那一根（`bar.timestamp` 等于它将来
-  收盘时的时间戳）。框架只给声明了 `intrabar=True` 的基础周期指标试算并发出
+  收盘时的时间戳）。框架只给开启了 `intrabar` 的基础周期指标试算并发出
   `confirmed=false` 的点，**不触发 `on_bar`、不撮合、不进历史、不推进时钟**；同一桶可以反复
   推，后到的覆盖先到的，收盘 bar 到达后以确认值覆盖。推送前须保证该标的此前的收盘 bar
   都已 `add_bar`；时间戳不晚于该标的最近一根已收盘 bar 的会被丢弃。试算出错只告警一次，
@@ -432,7 +438,7 @@ class S(Strategy):
   用户自写的 Python 指标走 `copy.deepcopy`。
 
 - **未收盘 K 线上也能画图**：实盘会话里可以重写 `on_forming_bar(bar)`，在正在形成的那一根上调用
-  `self.draw`。回调在 `intrabar` 试算之后执行，声明了 `intrabar=True` 的基础周期指标
+  `self.draw`。回调在 `intrabar` 试算之后执行，开启了 `intrabar` 的基础周期指标（指标脚本里默认开启）
   `self.I(...)[0]` 读到的就是临时值（其余指标仍是上一根已收盘值）；`bar.timestamp`
   与收盘后 `on_bar` 收到的一致。里面画的图形是临时的：下一帧没再画的对象会被删除，改过的恢复原样，
   收盘派发 `on_bar` 之前全部回滚，由 `on_bar` 画确认图形（Pine 的 realtime bar 图形语义）。这个

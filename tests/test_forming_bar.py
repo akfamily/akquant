@@ -791,3 +791,70 @@ def test_forming_drawings_roll_back_per_symbol(script: _Script) -> None:
     # A 的临时图形一直留到它自己收盘(A 的 close_forming), B 的帧不碰它
     assert len(a_deletes) == 1
     assert a_deletes[0] > max(b_upserts)
+
+
+# ---------------------------------------------------------------------------
+# 指标脚本: 基础周期指标省略 intrabar 时默认试算
+# ---------------------------------------------------------------------------
+
+
+class _ScriptSma(aq.Indicator):
+    """指标脚本里的基础周期 SMA(2), 不写 intrabar."""
+
+    def on_start(self) -> None:
+        self.sma = self.I(aq.SMA(2), name="sma")
+
+
+def test_indicator_script_previews_forming_bars_by_default(script: _Script) -> None:
+    """aq.Indicator 里省略 intrabar 的基础周期指标, 在未收盘 bar 上出试算点."""
+    bars = _bars()
+    for bar in bars:
+        script.before[_key(bar)] = [_forming(bar, 99.0)]
+    points, on_event = _collector()
+
+    _run(_ScriptSma(), bars, on_event=on_event)
+
+    expected = [
+        (_SYMBOL, "sma", int(bars[i].timestamp), (bars[i - 1].close + 99.0) / 2)
+        for i in range(1, len(bars))
+    ]
+    _assert_same_points(_provisional(points), expected)
+
+
+def test_indicator_script_intrabar_false_opts_out(script: _Script) -> None:
+    """指标脚本里显式 intrabar=False: 不出试算点."""
+
+    class _Off(aq.Indicator):
+        def on_start(self) -> None:
+            self.sma = self.I(aq.SMA(2), name="sma", intrabar=False)
+
+    bars = _bars()
+    for bar in bars:
+        script.before[_key(bar)] = [_forming(bar, 99.0)]
+    points, on_event = _collector()
+
+    _run(_Off(), bars, on_event=on_event)
+
+    assert _confirmed(points)
+    assert not _provisional(points)
+
+
+def test_strategy_omitting_intrabar_ignores_forming_bars(script: _Script) -> None:
+    """aq.Strategy 里省略 intrabar 仍是关闭: 交易逻辑默认只看确认值."""
+
+    class _Omitted(Strategy):
+        def on_start(self) -> None:
+            self.sma = self.I(aq.SMA(2), name="sma", plot=True)
+
+        def on_bar(self, bar: Bar) -> None:
+            pass
+
+    bars = _bars()
+    for bar in bars:
+        script.before[_key(bar)] = [_forming(bar, 99.0)]
+    points, on_event = _collector()
+
+    _run(_Omitted(), bars, on_event=on_event)
+
+    assert _confirmed(points)
+    assert not _provisional(points)

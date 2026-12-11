@@ -893,3 +893,150 @@ def test_tick_intrabar_peek_receives_forming_bar_high_low_close() -> None:
         if i % 2 == 1:
             expected.append((price, first_of_minute, price))  # bar close -> real update
     assert hlc == expected, (hlc[:6], expected[:6])
+
+
+# --------------------------------------------------------------------------
+# 指标脚本(aq.Indicator): 基础周期指标省略 intrabar 时默认试算
+# --------------------------------------------------------------------------
+class _ScriptTickProbe(aq.Indicator):
+    """指标脚本里的基础周期 SMA(2), 不写 intrabar; 记录 on_tick 里读到的值."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tick_rows: List[Tuple[int, float, Any, bool]] = []
+
+    def on_start(self) -> None:
+        self.sma = self.I(aq.SMA(2), name="sma")
+
+    def on_tick(self, tick: Tick) -> None:
+        self.tick_rows.append(
+            (int(tick.timestamp), tick.price, self.sma[0], self.sma.confirmed)
+        )
+
+
+def test_indicator_script_base_indicator_peeks_on_ticks_by_default() -> None:
+    """双流(tick + 合成 bar)下, 指标脚本的基础周期指标在 tick 上给出临时值."""
+    probe = run_backtest(
+        strategy=_ScriptTickProbe,
+        data=_half_minute_ticks(13),
+        freq="1min",
+        symbols=[SYMBOL],
+        initial_cash=1e5,
+        show_progress=False,
+    ).strategy
+    assert probe is not None
+
+    checked = 0
+    for ts, price, v0, confirmed in probe.tick_rows:
+        k = _minute_index(ts)
+        if k == 0:
+            continue
+        assert confirmed is False
+        prev_close = _bar_close_of_minute(k - 1)
+        assert v0 == pytest.approx((prev_close + price) / 2), (ts, v0, prev_close)
+        checked += 1
+    assert checked >= 8
+
+
+def test_indicator_script_pure_tick_session_keeps_ticks_driving() -> None:
+    """纯 tick 会话(无 bar): 默认开启不生效, tick 照旧 update(), 会话结束不报错."""
+    probe = run_backtest(
+        strategy=_ScriptTickProbe,
+        data=_half_minute_ticks(6),
+        symbols=[SYMBOL],
+        initial_cash=1e5,
+        show_progress=False,
+    ).strategy
+    assert probe is not None
+
+    assert probe.tick_rows[1][2] == pytest.approx((10.0 + 10.5) / 2)
+    assert all(confirmed is True for _, _, _, confirmed in probe.tick_rows)
+
+
+def test_indicator_script_window_indicator_stays_confirmed_by_default() -> None:
+    """窗口周期指标不随脚本类型默认开启: on_bar 里 [0] 仍只是已确认值."""
+
+    class WindowScript(aq.Indicator):
+        def __init__(self) -> None:
+            super().__init__()
+            self.subscribe_bars("5min")
+            self.seen: List[Tuple[Any, bool]] = []
+            self.window_values: List[Any] = []
+
+        def on_start(self) -> None:
+            self.sma5 = self.I(aq.SMA(2), name="sma5", freq="5min")
+
+        def on_bar(self, bar: Bar) -> None:
+            self.seen.append((self.sma5[0], self.sma5.confirmed))
+
+        def on_window_bar(self, bar: Bar) -> None:
+            self.window_values.append(self.sma5[0])
+
+    probe = run_backtest(
+        strategy=WindowScript,
+        data=_ticks(16),
+        freq="1min",
+        symbols=[SYMBOL],
+        initial_cash=1e5,
+        show_progress=False,
+    ).strategy
+    assert probe is not None
+
+    assert probe.seen and all(confirmed for _, confirmed in probe.seen)
+    confirmed_values = {v for v in probe.window_values if v is not None}
+    assert confirmed_values
+    assert all(v0 in confirmed_values for v0, _ in probe.seen if v0 is not None)
+
+
+@pytest.mark.parametrize(
+    ("is_script", "intrabar", "base_freq", "precomputed", "expected"),
+    [
+        # 省略: 只有指标脚本里的基础周期增量指标开启
+        (True, None, True, False, (True, True)),
+        (True, None, False, False, (False, False)),
+        (True, None, True, True, (False, False)),
+        (False, None, True, False, (False, False)),
+        # 显式传值照用, 不算默认开启
+        (True, False, True, False, (False, False)),
+        (False, True, True, False, (True, False)),
+        (True, True, False, False, (True, False)),
+    ],
+)
+def test_resolve_intrabar_default(
+    is_script: bool,
+    intrabar: Any,
+    base_freq: bool,
+    precomputed: bool,
+    expected: Tuple[bool, bool],
+) -> None:
+    """``self.I(intrabar=)`` 省略时的默认规则."""
+    from akquant.indicator_declaration import resolve_intrabar_default
+
+    assert (
+        resolve_intrabar_default(
+            is_indicator_script=is_script,
+            intrabar=intrabar,
+            base_freq=base_freq,
+            precomputed=precomputed,
+        )
+        == expected
+    )
+
+
+def test_indicator_script_precomputed_indicator_needs_no_intrabar_flag() -> None:
+    """指标脚本里的预计算指标省略 intrabar 不报错(它没有可试算的增量状态)."""
+
+    class PrecomputedScript(aq.Indicator):
+        def on_start(self) -> None:
+            self.mom = self.I(
+                aq.PrecomputedIndicator("m", lambda df: df["close"].diff())
+            )
+
+    run_backtest(
+        strategy=PrecomputedScript,
+        data=_daily_md_3(),
+        symbols=[SYMBOL],
+        initial_cash=1e5,
+        show_progress=False,
+        timezone="UTC",
+    )
