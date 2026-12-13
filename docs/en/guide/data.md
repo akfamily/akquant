@@ -110,7 +110,7 @@ df = yf.download("AAPL", start="2020-01-01", end="2023-12-31")
 # yfinance returns MultiIndex columns (if multiple tickers) or Capitalized columns
 # Simplified here for single stock
 df.columns = [c.lower() for c in df.columns]
-df.reset_index(inplace=True) # Turn Date index into column
+df = df.reset_index() # Turn Date index into column
 df = df.rename(columns={"date": "date"}) # Ensure it is date
 
 df['symbol'] = "AAPL"

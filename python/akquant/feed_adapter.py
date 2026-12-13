@@ -246,7 +246,7 @@ def _resample_ohlcv_frame(
         if not chunks:
             return cast(pd.DataFrame, frame.iloc[0:0].copy())
         result = pd.concat(chunks, axis=0)
-        result.sort_index(inplace=True)
+        result = result.sort_index()
         return result
 
     used_agg = {k: v for k, v in agg_map.items() if k in frame.columns}
@@ -580,7 +580,7 @@ def _replay_engine_frame(
     if not chunks:
         return cast(pd.DataFrame, frame.iloc[0:0].copy())
     result = pd.concat(chunks, axis=0)
-    result.sort_index(inplace=True, kind="stable")
+    result = result.sort_index(kind="stable")
     return result
 
 
@@ -697,7 +697,7 @@ def _replay_ohlcv_frame(
     if not chunks:
         return cast(pd.DataFrame, frame.iloc[0:0].copy())
     result = pd.concat(chunks, axis=0)
-    result.sort_index(inplace=True)
+    result = result.sort_index()
     return result
 
 

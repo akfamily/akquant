@@ -127,7 +127,8 @@ def _make_data() -> pd.DataFrame:
     close = 100.0 + rng.normal(0, 1, n)
     return pd.DataFrame(
         {
-            "date": np.repeat(days.values, N_SYM),
+            # 带时区索引的 .values 在 pandas 3.1 起弃用，显式转成 UTC 数组
+            "date": np.repeat(days.tz_convert(None).to_numpy(), N_SYM),
             "symbol": np.tile([f"S{i:03d}" for i in range(N_SYM)], N_DAY),
             "open": close,
             "high": close + 1.0,

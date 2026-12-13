@@ -136,7 +136,7 @@ Pandas 在计算复杂表达式时会产生大量中间临时变量，占用内�
 df['result'] = (df['A'] + df['B']) * (df['C'] - df['D'])
 
 # 加速写法
-df.eval('result = (A + B) * (C - D)', inplace=True)
+df = df.eval('result = (A + B) * (C - D)')
 ```
 
 ## 2.5 设计模式 (Design Patterns)

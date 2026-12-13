@@ -116,7 +116,7 @@ df = yf.download("AAPL", start="2020-01-01", end="2023-12-31")
 # yfinance 返回 MultiIndex 列 (如果下载多股) 或大写列名
 # 这里简化处理单股情况
 df.columns = [c.lower() for c in df.columns]
-df.reset_index(inplace=True) # 将 Date 索引变成列
+df = df.reset_index() # 将 Date 索引变成列
 df = df.rename(columns={"date": "date"}) # 确保是 date
 
 df['symbol'] = "AAPL"

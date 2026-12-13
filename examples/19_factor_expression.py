@@ -48,7 +48,7 @@ def setup_data_with_akshare(catalog_path: Path) -> ParquetDataCatalog:
             # Ensure date is datetime and set as index
             # AKShare returns: date, open, high, low, close, volume, etc.
             df["date"] = pd.to_datetime(df["date"])
-            df.set_index("date", inplace=True)
+            df = df.set_index("date")
 
             # Write to Parquet Catalog
             catalog.write(symbol, df)

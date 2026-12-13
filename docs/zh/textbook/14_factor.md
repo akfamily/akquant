@@ -73,7 +73,7 @@ for symbol in symbols:
     )
     df["symbol"] = symbol
     df["date"] = pd.to_datetime(df["date"])
-    df.set_index("date", inplace=True)
+    df = df.set_index("date")
     catalog.write(symbol, df)
 ```
 

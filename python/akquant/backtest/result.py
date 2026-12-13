@@ -104,7 +104,7 @@ class BacktestResult:
             df["timestamp"] = pd.to_datetime(
                 df["timestamp"], unit="ns", utc=True
             ).dt.tz_convert(self._timezone)
-            df.set_index("timestamp", inplace=True)
+            df = df.set_index("timestamp")
             series = df["equity"]
 
         # Fallback: Try to derive from snapshots via positions_df
@@ -122,8 +122,8 @@ class BacktestResult:
                     # (>= initial_cash * 0.5) or if we can't determine otherwise.
                     # Equity is account-level, unique per timestamp
                     df = pos_df[["date", "equity"]].drop_duplicates(subset=["date"])
-                    df.set_index("date", inplace=True)
-                    df.sort_index(inplace=True)
+                    df = df.set_index("date")
+                    df = df.sort_index()
                     series = df["equity"]
             except Exception:
                 pass
@@ -193,7 +193,7 @@ class BacktestResult:
         df["timestamp"] = pd.to_datetime(
             df["timestamp"], unit="ns", utc=True
         ).dt.tz_convert(self._timezone)
-        df.set_index("timestamp", inplace=True)
+        df = df.set_index("timestamp")
         return df["cash"]
 
     @property
@@ -211,7 +211,7 @@ class BacktestResult:
         df["timestamp"] = pd.to_datetime(
             df["timestamp"], unit="ns", utc=True
         ).dt.tz_convert(self._timezone)
-        df.set_index("timestamp", inplace=True)
+        df = df.set_index("timestamp")
         return df["margin"]
 
     def _to_daily_curve(self, series: pd.Series) -> pd.Series:
@@ -619,8 +619,8 @@ class BacktestResult:
 
         # Sort by creation time for better readability
         if "created_at" in df.columns:
-            df.sort_values(by="created_at", inplace=True)
-            df.reset_index(drop=True, inplace=True)
+            df = df.sort_values(by="created_at")
+            df = df.reset_index(drop=True)
 
         return df
 

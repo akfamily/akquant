@@ -5035,8 +5035,8 @@ def run_backtest(
                 for sym, records in bars_by_sym.items():
                     df = pd.DataFrame(records)
                     if not df.empty:
-                        df.set_index("timestamp", inplace=True)
-                        df.sort_index(inplace=True)
+                        df = df.set_index("timestamp")
+                        df = df.sort_index()
                         data_map_for_indicators[sym] = df
     else:
         # 只从本地 Parquet 目录读取; 目录里没有的标的告警跳过, 不会联网取数
@@ -6838,8 +6838,8 @@ def run_from_checkpoint(
             for sym, records in bars_by_sym.items():
                 df = pd.DataFrame(records)
                 if not df.empty:
-                    df.set_index("timestamp", inplace=True)
-                    df.sort_index(inplace=True)
+                    df = df.set_index("timestamp")
+                    df = df.sort_index()
                     data_map_for_indicators[sym] = df
 
         elif isinstance(data, dict):

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **pandas 3.1 下不再触发 `Pandas4Warning`**：回测结果整理、数据适配和示例、文档里的 `inplace=True`（`set_index`、`sort_index`、`rename`、`eval`）全部改为赋值写法，行为不变。pandas 3.1 起这些写法报弃用告警，pandas 4 将移除。
+
 ## [0.4.22] - 2026-12-11
 
 ### Changed
