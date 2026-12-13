@@ -68,7 +68,7 @@ for df in data_list:
     symbol = df["symbol"].iloc[0]
     # Note: write method handles index automatically.
     # Recommended to set date as index or keep as a column.
-    df.set_index("date", inplace=True)
+    df = df.set_index("date")
     catalog.write(symbol, df)
 
 print("Data preparation complete! Directory: ./data_catalog")

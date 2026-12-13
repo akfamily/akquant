@@ -132,7 +132,7 @@ if __name__ == "__main__":
     minute_df = pd.DataFrame(minute_rows)
     # Ensure column order matches Bar definition if needed, or rely on prepare_dataframe
     # akquant expects 'date' or 'timestamp'
-    minute_df.rename(columns={"timestamp": "date"}, inplace=True)
+    minute_df = minute_df.rename(columns={"timestamp": "date"})
 
     print(f"Generated {len(minute_df)} minute bars.")
 

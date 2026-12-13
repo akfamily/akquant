@@ -127,7 +127,7 @@ if __name__ == "__main__":
         }
     )
     # run_walk_forward 需要 DatetimeIndex
-    df.set_index("date", inplace=True)
+    df = df.set_index("date")
 
     # 运行回测
     print("开始回测...")
