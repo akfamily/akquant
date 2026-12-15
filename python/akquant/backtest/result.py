@@ -63,6 +63,7 @@ class BacktestResult:
         strategy: Optional[Any] = None,
         engine: Optional[Any] = None,
         indicator_outputs: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+        user_messages: Optional[List[Dict[str, Any]]] = None,
     ):
         """
         Initialize the BacktestResult wrapper.
@@ -72,6 +73,7 @@ class BacktestResult:
         :param initial_cash: Initial capital used in backtest.
         :param strategy: The strategy instance used in backtest.
         :param engine: The engine instance used in backtest.
+        :param user_messages: ``Strategy.notify`` records collected during the run.
         """
         self._raw = raw_result
         self._timezone = timezone
@@ -88,6 +90,7 @@ class BacktestResult:
             if indicator_outputs is not None
             else {"definitions": [], "instances": [], "points": []}
         )
+        self._user_messages_rows: List[Dict[str, Any]] = list(user_messages or [])
 
     @property
     def equity_curve(self) -> pd.Series:
@@ -1718,6 +1721,45 @@ class BacktestResult:
             ["owner_strategy_id", "symbol", "indicator_key", "instance_id"]
         )
         return cast(pd.DataFrame, frame.reset_index(drop=True))
+
+    @cached_property
+    def user_messages(self) -> pd.DataFrame:
+        """用户消息（``Strategy.notify``）明细，按会话内序号排序."""
+        rows = list(self._user_messages_rows)
+        columns = [
+            "seq",
+            "ts",
+            "timestamp_ms",
+            "symbol",
+            "key",
+            "text",
+            "level",
+            "data",
+            "owner_strategy_id",
+        ]
+        if not rows:
+            # 空表也要给出与非空表一致的 dtype: 否则 pd.concat 多份结果时
+            # seq 会从 Int64 漂成 object。
+            numeric_columns = {"seq", "ts", "timestamp_ms"}
+            return pd.DataFrame(
+                {
+                    column: pd.Series(
+                        dtype="Int64" if column in numeric_columns else object
+                    )
+                    for column in columns
+                }
+            )
+        frame = pd.DataFrame(rows)
+        for column in columns:
+            if column not in frame.columns:
+                frame[column] = None
+        frame["seq"] = pd.to_numeric(frame["seq"], errors="coerce").astype("Int64")
+        frame["ts"] = pd.to_numeric(frame["ts"], errors="coerce").astype("Int64")
+        frame["timestamp_ms"] = pd.to_numeric(
+            frame["timestamp_ms"], errors="coerce"
+        ).astype("Int64")
+        frame = frame[columns].sort_values("seq").reset_index(drop=True)
+        return cast(pd.DataFrame, frame)
 
     @cached_property
     def _indicator_points_df(self) -> pd.DataFrame:

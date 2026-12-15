@@ -117,6 +117,7 @@ from .trade_stream import (
     to_trade_message,
     to_trade_messages,
 )
+from .user_stream import is_user_stream_event, to_user_message
 from .utils import (
     format_metric_value,
     load_bar_from_df,
@@ -197,6 +198,8 @@ if hasattr(_akquant, "__all__"):  # noqa: F405
         "is_trade_stream_event",
         "to_trade_message",
         "to_trade_messages",
+        "is_user_stream_event",
+        "to_user_message",
         "STREAM_SCHEMA_VERSION",
         "run_backtest",
         "run_from_checkpoint",
@@ -314,6 +317,8 @@ else:
         "is_trade_stream_event",
         "to_trade_message",
         "to_trade_messages",
+        "is_user_stream_event",
+        "to_user_message",
         "STREAM_SCHEMA_VERSION",
         "run_backtest",
         "run_from_checkpoint",

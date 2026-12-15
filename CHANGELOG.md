@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Strategy.notify()`：策略与 `aq.Indicator` 脚本可发带标识的用户消息，进入流事件与 `BacktestResult.user_messages`；流协议升至 1.14（`type="event"`）。
+
 ## [0.4.25] - 2026-12-15
 
 ### Added
