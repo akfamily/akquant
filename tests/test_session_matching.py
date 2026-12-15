@@ -463,6 +463,98 @@ def _fixed_time_daily(symbol: str) -> pd.DataFrame:
     )
 
 
+def _fixed_time_daily_ohlc(symbol: str = "600000.SH") -> pd.DataFrame:
+    """开盘价与收盘价明显不同的两日 15:00 日线，用来区分 NextOpen 的取价."""
+    idx = pd.to_datetime(["2024-01-02 15:00", "2024-01-03 15:00"]).tz_localize(TZ)
+    return pd.DataFrame(
+        {
+            "timestamp": idx,
+            "symbol": symbol,
+            "open": [100.0, 101.0],
+            "high": [104.0, 105.0],
+            "low": [99.0, 100.0],
+            "close": [103.0, 104.0],
+            "volume": 1e6,
+        }
+    )
+
+
+def test_fixed_time_stock_daily_without_freq_is_treated_as_daily() -> None:
+    """15:00 戳的日线未传 freq：按时间戳−24h 补区间，时段为连续竞价."""
+    r = run_backtest(
+        strategy=_SessionProbe,
+        data=_fixed_time_daily("600000.SH"),
+        symbols=["600000.SH"],
+        initial_cash=1e5,
+        show_progress=False,
+    )
+    seen = _probe(r).seen
+    assert [s[1] for s in seen] == ["Continuous", "Continuous", "Continuous"]
+    assert seen[1][2] == _ns("2024-01-03 15:00") - _DAY_NS
+
+
+def test_fixed_time_stock_daily_without_freq_fills_at_next_open() -> None:
+    """15:00 戳的日线未传 freq：NextOpen 按次日开盘价成交，不再按收盘价."""
+    r = run_backtest(
+        strategy=_BuyOnFirstBar,
+        data=_fixed_time_daily_ohlc(),
+        symbols=["600000.SH"],
+        initial_cash=1e5,
+        show_progress=False,
+    )
+    assert _fills(r) == [("01-03 15:00", 101.0)]
+
+
+def test_fixed_time_daily_inference_is_per_symbol() -> None:
+    """多标的数据里只给 15:00 日线的标的补区间，分钟线标的保持区间未知."""
+    daily = _minute_frame(
+        ["2024-01-02 15:00", "2024-01-03 15:00"], [10.0, 10.0], symbol="600000.SH"
+    )
+    minutes = _minute_frame(
+        ["2024-01-02 10:00", "2024-01-02 10:01"], [20.0, 20.0], symbol="000001.SZ"
+    )
+    frame = pd.concat([daily, minutes], ignore_index=True)
+    r = run_backtest(
+        strategy=_SessionProbe,
+        data=frame,
+        symbols=["600000.SH", "000001.SZ"],
+        initial_cash=1e6,
+        show_progress=False,
+    )
+    seen = _probe(r).seen
+    daily_rows = [s for s in seen if s[0].endswith("15:00")]
+    minute_rows = [s for s in seen if not s[0].endswith("15:00")]
+    assert [s[1] for s in daily_rows] == ["Continuous", "Continuous"]
+    assert daily_rows[1][2] == _ns("2024-01-03 15:00") - _DAY_NS
+    assert minute_rows[0][2] is None
+
+
+def test_fixed_time_daily_bar_list_infers_interval() -> None:
+    """List[Bar] 的 15:00 日线未带 interval_start：同样按日线补区间."""
+    bars = [
+        Bar(
+            timestamp=_ns(f"2024-01-0{day} 15:00"),
+            open=10.0,
+            high=10.5,
+            low=9.5,
+            close=10.2,
+            volume=1e6,
+            symbol="600000.SH",
+        )
+        for day in (2, 3)
+    ]
+    r = run_backtest(
+        strategy=_SessionProbe,
+        data=bars,
+        symbols=["600000.SH"],
+        initial_cash=1e5,
+        show_progress=False,
+    )
+    seen = _probe(r).seen
+    assert [s[1] for s in seen] == ["Continuous", "Continuous"]
+    assert seen[1][2] == _ns("2024-01-03 15:00") - _DAY_NS
+
+
 def _fixed_time_hits(caplog: pytest.LogCaptureFixture) -> List[str]:
     return [
         r.getMessage()

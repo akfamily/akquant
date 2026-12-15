@@ -68,7 +68,7 @@ rng = pd.date_range(
 Daily bars can be written in two ways:
 
 *   **Date only (local midnight)**: the recommended form. The engine rewrites it to the trading day's close (15:00 for A-shares), the bar interval covers the whole trading day, and no `freq` is needed. If the dates include non-trading days, a warning is logged once and those rows are assigned to the next trading day.
-*   **Fixed non-midnight time (e.g. 15:00)**: pass `freq="1d"`. Without it the engine does not know these are daily bars and classifies the session by "1ns before the timestamp" — 15:00 becomes 14:59:59.999…, so the bar is classified as the closing call auction (`ctx.session` and `is_market_open()` change accordingly) and the engine logs a warning once. Under the default fill policy (fill on the next bar) orders fill at the same time as with `freq`, but through the closing call auction: a market order fills at that bar's close instead of its open.
+*   **Non-midnight time of day (e.g. 15:00)**: passing `freq="1d"` is recommended. Without it the engine recognizes these time-stamped daily or longer bars and fills the bar interval as "timestamp − 24h" (criteria: at least 2 rows per symbol, adjacent gaps of at least 20 hours, no row at local midnight, and every time of day that occurs lying outside the continuous session; the bars need not share one time of day, so early closes on half-day sessions are recognized too); `ctx.session` is the continuous session, matching and fills are the same as with `freq`, and a warning is logged once. With only one row, or with local-midnight or intraday-time rows mixed in, the engine still classifies the session by "1ns before the timestamp" — 15:00 becomes 14:59:59.999…, the closing call auction.
 
 ```python
 import pandas as pd
@@ -76,7 +76,7 @@ import pandas as pd
 # Form 1: date only, rewritten to the trading day's 15:00 close
 daily_index = pd.bdate_range("2024-01-02", periods=5)
 
-# Form 2: daily bars stamped at 15:00, use together with run_backtest(..., freq="1d")
+# Form 2: daily bars stamped at 15:00; passing run_backtest(..., freq="1d") is recommended (they are recognized without it too)
 daily_index_1500 = daily_index + pd.Timedelta(hours=15)
 ```
 
@@ -199,4 +199,4 @@ A: AKQuant is event-driven and processes bars in timestamp order; a timestamp is
 *   15:00 -> process the (14:59, 15:00] minute bar
 *   15:00 -> process the daily bar (the daily label is the trading day's close)
 
-Date-only daily bars are rewritten to the close automatically; daily bars stamped at a fixed time need `freq="1d"`.
+Date-only daily bars are rewritten to the close automatically; for daily bars stamped at a time of day such as 15:00, passing `freq="1d"` explicitly is recommended (without it the engine recognizes them, fills the interval and logs a warning once).

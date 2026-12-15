@@ -2,7 +2,8 @@
 
 日历周期的 K 线区间是 ``(同品种上一根的时间戳, 本根的时间戳]``，该品种第一根取
 ``时间戳 − 名义长度``（周 7 天、月 31 天、季 92 天、年 366 天）。区间让引擎知道
-这根 K 线覆盖了连续竞价：不传 ``freq`` 时 15:00 打戳的 K 线被判成收盘集合竞价。
+这根 K 线覆盖了连续竞价；不传 ``freq`` 时 15:00 打戳的 K 线同样按带时刻的长周期
+K 线补出 ``时间戳 − 24h`` 的区间。
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pytest
-from akquant import Bar, IntParam, Strategy, Tick, run_backtest
+from akquant import Bar, DataFeed, IntParam, Strategy, Tick, run_backtest
 from akquant.backtest.engine import _parse_bar_period
 from akquant.checkpoint import save_checkpoint
 from akquant.data import ParquetDataCatalog
@@ -28,6 +29,7 @@ TZ = "Asia/Shanghai"
 A = "600000.SH"
 B = "000001.SZ"
 DAY = 86_400_000_000_000
+_OHLCV = ("open", "high", "low", "close", "volume")
 WEEK = 7 * DAY
 
 # 2025 年的周线，打在每周最后一个交易日 15:00。4/4（周五）清明节休市，那一周
@@ -314,13 +316,218 @@ def test_bar_list_own_interval_start_is_kept() -> None:
     assert [row[2] for row in seen] == [first - WEEK, first, own]
 
 
-def test_without_freq_weekly_bar_is_closing_auction() -> None:
-    """对照：不传 freq 时 15:00 打戳的周线被判成收盘集合竞价."""
-    seen = _run(_two_symbol_frames()).strategy.seen
-    assert all(row[2] is None for row in seen)
-    assert all(row[3] == "ClosingAuction" for row in seen)
-    assert not any(row[4] for row in seen)
+@pytest.mark.parametrize(
+    "form",
+    [
+        "dict",
+        "long",
+        "long_shuffled",
+        "bars",
+        *(["polars"] if _HAS_POLARS else []),
+        "pyarrow",
+        "catalog",
+        "adapter",
+    ],
+)
+def test_without_freq_weekly_bar_is_inferred_as_daily(
+    form: str, tmp_path: Path
+) -> None:
+    """每种输入：不传 freq 时 15:00 打戳的周线按带时刻的长周期 K 线补区间（ts−24h）."""
+    seen = _run(**_data_forms(tmp_path)[form]).strategy.seen
+    assert len(seen) == len(WEEK_ENDS) + len(B_WEEK_ENDS)
+    assert all(row[2] == row[1] - DAY for row in seen)
+    assert all(row[3] == "Continuous" for row in seen)
+    assert all(row[4] for row in seen)
     assert all(row[5] is None for row in seen)
+
+
+def test_without_freq_mixed_date_only_and_fixed_time_symbols() -> None:
+    """长表里一个标的只有日期、另一个打 15:00：前者改写，后者推断，区间都是 24h."""
+    frames = {A: _frame(WEEK_ENDS, time=None), B: _frame(B_WEEK_ENDS)}
+    seen = _run(_long(frames)).strategy.seen
+    by_symbol = _starts_by_symbol(seen)
+    assert [ts for ts, _ in by_symbol[A]] == [_close_ns(d) for d in WEEK_ENDS]
+    assert len(by_symbol[B]) == len(B_WEEK_ENDS)
+    assert all(row[2] == row[1] - DAY for row in seen)
+    assert all(row[3] == "Continuous" for row in seen)
+
+
+def _mixed_time_frame(times: List[str]) -> pd.DataFrame:
+    df = _frame(WEEK_ENDS[: len(times)])
+    stamps = [f"{d} {t}" for d, t in zip(WEEK_ENDS, times)]
+    df.index = pd.DatetimeIndex(pd.to_datetime(stamps)).tz_localize(TZ)
+    return df
+
+
+def test_without_freq_inconsistent_time_is_inferred() -> None:
+    """时刻不一致（如半日市 12:00 收盘）同样推断：每根补 24h 区间，按开盘价成交."""
+    df = _mixed_time_frame(["15:00", "12:00", "15:00"])
+    seen = _run({A: df}, symbols=A).strategy.seen
+    assert all(row[2] == row[1] - DAY for row in seen)
+    assert [row[3] for row in seen] == ["Continuous"] * 3
+    strategy = _orders_strategy([(0, "buy", {})])
+    result = _run({A: df}, strategy, symbols=A, fill_policy=aq.NextOpen())
+    assert _fills(result) == [("buy", _ns(f"{WEEK_ENDS[1]} 12:00"), 11.0)]
+
+
+@pytest.mark.parametrize(
+    ("times", "sessions"),
+    [
+        (["10:00", "14:00", "10:00"], ["Continuous"] * 3),
+        # 混有盘中时刻：不是按收盘打戳的日线，15:00 那根仍按时刻判
+        (["15:00", "10:00", "15:00"], ["ClosingAuction", "Continuous"] * 2),
+    ],
+)
+def test_without_freq_continuous_time_blocks_inference(
+    times: List[str], sessions: List[str]
+) -> None:
+    """有时刻落在连续竞价（稀疏的日内数据）：整组不推断，按各自时刻判时段."""
+    df = _mixed_time_frame(times)
+    seen = _run({A: df}, symbols=A).strategy.seen
+    assert [row[2] for row in seen] == [None] * 3
+    assert [row[3] for row in seen] == sessions[:3]
+
+
+def test_without_freq_midnight_mixed_rows_are_not_inferred() -> None:
+    """混有本地 0 点的行不推断：0 点归前一日，补 24h 会算到前一交易日."""
+    df = _mixed_time_frame(["15:00", "00:00", "15:00"])
+    seen = _run({A: df}, symbols=A).strategy.seen
+    assert [row[2] for row in seen] == [None, None, None]
+
+
+def test_without_freq_single_bar_is_not_inferred() -> None:
+    """只有一根 15:00 的 K 线判断不了周期：不推断."""
+    seen = _run({A: _frame(WEEK_ENDS[:1])}, symbols=A).strategy.seen
+    assert [(row[2], row[3]) for row in seen] == [(None, "ClosingAuction")]
+
+
+def test_resume_without_freq_infers_fixed_time_bars(tmp_path: Path) -> None:
+    """续跑：存档没有 freq 时，续接的 15:00 打戳数据同样补 24h 区间."""
+    first = _run({A: _frame(WEEK_ENDS).iloc[:4]}, symbols=A)
+    ckpt = tmp_path / "ckpt.pkl"
+    save_checkpoint(first.engine, first.strategy, str(ckpt), config=first)
+    resumed = aq.run_from_checkpoint(
+        str(ckpt), data={A: _frame(WEEK_ENDS).iloc[4:]}, symbols=A
+    )
+    new_seen = cast(Any, resumed.strategy).seen[4:]
+    assert [row[1] for row in new_seen] == [_close_ns(d) for d in WEEK_ENDS[4:]]
+    assert all(row[2] == row[1] - DAY for row in new_seen)
+    assert all(row[3] == "Continuous" for row in new_seen)
+
+
+def _stamps_ns(df: pd.DataFrame) -> np.ndarray:
+    index = pd.DatetimeIndex(df.index).as_unit("ns")
+    return np.asarray(index.astype(np.int64), dtype=np.int64)
+
+
+def _feed(
+    frames: Dict[str, pd.DataFrame], *, how: str = "arrays", starts: Any = None
+) -> DataFeed:
+    """调用方自建的原生 DataFeed：``arrays`` 走列式装载，``bars`` 逐根装入."""
+    feed = DataFeed()
+    if how == "bars":
+        feed.add_bars(_bars(frames))
+        feed.sort()
+        return feed
+    for sym, df in frames.items():
+        opens, highs, lows, closes, volumes = (
+            df[col].to_numpy(dtype=np.float64) for col in _OHLCV
+        )
+        feed.add_arrays(
+            _stamps_ns(df),
+            opens,
+            highs,
+            lows,
+            closes,
+            volumes,
+            symbol=sym,
+            interval_starts=starts,
+        )
+    feed.sort()
+    return feed
+
+
+@pytest.mark.parametrize("how", ["arrays", "bars"])
+@pytest.mark.parametrize("freq", [None, "1d"])
+def test_native_feed_fixed_time_bars_are_inferred(
+    how: str, freq: Optional[str]
+) -> None:
+    """原生 DataFeed 里没带区间的 15:00 日线同样补 24h 区间，按开盘价成交."""
+    frames = _two_symbol_frames()
+    seen = _run(_feed(frames, how=how), freq=freq).strategy.seen
+    assert len(seen) == len(WEEK_ENDS) + len(B_WEEK_ENDS)
+    assert all(row[2] == row[1] - DAY for row in seen)
+    assert all(row[3] == "Continuous" for row in seen)
+    strategy = _orders_strategy([(0, "buy", {})])
+    result = _run(
+        _feed({A: frames[A]}, how=how),
+        strategy,
+        symbols=A,
+        freq=freq,
+        fill_policy=aq.NextOpen(),
+    )
+    assert _fills(result) == [("buy", _close_ns(WEEK_ENDS[1]), 11.0)]
+
+
+def test_native_feed_own_interval_starts_are_kept() -> None:
+    """原生 DataFeed 自带的区间起点不覆盖."""
+    df = _frame(WEEK_ENDS)
+    own = _stamps_ns(df) - 2 * DAY
+    seen = _run(_feed({A: df}, starts=own), symbols=A).strategy.seen
+    assert [row[2] for row in seen] == own.tolist()
+
+
+def test_native_feed_intraday_bars_are_untouched() -> None:
+    """原生 DataFeed 里的盘中 K 线不推断."""
+    df = _mixed_time_frame(["10:00", "14:00", "10:00"])
+    seen = _run(_feed({A: df}), symbols=A).strategy.seen
+    assert [row[2] for row in seen] == [None] * 3
+    assert [row[3] for row in seen] == ["Continuous"] * 3
+
+
+def test_native_feed_inference_is_per_symbol() -> None:
+    """同一个 DataFeed 里，15:00 日线的标的推断，盘中 K 线的标的不动."""
+    frames = {A: _frame(WEEK_ENDS), B: _mixed_time_frame(["10:00", "14:00", "10:00"])}
+    by_symbol = _starts_by_symbol(_run(_feed(frames)).strategy.seen)
+    assert all(start == ts - DAY for ts, start in by_symbol[A])
+    assert [start for _, start in by_symbol[B]] == [None] * 3
+
+
+def test_native_feed_index_and_fill_contract() -> None:
+    """``pending_bar_index`` / ``fill_interval_starts`` 的行序与校验."""
+    df = _frame(WEEK_ENDS[:3])
+    stamps = _stamps_ns(df)
+    feed = _feed({A: df})
+    index = feed.pending_bar_index()
+    assert index is not None
+    ts, codes, names, starts = index
+    assert ts.tolist() == stamps.tolist()
+    assert [names[c] for c in codes.tolist()] == [A] * 3
+    assert starts.tolist() == [np.iinfo(np.int64).min] * 3
+    with pytest.raises(ValueError):
+        feed.fill_interval_starts(stamps[:2] - DAY)
+    with pytest.raises(ValueError):
+        feed.fill_interval_starts(stamps)
+    assert feed.fill_interval_starts(stamps - DAY) == 3
+    # 已有区间的行不覆盖
+    assert feed.fill_interval_starts(stamps - 2 * DAY) == 0
+    filled = feed.pending_bar_index()
+    assert filled is not None
+    assert filled[3].tolist() == (stamps - DAY).tolist()
+
+
+def test_resume_native_feed_infers_fixed_time_bars(tmp_path: Path) -> None:
+    """续跑：续接的原生 DataFeed 同样补 24h 区间."""
+    first = _run({A: _frame(WEEK_ENDS).iloc[:4]}, symbols=A)
+    ckpt = tmp_path / "ckpt.pkl"
+    save_checkpoint(first.engine, first.strategy, str(ckpt), config=first)
+    resumed = aq.run_from_checkpoint(
+        str(ckpt), data=_feed({A: _frame(WEEK_ENDS).iloc[4:]}), symbols=A
+    )
+    new_seen = cast(Any, resumed.strategy).seen[4:]
+    assert [row[1] for row in new_seen] == [_close_ns(d) for d in WEEK_ENDS[4:]]
+    assert all(row[2] == row[1] - DAY for row in new_seen)
+    assert all(row[3] == "Continuous" for row in new_seen)
 
 
 # --------------------------------------------------------------------------- #
@@ -361,34 +568,27 @@ _WEEKLY_A = {A: _frame(WEEK_ENDS)}
 
 @pytest.mark.parametrize("freq", ["1w", None])
 def test_next_open_market_order(freq: Optional[str]) -> None:
-    """NextOpen 市价单：传 1w 按下一根开盘价成交，不传按收盘价."""
+    """NextOpen 市价单：传 1w 或按带时刻的周线推断，都按下一根开盘价成交."""
     strategy = _orders_strategy([(0, "buy", {})])
     result = _run(_WEEKLY_A, strategy, symbols=A, freq=freq, fill_policy=aq.NextOpen())
-    expected_price = 11.0 if freq else 12.0
-    assert _fills(result) == [("buy", _close_ns(WEEK_ENDS[1]), expected_price)]
+    assert _fills(result) == [("buy", _close_ns(WEEK_ENDS[1]), 11.0)]
 
 
 @pytest.mark.parametrize("freq", ["1w", None])
 def test_limit_buy_touched_by_low(freq: Optional[str]) -> None:
-    """限价买 9：下一根低 8、收 12。传 1w 时最低价触及即成交，不传只比收盘价."""
+    """限价买 9：下一根低 8，两种写法都按最高最低价比对，触及即成交."""
     strategy = _orders_strategy([(0, "buy", {"price": 9.0})])
     result = _run(_WEEKLY_A, strategy, symbols=A, freq=freq, fill_policy=aq.NextOpen())
-    if freq:
-        assert _fills(result) == [("buy", _close_ns(WEEK_ENDS[1]), 9.0)]
-    else:
-        assert _fills(result) == []
+    assert _fills(result) == [("buy", _close_ns(WEEK_ENDS[1]), 9.0)]
 
 
 @pytest.mark.parametrize("freq", ["1w", None])
 def test_stop_sell_touched_by_low(freq: Optional[str]) -> None:
-    """止损卖（触发 11）：第 2 根开 12、低 9。传 1w 时盘中触发，不传只比收盘价 13."""
+    """止损卖（触发 11）：第 2 根开 12、低 9，两种写法都盘中触发."""
     strategy = _orders_strategy([(0, "buy", {}), (1, "sell", {"trigger_price": 11.0})])
     result = _run(_WEEKLY_A, strategy, symbols=A, freq=freq, fill_policy=aq.NextOpen())
     sells = [f for f in _fills(result) if f[0] == "sell"]
-    if freq:
-        assert sells == [("sell", _close_ns(WEEK_ENDS[2]), 11.0)]
-    else:
-        assert sells == []
+    assert sells == [("sell", _close_ns(WEEK_ENDS[2]), 11.0)]
 
 
 def test_current_close_market_order() -> None:
@@ -434,10 +634,6 @@ def test_simulate_ticks_on_weekly_bars(freq: Optional[str]) -> None:
     """simulate_ticks：每根周线 4 个模拟 tick（E-4s～E-1s），on_tick 里的止损能触发."""
     result = _run(_WEEKLY_A, _TickStop, symbols=A, freq=freq, simulate_ticks=True)
     ticks = result.strategy.ticks
-    if not freq:
-        assert ticks == []
-        assert _fills(result) == []
-        return
     second = 1_000_000_000
     expected: List[Tuple[int, float]] = []
     for i, day in enumerate(WEEK_ENDS):
@@ -579,7 +775,7 @@ _DAYS = ["2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05", "2024-01-08"]
 
 @pytest.mark.parametrize("freq", ["1d", None])
 def test_daily_fills_unchanged(freq: Optional[str]) -> None:
-    """日线：传 1d 区间起点仍是时间戳前 24h，逐笔成交与此前相同."""
+    """日线：传 1d 或按带时刻的日线推断，区间起点都是时间戳前 24h，逐笔成交相同."""
     strategy = _orders_strategy(
         [
             (0, "buy", {}),
@@ -591,14 +787,10 @@ def test_daily_fills_unchanged(freq: Optional[str]) -> None:
         {A: _frame(_DAYS)}, strategy, symbols=A, freq=freq, fill_policy=aq.NextOpen()
     )
     fills = _fills(result)
-    if freq:
-        assert fills == [
-            ("buy", _close_ns(_DAYS[1]), 11.0),
-            ("buy", _close_ns(_DAYS[2]), 9.0),
-            ("sell", _close_ns(_DAYS[3]), 11.0),
-        ]
-    else:
-        assert fills == [("buy", _close_ns(_DAYS[1]), 12.0)]
+    assert fills == [
+        ("buy", _close_ns(_DAYS[1]), 11.0),
+        ("buy", _close_ns(_DAYS[2]), 9.0),
+        ("sell", _close_ns(_DAYS[3]), 11.0),
+    ]
     probe = _run({A: _frame(_DAYS)}, symbols=A, freq=freq).strategy.seen
-    expected = [_close_ns(d) - DAY for d in _DAYS] if freq else [None] * len(_DAYS)
-    assert [row[2] for row in probe] == expected
+    assert [row[2] for row in probe] == [_close_ns(d) - DAY for d in _DAYS]

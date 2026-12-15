@@ -181,3 +181,36 @@ def test_dataframe_input_works_end_to_end() -> None:
     )
 
     assert [ts for ts, _ in strategy.bars] == stamps
+
+
+class _SessionRecorder(Strategy):
+    """记录每根 bar 的区间起点与所处时段."""
+
+    def __init__(self) -> None:
+        """初始化记录容器."""
+        self.seen: List[Any] = []
+
+    def on_bar(self, bar: Bar) -> None:
+        """记录区间起点与时段."""
+        assert self.ctx is not None
+        self.seen.append((bar.interval_start, str(self.ctx.session).split(".")[-1]))
+
+
+def test_fixed_time_daily_bars_get_daily_interval_in_replay() -> None:
+    """Replay 里 15:00 打戳、不带区间的日线同样按时间戳前 24h 补区间."""
+    strategy = _SessionRecorder()
+    stamps = [_ts("2023-01-03 15:00:00"), _ts("2023-01-04 15:00:00")]
+
+    run_live(
+        strategy_cls=strategy,
+        instruments=[_instrument(SYMBOL)],
+        broker="replay",
+        trading_mode="paper",
+        gateway_options={"bars": [_bar(ts, SYMBOL, 10.0) for ts in stamps]},
+        cash=100_000.0,
+        show_progress=False,
+        duration="60s",
+    )
+
+    day = 86_400_000_000_000
+    assert strategy.seen == [(ts - day, "Continuous") for ts in stamps]

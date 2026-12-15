@@ -77,7 +77,7 @@ def futures_night_weekend_config() -> Dict[str, Any]:
     }
 
 
-# 六个 golden 场景: (test_name, strategy_cls, data_file, config)。基线比对、流式一致性、
+# 七个 golden 场景: (test_name, strategy_cls, data_file, config)。基线比对、流式一致性、
 # simulate_ticks 不变量三个套件共用这一份, 不各自抄配置。
 # 其中的配置对象(dict、InstrumentConfig)在套件间共用, 必须当作只读, 不得原地修改。
 _SCENARIOS: List[Tuple[str, Any, str, Dict[str, Any]]] = [
@@ -173,6 +173,23 @@ _SCENARIOS: List[Tuple[str, Any, str, Dict[str, Any]]] = [
         FuturesNightWeekendStrategy,
         "futures_night_weekend.parquet",
         futures_night_weekend_config(),
+    ),
+    # A-share daily bars stamped at 15:00, no ``freq`` (rule 2.8.0): same prices
+    # and strategy as ``stock_t1``. The engine must recognise them as daily bars
+    # and fill ``timestamp - 24h`` intervals, so NextOpen market orders fill at
+    # the next bar's open instead of its close (closing-auction price).
+    (
+        "stock_daily_close_stamp",
+        StockT1Strategy,
+        "stock_daily_close_stamp.parquet",
+        {
+            "t_plus_one": True,
+            "lot_size": 100,
+            "commission_rate": 0.0003,
+            "min_commission": 5.0,
+            "stamp_tax_rate": 0.001,
+            "transfer_fee_rate": 0.00002,
+        },
     ),
 ]
 
@@ -708,7 +725,7 @@ def run_simulated_tick_invariance_test(
 
 
 def run_simulated_tick_invariance_suite() -> List[str]:
-    """六个 golden 场景的 simulate_ticks 不变量检查."""
+    """全部 golden 场景的 simulate_ticks 不变量检查."""
     failures: List[str] = []
     for test_name, strategy_cls, data_file, config in _SCENARIOS:
         failures.extend(

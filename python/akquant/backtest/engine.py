@@ -558,8 +558,8 @@ def _activate_session_symbols(
 
     期权→标的映射口径同引擎：在用标的中资产类型为期权、标的代码非空的合约。
     ``known_underlyings`` 与 ``known_asset_types`` 对应（存档合约的标的），其余按
-    ``underlying_of`` 解析。商品期权据此跟随标的期货的时段表，否则预检（固定时刻
-    日线告警、只有日期数据的改写）会按 CN_OPTION 判断，与引擎不一致。
+    ``underlying_of`` 解析。商品期权据此跟随标的期货的时段表，否则预检（带时刻
+    日线的识别、只有日期数据的改写）会按 CN_OPTION 判断，与引擎不一致。
 
     返回本次在用配置的签名（标的、资产类型与期权→标的映射），供收盘缓存作键。
     """
@@ -943,13 +943,17 @@ _ONE_DAY_NS = 86_400_000_000_000
 _DAILY_GAP_MIN_NS = 20 * 3_600_000_000_000
 
 
-class _FixedTimeDailyChecker:
-    """检测打在固定非 0 点时刻、未声明 freq 的日线（一次运行只告警一次）.
+class _StampedDailyInferrer:
+    """识别打在非 0 点时刻、未声明 freq 的日线及更长周期 K 线，并为它们补 bar 区间.
+
+    判据：同一标的至少 2 根、相邻时间戳间隔不小于 20 小时、没有本地 0 点的行，且
+    出现过的每个时刻都不落在连续竞价（各根的时刻不必相同，如半日市提前收盘）。
 
     这类数据没有 bar 区间，按“时间戳前 1ns”判时段；时刻落在收盘集合竞价等非连续
-    竞价时段时，这根 bar 被判为该时段（``ctx.session``、``is_market_open()`` 随之
-    变化），按该时段撮合：默认撮合下成交时点与传 ``freq="1d"`` 相同，但按收盘集合
-    竞价成交，市价单成交价为这根 bar 的收盘价而非开盘价。只告警，不推断不改写。
+    竞价时段时，这根 bar 会被判为该时段（``ctx.session``、``is_market_open()`` 随之
+    变化），并按该时段撮合：市价单按这根 bar 的收盘价而非开盘价成交。识别到后按与
+    只有日期数据相同的口径补区间起点（``时间戳 − 24h``），撮合与显式传 ``freq``
+    一致；一次运行只告警一次，建议调用方显式声明周期。
     """
 
     def __init__(
@@ -966,68 +970,111 @@ class _FixedTimeDailyChecker:
         self._logger = logger
         self._warned = False
 
-    def check(self, symbol: str, ts_ns: Any) -> None:
-        """检查一个标的在一个数据单元内、区间未知的行（UTC 纳秒时间戳）."""
-        if self._warned:
-            return
+    def starts_for(
+        self,
+        symbols: Any,
+        ts_ns: Any,
+        unknown: Any = None,
+        *,
+        symbol: Optional[str] = None,
+    ) -> Optional[np.ndarray]:
+        """按标的补带时刻日线的区间起点；没有任何命中时返回 None.
+
+        ``symbols`` 是逐行标的名，单标的数据传 None 并用 ``symbol`` 指定；``unknown``
+        是需要补区间的行掩码，缺省为全部行。命中的行填 ``时间戳 − 24h``，未命中的行
+        填 ``_INTERVAL_UNKNOWN``。
+        """
         ts = np.asarray(ts_ns, dtype=np.int64)
+        count = len(ts)
+        if count == 0:
+            return None
+        mask = (
+            np.ones(count, dtype=bool)
+            if unknown is None
+            else np.asarray(unknown, dtype=bool)
+        )
+        if not bool(mask.any()):
+            return None
+        out = np.full(count, _INTERVAL_UNKNOWN, dtype=np.int64)
+        hit = False
+        for group_symbol, rows in self._groups(symbols, symbol, count):
+            rows = rows[mask[rows]]
+            if len(rows) < 2:
+                continue
+            starts = self._detect(group_symbol, ts[rows])
+            if starts is None:
+                continue
+            out[rows] = starts
+            hit = True
+        return out if hit else None
+
+    @staticmethod
+    def _groups(
+        symbols: Any, symbol: Optional[str], count: int
+    ) -> List[Tuple[Optional[str], np.ndarray]]:
+        """按标的切出行号；``symbols`` 为 None 时视为单序列."""
+        if symbols is None:
+            return [(symbol, np.arange(count))]
+        sym_arr = np.asarray(symbols, dtype=object)
+        if len(sym_arr) != count:
+            return []
+        codes, uniques = pd.factorize(sym_arr, sort=False)
+        # 一次稳定排序切出各标的的行号：逐标的做 codes == code 是 O(行数 × 标的数)
+        order = np.argsort(codes, kind="stable")
+        sorted_codes = codes[order]
+        bounds = np.flatnonzero(np.diff(sorted_codes)) + 1
+        groups: List[Tuple[Optional[str], np.ndarray]] = []
+        for rows in np.split(order, bounds):
+            code = int(codes[rows[0]])
+            groups.append((None if code < 0 else str(uniques[code]), rows))
+        return groups
+
+    def _detect(self, symbol: Optional[str], ts: np.ndarray) -> Optional[np.ndarray]:
+        """一组时间戳若像带时刻的日线，返回逐行 ``ts − 24h``；否则 None."""
         if len(ts) < 2:
-            return
-        ts = np.sort(ts)
-        if int(np.diff(ts).min()) < _DAILY_GAP_MIN_NS:
-            return
-        local = pd.DatetimeIndex(pd.to_datetime(ts, unit="ns", utc=True)).tz_convert(
-            self.timezone
+            return None
+        ts = np.asarray(ts, dtype=np.int64)
+        if int(np.diff(np.sort(ts)).min()) < _DAILY_GAP_MIN_NS:
+            return None
+        local = (
+            pd.DatetimeIndex(ts.astype("datetime64[ns]"))
+            .tz_localize("UTC")
+            .tz_convert(self.timezone)
         )
-        tod = np.asarray(
-            (local - local.normalize()).to_numpy(dtype="timedelta64[ns]"),
-            dtype=np.int64,
-        )
-        first = int(tod[0])
-        if first == 0 or not bool((tod == first).all()):
-            return
-        try:
-            _, session = self.resolver.resolve_instant(
-                str(symbol), int(ts[0]) - 1, self.asset_type_of(str(symbol))
+        # 按本地挂钟整数取模求时刻，不调用 normalize（慢，且当日 0 点因夏令时
+        # 不存在时会报错）
+        wall, per_day = _local_wall_units(local)
+        tod = wall % per_day
+        # 各根的时刻不必相同（半日市提前收盘等）：相邻间隔已保证不是日内数据。
+        # 含本地 0 点的不补：0 点的 bar 归前一日，补 24h 会把它算到前一交易日。
+        times, first_rows = np.unique(tod, return_index=True)
+        if int(times[0]) == 0:
+            return None
+        # 每个时刻取首次出现的那根判时段，全部不在连续竞价才补：有时刻落在连续竞价
+        # 时，要么按时刻撮合本来就对（期货日盘 15:00），要么是稀疏的日内数据（一根
+        # 夜盘加一根盘中），补了会把它们的真实时段盖掉
+        asset_type = self.asset_type_of(str(symbol))
+        for row in first_rows.tolist():
+            try:
+                _, session = self.resolver.resolve_instant(
+                    str(symbol), int(ts[row]) - 1, asset_type
+                )
+            except Exception:
+                return None
+            if session == TradingSession.Continuous:
+                return None
+        hit = int(first_rows[0])
+        if not self._warned:
+            self._warned = True
+            self._logger.warning(
+                "标的 %s 的数据看起来是打在 %s%s的日线（或更长周期的 K 线），"
+                "但未传 freq：已按时间戳−24h 补 bar 区间，撮合与传 freq 一致"
+                '（建议显式传 freq="1d" 等声明周期；同类情况不再提示）',
+                symbol,
+                local[hit].strftime("%H:%M"),
+                " 等时刻" if len(times) > 1 else " ",
             )
-        except Exception:
-            return
-        if session == TradingSession.Continuous:
-            return
-        self._warned = True
-        self._logger.warning(
-            "标的 %s 的数据看起来是打在 %s 的日线，但未传 freq：每根 bar 会被判为该时刻"
-            "所在时段（%s），ctx.session 与 is_market_open() 随之变化，并按该时段撮合"
-            "（收盘集合竞价时市价单按这根 bar 的收盘价成交，而非开盘价）。如为日线，"
-            '请传 freq="1d"，让每根 bar 覆盖整个交易日（同类情况不再提示）',
-            symbol,
-            local[0].strftime("%H:%M"),
-            str(session).split(".")[-1],
-        )
-
-    def check_rows(self, symbols: Any, ts_ns: Any, unknown: Any = None) -> None:
-        """多标的数据：按标的分组检查区间未知（``unknown`` 为真）的行."""
-        if self._warned:
-            return
-        frame = pd.DataFrame({"symbol": np.asarray(symbols, dtype=object), "ts": ts_ns})
-        if unknown is not None:
-            frame = frame[np.asarray(unknown, dtype=bool)]
-        for sym, group in frame.groupby("symbol", sort=False):
-            self.check(str(sym), group["ts"].to_numpy())
-            if self._warned:
-                return
-
-    def check_bars(self, bars: Sequence[Any]) -> None:
-        """Bar 列表：检查没有 ``interval_start`` 的 bar."""
-        if self._warned:
-            return
-        unknown = [b for b in bars if getattr(b, "interval_start", None) is None]
-        if len(unknown) < 2:
-            return
-        self.check_rows(
-            [str(b.symbol) for b in unknown],
-            np.asarray([int(b.timestamp) for b in unknown], dtype=np.int64),
-        )
+        return ts - _ONE_DAY_NS
 
 
 @dataclass(frozen=True)
@@ -1083,11 +1130,14 @@ def _bar_interval_starts(
     date_only: bool,
     period: Optional[_BarPeriod],
     symbols: Optional[Any] = None,
+    symbol: Optional[str] = None,
+    fixer: Optional[_StampedDailyInferrer] = None,
 ) -> Optional[np.ndarray]:
     """Bar 区间起点.
 
-    日历周期按同品种上一根取（只有日期的数据先已改写到收盘时刻）；否则只有日期的
-    数据取 24h 前，声明了固定周期取 ts−周期，都没有为 None。
+    日历周期按同品种上一根取（只有日期的数据先已改写到收盘时刻）；只有日期的
+    数据取 24h 前，声明了固定周期取 ts−周期；都没有时交给带时刻日线的识别器补，
+    仍未知为 None。
     """
     if period is not None and period.calendar:
         return _calendar_interval_starts(ts_ns, symbols, period.ns)
@@ -1095,6 +1145,8 @@ def _bar_interval_starts(
         return ts_ns.astype(np.int64) - _ONE_DAY_NS
     if period is not None:
         return ts_ns.astype(np.int64) - int(period.ns)
+    if fixer is not None:
+        return fixer.starts_for(symbols, ts_ns, symbol=symbol)
     return None
 
 
@@ -1103,25 +1155,86 @@ def _masked_interval_starts(
     rewritten: np.ndarray,
     period: Optional[_BarPeriod],
     symbols: Any,
+    fixer: Optional[_StampedDailyInferrer] = None,
 ) -> Optional[np.ndarray]:
     """多标的数据：被只有日期改写的行按日线取起点，其余行按声明周期（未声明则未知）.
 
-    日历周期不区分是否改写，全部行按同品种上一根取。
+    日历周期不区分是否改写，全部行按同品种上一根取。未声明周期时，未知行交给
+    带时刻日线的识别器补区间。
     """
     ts_ns = np.asarray(ts_ns, dtype=np.int64)
     if period is not None and period.calendar:
         return _calendar_interval_starts(ts_ns, symbols, period.ns)
     rest = _bar_interval_starts(ts_ns, date_only=False, period=period)
     if not rewritten.any():
+        if rest is None and fixer is not None:
+            rest = fixer.starts_for(symbols, ts_ns)
         return rest
     daily = cast(np.ndarray, _bar_interval_starts(ts_ns, date_only=True, period=None))
     if rest is None:
         rest = np.full(len(ts_ns), _INTERVAL_UNKNOWN, dtype=np.int64)
-    return cast(np.ndarray, np.where(rewritten, daily, rest))
+    masked = cast(np.ndarray, np.where(rewritten, daily, rest))
+    if fixer is not None:
+        unknown = masked == _INTERVAL_UNKNOWN
+        if bool(unknown.any()):
+            inferred = fixer.starts_for(symbols, ts_ns, unknown)
+            if inferred is not None:
+                masked = cast(
+                    np.ndarray,
+                    np.where(
+                        unknown & (inferred != _INTERVAL_UNKNOWN), inferred, masked
+                    ),
+                )
+    return masked
+
+
+def _ensure_feed_sorted(feed: Any, logger: Any) -> None:
+    """调用方自建的 ``DataFeed``：没按时间排序时排好并告警一次.
+
+    逐个标的装入后忘了 ``feed.sort()`` 时，K 线是“标的在前、时间在后”的顺序；
+    引擎按到达顺序处理事件，在这样的数据上时钟来回跳，结果不可信且明显变慢。
+    """
+    if feed.is_sorted():
+        return
+    logger.warning(
+        "传入的 DataFeed 没有按时间戳排序（常见于逐个标的 add_arrays / add_bars 后"
+        "没有调用 feed.sort()）：已自动按时间戳排序后回测，建议装完数据后显式调用 "
+        "feed.sort()"
+    )
+    feed.sort()
+
+
+def _fill_feed_interval_starts(
+    feed: Any,
+    fixer: _StampedDailyInferrer,
+    activate: Callable[[List[str]], None],
+) -> None:
+    """调用方自建的 ``DataFeed``：给区间未知的带时刻日线补区间起点.
+
+    feed 里的 K 线不经过 DataFrame 路径，这里从 feed 读出尚未投递的 K 线索引，交给
+    同一个识别器判断后写回；已带区间的行不动。``activate`` 用 feed 里的标的设置
+    解析器的在用标的。流式文件等无法枚举的 feed 不处理。
+    """
+    index = feed.pending_bar_index()
+    if index is None:
+        return
+    ts, codes, names, starts = index
+    unknown = np.asarray(starts, dtype=np.int64) == _INTERVAL_UNKNOWN
+    if not bool(unknown.any()):
+        return
+    activate([str(name) for name in names])
+    symbols = np.asarray(names, dtype=object)[np.asarray(codes, dtype=np.int64)]
+    inferred = fixer.starts_for(symbols, ts, unknown)
+    if inferred is not None:
+        feed.fill_interval_starts(inferred)
 
 
 def _arrays_interval_starts(
-    arrays: Tuple[Any, ...], *, date_only: bool, period: Optional[_BarPeriod]
+    arrays: Tuple[Any, ...],
+    *,
+    date_only: bool,
+    period: Optional[_BarPeriod],
+    fixer: Optional[_StampedDailyInferrer] = None,
 ) -> Optional[np.ndarray]:
     """``dataframe_to_arrays`` 结果的区间起点列（时间戳在 ``arrays[0]``）."""
     return _bar_interval_starts(
@@ -1129,6 +1242,8 @@ def _arrays_interval_starts(
         date_only=date_only,
         period=period,
         symbols=arrays[7],
+        symbol=arrays[6],
+        fixer=fixer,
     )
 
 
@@ -1307,12 +1422,14 @@ def _rewrite_date_only_bars(
     bars: List[Bar],
     rewriter: _DateOnlyRewriter,
     period: Optional[_BarPeriod] = None,
+    fixer: Optional[_StampedDailyInferrer] = None,
 ) -> List[Bar]:
     """Bar 列表按标的分组：某标的全部 bar 为本地 0 点时改写该标的的时间戳.
 
     同时填区间起点（用户自带的 ``interval_start`` 原样保留）：日历周期按同标的
     上一根（改写后的）时间戳取；否则被改写的 bar 取改写后时间戳前 24h，未改写且
-    声明了周期 ``period`` 时取时间戳前一个周期。
+    声明了周期 ``period`` 时取时间戳前一个周期；都没有时交给 ``fixer`` 识别固定
+    时刻日线并按 24h 补。
     返回新列表；改动的 bar 是新建的副本，不修改调用方传入的对象。
     """
     by_symbol: Dict[str, List[int]] = {}
@@ -1332,24 +1449,34 @@ def _rewrite_date_only_bars(
                 .to_numpy(dtype="datetime64[ns]")
                 .astype(np.int64)
             )
+        rewritten = new_utc is not None
         if calendar:
             starts = _calendar_interval_starts(
                 stamps, None, cast(_BarPeriod, period).ns
             )
-        elif new_utc is not None:
+        elif rewritten:
             starts = stamps - _ONE_DAY_NS
         elif period is not None:
             starts = stamps - int(period.ns)
         else:
-            continue
-        rewritten = new_utc is not None
+            unknown = np.asarray(
+                [bars[pos].interval_start is None for pos in positions], dtype=bool
+            )
+            if fixer is None or not bool(unknown.any()):
+                continue
+            inferred = fixer.starts_for(None, stamps, unknown, symbol=symbol)
+            if inferred is None:
+                continue
+            starts = inferred
         for pos, ts, start in zip(positions, stamps.tolist(), starts.tolist()):
             old = bars[pos]
             if old.interval_start is not None:
                 if rewritten:
                     out[pos] = _with_interval_start(old, ts, int(old.interval_start))
                 continue
-            out[pos] = _with_interval_start(old, ts, start)
+            if int(start) == _INTERVAL_UNKNOWN:
+                continue
+            out[pos] = _with_interval_start(old, ts, int(start))
     return out
 
 
@@ -1385,7 +1512,10 @@ def rewrite_date_only_bars_for_session(
         lambda sym: asset_types.get(sym),
         underlying_of=lambda sym: underlyings.get(sym),
     )
-    return _rewrite_date_only_bars(bars, rewriter, None)
+    fixer = _StampedDailyInferrer(
+        resolver, timezone, lambda sym: asset_types.get(sym), logger
+    )
+    return _rewrite_date_only_bars(bars, rewriter, None, fixer)
 
 
 def _build_session_underlying_of(
@@ -4558,7 +4688,7 @@ def run_backtest(
     session_underlying_of = _build_session_underlying_of(
         preliminary_prebuilt_instruments, preliminary_inst_conf_map
     )
-    fixed_time_checker = _FixedTimeDailyChecker(
+    daily_inferrer = _StampedDailyInferrer(
         session_resolver, timezone, session_asset_type_of, logger
     )
 
@@ -4616,6 +4746,8 @@ def run_backtest(
     if data is not None:
         # polars / pyarrow 输入统一转 pandas, 复用既有数据路径(issue #298)
         data = coerce_to_pandas(data)
+        # 调用方自建的 DataFeed(区别于下面含 Tick 的列表归一出来的那个)
+        feed_from_caller = isinstance(data, DataFeed)
 
         # 含 Tick(或需要校验)的列表先归一成 DataFeed, 交给下面既有的 DataFeed
         # 分支处理: 该路径已实测能正确投递 tick(feed.add_tick -> 引擎
@@ -4710,6 +4842,18 @@ def run_backtest(
             # but usually feed contains all needed data.
             # We might need to update 'symbols' if they were not provided explicitly?
             # For now, assume user provided symbols or feed covers them.
+            if feed_from_caller:
+                _ensure_feed_sorted(feed, logger)
+                declared_symbols = list(symbols)
+                _fill_feed_interval_starts(
+                    feed,
+                    daily_inferrer,
+                    lambda names: date_only_rewriter.activate(
+                        [*declared_symbols, *names],
+                        session_asset_type_of,
+                        underlying_of=session_underlying_of,
+                    ),
+                )
         elif _is_data_feed_adapter(data):
             adapter_data_map, leaked_adapter_symbols = _load_data_map_from_adapter(
                 adapter=data,
@@ -4742,10 +4886,11 @@ def run_backtest(
                     df_prep, symbol=sym, tz=date_only_rewriter.timezone
                 )
                 interval_starts = _arrays_interval_starts(
-                    arrays, date_only=date_only, period=bar_period
+                    arrays,
+                    date_only=date_only,
+                    period=bar_period,
+                    fixer=daily_inferrer,
                 )
-                if interval_starts is None:
-                    fixed_time_checker.check(sym, arrays[0])
                 feed.add_arrays(
                     *arrays,  # type: ignore[arg-type]
                     interval_starts=interval_starts,
@@ -4841,14 +4986,14 @@ def run_backtest(
                         df, date_only_rewriter
                     )
                     arrays = dataframe_to_arrays(df, tz=date_only_rewriter.timezone)
-                    if bar_period is None:
-                        fixed_time_checker.check_rows(
-                            df["symbol"].to_numpy(), arrays[0], ~rewritten_rows
-                        )
                     feed.add_arrays(
                         *arrays,  # type: ignore[arg-type]
                         interval_starts=_masked_interval_starts(
-                            arrays[0], rewritten_rows, bar_period, arrays[7]
+                            arrays[0],
+                            rewritten_rows,
+                            bar_period,
+                            arrays[7],
+                            fixer=daily_inferrer,
                         ),
                     )
                     grouped = df.groupby("symbol", sort=False)
@@ -4889,10 +5034,11 @@ def run_backtest(
                     df, symbol=target_symbol, tz=date_only_rewriter.timezone
                 )
                 interval_starts = _arrays_interval_starts(
-                    arrays, date_only=date_only, period=bar_period
+                    arrays,
+                    date_only=date_only,
+                    period=bar_period,
+                    fixer=daily_inferrer,
                 )
-                if interval_starts is None:
-                    fixed_time_checker.check(target_symbol, arrays[0])
                 feed.add_arrays(
                     *arrays,  # type: ignore[arg-type]
                     interval_starts=interval_starts,
@@ -4953,10 +5099,11 @@ def run_backtest(
                     df_prep, symbol=sym, tz=date_only_rewriter.timezone
                 )
                 interval_starts = _arrays_interval_starts(
-                    arrays, date_only=date_only, period=bar_period
+                    arrays,
+                    date_only=date_only,
+                    period=bar_period,
+                    fixer=daily_inferrer,
                 )
-                if interval_starts is None:
-                    fixed_time_checker.check(sym, arrays[0])
                 feed.add_arrays(
                     *arrays,  # type: ignore[arg-type]
                     interval_starts=interval_starts,
@@ -5004,8 +5151,8 @@ def run_backtest(
                     data,  # type: ignore[arg-type]
                     date_only_rewriter,
                     bar_period,
+                    daily_inferrer,
                 )
-                fixed_time_checker.check_bars(data)
                 data.sort(key=lambda b: b.timestamp)
                 feed.add_bars(data)  # type: ignore[arg-type]
 
@@ -5076,10 +5223,11 @@ def run_backtest(
                     df, symbol=sym, tz=date_only_rewriter.timezone
                 )
                 interval_starts = _arrays_interval_starts(
-                    arrays, date_only=date_only, period=bar_period
+                    arrays,
+                    date_only=date_only,
+                    period=bar_period,
+                    fixer=daily_inferrer,
                 )
-                if interval_starts is None:
-                    fixed_time_checker.check(sym, arrays[0])
                 feed.add_arrays(
                     *arrays,  # type: ignore[arg-type]
                     interval_starts=interval_starts,
@@ -6344,8 +6492,8 @@ def run_backtest(
         logger.warning(
             "simulate_ticks=True, 但整场回测没有生成任何模拟 tick, on_tick 没有执行。"
             "只有连续竞价时段、成交量大于 0 的 K 线才生成; K 线没有区间起点时按时间戳"
-            "判断时段, 收盘时刻打戳的日线会落在收盘集合竞价。请传 freq=(如 freq='1d',"
-            "周、月线为 '1w'、'1mon')声明 K 线周期"
+            "前 1ns 判断时段, 落在集合竞价等非连续竞价时段的不生成。"
+            "请传 freq=(如 freq='1min'、'1d')声明 K 线周期"
         )
 
     result = BacktestResult(
@@ -6650,7 +6798,7 @@ def run_from_checkpoint(
         sessions=session_map, trading_calendar=calendar_days, timezone=timezone_name
     )
     date_only_rewriter = _DateOnlyRewriter(session_resolver, timezone_name, logger)
-    fixed_time_checker = _FixedTimeDailyChecker(
+    daily_inferrer = _StampedDailyInferrer(
         session_resolver, timezone_name, session_asset_type_of, logger
     )
     # 存档里的 self.freq 即 bar 周期(续跑不支持 tick 输入); 解析不了按未声明处理。
@@ -6697,6 +6845,8 @@ def run_from_checkpoint(
 
     if isinstance(data, DataFeed):
         feed = data
+        _ensure_feed_sorted(feed, logger)
+        _fill_feed_interval_starts(feed, daily_inferrer, activate_resume_symbols)
     elif _is_data_feed_adapter(data):
         feed = DataFeed()
         adapter_data_map, leaked_adapter_symbols = _load_data_map_from_adapter(
@@ -6727,10 +6877,11 @@ def run_from_checkpoint(
                     df_prep, symbol=sym, tz=date_only_rewriter.timezone
                 )
                 interval_starts = _arrays_interval_starts(
-                    arrays, date_only=date_only, period=bar_period
+                    arrays,
+                    date_only=date_only,
+                    period=bar_period,
+                    fixer=daily_inferrer,
                 )
-                if interval_starts is None:
-                    fixed_time_checker.check(sym, arrays[0])
                 feed.add_arrays(
                     *arrays,  # type: ignore[arg-type]
                     interval_starts=interval_starts,
@@ -6810,8 +6961,8 @@ def run_from_checkpoint(
                 data,  # type: ignore[arg-type]
                 date_only_rewriter,
                 bar_period,
+                daily_inferrer,
             )
-            fixed_time_checker.check_bars(resume_bars)
             feed.add_bars(resume_bars)
 
             # Construct DataFrame for indicator calculation
@@ -6872,10 +7023,11 @@ def run_from_checkpoint(
                     df, symbol=sym, tz=date_only_rewriter.timezone
                 )
                 interval_starts = _arrays_interval_starts(
-                    arrays, date_only=date_only, period=bar_period
+                    arrays,
+                    date_only=date_only,
+                    period=bar_period,
+                    fixer=daily_inferrer,
                 )
-                if interval_starts is None:
-                    fixed_time_checker.check(sym, arrays[0])
                 feed.add_arrays(
                     *arrays,  # type: ignore[arg-type]
                     interval_starts=interval_starts,

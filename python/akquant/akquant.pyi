@@ -778,6 +778,35 @@ class DataFeed:
     @staticmethod
     def create_live() -> "DataFeed": ...
     def sort(self) -> None: ...
+    def is_sorted(self) -> bool:
+        r"""
+        尚未投递的 Bar / Tick 是否已按时间戳不降序排列.
+
+        流式文件与实时数据源无法枚举，视为有序。
+        """
+        ...
+    def pending_bar_index(
+        self,
+    ) -> typing.Optional[
+        typing.Tuple[numpy.ndarray, numpy.ndarray, typing.List[str], numpy.ndarray]
+    ]:
+        r"""
+        尚未投递的 K 线的索引.
+
+        返回 ``(时间戳, 标的编号, 标的名列表, 区间起点)``：前三项逐行对应（标的编号
+        指向标的名列表），区间起点为 int64 最小值表示该行未知。流式文件与实时数据源
+        无法枚举，返回 ``None``。
+        """
+        ...
+    def fill_interval_starts(self, starts: numpy.ndarray) -> int:
+        r"""
+        按 ``pending_bar_index`` 的行序给区间未知的 K 线补区间起点.
+
+        :param starts: 区间起点数组（int64 纳秒）；int64 最小值表示该行不补
+        :return: 补上的行数；已有区间的行不覆盖
+        :raises ValueError: 行数与尚未投递的 K 线数不一致，或起点不早于时间戳
+        """
+        ...
     def add_bar(self, bar: Bar) -> None: ...
     def add_bars(self, bars: typing.Sequence[Bar]) -> None: ...
     def add_tick(self, tick: Tick) -> None: ...

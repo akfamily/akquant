@@ -285,6 +285,36 @@ def gen_futures_night_weekend_data() -> None:
     save_parquet_with_hash(df, "futures_night_weekend.parquet")
 
 
+def gen_stock_daily_close_stamp_data() -> None:
+    """Generate A-share daily bars stamped at the 15:00 close.
+
+    600000.SH，2024-01-02 起 5 个交易日，时间戳打在 15:00（常见的日线打戳方式），
+    价格序列与 ``stock_t1`` 相同。场景不传 ``freq``：引擎须识别为日线并补出
+    ``时间戳 − 24h`` 的区间，否则这些 K 线落在收盘集合竞价里。
+    """
+    dates = pd.bdate_range("2024-01-02", periods=5)
+    rows = [
+        (10.0, 10.5, 9.5, 10.2, 1000),
+        (11.22, 11.22, 11.22, 11.22, 500),
+        (10.1, 10.1, 10.1, 10.1, 500),
+        (10.5, 10.8, 10.2, 10.6, 1000),
+        (10.6, 11.0, 10.5, 10.8, 1000),
+    ]
+    data = [
+        {
+            "timestamp": day + pd.Timedelta(hours=15),
+            "open": o,
+            "high": h,
+            "low": low,
+            "close": c,
+            "volume": v,
+            "symbol": "600000.SH",
+        }
+        for day, (o, h, low, c, v) in zip(dates, rows)
+    ]
+    save_parquet_with_hash(pd.DataFrame(data), "stock_daily_close_stamp.parquet")
+
+
 if __name__ == "__main__":
     gen_stock_data()
     gen_future_data()
@@ -292,3 +322,4 @@ if __name__ == "__main__":
     gen_cancel_data()
     gen_stock_minute_auction_data()
     gen_futures_night_weekend_data()
+    gen_stock_daily_close_stamp_data()

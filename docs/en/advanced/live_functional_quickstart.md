@@ -150,7 +150,9 @@ symbols. The session ends on its own once the data is exhausted.
   start of trading, day-end settlement and `on_after_trading` are anchored to the
   trading day of the first replayed event, matching a backtest on the same data;
   when the data reaches the session close, the session ends after that day's
-  settlement. Date-only data is rewritten to the trading-day close. Use
+  settlement. Date-only data is rewritten to the trading-day close; daily bars
+  stamped at a time of day such as 15:00 without an interval get a
+  "timestamp − 24h" bar interval, as in backtests. Use
   `gateway_options["trading_day_hints"]` (a list of `(ts_ns, date)`) to simulate
   trading days reported by the feed. live_server's default replay session fires
   `on_pre_open` at 09:14:59. Replay also applies the live post-close grace: events

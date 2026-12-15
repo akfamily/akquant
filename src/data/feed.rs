@@ -3,6 +3,7 @@ use crate::log_context::{AkqLogContext, format_event_time_nanos, render_log_mess
 use crate::model::{Bar, Tick};
 use chrono::NaiveDate;
 use chrono::Utc;
+use numpy::{PyArray1, PyReadonlyArray1};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3_stub_gen::derive::*;
@@ -204,6 +205,60 @@ impl DataFeed {
                 .add_bar_columns(columns)
                 .map_err(|e| PyValueError::new_err(e.to_string()))
         }
+    }
+
+    /// 尚未投递的 K 线的索引.
+    ///
+    /// 返回 ``(时间戳, 标的编号, 标的名列表, 区间起点)``: 前三项逐行对应(标的编号
+    /// 指向标的名列表), 区间起点为 int64 最小值表示该行未知。行序为 ``add_arrays``
+    /// 装入的在前、``add_bar`` / ``add_bars`` 装入的在后。流式文件与实时数据源
+    /// 无法枚举, 返回 ``None``。
+    #[allow(clippy::type_complexity)]
+    pub fn pending_bar_index<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> Option<(
+        Bound<'py, PyArray1<i64>>,
+        Bound<'py, PyArray1<u32>>,
+        Vec<String>,
+        Bound<'py, PyArray1<i64>>,
+    )> {
+        let index = self.provider.lock().unwrap().pending_bar_index()?;
+        Some((
+            PyArray1::from_vec(py, index.ts),
+            PyArray1::from_vec(py, index.codes),
+            index.names,
+            PyArray1::from_vec(py, index.starts),
+        ))
+    }
+
+    /// 按 ``pending_bar_index`` 的行序给区间未知的 K 线补区间起点.
+    ///
+    /// :param starts: 区间起点数组 (int64 纳秒); int64 最小值表示该行不补
+    /// :return: 补上的行数; 已有区间的行不覆盖
+    /// :raises ValueError: 行数与尚未投递的 K 线数不一致, 或起点不早于时间戳
+    pub fn fill_interval_starts(&self, starts: PyReadonlyArray1<i64>) -> PyResult<usize> {
+        let view = starts.as_array();
+        let owned;
+        let slice = match view.as_slice() {
+            Some(slice) => slice,
+            None => {
+                owned = view.to_vec();
+                owned.as_slice()
+            }
+        };
+        self.provider
+            .lock()
+            .unwrap()
+            .fill_pending_interval_starts(slice)
+            .map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
+    /// 尚未投递的 Bar / Tick 是否已按时间戳不降序排列.
+    ///
+    /// 流式文件与实时数据源无法枚举, 视为有序。
+    pub fn is_sorted(&self) -> bool {
+        self.provider.lock().unwrap().is_time_ordered()
     }
 
     /// 对数据源进行排序 (按时间戳).
