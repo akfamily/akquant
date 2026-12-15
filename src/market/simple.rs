@@ -14,6 +14,8 @@ pub struct SimpleMarketConfig {
     pub commission_mode: CommissionMode,
     pub commission_rate: Decimal,
     pub stamp_tax: Decimal,
+    /// 印花税时间表 `(生效日, 税率)`, 按生效日升序; 口径同 `StockConfig`。
+    pub stamp_tax_schedule: Vec<(chrono::NaiveDate, Decimal)>,
     pub transfer_fee: Decimal,
     pub min_commission: Decimal,
     /// 按品种费用覆盖, 键为归一化后的 symbol
@@ -26,6 +28,7 @@ impl Default for SimpleMarketConfig {
             commission_mode: CommissionMode::Percent,
             commission_rate: Decimal::from_str("0.0003").unwrap(),
             stamp_tax: Decimal::ZERO,
+            stamp_tax_schedule: Vec::new(),
             transfer_fee: Decimal::ZERO,
             min_commission: Decimal::ZERO,
             fee_overrides: HashMap::new(),
@@ -72,7 +75,19 @@ impl MarketModel for SimpleMarket {
         side: OrderSide,
         price: Decimal,
         quantity: Decimal,
+        position_before: Decimal,
+    ) -> Decimal {
+        self.calculate_commission_on(instrument, side, price, quantity, position_before, None)
+    }
+
+    fn calculate_commission_on(
+        &self,
+        instrument: &Instrument,
+        side: OrderSide,
+        price: Decimal,
+        quantity: Decimal,
         _position_before: Decimal,
+        trade_date: Option<chrono::NaiveDate>,
     ) -> Decimal {
         let cfg: Cow<'_, SimpleMarketConfig> =
             match self.config.fee_overrides.get(instrument.symbol()) {
@@ -89,7 +104,8 @@ impl MarketModel for SimpleMarket {
             commission = cfg.min_commission;
         }
         let tax = if side == OrderSide::Sell {
-            turnover * cfg.stamp_tax
+            turnover
+                * super::stock::stamp_tax_rate_on(&cfg.stamp_tax_schedule, cfg.stamp_tax, trade_date)
         } else {
             Decimal::ZERO
         };

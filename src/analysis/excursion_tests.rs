@@ -52,6 +52,7 @@ fn trade(side: OrderSide, quantity: i64, price: f64, timestamp: i64) -> Trade {
         bar_index: timestamp as usize,
         position_effect: PositionEffect::Auto,
         owner_strategy_id: None,
+        raw_price: None,
     }
 }
 

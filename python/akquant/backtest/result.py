@@ -748,6 +748,9 @@ class BacktestResult:
             - position_effect (str): 开平语义，'auto' / 'open' / 'close' /
               'close_today' / 'close_yesterday'，与下单入参同一词表。反手时
               ``close`` 腿与 ``open`` 腿在此区分（issue #361）。
+            - raw_price (float): 滑点前的撮合基准价（也在涨跌停与 bar 高低价钳制
+              之前），``price - raw_price`` 即这笔成交的滑点；实盘回报、交割与到期
+              等没有这个概念的成交为 NaN。
         """
         executions = cast(List[Trade], getattr(self._raw, "executions", []))
         if not executions:
@@ -801,10 +804,14 @@ class BacktestResult:
                         "position_effect": _position_effect_text(
                             getattr(t, "position_effect", None)
                         ),
+                        "raw_price": getattr(t, "raw_price", None),
                     }
                 )
             df = pd.DataFrame(rows)
 
+        if "raw_price" in df.columns:
+            # 三条导出路径统一成 float 列, 没有基准价的成交为 NaN
+            df["raw_price"] = pd.to_numeric(df["raw_price"], errors="coerce")
         if "timestamp" in df.columns and pd.api.types.is_numeric_dtype(df["timestamp"]):
             df["timestamp"] = pd.to_datetime(
                 df["timestamp"], unit="ns", utc=True

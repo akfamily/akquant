@@ -59,6 +59,7 @@ fn build_trade(
         timestamp: timestamp_ns,
         bar_index: seq,
         owner_strategy_id: None,
+        raw_price: None,
     }
 }
 

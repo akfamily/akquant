@@ -45,6 +45,14 @@ pub struct EngineContext<'a> {
     pub sessions: SessionView<'a>,
 }
 
+impl EngineContext<'_> {
+    /// 成交日(按日期查费率用): 时间戳在引擎时区下的自然日。撮合、成交入账与
+    /// 下单前的费用预估都用这一口径(不用交易日: 夜盘的交易日是下一个交易日)。
+    pub fn trade_date(&self, timestamp: i64) -> Option<chrono::NaiveDate> {
+        crate::market::core::local_trade_date(timestamp, self.timezone_name, self.timezone_offset)
+    }
+}
+
 /// 撮合按品种取时段的视图（回测与实盘同口径）。
 #[derive(Clone, Copy)]
 pub struct SessionView<'a> {

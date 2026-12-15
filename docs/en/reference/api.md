@@ -29,6 +29,7 @@ def run_backtest(
     commission_policy: Optional[CommissionPolicy] = None,
     commission_rate: Optional[float] = None,
     stamp_tax_rate: Optional[float] = None,
+    stamp_tax_schedule: Optional[Sequence[Tuple[Any, float]]] = None,
     transfer_fee_rate: Optional[float] = None,
     min_commission: Optional[float] = None,
     slippage: SlippageInput = None,
@@ -93,6 +94,7 @@ def run_backtest(
     fill_policy: Optional[FillMode] = None,
     strict_strategy_params: bool = True,
     simulate_ticks: bool = False,
+    zero_volume_orders: Literal["reject", "keep_intraday"] = "reject",
     run_info: Optional[Mapping[str, Any]] = None,
     pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
     **kwargs: Any,
@@ -116,6 +118,7 @@ def run_backtest(
     *   `{"type": "per_unit", "value": 0.01}`: charged linearly by filled quantity, i.e. `fill_quantity * 0.01`.
     *   When explicitly provided, it takes precedence over `commission_rate`; `commission_rate` remains as a backward-compatible shorthand for percent mode.
 *   **Fee scope**: `commission_policy` / `commission_rate` / `transfer_fee_rate` / `min_commission` apply to both stocks and funds (ETFs). With `t_plus_one=True`, futures/options present, or any instrument setting `sellable_after_days` (China market rules), `stamp_tax_rate` is charged on stock sells only and funds pay no stamp tax; otherwise all assets share one fee schedule. Futures and options fees are configured separately (`china_futures` / `china_options`). Use `InstrumentConfig.commission_rate` and related fields for per-instrument fees.
+*   `stamp_tax_schedule`: Stamp tax schedule `[(effective_date, rate), ...]`, default `None`. Each fill uses the last entry whose effective date is not later than its trade date (the date in the backtest timezone); trades before the first entry use the first entry. Effective dates may be `"YYYY-MM-DD"` strings, `date` or `pd.Timestamp`, in any order. For A-shares use `aq.CN_STOCK_STAMP_TAX_SCHEDULE` (0.1% from 2008-09-19, 0.05% from 2023-08-28, sell side only); the three A-share `broker_profile` templates carry it by default. Precedence: explicit schedule > explicit `stamp_tax_rate` (fixed for the whole run, no lookup) > the template's schedule; passing both `stamp_tax_rate` and `stamp_tax_schedule` raises an error. With a schedule in force the strategy's `self.stamp_tax_rate` is the latest entry. `InstrumentConfig.stamp_tax_rate` remains a fixed per-instrument rate. `run_from_checkpoint` keeps the schedule stored in the checkpoint unless a new one is passed.
 *   Legacy price-basis parameter: Removed.
 *   Legacy timer-temporal parameter: Removed.
 *   `fill_policy`: A `FillMode` object expressing unified fill semantics. One of five named modes:
@@ -128,6 +131,7 @@ def run_backtest(
 *   `legacy_execution_policy_compat` (via `**kwargs`): Removed.
 *   Migration hint: legacy execution parameters and the `fill_policy` dict are no longer accepted; pass a `FillMode` object.
 *   `simulate_ticks`: When the backtest data has bars only, split every bar into four simulated ticks (open, the two extremes, close) to drive `on_tick`. Default `False`. Orders placed in `on_tick` are matched by simulated ticks: market orders fill on that tick at its price; a resting limit order fills at its limit price when crossed, a stop order at the price of the tick that triggers it. Orders placed in `on_bar` / `on_timer` are still matched by bars, with the same results as when the switch is off. Cannot be combined with real tick data, and is for backtests only; `run_from_checkpoint` does not accept it. See "Backtesting `on_tick` with Bars Only" in the [Strategy Guide](../guide/strategy.md#simulate-ticks).
+*   `zero_volume_orders`: What happens to an order that fills on the next bar when that bar has zero volume for its symbol, default `"reject"` (treated as a suspension). With `"keep_intraday"` the order stays working within the trading day it was created on and is matched on the next bar that has volume — use it for minute data where individual minutes have no trades; a custom matcher that returns `None` on the zero-volume bar is called again on the next bar. If the first bar of the next trading day still has zero volume the order is rejected, so a suspension on daily bars is still rejected. An order that never sees a bar with volume that day follows its time in force: `TimeInForce.Day` expires at the close, GTC (the default) carries over to the next trading day. A time slice with no data at all for the symbol rejects the order under both values. The value is stored in checkpoints and re-applied by `run_from_checkpoint`; a value passed on resume takes precedence.
 *   `window_preload`: Warm up `subscribe_bars("1d" / "1w" / "1mon")` windows from ready-made daily bars, default `None`. Written as `{"1d": daily_data}`, where the data is a DataFrame (long table with a symbol column; without one, `symbols` must name exactly one symbol), `{symbol: DataFrame}` or `List[Bar]`; the only accepted key is `"1d"`. Daily bars before the first base bar are written to the daily window history and aggregated into weekly and monthly windows, and drive `self.I(..., freq=)` indicators; daily bars not earlier than the first base bar are dropped, and the weekly and monthly windows still forming at the seam are continued by base bars. No callbacks, no matching, no base-interval history. A function `f(symbols, freq, count)` is also accepted for on-demand fetching: it is called once, and only when a strategy subscribes to those windows (`freq` is always `"1d"`, `count` is the suggested number of daily bars), and returns the daily bars before the base data; exceptions it raises propagate. See "Warming up daily, weekly and monthly windows from daily bars" in [Multi-Timeframe Strategies](../advanced/multi_timeframe_feed_api.md).
 *   `run_info`: Run information, default `None` (the strategy sees an empty mapping). Passed by the caller and read by the strategy through the read-only property `self.run_info`; it hands information about "this run" to the strategy — for example, a host that starts the run can put in the identity of whoever is running it, and the strategy decides for itself whether to run (see "Run Information" in the [Strategy Guide](../guide/strategy.md#run-info)). The framework does not interpret the keys.
     *   Keys must be strings; values may only be `str` / `int` / `float` / `bool` / `None` (the built-in types themselves, not their subclasses or NumPy scalars) and `list` / `tuple` / `dict` built from them. Other types raise `TypeError`, NaN and infinity raise `ValueError`, both before any data is loaded. This keeps it picklable for grid-search workers and JSON-serialisable.
@@ -148,6 +152,8 @@ def run_backtest(
 *   `volume_limit_pct`: Max participation rate, default `None` (unlimited, same as 0). With 0.25 a single bar fills at most 25% of its volume, and **that cap is shared by all orders for the symbol on the same bar** (both sides, all strategy slots): orders draw it down in matching order (sells first, then buys, each in submission order), and once it is used up the rest wait for later bars. The capped quantity is rounded down to whole lots; if that is less than one lot the bar fills nothing and the order stays open. An order whose remaining quantity is at most what is left of the cap still fills in one piece (this may be an odd lot, e.g. selling the last 50 shares). A `FOK` order that cannot fill in full on the bar fills nothing and is cancelled; an `IOC` order fills what it can and the remainder is cancelled at once (final status `Cancelled`, with `filled_quantity` showing the filled part). **Bar volume must use the same unit as order quantity**: AKShare's Eastmoney `stock_zh_a_hist_em` reports volume in lots (100 shares), multiply by 100 before enabling the limit; the Sina `stock_zh_a_hist_sina` already reports shares. The limit applies to bar matching only; tick-driven matching is not subject to it. For instruments with fractional quantities (crypto, forex), set `lot_size` (default 1), otherwise the capped quantity is floored to whole units.
 *   `warmup_period`: Strategy warmup period. Specifies the length of historical data (number of Bars) to preload for indicator calculation.
 *   `start_time` / `end_time`: Backtest start/end time. Naive strings or `Timestamp` values are interpreted in the current `timezone` before being converted to UTC for filtering.
+    *   **`start_time` is the evaluation start**: `on_bar`, matching, the equity curve and all performance statistics begin there. What happens to earlier data depends on `history_depth`: when it is greater than 0 the earlier bars are kept and only fill the history buffer and indicators (`get_history` and `I()` have values on the first `on_bar`), without calling `on_bar`, matching or recording equity; when it is 0 they are dropped.
+    *   When you feed extra bars to warm up rolling indicators, declare the evaluation start with `start_time` and the number of bars to keep with `history_depth`. Feeding extra data without `start_time` puts the flat warm-up days into the equity curve and dilutes annualised return and volatility.
 *   `catalog_path`: When `data` is omitted, load data from this directory using `ParquetDataCatalog` rules.
 *   `config`: `BacktestConfig` object for centralized configuration.
 *   `custom_matchers`: Custom matchers keyed by `AssetType`. A matcher implements `match(order, event, instrument, bar_index)`: returning a `Trade` means a fill, returning `None` means no fill this time. The engine updates the order's filled quantity, average fill price and status from the returned trade, so the matcher does not need to modify the order; after a partial fill the order stays working (`PartiallyFilled`) and is passed to `match` again later. A trade whose order id, symbol or side does not match the order, or whose quantity is not positive or exceeds the order's remaining quantity, is ignored (nothing is booked and the order is unchanged) and an error is logged. Commission is recomputed by the engine from the fee settings when the fill is booked; the `commission` set on the `Trade` is not used.
@@ -524,7 +530,7 @@ class BacktestConfig:
 
 ### `akquant.ChinaStockConfig`
 
-Stock/fund matching validation options, passed as `BacktestConfig.china_stock`:
+Stock/fund matching validation options, passed as `BacktestConfig.china_stock`. They are stored in checkpoints and re-applied by `run_from_checkpoint`; a `config.china_stock` passed on resume takes precedence:
 
 | Field | Default | Description |
 |---|---|---|
@@ -532,6 +538,7 @@ Stock/fund matching validation options, passed as `BacktestConfig.china_stock`:
 | `enforce_price_limit` | `False` | Intercept matching at the daily price limit, see below |
 | `price_limit_mode` | `"strict"` | `"strict"` blocks fills once the trade price touches the limit (RQAlpha `price_limit` semantics); `"one_word"` only blocks when the whole bar sits at the limit |
 | `limit_up_key` / `limit_down_key` | `"limit_up"` / `"limit_down"` | Column names of the per-bar price limits in the market data frame; numeric extra columns reach the engine through `Bar.extra` |
+| `slippage_price_bounds` | `"limit_only"` | `"limit_only"`: the slipped fill price is bounded only by the price limits, so on a narrow bar it may leave the bar's high/low (treated as impact cost). `"bar_hl"`: the fill price is clamped into the bar's `[low, high]`, and slippage is zero on a one-price bar. Stock/fund bar matching only |
 
 ```python
 from akquant import BacktestConfig, ChinaStockConfig, StrategyConfig
@@ -1094,6 +1101,7 @@ Note: if you do not pass an explicit `fill_mode` here, the framework defaults to
 *   `schedule_daily(time_str, payload)`: Register a daily timer task (fires on every trading day of the trading calendar; same in backtest and live).
 *   `schedule_weekly(time_str, payload)`: Fires on the first trading day of each week (per the trading calendar, rolling over holidays; same in backtest and live).
 *   `schedule_monthly(time_str, payload)`: Fires on the first trading day of each month (per the trading calendar, rolling over holidays; same in backtest and live).
+    *   In backtests these three timers are registered day by day from the trading-day list derived from the data. DataFrames, `List[Bar]` and a `DataFeed` filled with `add_arrays` / `add_bars` all work; a streaming `DataFeed.from_csv` / `from_parquet` cannot be enumerated and raises `RuntimeError` on registration.
 *   `trading_days -> List[pd.Timestamp]`: Read-only trading-day sequence, for custom cadences via `schedule`.
 *   `nth_trading_day_of_month(n)` / `nth_last_trading_day_of_month(n)` / `nth_trading_day_of_week(n)`: Calendar helpers returning the n-th (or n-th-from-last) trading day of each month/week.
 
@@ -1851,7 +1859,7 @@ Backtest result object.
 *   `metrics_df`: Performance metrics DataFrame. Core trade-state fields include `closed_trade_count`, `execution_count`, and `open_position_count`.
 *   `trades_df`: Trade history DataFrame.
 *   `orders_df`: Order history DataFrame. Includes `position_effect`, `reduce_only`, and `created_at_iso` / `updated_at_iso` (UTC ISO strings).
-*   `executions_df`: Execution fills DataFrame (prefers Rust IPC/dict fast export path). Includes `position_effect` and `timestamp_iso`.
+*   `executions_df`: Execution fills DataFrame (prefers Rust IPC/dict fast export path). Includes `position_effect` and `timestamp_iso`; `raw_price` is the matching reference price before slippage, price-limit and `bar_hl` clamping, so `price - raw_price` is the slippage of that fill. It is NaN for fills from a custom matcher that does not provide it and for delivery/expiry fills.
 
 !!! tip "Position effect (`position_effect`)"
     Values are `auto` / `open` / `close` / `close_today` / `close_yesterday` —

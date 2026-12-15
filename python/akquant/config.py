@@ -10,6 +10,7 @@ from typing import (
     List,
     Literal,
     Optional,
+    Tuple,
     TypeVar,
     Union,
     cast,
@@ -578,6 +579,15 @@ class ChinaOptionsConfig:
                 seen_fee[fee.symbol_prefix] = idx
 
 
+#: A 股证券交易印花税时间表 ``(生效日, 税率)``, 卖出单边征收。2008-09-19 起改为
+#: 卖出单边 0.1%, 2023-08-28 起减半为 0.05%。更早的年份为买卖双边征收且税率多次
+#: 调整, 引擎只在卖出时收印花税, 未收录; 早于第一项的成交按第一项的税率计。
+CN_STOCK_STAMP_TAX_SCHEDULE: Tuple[Tuple[str, float], ...] = (
+    ("2008-09-19", 0.001),
+    ("2023-08-28", 0.0005),
+)
+
+
 @dataclass
 class ChinaStockConfig:
     """中国股票/基金撮合增强配置.
@@ -597,6 +607,14 @@ class ChinaStockConfig:
       ``"one_word"`` 只在整根 bar 贴板时才拦, bar 内打开过板即放行。
     * 只作用于 bar 撮合: tick 事件、以及 ``simulate_ticks`` 生成的模拟 tick
       不带涨跌停信息, 不拦截。
+
+    ``slippage_price_bounds`` 决定含滑点的成交价允许落在哪里:
+
+    * ``"limit_only"``(缺省): 只受涨跌停板约束(启用了涨跌停拦截时)。窄幅 bar 上
+      滑点可以把成交价推到当根最高价之上或最低价之下, 视为冲击成本。
+    * ``"bar_hl"``: 成交价钳在当根 bar 的 ``[最低价, 最高价]`` 内, 滑点不产生当根
+      没有出现过的价格; 一字 bar(最高价等于最低价)上滑点为零。只作用于股票/基金
+      的 bar 撮合, tick 撮合不受影响。
     """
 
     enforce_tick_size: bool = True
@@ -604,9 +622,15 @@ class ChinaStockConfig:
     price_limit_mode: Literal["strict", "one_word"] = "strict"
     limit_up_key: str = "limit_up"
     limit_down_key: str = "limit_down"
+    slippage_price_bounds: Literal["limit_only", "bar_hl"] = "limit_only"
 
     def __post_init__(self) -> None:
         """Validate price limit options."""
+        if self.slippage_price_bounds not in ("limit_only", "bar_hl"):
+            raise ValueError(
+                "slippage_price_bounds must be 'limit_only' or 'bar_hl', "
+                f"got {self.slippage_price_bounds!r}"
+            )
         if self.price_limit_mode not in ("strict", "one_word"):
             raise ValueError(
                 "price_limit_mode must be 'strict' or 'one_word', "

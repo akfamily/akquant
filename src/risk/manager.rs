@@ -317,6 +317,7 @@ impl RiskManager {
                         ctx.active_orders,
                         price,
                         safety_margin,
+                        ctx.trade_date(ctx.current_time),
                     )?;
 
                     let new_qty = result.max_affordable_qty;

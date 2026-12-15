@@ -628,6 +628,7 @@ impl Order {
 /// :ivar price: 成交价格
 /// :ivar commission: 手续费
 /// :ivar timestamp: Unix 时间戳 (纳秒)
+/// :ivar raw_price: 滑点前的撮合基准价; 实盘回报、交割等没有这个概念的成交为 None
 pub struct Trade {
     #[pyo3(get)]
     pub id: String,
@@ -650,6 +651,10 @@ pub struct Trade {
     #[pyo3(get)]
     #[serde(default)]
     pub owner_strategy_id: Option<String>,
+    /// 滑点前的撮合基准价(也在涨跌停与 bar 高低价钳制之前). 回测内置撮合填写;
+    /// 实盘回报、交割与到期、自定义撮合器未给出时为 None.
+    #[serde(default)]
+    pub raw_price: Option<Decimal>,
 }
 
 /// pickle 还原函数: 由 `Trade.__reduce__` 引用.
@@ -684,8 +689,9 @@ impl Trade {
     /// :param commission: 手续费
     /// :param timestamp: Unix 时间戳 (纳秒)
     /// :param bar_index: K线索引
+    /// :param raw_price: 滑点前的撮合基准价, 可不传
     #[new]
-    #[pyo3(signature = (id, order_id, symbol, side, quantity, price, commission, timestamp, bar_index, owner_strategy_id=None, position_effect=None))]
+    #[pyo3(signature = (id, order_id, symbol, side, quantity, price, commission, timestamp, bar_index, owner_strategy_id=None, position_effect=None, raw_price=None))]
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: String,
@@ -699,6 +705,7 @@ impl Trade {
         bar_index: usize,
         owner_strategy_id: Option<String>,
         position_effect: Option<PositionEffect>,
+        raw_price: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         Ok(Trade {
             id,
@@ -712,6 +719,7 @@ impl Trade {
             timestamp,
             bar_index,
             owner_strategy_id,
+            raw_price: raw_price.map(extract_decimal).transpose()?,
         })
     }
 
@@ -734,6 +742,13 @@ impl Trade {
     /// :return: 手续费
     fn get_commission(&self) -> f64 {
         self.commission.to_f64().unwrap_or_default()
+    }
+
+    #[getter]
+    /// 滑点前的撮合基准价.
+    /// :return: 基准价; 没有这个概念的成交(实盘回报、交割等)为 None
+    fn get_raw_price(&self) -> Option<f64> {
+        self.raw_price.and_then(|price| price.to_f64())
     }
 
     #[getter]
@@ -894,6 +909,7 @@ mod tests {
             timestamp: 1_735_801_200_000_000_000_i64,
             bar_index: 0,
             owner_strategy_id: None,
+            raw_price: None,
         };
 
         assert_eq!(trade.timestamp_iso(), "2025-01-02T07:00:00Z");

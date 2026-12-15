@@ -105,6 +105,7 @@ mod tests {
             last_price: None,
             simulated_ticks: false,
             price_limit: None,
+            clamp_slippage_to_bar: false,
         }
     }
 
@@ -175,6 +176,7 @@ mod tests {
             last_price: None,
             simulated_ticks: false,
             price_limit: None,
+            clamp_slippage_to_bar: false,
         };
         let res = matcher.match_order(&mut order, &ctx);
 
@@ -220,6 +222,7 @@ mod tests {
             last_price: None,
             simulated_ticks: false,
             price_limit: None,
+            clamp_slippage_to_bar: false,
         };
         let res = matcher.match_order(&mut order, &ctx);
 
@@ -258,6 +261,7 @@ mod tests {
             last_price: None,
             simulated_ticks: false,
             price_limit: None,
+            clamp_slippage_to_bar: false,
         };
         let res = matcher.match_order(&mut order, &ctx);
 
@@ -305,6 +309,7 @@ mod tests {
             last_price: None,
             simulated_ticks: false,
             price_limit: None,
+            clamp_slippage_to_bar: false,
         };
         let res = matcher.match_order(&mut order, &ctx);
 
@@ -348,6 +353,7 @@ mod tests {
             last_price: None,
             simulated_ticks: false,
             price_limit: None,
+            clamp_slippage_to_bar: false,
         };
         let first_res = matcher.match_order(&mut order, &first_ctx);
         assert!(first_res.is_none());
@@ -379,6 +385,7 @@ mod tests {
             last_price: None,
             simulated_ticks: false,
             price_limit: None,
+            clamp_slippage_to_bar: false,
         };
         let second_res = matcher.match_order(&mut order, &second_ctx);
         assert!(second_res.is_some());
@@ -415,6 +422,7 @@ mod tests {
             last_price: None,
             simulated_ticks: false,
             price_limit: None,
+            clamp_slippage_to_bar: false,
         };
         let first_res = matcher.match_order(&mut order, &first_ctx);
         assert!(first_res.is_none());
@@ -434,6 +442,7 @@ mod tests {
             last_price: None,
             simulated_ticks: false,
             price_limit: None,
+            clamp_slippage_to_bar: false,
         };
         let second_res = matcher.match_order(&mut order, &second_ctx);
         assert!(second_res.is_none());
@@ -453,6 +462,7 @@ mod tests {
             last_price: None,
             simulated_ticks: false,
             price_limit: None,
+            clamp_slippage_to_bar: false,
         };
         let third_res = matcher.match_order(&mut order, &third_ctx);
         assert!(third_res.is_some());

@@ -29,6 +29,7 @@ def run_backtest(
     commission_policy: Optional[CommissionPolicy] = None,
     commission_rate: Optional[float] = None,
     stamp_tax_rate: Optional[float] = None,
+    stamp_tax_schedule: Optional[Sequence[Tuple[Any, float]]] = None,
     transfer_fee_rate: Optional[float] = None,
     min_commission: Optional[float] = None,
     slippage: SlippageInput = None,
@@ -93,6 +94,7 @@ def run_backtest(
     fill_policy: Optional[FillMode] = None,
     strict_strategy_params: bool = True,
     simulate_ticks: bool = False,
+    zero_volume_orders: Literal["reject", "keep_intraday"] = "reject",
     run_info: Optional[Mapping[str, Any]] = None,
     pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
     **kwargs: Any,
@@ -102,6 +104,7 @@ def run_backtest(
 **关键参数补充:**
 
 *   `simulate_ticks`: 回测数据只有 K 线时，把每根 K 线拆成四个模拟 tick（开盘价、两个极值、收盘价）驱动 `on_tick`，缺省 `False`。`on_tick` 里下的单按模拟 tick 撮合：市价单在该 tick 上按 tick 价成交；挂着的限价单被越过时按限价成交，止损单按触发时的 tick 价成交。`on_bar`、`on_timer` 里下的单仍按 K 线撮合，结果与关闭时相同。数据里已有真实 tick 时不能使用，也只用于回测；`run_from_checkpoint` 不接受这个参数。见[策略指南](../guide/strategy.md#simulate-ticks)“只有 K 线时回测 `on_tick`”。
+*   `zero_volume_orders`: 下一根 bar 成交的订单遇到该标的零量 bar 时怎么办，默认 `"reject"`（按停牌拒单）。设为 `"keep_intraday"` 时，订单在创建的那个交易日内继续挂着，留到下一根有量的 bar 撮合——分钟线上个别分钟没有成交的品种用它；自定义撮合器在零量 bar 上返回 `None` 后，下一根 bar 会再次被调用。到下一交易日的第一根 bar 仍是零量时拒单，所以日线上的停牌仍然拒单。当日一直没等到有量 bar 的订单按有效期处理：`TimeInForce.Day` 收盘过期，GTC（缺省）留到下一交易日。该标的在时间片里完全没有行情时两种取值都拒单。取值随存档保存，`run_from_checkpoint` 续跑自动沿用，续跑时传入的优先。
 *   `window_preload`: 用现成的日线给 `subscribe_bars("1d" / "1w" / "1mon")` 的窗口预热，默认 `None`。写成 `{"1d": 日线数据}`，数据可以是 DataFrame（带 symbol 列的长表；不带 symbol 列时要求 `symbols` 恰有一个标的）、`{symbol: DataFrame}` 或 `List[Bar]`，键只能是 `"1d"`。基础数据第一根 bar 之前的日线写入日线窗口历史并聚合出周线、月线窗口，同时推进 `self.I(..., freq=)` 指标；不早于基础数据第一根 bar 的日线丢弃，衔接处正在形成的周、月窗口由基础 bar 接着并入。不触发回调、不撮合、不写基础周期历史。也可以传函数 `f(symbols, freq, count)` 按需取数：只有策略订阅了这些窗口时才调用一次（`freq` 恒为 `"1d"`，`count` 是建议的日线根数），返回基础数据之前的日线；函数抛出的异常原样向外抛。见[多周期策略](../advanced/multi_timeframe_feed_api.md)的“用日线预热日线、周线、月线窗口”一节。
 *   `run_info`: 运行信息，默认 `None`（策略读到空映射）。由调用方传入，策略经只读属性 `self.run_info` 读取，用来把“这次运行”的环境信息交给策略，例如由启动运行的宿主程序放入运行者的标识，策略自己判断是否允许运行（见[策略指南](../guide/strategy.md#run-info)“运行信息”）。框架不解释其中的键。
     *   键必须是字符串；值只能是 `str` / `int` / `float` / `bool` / `None`（内置类型本身，不收它们的子类与 numpy 标量）以及由它们组成的 `list` / `tuple` / `dict`。其他类型抛 `TypeError`，NaN 与无穷大抛 `ValueError`，都在加载数据之前报错。这样它能 pickle 到网格搜索的子进程，也能 JSON 序列化。
@@ -249,6 +252,7 @@ def run_from_checkpoint(
     *   `{"type": "per_unit", "value": 0.01}`: 按成交数量线性收费，即 `fill_quantity * 0.01`。
     *   若显式提供，优先级高于 `commission_rate`；`commission_rate` 仍保留为兼容入口。
 *   **费率作用范围**：`commission_policy` / `commission_rate` / `transfer_fee_rate` / `min_commission` 同时作用于股票与基金（ETF）；`t_plus_one=True`、含期货或期权、或有标的设置了 `sellable_after_days`（走中国市场规则）时，`stamp_tax_rate` 只在股票卖出时收取，基金不收印花税；其余情况所有资产共用一份费率。期货、期权的费率另有配置（`china_futures` / `china_options`）。按品种不同费率用 `InstrumentConfig.commission_rate` 等字段覆盖。
+*   `stamp_tax_schedule`: 印花税时间表 `[(生效日, 税率), ...]`，默认 `None`。按每笔成交的成交日（回测时区下的日期）取生效日不晚于它的最后一项，早于第一项的取第一项；生效日可写 `"YYYY-MM-DD"`、`date` 或 `pd.Timestamp`，顺序不限。A 股用 `aq.CN_STOCK_STAMP_TAX_SCHEDULE`（2008-09-19 起 0.1%、2023-08-28 起 0.05%，卖出单边），三个 A 股 `broker_profile` 模板默认带它。优先级：显式时间表 > 显式 `stamp_tax_rate`（全程固定、不查表）> 模板的时间表；`stamp_tax_rate` 与 `stamp_tax_schedule` 同时传会报错。使用时间表时策略读到的 `self.stamp_tax_rate` 是最新一档。`InstrumentConfig.stamp_tax_rate` 按品种覆盖的仍是固定税率。`run_from_checkpoint` 续跑沿用存档里的时间表，也可以重新传。
 *   legacy 价格基准参数：已移除。
 *   legacy 时序参数：已移除。
 *   `fill_policy`: 运行级默认成交语义，接受一个 `FillMode` 对象（从 `akquant` 顶层导入）。五个命名模式：
@@ -272,6 +276,8 @@ def run_from_checkpoint(
 *   `volume_limit_pct`: 成交量限制比例，默认 `None`（不限制，等同 0）。设为 0.25 时单根 bar 最多成交该 bar 成交量的 25%，**这个上限由同一根 bar 上该品种的全部委托共用**（不分买卖方向、不分策略槽位）：按撮合顺序（先卖后买，同方向按提交先后）依次扣减，先撮合的委托用掉多少，后面的委托只能用剩下的，用完后其余委托留到后续 bar。截断量按手数向下取整，不足一手则本根不成交、订单继续挂着。订单剩余量不超过当根剩余上限时仍一次成交（可能是零股，比如卖出最后剩下的 50 股）。`FOK` 委托当根成交不完就一股不成交、整笔撤销；`IOC` 委托成交当根能成交的部分，剩余量随即撤销（订单终态为 `Cancelled`，`filled_quantity` 为已成交量）。**bar 的成交量必须与下单数量同单位**：AKShare 的东方财富接口 `stock_zh_a_hist_em` 成交量单位是“手”，需先乘以 100 再开启量限；新浪接口 `stock_zh_a_hist_sina` 的单位已是“股”，无需换算。量限只作用于 bar 撮合，tick 驱动的撮合不受量限约束。数量可为小数的品种（加密货币、外汇）需设置 `lot_size`（默认 1），否则截断后的数量会向下取整为整数。
 *   `warmup_period`: 策略预热期（Bar 数量）。历史缓冲深度取它与 `history_depth` 的较大值；每个标的攒够这么多根 Bar 之前不调 `on_bar` / `on_bars`，只更新指标。预热门槛只挡这两个回调：`on_after_trading`、`on_before_trading`、`on_timer`、`on_tick` 等照常触发，在这些回调里下单的策略需自己判断指标是否就绪。
 *   `start_time` / `end_time`: 回测开始/结束时间。若传入 naive 时间字符串或 `Timestamp`，会按当前 `timezone` 解释，再转换为 UTC 参与过滤。
+    *   **`start_time` 就是考核起点**：`on_bar`、撮合、权益曲线与全部绩效统计都从它开始。数据里更早的部分怎么用取决于 `history_depth`：大于 0 时保留下来，只用于填充历史缓冲和指标（`get_history`、`I()` 在第一根 `on_bar` 就有值），不调 `on_bar`、不撮合、不计入权益曲线；为 0 时直接丢弃。
+    *   给滚动指标多喂了一段预热数据时，用 `start_time` 声明考核起点、用 `history_depth` 声明要保留多少根，不要不传 `start_time` 只靠多喂数据：那样预热期的空仓日会计入权益曲线，年化收益与波动率被摊薄。
 *   `catalog_path`: 当 `data` 未显式传入时，可从该目录按 `ParquetDataCatalog` 规则加载数据。
 *   `config`: `BacktestConfig` 配置对象，用于集中管理配置。
 *   `lot_size`: 最小交易单位。如果是 `int`，应用于所有标的；如果是字典，按标的匹配。
@@ -717,7 +723,7 @@ BacktestConfig (回测场景)
 | 交易时段 | `run_backtest(sessions=...)` 按品种前缀指定 | 资产类型默认时段表 | `CN_STOCK` / `CN_FUTURES_DAY` / `CN_OPTION` / `ALWAYS_OPEN` |
 | 市场路由 | `use_china_futures_market=False` 或混合资产回落 | `use_china_futures_market=True` 且纯期货 | `use_simple_market` |
 
-中国股票扩展（`BacktestConfig.china_stock`）的撮合校验开关：
+中国股票扩展（`BacktestConfig.china_stock`）的撮合校验开关。配置随存档保存，`run_from_checkpoint` 续跑自动沿用；续跑时传入的 `config.china_stock` 优先：
 
 | 配置项 | 字段 | 默认值 | 说明 |
 |---|---|---|---|
@@ -725,6 +731,7 @@ BacktestConfig (回测场景)
 | 涨跌停撮合拦截 | `ChinaStockConfig.enforce_price_limit` | `False` | 开启后按行情里的涨跌停价拦截撮合，见下文 |
 | 涨跌停口径 | `ChinaStockConfig.price_limit_mode` | `"strict"` | `"strict"` 触板即拦（RQAlpha 口径）；`"one_word"` 只在整根 bar 贴板时才拦 |
 | 涨跌停价列名 | `ChinaStockConfig.limit_up_key` / `limit_down_key` | `"limit_up"` / `"limit_down"` | 行情 DataFrame 里自定义数值列的列名，随 bar 进入 `Bar.extra` |
+| 含滑点成交价的边界 | `ChinaStockConfig.slippage_price_bounds` | `"limit_only"` | `"limit_only"` 只受涨跌停板约束，窄幅 bar 上滑点可以把成交价推出当根最高、最低价（视为冲击成本）；`"bar_hl"` 把成交价钳在当根 `[最低价, 最高价]` 内，一字 bar 上滑点为零。只作用于股票/基金的 bar 撮合 |
 
 ```python
 from akquant import BacktestConfig, ChinaStockConfig, StrategyConfig
@@ -1149,6 +1156,7 @@ def on_pre_open(self, event: Dict[str, Any]) -> None:
 *   `schedule_daily(time_str, payload)`: 注册每日定时任务(交易日历上的每个交易日触发，回测与实盘一致)。
 *   `schedule_weekly(time_str, payload)`: 每周首个交易日触发(按交易日历，节假日自动顺延；回测与实盘一致)。
 *   `schedule_monthly(time_str, payload)`: 每月首个交易日触发(按交易日历，节假日自动顺延；回测与实盘一致)。
+    *   回测里这三个定时任务按数据推出的交易日列表逐日登记。DataFrame、`List[Bar]`、`add_arrays` / `add_bars` 装好的 `DataFeed` 都可以；流式文件 `DataFeed.from_csv` / `from_parquet` 无法枚举数据，登记时抛 `RuntimeError`。
 *   `trading_days -> List[pd.Timestamp]`: 只读交易日序列，配合 `schedule` 自定义节奏。
 *   `nth_trading_day_of_month(n)` / `nth_last_trading_day_of_month(n)` / `nth_trading_day_of_week(n)`: 交易日历辅助，返回每月/周第 n 个(或倒数第 n 个)交易日。
 *   `to_local_time(timestamp) -> pd.Timestamp`: 将 UTC 时间戳转换为本地时间。
@@ -1986,7 +1994,7 @@ print(parse_option_symbol("m2701-C-3100"))
 *   `metrics_df`: 绩效指标表格 (Sharpe, Drawdown 等)。其中交易相关主字段包括 `closed_trade_count`、`execution_count`、`open_position_count`。
 *   `trades_df`: 所有平仓交易记录表格。
 *   `orders_df`: 所有委托记录表格。含 `position_effect`（开平语义）、`reduce_only`、`created_at_iso` / `updated_at_iso`（UTC ISO 串）。
-*   `executions_df`: 所有成交流水表格（优先使用 Rust IPC/dict 快速导出）。含 `position_effect` 与 `timestamp_iso`。
+*   `executions_df`: 所有成交流水表格（优先使用 Rust IPC/dict 快速导出）。含 `position_effect` 与 `timestamp_iso`；`raw_price` 是加滑点、涨跌停与 `bar_hl` 钳制之前的撮合基准价，`price - raw_price` 即这笔成交的滑点，自定义撮合器没有给出、交割与到期等成交为 NaN。
 
 !!! tip "开平语义（`position_effect`）"
     取值为 `auto` / `open` / `close` / `close_today` / `close_yesterday`，与下单

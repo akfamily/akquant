@@ -363,6 +363,9 @@ pub struct Engine {
     /// 行情源里不允许有真实 tick, 于是"当前事件是 tick"即"当前事件是模拟 tick"
     /// (见 [`Engine::on_simulated_tick`])。不进存档。
     pub(crate) simulate_ticks: bool,
+    /// 当前交易日内创建的订单遇到零量 bar 不拒单, 留到该标的下一根有量的 bar 撮合;
+    /// 更早交易日留下的订单照旧拒单。缺省关闭, 零量 bar 一律按停牌拒单。不进存档。
+    pub(crate) keep_orders_on_zero_volume: bool,
     /// simulate_ticks: 在模拟 tick 上创建、终态尚未派发给策略的订单(tick 通道里
     /// 未了结的事)。为空时模拟 tick 步不派发订单回调(spec S8, 见
     /// [`Engine::hold_order_events_on_step`])。不进存档。

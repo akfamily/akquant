@@ -8,7 +8,7 @@ try:
 except metadata.PackageNotFoundError:
     __version__ = "0.0.0+unknown"
 
-__engine_rule_version__ = "2.8.1"  # Increment on behavior-changing updates
+__engine_rule_version__ = "2.9.0"  # Increment on behavior-changing updates
 
 from . import akquant as _akquant
 from . import log as _log
@@ -35,6 +35,7 @@ from .bar_batch import BarBatch
 from .bar_generator import BarGenerator
 from .checkpoint import load_checkpoint, save_checkpoint
 from .config import (
+    CN_STOCK_STAMP_TAX_SCHEDULE,
     BacktestConfig,
     ChinaFuturesConfig,
     ChinaFuturesFeeConfig,
@@ -181,6 +182,7 @@ if hasattr(_akquant, "__all__"):  # noqa: F405
         "ChinaOptionsConfig",
         "ChinaOptionsFeeConfig",
         "ChinaStockConfig",
+        "CN_STOCK_STAMP_TAX_SCHEDULE",
         "PrecomputedIndicator",
         "IndicatorBinding",
         "IndicatorDeclaration",
@@ -297,6 +299,7 @@ else:
         "ChinaOptionsConfig",
         "ChinaOptionsFeeConfig",
         "ChinaStockConfig",
+        "CN_STOCK_STAMP_TAX_SCHEDULE",
         "PrecomputedIndicator",
         "IndicatorBinding",
         "IndicatorDeclaration",

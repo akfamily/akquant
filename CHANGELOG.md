@@ -7,12 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **印花税按成交日查时间表（#527）**：`run_backtest` 新增 `stamp_tax_schedule=[(生效日, 税率), ...]`，每笔卖出按成交日（回测时区下的日期）取生效日不晚于它的最后一项，早于第一项的取第一项。新增常量 `aq.CN_STOCK_STAMP_TAX_SCHEDULE`（2008-09-19 起 0.1%、2023-08-28 起 0.05%，卖出单边）。`stamp_tax_rate` 与 `stamp_tax_schedule` 同时传会报错；`InstrumentConfig.stamp_tax_rate` 按品种覆盖的仍是固定税率；`run_from_checkpoint` 续跑沿用存档里的时间表。ChinaMarket 与 SimpleMarket 都支持；自定义 `MarketModel` 不受影响。
+- **`ChinaStockConfig.slippage_price_bounds`（#530）**：缺省 `"limit_only"` 行为不变；设为 `"bar_hl"` 时，股票/基金 bar 撮合的含滑点成交价钳在当根 `[最低价, 最高价]` 内，窄幅 bar（开盘价等于最高价或最低价）上滑点不再产生当根没有出现过的价格。
+- **`run_backtest(zero_volume_orders="keep_intraday")`（#530）**：下一根 bar 成交的订单遇到该标的的零量 bar 时，缺省（`"reject"`）按停牌拒单，行为不变；设为 `"keep_intraday"` 后，订单在创建的那个交易日内继续挂着，留到下一根有量的 bar 撮合，分钟线上个别分钟没有成交的品种不再丢单，自定义撮合器在零量 bar 上返回 `None` 后也能在下一根 bar 再次撮合。到下一交易日的第一根 bar 仍是零量时拒单，日线上的停牌照旧拒单；当日没等到有量 bar 的 `TimeInForce.Day` 单收盘过期。取值随存档保存，`run_from_checkpoint` 续跑自动沿用。
+- **成交记录带滑点前的基准价 `raw_price`（#530）**：回测内置撮合的 `Trade.raw_price` 与 `executions_df["raw_price"]` 是加滑点、涨跌停与 `bar_hl` 钳制之前的撮合基准价，`price - raw_price` 即这笔成交的滑点。实盘回报、交割与到期、自定义撮合器没有给出时为 `None`（表里为 NaN）。`Trade(...)` 多一个可选的 `raw_price` 参数。
+
 ### Changed
 
+- **流式文件 `DataFeed` 的回测里登记 `schedule_daily` / `schedule_weekly` / `schedule_monthly` 改为报错**：`DataFeed.from_csv` / `from_parquet` 无法枚举数据、推不出交易日列表，此前定时任务被排到真实的今天之后、整场回测静默不触发。现在登记时抛 `RuntimeError`，提示改传 DataFrame 或用 `add_arrays` / `add_bars` 装入。
+- **A 股 `broker_profile` 模板的印花税改为按成交日查表**：`cn_stock_standard`、`cn_stock_t1_low_fee`、`cn_stock_sim_high_slippage` 默认带 `CN_STOCK_STAMP_TAX_SCHEDULE`，2023-08-28 之前的卖出按 0.1%、当日起按 0.05%（此前全程 0.05%）。用这些模板回测 2023-08-28 之前行情的结果会变化（印花税多收一倍）；显式传了 `stamp_tax_rate` 的回测不变。引擎规则版本升至 2.9.0。
 - **全局 `ticks` 滑点按每个标的自己的最小变动价位换算**：`run_backtest(slippage={"type": "ticks", ...})`、`run_from_checkpoint` 续跑与 `run_live` 的 paper 会话此前要求所有标的的 `tick_size` 相同，股票（0.01）与 ETF（0.001）混合的组合直接报 `requires a single shared tick_size`。现在由引擎在撮合时按成交标的的 `tick_size` 换算，例如 2 跳对股票是 0.02 元、对 ETF 是 0.002 元。全部标的 `tick_size` 相同时结果不变。引擎 `set_slippage` 新增 `"ticks"` 类型。
 
 ### Fixed
 
+- **自建 `DataFeed` 下 `schedule_daily` / `schedule_weekly` / `schedule_monthly` 与 `on_cross_section` 不触发（#528）**：传入 `add_arrays` / `add_bars` 装好的 `DataFeed`（以及同时含 `Bar` 与 `Tick` 的列表）时，交易日列表为空，定时任务被排到真实的今天之后、横截面回调没有截面时刻，整场回测都不触发且没有提示。现在从 feed 里尚未投递的 K 线推出交易日与截面时刻，触发日期和时刻与传 DataFrame 一致；`run_from_checkpoint` 续跑段同样生效。
+- **`run_from_checkpoint` 续跑段重新应用 `ChinaStockConfig`**：此前续跑不下发股票/基金的撮合开关，`enforce_tick_size=False`、涨跌停拦截（`enforce_price_limit`）在续跑段静默回到缺省，分段回测与一次跑完的结果不一致。现在配置随存档保存，续跑自动沿用；续跑时传入的 `config.china_stock` 优先。旧存档里没有这份配置，续跑时需要重新传。
 - **滑点大于价格时卖出成交价不再出现 0 或负数**：卖出价现在不低于 1 个 `tick_size`；成交基准价本身低于 1 跳时不低于基准价，不会抬高卖价。只在滑点超过价格的极端设置下生效（例如 1 元固定价差作用在 1 元以下的 ETF 上），正常设置的结果不变。滑点后的成交价仍不按 `tick_size` 取整，按比例设置的小滑点不会被放大或抹掉。引擎规则版本升至 2.8.1。
 
 ## [0.4.24] - 2026-12-15

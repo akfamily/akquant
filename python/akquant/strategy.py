@@ -466,6 +466,9 @@ class Strategy:
     # is_live 的内容: run_live 在任何 on_start 之前写 True、会话结束时写回 False。
     # 与上面的会话句柄分开: 句柄紧贴主循环才挂上(晚于槽位策略的 on_start)。
     _framework_is_live: bool
+    # run_backtest / run_from_checkpoint 写 True: schedule_* 拿不到交易日列表时据此
+    # 报错, 而不是落到实盘的逐次登记(单独构造的实例不受影响)。
+    _framework_in_backtest: bool
     _framework_emit_previous_portfolio_snapshot: bool
     _framework_current_callback: Optional[str]
     _framework_current_order: Optional[Any]
@@ -742,6 +745,7 @@ class Strategy:
         instance._framework_prestart_ctx = None
         instance._framework_live_session = None
         instance._framework_is_live = False
+        instance._framework_in_backtest = False
         instance._framework_previous_account_details = None
         instance._framework_emit_previous_portfolio_snapshot = False
         instance._framework_current_callback = None

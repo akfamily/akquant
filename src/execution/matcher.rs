@@ -43,6 +43,9 @@ pub struct MatchContext<'a> {
     /// 本根 bar 的涨跌停价。仅 `Event::Bar` 且启用了 `ChinaStockConfig`
     /// 的涨跌停拦截时才有值; tick / 定时器事件及未提供涨跌停列的数据为 `None`。
     pub price_limit: Option<PriceLimitSpec>,
+    /// bar 撮合时把含滑点的成交价钳在当根 `[最低价, 最高价]` 内(滑点不产生当根
+    /// 没出现过的价格)。只作用于 `Event::Bar`。
+    pub clamp_slippage_to_bar: bool,
 }
 
 /// 撮合器接口

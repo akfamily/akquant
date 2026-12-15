@@ -10,7 +10,7 @@ def test_streaming_indicator_sink_is_public() -> None:
 
 
 def test_engine_rule_version_is_current() -> None:
-    """规则版本为 2.8.1(全局 ticks 滑点按各标的 tick_size 换算; 卖出滑点价下限 1 跳)."""
+    """规则版本为 2.9.0(A 股模板的印花税按成交日查时间表)."""
     import akquant
 
-    assert akquant.__engine_rule_version__ == "2.8.1"
+    assert akquant.__engine_rule_version__ == "2.9.0"

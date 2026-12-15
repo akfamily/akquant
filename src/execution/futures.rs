@@ -148,6 +148,7 @@ mod tests {
             last_price: None,
             simulated_ticks: false,
             price_limit: None,
+            clamp_slippage_to_bar: false,
         }
     }
 

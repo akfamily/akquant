@@ -43,6 +43,7 @@ from ..akquant import (
 )
 from ..analyzer_plugin import AnalyzerManager, AnalyzerPlugin
 from ..config import (
+    CN_STOCK_STAMP_TAX_SCHEDULE,
     BacktestConfig,
     ChinaFuturesConfig,
     ChinaFuturesInstrumentTemplateConfig,
@@ -1229,6 +1230,26 @@ def _fill_feed_interval_starts(
         feed.fill_interval_starts(inferred)
 
 
+def _feed_event_index(feed: Any) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+    """``DataFeed`` 里尚未投递的 K 线：时间戳（UTC 纳秒，升序）及对应标的编号.
+
+    与 :func:`_sorted_event_index` 同形，供没有数据表的输入（调用方自建的
+    ``DataFeed``、含 Tick 的列表）推交易日与截面时刻；标的只用来分组，给编号即可。
+    流式文件等无法枚举的 feed、或里面没有 K 线时返回 None。
+    """
+    index = feed.pending_bar_index()
+    if index is None:
+        return None
+    ns = np.asarray(index[0], dtype=np.int64)
+    if len(ns) == 0:
+        return None
+    codes = np.asarray(index[1], dtype=np.int64)
+    if bool((ns[1:] < ns[:-1]).any()):
+        order = np.argsort(ns, kind="stable")
+        ns, codes = ns[order], codes[order]
+    return ns, codes
+
+
 def _arrays_interval_starts(
     arrays: Tuple[Any, ...],
     *,
@@ -1785,13 +1806,16 @@ BacktestDataInput = Union[
     DataFeedAdapter,
 ]
 
-# A 股模板: 印花税取 2023-08-28 起的现行税率 0.05%(卖出单边), 回测此前的数据需
-# 显式传 stamp_tax_rate=0.001; 三个模板都按 A 股制度开 T+1。
+# A 股模板: 印花税按成交日查时间表(CN_STOCK_STAMP_TAX_SCHEDULE: 2023-08-28 前
+# 0.1%, 之后 0.05%, 卖出单边); stamp_tax_rate 是时间表里最新一档, 即策略读到的
+# self.stamp_tax_rate。显式传 stamp_tax_rate 时全程用该固定税率、不查表。三个模板
+# 都按 A 股制度开 T+1。
 _BROKER_PROFILE_TEMPLATES: Dict[str, Dict[str, Any]] = {
     "cn_stock_standard": {
         "commission_rate": 0.0003,
         "stamp_tax_rate": 0.0005,
         "transfer_fee_rate": 0.00001,
+        "stamp_tax_schedule": CN_STOCK_STAMP_TAX_SCHEDULE,
         "min_commission": 5.0,
         "slippage": {"type": "percent", "value": 0.0002},
         "volume_limit_pct": 0.2,
@@ -1802,6 +1826,7 @@ _BROKER_PROFILE_TEMPLATES: Dict[str, Dict[str, Any]] = {
         "commission_rate": 0.0002,
         "stamp_tax_rate": 0.0005,
         "transfer_fee_rate": 0.000005,
+        "stamp_tax_schedule": CN_STOCK_STAMP_TAX_SCHEDULE,
         "min_commission": 3.0,
         "slippage": {"type": "percent", "value": 0.0001},
         "volume_limit_pct": 0.25,
@@ -1812,6 +1837,7 @@ _BROKER_PROFILE_TEMPLATES: Dict[str, Dict[str, Any]] = {
         "commission_rate": 0.0003,
         "stamp_tax_rate": 0.0005,
         "transfer_fee_rate": 0.00001,
+        "stamp_tax_schedule": CN_STOCK_STAMP_TAX_SCHEDULE,
         "min_commission": 5.0,
         "slippage": {"type": "percent", "value": 0.001},
         "volume_limit_pct": 0.1,
@@ -2078,6 +2104,9 @@ def _build_resolved_backtest_config(
     history_depth: int,
     resolved_policy: Optional[ResolvedExecutionPolicy],
     risk_config: Optional[RiskConfig] = None,
+    stamp_tax_schedule: Sequence[Tuple[dt_module.date, float]] = (),
+    china_stock: Optional[ChinaStockConfig] = None,
+    zero_volume_orders: str = "reject",
 ) -> Dict[str, Any]:
     """Snapshot-friendly resolved runtime config (issue #282).
 
@@ -2090,12 +2119,17 @@ def _build_resolved_backtest_config(
         "volume_limit_pct": float(volume_limit_pct),
         "commission_policy": dict(commission_policy),
         "stamp_tax_rate": float(stamp_tax_rate),
+        "stamp_tax_schedule": [
+            [day.isoformat(), float(rate)] for day, rate in stamp_tax_schedule
+        ],
         "transfer_fee_rate": float(transfer_fee_rate),
         "min_commission": float(min_commission),
         "t_plus_one": bool(t_plus_one),
         "timezone": str(timezone),
         "history_depth": int(history_depth),
         "risk_config": _risk_config_snapshot(risk_config),
+        "china_stock": asdict(china_stock) if china_stock is not None else None,
+        "zero_volume_orders": str(zero_volume_orders),
     }
     if resolved_policy is not None:
         resolved["fill_policy"] = {
@@ -2285,6 +2319,8 @@ def _accepts_strategy_kwarg(
 _ENGINE_KWARG_NAMES = frozenset(
     {
         "instruments",
+        "stamp_tax_schedule",
+        "zero_volume_orders",
         "asset_type",
         "multiplier",
         "margin_ratio",
@@ -2389,6 +2425,107 @@ def _resolve_broker_profile(profile: Optional[str]) -> Dict[str, Any]:
             f"Unknown broker_profile '{profile}', available profiles: {available}"
         )
     return dict(_BROKER_PROFILE_TEMPLATES[key])
+
+
+def _apply_china_stock_config(
+    engine: Any, china_stock_config: Optional[ChinaStockConfig]
+) -> None:
+    """把股票/基金撮合开关下发给引擎(run_backtest 与续跑共用)."""
+    if china_stock_config is None:
+        return
+    engine.set_stock_validation_options(bool(china_stock_config.enforce_tick_size))
+    if china_stock_config.enforce_price_limit:
+        engine.set_stock_price_limit_options(
+            True,
+            china_stock_config.price_limit_mode,
+            china_stock_config.limit_up_key,
+            china_stock_config.limit_down_key,
+        )
+    if china_stock_config.slippage_price_bounds == "bar_hl":
+        engine.set_stock_slippage_price_bounds(True)
+
+
+def _restore_china_stock_config(saved: Any) -> Optional[ChinaStockConfig]:
+    """用存档快照重建 ``ChinaStockConfig``; 快照缺失或无法识别时为 None(旧存档)."""
+    if not isinstance(saved, dict):
+        return None
+    known = {f.name for f in fields(ChinaStockConfig)}
+    try:
+        return ChinaStockConfig(**{k: v for k, v in saved.items() if k in known})
+    except (TypeError, ValueError):
+        return None
+
+
+def _resolve_zero_volume_orders(value: Any, saved: Any = None) -> str:
+    """``zero_volume_orders`` 的生效值: 显式入参 > 存档(续跑) > ``"reject"``."""
+    resolved = value if value is not None else (saved or "reject")
+    if resolved not in ("reject", "keep_intraday"):
+        raise ValueError(
+            f"zero_volume_orders 须为 'reject' 或 'keep_intraday'，收到 {resolved!r}"
+        )
+    return str(resolved)
+
+
+def _normalize_stamp_tax_schedule(
+    schedule: Any,
+) -> List[Tuple[dt_module.date, float]]:
+    """把印花税时间表整理成按生效日升序的 ``(date, 税率)`` 列表.
+
+    每项是 ``(生效日, 税率)``; 生效日接受 ``"YYYY-MM-DD"`` 字符串、``date``、
+    ``datetime`` 或 ``pd.Timestamp``。生效日重复、税率为负或不是有限数时报错。
+    """
+    entries: List[Tuple[dt_module.date, float]] = []
+    try:
+        items = list(schedule)
+    except TypeError:
+        raise TypeError(
+            "stamp_tax_schedule 应为 (生效日, 税率) 的列表，如 "
+            '[("2008-09-19", 0.001), ("2023-08-28", 0.0005)]'
+        ) from None
+    for item in items:
+        try:
+            effective, rate = item
+            day = pd.Timestamp(effective).date()
+            value = float(rate)
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"stamp_tax_schedule 的每一项应为 (生效日, 税率)，收到 {item!r}"
+            ) from None
+        if pd.isna(pd.Timestamp(effective)) or not np.isfinite(value) or value < 0:
+            raise ValueError(
+                f"stamp_tax_schedule 的生效日须为有效日期、税率须为非负有限数，"
+                f"收到 {item!r}"
+            )
+        entries.append((day, value))
+    days = [day for day, _ in entries]
+    if len(set(days)) != len(days):
+        raise ValueError("stamp_tax_schedule 里有重复的生效日")
+    return sorted(entries)
+
+
+def _resolve_stamp_tax_schedule(
+    schedule: Any,
+    *,
+    rate_explicit: bool,
+    broker_profile_values: Dict[str, Any],
+) -> List[Tuple[dt_module.date, float]]:
+    """决定本次回测用的印花税时间表; 返回空列表表示全程用固定税率.
+
+    优先级: 显式传入的时间表 > 显式传入的固定税率(不查表) > broker_profile 模板
+    的时间表。固定税率与时间表同时显式传入时报错(两者含义冲突)。
+    """
+    if schedule is not None:
+        if rate_explicit:
+            raise ValueError(
+                "stamp_tax_rate 与 stamp_tax_schedule 不能同时传：前者是全程固定"
+                "税率，后者按成交日查表，请只保留一个"
+            )
+        return _normalize_stamp_tax_schedule(schedule)
+    if rate_explicit:
+        return []
+    return _normalize_stamp_tax_schedule(
+        broker_profile_values.get("stamp_tax_schedule") or ()
+    )
 
 
 def _resolve_stock_fee_rules(
@@ -3654,6 +3791,7 @@ def run_backtest(
     volume_limit_pct: Optional[float] = None,
     timezone: Optional[str] = None,
     sessions: Optional[SessionsArg] = None,
+    stamp_tax_schedule: Optional[Sequence[Tuple[Any, float]]] = None,
     trading_calendar: Optional[Iterable[Any]] = None,
     t_plus_one: Optional[bool] = None,
     initialize: Optional[Callable[[Any], None]] = None,
@@ -3716,6 +3854,7 @@ def run_backtest(
     fill_policy: Optional[Union[FillMode, FillPolicy]] = None,
     strict_strategy_params: bool = True,
     simulate_ticks: bool = False,
+    zero_volume_orders: Literal["reject", "keep_intraday"] = "reject",
     run_info: Optional[Mapping[str, Any]] = None,
     pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
     window_preload: Optional[
@@ -3755,7 +3894,15 @@ def run_backtest(
                               {"type": "per_unit", "value": 0.01}。
                               显式传入时优先级高于 commission_rate。
     :param commission_rate: 佣金率 (默认 0.0)
-    :param stamp_tax_rate: 印花税率 (仅卖出, 默认 0.0)
+    :param stamp_tax_rate: 印花税率 (仅卖出, 默认 0.0)。全程固定; 显式传入时不再
+                           按 broker_profile 模板的时间表查。
+    :param stamp_tax_schedule: 印花税时间表 ``[(生效日, 税率), ...]``, 按每笔成交
+                               的成交日(回测时区下的日期)取生效日不晚于它的
+                               最后一项, 早于第一项的取第一项。A 股可传
+                               ``aq.CN_STOCK_STAMP_TAX_SCHEDULE``; A 股
+                               broker_profile 模板默认带它。不能与
+                               ``stamp_tax_rate`` 同时传。按品种配置的
+                               ``InstrumentConfig.stamp_tax_rate`` 仍是固定税率。
     :param transfer_fee_rate: 过户费率 (默认 0.0)
     :param min_commission: 最低佣金 (默认 0.0)
     :param slippage: 滑点策略。必须显式传 dict，如
@@ -3779,6 +3926,12 @@ def run_backtest(
     :param strict_strategy_params: 是否严格校验策略构造参数。True 时若参数不匹配将抛错；
                                    False 时保持兼容行为（忽略未知参数并在失败时
                                    回退无参构造）。
+    :param zero_volume_orders: 下一根 bar 成交的订单遇到该标的零量 bar 时怎么办。
+        ``"reject"``(缺省)按停牌拒单。``"keep_intraday"``: 订单创建的那个交易日内
+        继续挂着, 留到下一根有量的 bar 撮合(分钟线上个别分钟没有成交的品种用它);
+        到下一交易日的第一根 bar 仍是零量时拒单, 所以日线上的停牌仍然拒单。当日
+        一直没等到有量 bar 的订单按有效期处理: ``TimeInForce.Day`` 收盘过期, GTC
+        留到下一交易日。该标的完全没有行情的时间片两种取值都拒单。
     :param simulate_ticks: 回测数据只有 K 线时, 把每根 K 线拆成四个模拟 tick
         (开盘价、两个极值、收盘价)驱动 ``on_tick``。``on_tick`` 里下的单按模拟
         tick 撮合; ``on_bar`` 等处下的单仍按 K 线撮合, 结果与关闭时相同。数据里
@@ -3971,6 +4124,7 @@ def run_backtest(
         strategy_loader=strategy_loader,
         strategy_loader_options=strategy_loader_options,
     )
+    stamp_tax_rate_explicit = stamp_tax_rate is not None
     broker_profile_values = _resolve_broker_profile(broker_profile)
     if broker_profile_values:
         if initial_cash is None:
@@ -4090,6 +4244,14 @@ def run_backtest(
         broker_profile_values=broker_profile_values,
         strategy_config=strategy_config,
     )
+    resolved_stamp_tax_schedule = _resolve_stamp_tax_schedule(
+        stamp_tax_schedule,
+        rate_explicit=stamp_tax_rate_explicit,
+        broker_profile_values=broker_profile_values,
+    )
+    if resolved_stamp_tax_schedule:
+        # 固定税率取时间表最新一档: 策略读到的 self.stamp_tax_rate 即现行税率
+        stamp_tax_rate = resolved_stamp_tax_schedule[-1][1]
     commission_policy = resolved_commission_policy
     commission_rate = (
         float(commission_policy["value"])
@@ -5228,8 +5390,14 @@ def run_backtest(
     calendar_adjustments: Optional[
         Tuple[List[dt_module.date], List[dt_module.date]]
     ] = None
-    if data_map_for_indicators:
-        event_index = _sorted_event_index(data_map_for_indicators)
+    # 没有数据表的输入（自建 DataFeed、含 Tick 的列表）从 feed 里读 K 线索引，
+    # 否则交易日列表为空、schedule_* 与 on_cross_section 都无从登记。
+    event_index = (
+        _sorted_event_index(data_map_for_indicators)
+        if data_map_for_indicators
+        else _feed_event_index(feed)
+    )
+    if data_map_for_indicators or event_index is not None:
         if calendar_days is None and event_index is not None:
             calendar_adjustments = _calendar_adjustments_from_data(
                 event_index[0], session_resolver, timezone
@@ -5258,6 +5426,7 @@ def run_backtest(
     cast(Any, engine).active_start_time_ns = active_start_time_ns
     for current_strategy in all_strategy_instances:
         setattr(current_strategy, "_engine", engine)
+        setattr(current_strategy, "_framework_in_backtest", True)
     _prime_framework_cross_section_timers(all_strategy_instances, engine)
     if analyzer_manager.plugins:
         analyzer_manager.on_start(
@@ -5530,6 +5699,12 @@ def run_backtest(
         cast(Any, engine).set_strategy_risk_cooldown_bars(normalized_cooldown_bars)
     if history_depth > 0:
         engine.set_history_depth(history_depth)
+    zero_volume_orders = cast(
+        Literal["reject", "keep_intraday"],
+        _resolve_zero_volume_orders(zero_volume_orders),
+    )
+    if zero_volume_orders == "keep_intraday":
+        cast(Any, engine).set_keep_orders_on_zero_volume(True)
     if simulate_ticks:
         engine.set_simulate_ticks(True)
         logger.info(
@@ -5702,6 +5877,9 @@ def run_backtest(
         engine.set_stock_fee_rules(
             commission_rate, stamp_tax_rate, transfer_fee_rate, min_commission
         )
+    if resolved_stamp_tax_schedule:
+        # 须在选定市场与下发固定费率之后: 切换市场会重置股票费率配置
+        cast(Any, engine).set_stock_stamp_tax_schedule(resolved_stamp_tax_schedule)
 
     # Configure Execution parameters
     if (
@@ -5822,28 +6000,7 @@ def run_backtest(
                     )
                     break
 
-    if china_stock_config is not None:
-        if hasattr(engine, "set_stock_validation_options"):
-            cast(Any, engine).set_stock_validation_options(
-                bool(china_stock_config.enforce_tick_size),
-            )
-        else:
-            logger.warning(
-                "set_stock_validation_options is not available in current engine binary"
-            )
-        if china_stock_config.enforce_price_limit:
-            if hasattr(engine, "set_stock_price_limit_options"):
-                cast(Any, engine).set_stock_price_limit_options(
-                    True,
-                    china_stock_config.price_limit_mode,
-                    china_stock_config.limit_up_key,
-                    china_stock_config.limit_down_key,
-                )
-            else:
-                logger.warning(
-                    "set_stock_price_limit_options is not available "
-                    "in current engine binary"
-                )
+    _apply_china_stock_config(engine, china_stock_config)
 
     # Apply Risk Config
 
@@ -6494,6 +6651,9 @@ def run_backtest(
         volume_limit_pct=volume_limit_pct,
         commission_policy=commission_policy,
         stamp_tax_rate=stamp_tax_rate,
+        stamp_tax_schedule=resolved_stamp_tax_schedule,
+        china_stock=china_stock_config,
+        zero_volume_orders=zero_volume_orders,
         transfer_fee_rate=transfer_fee_rate,
         min_commission=min_commission,
         t_plus_one=t_plus_one,
@@ -7457,12 +7617,22 @@ def run_from_checkpoint(
         )
         warnings.warn(warning_message, RuntimeWarning, stacklevel=2)
         logger.warning(warning_message)
-    if data_map_for_indicators:
+    for current_strategy in all_strategy_instances:
+        setattr(current_strategy, "_framework_in_backtest", True)
+    resume_event_index = (
+        _sorted_event_index(data_map_for_indicators)
+        if data_map_for_indicators
+        else (_feed_event_index(feed) if feed is not None else None)
+    )
+    if data_map_for_indicators or resume_event_index is not None:
         (
             all_dates,
             day_cross_section_timestamps,
         ) = _build_session_trading_days(
-            data_map_for_indicators, session_resolver, timezone_name
+            data_map_for_indicators,
+            session_resolver,
+            timezone_name,
+            resume_event_index,
         )
 
         for current_strategy in all_strategy_instances:
@@ -7892,6 +8062,20 @@ def run_from_checkpoint(
         broker_profile_values=broker_profile_values,
         strategy_config=strategy_config,
     )
+    # 印花税时间表优先级：显式入参 > 显式固定税率（不查表）> 存档 > 模板。
+    resume_rate_explicit = (
+        kwargs.get("stamp_tax_rate", kwargs.get("stamp_tax")) is not None
+    )
+    resume_schedule_input = kwargs.get("stamp_tax_schedule")
+    if resume_schedule_input is None and not resume_rate_explicit:
+        resume_schedule_input = restored_backtest_config.get("stamp_tax_schedule")
+    resolved_stamp_tax_schedule = _resolve_stamp_tax_schedule(
+        resume_schedule_input,
+        rate_explicit=resume_rate_explicit,
+        broker_profile_values=broker_profile_values,
+    )
+    if resolved_stamp_tax_schedule:
+        stamp_tax = resolved_stamp_tax_schedule[-1][1]
     # T+1 优先级：显式入参 > 存档已解析配置 > broker_profile 模板 > 按快照推断。
     # 存档没带 config= 时不含已解析配置，若快照中有 T+1 冻结持仓（多头持仓大于
     # 可用持仓）即视为原来开着 T+1；否则续跑会退回 SimpleMarket，次日也不再
@@ -7987,6 +8171,23 @@ def run_from_checkpoint(
         )
         engine.set_stock_fee_rules(commission, stamp_tax, transfer_fee, min_commission)
         logger.info(f"Re-configured market fees: comm={commission}, stamp={stamp_tax}")
+    if resolved_stamp_tax_schedule:
+        cast(Any, engine).set_stock_stamp_tax_schedule(resolved_stamp_tax_schedule)
+    # 零量 bar 的处理同样不在引擎状态里: 本次传入的优先, 否则沿用存档。
+    resume_zero_volume_orders = _resolve_zero_volume_orders(
+        kwargs.get("zero_volume_orders"),
+        restored_backtest_config.get("zero_volume_orders"),
+    )
+    if resume_zero_volume_orders == "keep_intraday":
+        cast(Any, engine).set_keep_orders_on_zero_volume(True)
+    # 股票/基金撮合开关(tick 校验、涨跌停拦截、滑点边界)引擎状态不保留, 续跑须重新
+    # 下发: 本次传入的 config.china_stock 优先, 否则沿用存档。
+    resume_china_stock_config = config.china_stock if config is not None else None
+    if resume_china_stock_config is None:
+        resume_china_stock_config = _restore_china_stock_config(
+            restored_backtest_config.get("china_stock")
+        )
+    _apply_china_stock_config(engine, resume_china_stock_config)
     _apply_fund_fee_rules(
         engine,
         commission_policy=resolved_commission_policy,
@@ -8349,6 +8550,9 @@ def run_from_checkpoint(
         volume_limit_pct=warm_start_volume_limit,
         commission_policy=resolved_commission_policy,
         stamp_tax_rate=stamp_tax,
+        stamp_tax_schedule=resolved_stamp_tax_schedule,
+        china_stock=resume_china_stock_config,
+        zero_volume_orders=resume_zero_volume_orders,
         transfer_fee_rate=transfer_fee,
         min_commission=min_commission,
         t_plus_one=bool(t_plus_one),

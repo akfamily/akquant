@@ -214,7 +214,7 @@ Template parameter details (current built-in values):
 | `cn_stock_t1_low_fee` | 0.0002 | 0.0005 | 0.000005 | 3.0 | 0.0001 | 0.25 | 100 | True |
 | `cn_stock_sim_high_slippage` | 0.0003 | 0.0005 | 0.00001 | 5.0 | 0.001 | 0.1 | 100 | True |
 
-> Stamp tax uses the rate in force since 2023-08-28, 0.05% (it was 0.1% before; the templates previously used the old rate). For data before 2023-08-28 pass `stamp_tax_rate=0.001`. All three templates enable T+1 (previously they did not, so same-day round trips were allowed); pass `t_plus_one=False` to turn it off.
+> Stamp tax is looked up by the trade date of each sell in `aq.CN_STOCK_STAMP_TAX_SCHEDULE`: 0.1% before 2023-08-28 and 0.05% from that day on, so backtests spanning the change need no manual split. The schedule starts at 2008-09-19 (when the tax became sell-side only); earlier trades are charged 0.1% on sells, and the two-sided tax of those years is not modelled. Passing `stamp_tax_rate` explicitly fixes the rate for the whole run and disables the lookup; pass `stamp_tax_schedule=[(effective_date, rate), ...]` for a custom schedule (it cannot be combined with `stamp_tax_rate`). All three templates enable T+1 (previously they did not, so same-day round trips were allowed); pass `t_plus_one=False` to turn it off.
 >
 > Since 0.3.74, `volume_limit_pct=0.25` of `cn_stock_t1_low_fee` actually takes effect (it was previously skipped by a default-value check). For `cn_stock_standard` (0.2) and `cn_stock_sim_high_slippage` (0.1), capped fills are now also floored to whole lots by `lot_size`.
 

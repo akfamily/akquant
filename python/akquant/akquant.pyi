@@ -1046,6 +1046,17 @@ class Engine:
         """
         ...
 
+    def set_keep_orders_on_zero_volume(self, enabled: bool) -> None:
+        r"""
+        零量 bar 上排队的订单是否继续挂着.
+
+        缺省(关闭)按停牌处理: 下一根 bar 成交的订单遇到该标的的零量 bar 被拒。
+        打开后, 当前交易日内创建的订单留到下一根有量的 bar 撮合; 更早交易日留下的
+        订单照旧拒单。该标的完全没有行情的时间片不受影响, 仍然拒单。
+
+        :param enabled: 是否继续挂着
+        """
+
     def set_simulate_ticks(self, enabled: bool) -> None:
         r"""
         回测用 K 线模拟 tick 的开关.
@@ -1320,6 +1331,29 @@ class Engine:
         设置股票/基金撮合前校验开关.
 
         :param enforce_tick_size: 是否启用最小变动价位校验
+        """
+        ...
+
+    def set_stock_stamp_tax_schedule(
+        self,
+        schedule: typing.Sequence[typing.Tuple[datetime.date, float]],
+    ) -> None:
+        r"""
+        设置股票印花税时间表.
+
+        按成交日(引擎时区下的日期)取税率: 取生效日不晚于成交日的最后一项, 早于
+        第一项的取第一项。空表即只用 ``set_stock_fee_rules`` 给的固定税率。须在
+        ``use_china_market`` / ``use_simple_market`` 之后调用(切换市场会重置)。
+
+        :param schedule: ``(生效日, 税率)`` 列表, 顺序不限
+        """
+        ...
+
+    def set_stock_slippage_price_bounds(self, clamp_to_bar: bool) -> None:
+        r"""
+        设置股票/基金含滑点成交价的边界.
+
+        :param clamp_to_bar: 为真时 bar 撮合的成交价钳在当根 ``[最低价, 最高价]`` 内
         """
         ...
 
@@ -3725,6 +3759,7 @@ class Trade:
     commission: float
     position_effect: akquant.PositionEffect
     owner_strategy_id: typing.Optional[str]
+    raw_price: typing.Optional[float]
     def __new__(
         cls,
         id: str,
@@ -3738,6 +3773,7 @@ class Trade:
         bar_index: int,
         position_effect: typing.Optional[akquant.PositionEffect] = ...,
         owner_strategy_id: typing.Optional[str] = ...,
+        raw_price: typing.Any = ...,
     ) -> "Trade": ...
     def __repr__(self) -> str: ...
     def __reduce__(self) -> tuple[typing.Any, ...]: ...

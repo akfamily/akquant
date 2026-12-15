@@ -206,6 +206,26 @@ impl MarketManager {
         self.model = self.config.create_model();
     }
 
+    /// 设置股票印花税时间表: 按成交日取税率, 空表即只用固定税率。
+    ///
+    /// :param schedule: `(生效日, 税率)` 列表, 顺序不限
+    pub fn set_stock_stamp_tax_schedule(&mut self, schedule: Vec<(chrono::NaiveDate, f64)>) {
+        let mut entries: Vec<(chrono::NaiveDate, Decimal)> = schedule
+            .into_iter()
+            .map(|(date, rate)| (date, Decimal::from_f64(rate).unwrap_or(Decimal::ZERO)))
+            .collect();
+        entries.sort_by_key(|(date, _)| *date);
+        match &mut self.config {
+            MarketConfig::China(c) => {
+                c.stock
+                    .get_or_insert_with(stock::StockConfig::default)
+                    .stamp_tax_schedule = entries;
+            }
+            MarketConfig::Simple(c) => c.stamp_tax_schedule = entries,
+        }
+        self.model = self.config.create_model();
+    }
+
     /// 设置期货费率规则
     ///
     /// :param commission_rate: 佣金率 (如 0.0001)

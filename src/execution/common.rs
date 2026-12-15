@@ -85,6 +85,16 @@ impl CommonMatcher {
         }
     }
 
+    /// 按配置把含滑点的成交价钳在当根 `[最低价, 最高价]` 内: 滑点只能把价格推到
+    /// 当根出现过的最不利价, 不产生当根没有成交过的价格。最高最低价不合法
+    /// (最低价高于最高价)时不钳。
+    fn clamp_to_bar_range(bar: &crate::model::Bar, price: Decimal, ctx: &MatchContext) -> Decimal {
+        if !ctx.clamp_slippage_to_bar || bar.low > bar.high {
+            return price;
+        }
+        price.clamp(bar.low, bar.high)
+    }
+
     /// 涨跌停撮合: 返回钳制到板内的成交价, 本根 bar 不允许该方向成交时返回 `None`。
     ///
     /// 先按买卖方向把成交价钳回 `[跌停价, 涨停价]`(滑点不应产生板外成交价),
@@ -406,8 +416,10 @@ impl CommonMatcher {
 
                 // 4. 涨跌停拦截: 先把滑点后的成交价钳制回板内, 再判定是否被板拦住。
                 //    被拦住时不拒单、不成交, 订单保留(下方按 TIF 撤销 IOC/FOK)。
+                let raw_price = execute_price;
                 let execute_price = execute_price.and_then(|price| {
                     let slipped = Self::apply_slippage(order, price, ctx);
+                    let slipped = Self::clamp_to_bar_range(bar, slipped, ctx);
                     Self::apply_price_limit(order, bar, slipped, ctx)
                 });
 
@@ -488,6 +500,7 @@ impl CommonMatcher {
                             timestamp: bar.timestamp,
                             bar_index,
                             owner_strategy_id: order.owner_strategy_id.clone(),
+                            raw_price,
                         };
                         return Some(Event::ExecutionReport(order.clone(), Some(trade)));
                     }
@@ -593,6 +606,7 @@ impl CommonMatcher {
                             timestamp: tick.timestamp,
                             bar_index,
                             owner_strategy_id: order.owner_strategy_id.clone(),
+                            raw_price: Some(price),
                         };
                         return Some(Event::ExecutionReport(order.clone(), Some(trade)));
                     }
@@ -673,6 +687,7 @@ impl CommonMatcher {
                             timestamp: execution_timestamp,
                             bar_index,
                             owner_strategy_id: order.owner_strategy_id.clone(),
+                            raw_price: Some(price),
                         };
                         return Some(Event::ExecutionReport(order.clone(), Some(trade)));
                     }
