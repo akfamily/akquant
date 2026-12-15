@@ -118,6 +118,22 @@ def _needs_portfolio_update(strategy: Any) -> bool:
     return cached
 
 
+def wants_bar_callback(strategy: Any) -> bool:
+    """是否逐 bar 派发用户 ``on_bar``(按类判定, 结果缓存).
+
+    未重写时基类是空实现, 派发只剩 ``call_user_callback`` 的框架记账, 可直接跳过.
+    实例级赋值(``strategy.on_bar = fn``)按类判定看不到, 每次补查一次实例字典,
+    与 ``getattr(strategy, "on_bar")`` 的派发口径保持一致。
+    """
+    cached = strategy.__dict__.get("_framework_wants_bar_callback")
+    if cached is None:
+        cached = _strategy_overrides_callback(strategy, "on_bar")
+        strategy._framework_wants_bar_callback = cached
+    if cached:
+        return True
+    return "on_bar" in strategy.__dict__
+
+
 def _build_pre_open_event(
     strategy: Any,
     trading_date: Any,

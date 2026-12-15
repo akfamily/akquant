@@ -20,6 +20,7 @@ from .strategy_framework_hooks import (
     is_lifecycle_payload,
     mark_portfolio_dirty,
     register_cross_section_timers,
+    wants_bar_callback,
 )
 from .strategy_ml import (
     activate_pending_model,
@@ -294,7 +295,8 @@ def on_bar_event(strategy: Any, bar: Bar, ctx: StrategyContext) -> None:
 
     if in_batch:
         mark_bar_ready(strategy, bar)
-    call_user_callback(strategy, "on_bar", bar, payload=bar)
+    if wants_bar_callback(strategy):
+        call_user_callback(strategy, "on_bar", bar, payload=bar)
     if in_batch:
         flush_if_complete(strategy)
     if should_train:
