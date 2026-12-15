@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.25] - 2026-12-15
+
 ### Added
 
 - **印花税按成交日查时间表（#527）**：`run_backtest` 新增 `stamp_tax_schedule=[(生效日, 税率), ...]`，每笔卖出按成交日（回测时区下的日期）取生效日不晚于它的最后一项，早于第一项的取第一项。新增常量 `aq.CN_STOCK_STAMP_TAX_SCHEDULE`（2008-09-19 起 0.1%、2023-08-28 起 0.05%，卖出单边）。`stamp_tax_rate` 与 `stamp_tax_schedule` 同时传会报错；`InstrumentConfig.stamp_tax_rate` 按品种覆盖的仍是固定税率；`run_from_checkpoint` 续跑沿用存档里的时间表。ChinaMarket 与 SimpleMarket 都支持；自定义 `MarketModel` 不受影响。
