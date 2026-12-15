@@ -44,7 +44,27 @@ impl CommonMatcher {
         )
     }
 
+    /// 按订单覆盖或引擎滑点模型计算成交价, 不按 tick 取整。
+    ///
+    /// 卖出价有下限: 基准价为正时, 滑点后不低于 `min(基准价, 1 个 tick)`,
+    /// 避免滑点大于价格时出现 0 或负的成交价; 基准价本身低于 1 跳时不抬高卖价。
+    /// 基准价不为正(如负价期货)时不设下限。
     fn apply_slippage(order: &Order, base_price: Decimal, ctx: &MatchContext) -> Decimal {
+        let tick_size = ctx.instrument.tick_size();
+        let slipped = Self::slipped_price(order, base_price, ctx, tick_size);
+        if order.side == OrderSide::Sell && base_price > Decimal::ZERO {
+            slipped.max(base_price.min(tick_size))
+        } else {
+            slipped
+        }
+    }
+
+    fn slipped_price(
+        order: &Order,
+        base_price: Decimal,
+        ctx: &MatchContext,
+        tick_size: Decimal,
+    ) -> Decimal {
         let override_type = order
             .slippage_type_override
             .as_ref()
@@ -61,7 +81,7 @@ impl CommonMatcher {
             },
             _ => ctx
                 .slippage
-                .calculate_price(base_price, order.quantity, order.side),
+                .calculate_price(base_price, order.quantity, order.side, tick_size),
         }
     }
 

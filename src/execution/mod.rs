@@ -16,7 +16,7 @@ pub use matcher::ExecutionMatcher;
 pub use python::PyExecutionMatcher;
 pub use realtime::RealtimeExecutionClient;
 pub use simulated::SimulatedExecutionClient;
-pub use slippage::{FixedSlippage, PercentSlippage, SlippageModel, ZeroSlippage};
+pub use slippage::{FixedSlippage, PercentSlippage, SlippageModel, TickSlippage, ZeroSlippage};
 
 use crate::context::EngineContext;
 use crate::event::Event;

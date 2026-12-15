@@ -258,21 +258,48 @@ def test_invalid_paper_params_rejected(
         )
 
 
-def test_ticks_slippage_requires_single_tick_size() -> None:
-    """Ticks 滑点要求所有标的 tick_size 相同(与回测同规则)."""
-    with pytest.raises(ValueError, match="tick_size"):
-        run_live(
-            strategy_cls=_BuyThenSell(),
-            instruments=[
-                _instrument("PAPER_A", AssetType.Stock, 0.01),
-                _instrument("PAPER_B", AssetType.Stock, 0.001),
-            ],
-            broker="replay",
-            trading_mode="paper",
-            gateway_options={"bars": _bars("PAPER_A", _DAY1)},
-            duration="60s",
-            slippage={"type": "ticks", "value": 1},
-        )
+class _BuyEachSymbol(Strategy):
+    """每个标的首根 bar 买入 100 股."""
+
+    def __init__(self) -> None:
+        """记录成交."""
+        self.trades: List[Any] = []
+        self._bought: set = set()
+
+    def on_bar(self, bar: Bar) -> None:
+        """每个标的只买一次."""
+        if bar.symbol not in self._bought:
+            self._bought.add(bar.symbol)
+            self.buy(bar.symbol, 100)
+
+    def on_trade(self, trade: Any) -> None:
+        """记录成交."""
+        self.trades.append(trade)
+
+
+def test_ticks_slippage_uses_each_instrument_tick_size() -> None:
+    """Ticks 滑点按各标的自己的 tick_size 换算(与回测同规则), 不要求 tick_size 相同."""
+    strat = _BuyEachSymbol()
+    bars = sorted(
+        _bars("PAPER_A", _DAY1) + _bars("PAPER_B", _DAY1),
+        key=lambda b: (b.timestamp, b.symbol),
+    )
+    run_live(
+        strategy_cls=strat,
+        instruments=[
+            _instrument("PAPER_A", AssetType.Stock, 0.01),
+            _instrument("PAPER_B", AssetType.Fund, 0.001),
+        ],
+        broker="replay",
+        trading_mode="paper",
+        gateway_options={"bars": bars},
+        cash=10_000_000.0,
+        show_progress=False,
+        duration="60s",
+        slippage={"type": "ticks", "value": 1},
+    )
+    prices = {t.symbol: float(t.price) for t in strat.trades}
+    assert prices == pytest.approx({"PAPER_A": 10.01, "PAPER_B": 10.001})
 
 
 def test_partial_fees_keep_stamp_and_min_defaults() -> None:

@@ -614,7 +614,7 @@ mod tests {
     // --- 涨跌停撮合拦截(#504) ---
 
     use crate::execution::matcher::{PriceLimitMode, PriceLimitSpec};
-    use crate::execution::slippage::PercentSlippage;
+    use crate::execution::slippage::{FixedSlippage, PercentSlippage};
 
     fn price_bar(open: Decimal, high: Decimal, low: Decimal, close: Decimal) -> Event {
         Event::Bar(crate::model::Bar {
@@ -779,6 +779,40 @@ mod tests {
             panic!("一字板以外的 bar 应可成交");
         };
         assert_eq!(t.price, dec!(110));
+    }
+
+    #[test]
+    fn test_sell_slippage_is_floored_at_one_tick() {
+        // 固定价差 1 元作用在 0.5 元的卖单上: 不出现 0 或负价, 下限为 1 个最小变动价位
+        let matcher = StockMatcher::default();
+        let mut order = market_order(OrderSide::Sell);
+        let instr = create_instrument();
+        let event = price_bar(dec!(0.5), dec!(0.5), dec!(0.5), dec!(0.5));
+        let mut ctx = close_ctx(&event, &instr, None);
+        let slippage = FixedSlippage { delta: dec!(1) };
+        ctx.slippage = &slippage;
+        let res = matcher.match_order(&mut order, &ctx);
+        let Some(Event::ExecutionReport(_, Some(t))) = res else {
+            panic!("卖单应成交");
+        };
+        assert_eq!(t.price, dec!(0.01));
+    }
+
+    #[test]
+    fn test_sell_floor_never_raises_price_above_base() {
+        // 成交基准价本身低于 1 跳(0.005 < 0.01)时, 下限取基准价, 不把卖价抬高
+        let matcher = StockMatcher::default();
+        let mut order = market_order(OrderSide::Sell);
+        let instr = create_instrument();
+        let event = price_bar(dec!(0.005), dec!(0.005), dec!(0.005), dec!(0.005));
+        let mut ctx = close_ctx(&event, &instr, None);
+        let slippage = FixedSlippage { delta: dec!(1) };
+        ctx.slippage = &slippage;
+        let res = matcher.match_order(&mut order, &ctx);
+        let Some(Event::ExecutionReport(_, Some(t))) = res else {
+            panic!("卖单应成交");
+        };
+        assert_eq!(t.price, dec!(0.005));
     }
 
     #[test]

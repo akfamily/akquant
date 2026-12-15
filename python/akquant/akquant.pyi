@@ -1433,8 +1433,9 @@ class Engine:
         r"""
         设置滑点模型.
 
-        :param type: 滑点类型 ("fixed" 或 "percent")
-        :param value: 滑点值 (固定金额 或 百分比如 0.001)
+        :param type: 滑点类型 ("fixed"、"percent"、"ticks" 或 "zero")
+        :param value: 滑点值 (固定金额、比例如 0.001、或跳数; "ticks" 按各标的
+                      自己的 tick_size 换算)
         """
         ...
 

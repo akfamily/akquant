@@ -1728,8 +1728,9 @@ impl Engine {
 
     /// 设置滑点模型
     ///
-    /// :param type: 滑点类型 ("fixed" 或 "percent")
-    /// :param value: 滑点值 (固定金额 或 百分比如 0.001)
+    /// :param type: 滑点类型 ("fixed"、"percent"、"ticks" 或 "zero")
+    /// :param value: 滑点值 (固定金额、比例如 0.001、或跳数; "ticks" 按各标的
+    ///               自己的 tick_size 换算)
     fn set_slippage(&mut self, type_: String, value: f64) -> PyResult<()> {
         let val = Decimal::from_f64(value).unwrap_or(Decimal::ZERO);
         match type_.as_str() {
@@ -1741,13 +1742,17 @@ impl Engine {
                 self.execution_model
                     .set_slippage_model(Box::new(crate::execution::PercentSlippage { rate: val }));
             }
+            "ticks" => {
+                self.execution_model
+                    .set_slippage_model(Box::new(crate::execution::TickSlippage { ticks: val }));
+            }
             "zero" | "none" => {
                 self.execution_model
                     .set_slippage_model(Box::new(crate::execution::ZeroSlippage));
             }
             _ => {
                 return Err(PyValueError::new_err(
-                    "Invalid slippage type. Use 'fixed', 'percent', or 'zero'",
+                    "Invalid slippage type. Use 'fixed', 'percent', 'ticks', or 'zero'",
                 ));
             }
         }

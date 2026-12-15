@@ -2774,7 +2774,6 @@ def _normalize_strategy_slippage_map(
             raw_slippage,
             logger=logger,
             scope=f"strategy_slippage[{strategy_key_str}]",
-            resolve_ticks=False,
         )
     unknown_keys = sorted(set(normalized.keys()).difference(set(configured_slot_ids)))
     if unknown_keys:
@@ -2798,7 +2797,6 @@ def _build_instrument_slippage_map(
             raw,
             logger=logger,
             scope=f"InstrumentConfig[{symbol}].slippage",
-            resolve_ticks=False,
         )
     return result or None
 
@@ -3560,11 +3558,14 @@ def _warn_unmatched_instrument_config(
 def _normalize_slippage_policy(
     slippage: SlippageInput,
     *,
-    instrument_snapshots: Optional[Dict[str, InstrumentSnapshot]] = None,
     logger: Optional[logging.Logger] = None,
     scope: str = "Global",
-    resolve_ticks: bool = True,
 ) -> SlippagePolicy:
+    """校验并归一滑点配置.
+
+    ``ticks`` 原样保留, 由引擎按每个成交标的自己的 tick_size 换算(订单级在下单时
+    按该标的换算), 不要求组合内各标的 tick_size 相同。
+    """
     if slippage is None:
         return {"type": "zero", "value": 0.0}
     if isinstance(slippage, (int, float)):
@@ -3581,31 +3582,8 @@ def _normalize_slippage_policy(
         raise ValueError(f"{scope} slippage.value must be a number >= 0") from None
     if value < 0:
         raise ValueError(f"{scope} slippage.value must be >= 0")
-    if raw_type in {"percent", "fixed"}:
+    if raw_type in {"percent", "fixed", "ticks"}:
         return {"type": raw_type, "value": value}
-    if raw_type == "ticks":
-        if not resolve_ticks:
-            return {"type": "ticks", "value": value}
-        if not instrument_snapshots:
-            raise ValueError(
-                f"{scope} slippage.type='ticks' requires instrument configuration"
-            )
-        tick_sizes = {
-            float(snapshot.tick_size)
-            for snapshot in instrument_snapshots.values()
-            if snapshot.tick_size is not None
-        }
-        if not tick_sizes:
-            raise ValueError(
-                f"{scope} slippage.type='ticks' requires at least one tick_size"
-            )
-        if len(tick_sizes) != 1:
-            raise ValueError(
-                f"{scope} slippage.type='ticks' requires a single shared tick_size "
-                "across all effective instruments"
-            )
-        tick_size = next(iter(tick_sizes))
-        return {"type": "fixed", "value": value * tick_size}
     raise ValueError(
         f"{scope} slippage.type must be one of: percent, fixed, ticks, zero"
     )
@@ -4587,7 +4565,6 @@ def run_backtest(
         current_strategy._set_instrument_snapshots(preliminary_snapshots)
     normalized_global_slippage = _normalize_slippage_policy(
         slippage,
-        instrument_snapshots=preliminary_snapshots,
         logger=logger,
         scope="Global",
     )
@@ -8044,7 +8021,6 @@ def run_from_checkpoint(
         )
     normalized_global_slippage = _normalize_slippage_policy(
         warm_start_slippage,
-        instrument_snapshots=merged_instrument_snapshots,
         logger=logger,
         scope="Global",
     )

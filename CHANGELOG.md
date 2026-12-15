@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **全局 `ticks` 滑点按每个标的自己的最小变动价位换算**：`run_backtest(slippage={"type": "ticks", ...})`、`run_from_checkpoint` 续跑与 `run_live` 的 paper 会话此前要求所有标的的 `tick_size` 相同，股票（0.01）与 ETF（0.001）混合的组合直接报 `requires a single shared tick_size`。现在由引擎在撮合时按成交标的的 `tick_size` 换算，例如 2 跳对股票是 0.02 元、对 ETF 是 0.002 元。全部标的 `tick_size` 相同时结果不变。引擎 `set_slippage` 新增 `"ticks"` 类型。
+
+### Fixed
+
+- **滑点大于价格时卖出成交价不再出现 0 或负数**：卖出价现在不低于 1 个 `tick_size`；成交基准价本身低于 1 跳时不低于基准价，不会抬高卖价。只在滑点超过价格的极端设置下生效（例如 1 元固定价差作用在 1 元以下的 ETF 上），正常设置的结果不变。滑点后的成交价仍不按 `tick_size` 取整，按比例设置的小滑点不会被放大或抹掉。引擎规则版本升至 2.8.1。
+
 ## [0.4.24] - 2026-12-15
 
 ### Changed

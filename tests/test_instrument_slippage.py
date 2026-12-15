@@ -82,3 +82,69 @@ def test_order_slippage_beats_instrument() -> None:
 def test_ticks_slippage_uses_instrument_tick() -> None:
     """Ticks 类型品种滑点按该标的 tick_size 换算(股票 tick 0.01, 3 跳 = 0.03)."""
     assert _fill_price({"type": "ticks", "value": 3}) == pytest.approx(100.03)
+
+
+class _BuyEachOnce(Strategy):
+    def on_bar(self, bar: Bar) -> None:
+        if self.get_position(bar.symbol) == 0 and not self.get_open_orders(bar.symbol):
+            self.buy(symbol=bar.symbol, quantity=100)
+
+
+def test_global_ticks_slippage_uses_each_instrument_tick() -> None:
+    """全局 ticks 滑点按各标的自己的 tick_size 换算, 混合股票(0.01)与 ETF(0.001)."""
+    data = pd.concat([_bars(), _bars().assign(symbol="B")], ignore_index=True)
+    config = akquant.BacktestConfig(
+        strategy_config=akquant.StrategyConfig(initial_cash=1_000_000.0),
+        instruments_config=[
+            akquant.InstrumentConfig(symbol="A", asset_type="STOCK", tick_size=0.01),
+            akquant.InstrumentConfig(symbol="B", asset_type="FUND", tick_size=0.001),
+        ],
+    )
+    result = akquant.run_backtest(
+        data=data,
+        strategy=_BuyEachOnce,
+        config=config,
+        slippage={"type": "ticks", "value": 2},
+        show_progress=False,
+    )
+    filled = result.orders_df[result.orders_df["filled_quantity"] > 0]
+    prices = filled.groupby("symbol")["avg_price"].first()
+    assert float(prices["A"]) == pytest.approx(100.02)
+    assert float(prices["B"]) == pytest.approx(100.002)
+
+
+class _BuyThenSellWithSlippage(Strategy):
+    def on_bar(self, bar: Bar) -> None:
+        if self.get_open_orders(bar.symbol):
+            return
+        if self.get_position(bar.symbol) == 0:
+            if not getattr(self, "_bought", False):
+                self._bought = True
+                self.buy(symbol=bar.symbol, quantity=100)
+            return
+        self.sell(
+            symbol=bar.symbol, quantity=100, slippage={"type": "fixed", "value": 1.0}
+        )
+
+
+def test_sell_slippage_is_floored_at_one_tick() -> None:
+    """滑点大于价格时卖出价不为 0 或负数, 下限是 1 个 tick(股票 0.01)."""
+    ts = pd.date_range("2024-01-02", periods=4, freq="D", tz="Asia/Shanghai")
+    data = pd.DataFrame(
+        {
+            "timestamp": ts,
+            "open": 0.5,
+            "high": 0.5,
+            "low": 0.5,
+            "close": 0.5,
+            "volume": 100000,
+            "symbol": "A",
+        }
+    )
+    result = akquant.run_backtest(
+        data=data, strategy=_BuyThenSellWithSlippage, show_progress=False
+    )
+    filled = result.orders_df[result.orders_df["filled_quantity"] > 0]
+    sells = filled[filled["side"].astype(str).str.lower() == "sell"]
+    assert len(sells) == 1
+    assert float(sells["avg_price"].iloc[0]) == pytest.approx(0.01)
