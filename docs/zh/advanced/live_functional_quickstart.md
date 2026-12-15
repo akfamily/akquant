@@ -113,6 +113,43 @@ akquant.configure_logging(
 - 第二步：切换 broker_live，先用最小下单量做连通性验证。
 - 第三步：稳定后再增加复杂逻辑（定时器、风控、分批下单）。
 
+## 用户消息：`notify`
+
+策略要通知人（信号触发、风控拦截、数据异常）时，用 `notify` 而不是往日志里塞字符串：
+消息带一个稳定的 `key`，作为指标流事件发出。落库、WS 广播与页面展示由配套版本的
+live_server 提供（与 AKQuant 分开发布；该版本落地前 live_server 不消费 `user_event`）。
+
+```python
+def initialize(ctx):
+    ctx.alerted = False
+
+def on_bar(ctx, bar):
+    if not ctx.alerted and bar.close > 10.5:
+        ctx.notify(
+            "price.above",
+            f"{bar.symbol} 突破 10.50",
+            data={"close": float(bar.close)},
+        )
+        ctx.alerted = True
+```
+
+函数式回调拿到的 `ctx` 就是策略实例，`ctx.notify(...)` 与类里的 `self.notify(...)` 是同一个方法。
+`notify` 要在 `on_start` / `on_bar` / `on_tick` 这类回调里调用，别写在 `initialize` 里：emitter 在策略实例构造完成之后才挂上，`initialize` 里发出的消息会被静默丢弃——实盘不会出现在 `on_event`，回测也不会进 `result.user_messages`。
+
+- **实盘要先配流消费者**：`run_live` 要传 `on_event=...`（或注入自带 `emit_user_event` 的
+  `indicator_recorder=`）。两者都没配时运行入口不挂消息出口，`notify` 静默不做事。
+- `key` 最长 64 字符，用于分类、去重、节流；`text` 正文最长 4000 字符；`level` 取
+  `info` / `warn` / `error`；`data` 是可选 dict，JSON 序列化后最长 8192 字节。超限抛
+  `ValueError`，`data` 不是 dict 或无法序列化抛 `TypeError`。
+- 消息经指标流以 `channel="user"`、`type="event"` 发出，`message.key` 就是标识，通常与指标点共用
+  同一个 `seq`；注入不带 `emit_user_event` 的自定义 recorder 且又配置了 `on_event=` 时，改由兜底
+  通道发出，序号独立。
+  不传 `symbol` 时取当前 bar/tick 的标的。
+- **转发到群机器人是客户端的事**：AKQuant 本身不发任何外部请求。客户端只在自己在线时转发；
+  离线期间 AKQuant 照常把消息发到流上，由配套版本的 live_server 留存，客户端恢复后再取回。
+
+细节与字段见 [API 参考](../reference/api.md#akquantstrategy) 的 `notify`。
+
 ## 离线验证：`broker="replay"`
 
 `replay` 是内置的确定性回放行情源，用于在没有柜台的环境下验证策略的实盘数据
