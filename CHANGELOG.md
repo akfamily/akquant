@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.24] - 2026-12-15
+
 ### Changed
 
 - **未声明 `freq` 的带时刻日线及更长周期 K 线自动补区间**：时间戳打在 15:00 等非 0 点时刻的日线、周线、月线（DataFrame、`List[Bar]`、`DataFeed`、续跑与 replay）不再按“时间戳前 1ns”判时段、按收盘集合竞价撮合。引擎识别后与只有日期的数据同口径补“时间戳−24h”的 bar 区间：`ctx.session` 为连续竞价，`NextOpen` 市价单按下一根开盘价成交，限价/止损按最高最低价比对，`simulate_ticks` 每根生成四个模拟 tick，与显式传 `freq` 一致；仍会告警一次建议显式声明周期。判据为同一标的行数 ≥2、相邻时间戳间隔 ≥20 小时、没有本地 0 点的行，且出现过的每个时刻都不落在连续竞价；各根的时刻不必相同，半日市提前收盘的数据同样识别。时间戳不改写：打在 08:00、16:00 等非收盘时刻的日线此前落在闭市、订单不成交，现在同样补区间并按下一根开盘价成交。调用方自建的 `DataFeed` 同样处理：尚未投递、没带区间的 K 线按同一判据补，自带 `interval_start` / `interval_starts` 的不覆盖，传不传 `freq` 都一样（`freq` 对 `DataFeed` 仍只注入 `self.freq`）；为此 `DataFeed` 新增 `pending_bar_index()` 与 `fill_interval_starts()`。单根数据、混有本地 0 点或盘中时刻的数据不受影响。引擎规则版本升至 2.8.0，依赖收盘集合竞价成交价的回测结果会变化。
