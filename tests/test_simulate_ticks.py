@@ -823,14 +823,15 @@ def _closing_stamped_daily(count: int = 3) -> pd.DataFrame:
     )
 
 
-def test_warns_when_switch_on_but_no_tick_is_generated(caplog: Any) -> None:
-    """15:00 打戳的日线不传 freq: 整根落在收盘集合竞价, 没有模拟 tick, 告警一次."""
+def test_fixed_time_daily_without_freq_generates_ticks(caplog: Any) -> None:
+    """15:00 打戳的日线不传 freq: 按日线补区间, 每根同样生成四个模拟 tick."""
     recorder = _Recorder()
     with caplog.at_level("WARNING"):
         _run(recorder, _closing_stamped_daily(), freq=None, simulate_ticks=True)
 
-    assert [e for e in recorder.events if e[0] == "tick"] == []
-    assert len(_no_tick_warnings(caplog)) == 1
+    kinds = [e[0] for e in recorder.events]
+    assert kinds == ["tick", "tick", "tick", "tick", "bar"] * 3
+    assert _no_tick_warnings(caplog) == []
 
 
 def test_daily_bars_with_freq_get_ticks_and_no_warning(caplog: Any) -> None:

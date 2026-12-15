@@ -35,6 +35,6 @@ def test_golden_stream_consistency_suite() -> None:
 
 
 def test_golden_simulated_tick_invariance_suite() -> None:
-    """打开 simulate_ticks、on_tick 为空时, 六个场景与基线逐项相同."""
+    """打开 simulate_ticks、on_tick 为空时, 各场景与基线逐项相同."""
     failures = run_simulated_tick_invariance_suite()
     assert not failures, f"simulate_ticks 不变量被破坏: {failures}"

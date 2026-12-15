@@ -143,7 +143,8 @@ run_live(
   到期，两条时间线错位。`on_timer` / `schedule_daily` 在回放会话中的行为不作
   保证；要验证定时任务请用回测。交易日生命周期例外：盘前、开始交易、日终结算
   与 `on_after_trading` 锚定首个回放事件所属的交易日，与同数据回测一致；数据到达
-  收盘时会话在结算之后结束。只有日期的数据改写到交易日收盘时刻。模拟行情源报告的
+  收盘时会话在结算之后结束。只有日期的数据改写到交易日收盘时刻；打在 15:00 等时刻、不带区间的
+  日线与回测一样按“时间戳−24h”补 bar 区间。模拟行情源报告的
   交易日用 `gateway_options["trading_day_hints"]`（`(ts_ns, date)` 列表）。live_server
   默认的 replay 会话会在 09:14:59 触发 `on_pre_open`。回放同样适用实盘收盘宽限：收盘后
   `day_close_delay` 秒内的事件仍归当日（见 [API 参考](../reference/api.md#live-timezone-sessions)）。

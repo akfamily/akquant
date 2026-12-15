@@ -1,0 +1,10 @@
+{
+  "total_return_pct": -0.12415484,
+  "sharpe_ratio": -8.464898854974024,
+  "max_drawdown_pct": 0.12415484,
+  "total_commission": 22.15484,
+  "net_pnl": -124.15484,
+  "end_market_value": 99875.84516,
+  "engine_rule_version": "2.8.0",
+  "akquant_version": "0.4.23"
+}

@@ -82,6 +82,26 @@ pub trait DataClient: Send {
         Ok(())
     }
 
+    /// 尚未投递的 Bar / Tick 是否已按时间戳不降序排列。无法枚举内容的数据源
+    /// (流式文件、实时通道)视为有序。
+    fn is_time_ordered(&self) -> bool {
+        true
+    }
+
+    /// 尚未投递的 bar 的索引(时间戳、标的、区间起点)。无法枚举内容的数据源
+    /// (流式文件、实时通道)返回 `None`。
+    fn pending_bar_index(&self) -> Option<PendingBarIndex> {
+        None
+    }
+
+    /// 按 [`DataClient::pending_bar_index`] 的行序给区间未知的 bar 补区间起点,
+    /// 返回补上的行数。`starts` 里 `i64::MIN` 表示该行不补; 已有区间的行不覆盖。
+    /// 行数对不上、起点不早于时间戳时报错。不支持的数据源什么都不做。
+    fn fill_pending_interval_starts(&mut self, starts: &[i64]) -> Result<usize, AkQuantError> {
+        let _ = starts;
+        Ok(0)
+    }
+
     /// 是否为实时数据源
     fn is_live(&self) -> bool {
         false
@@ -111,6 +131,39 @@ pub trait DataClient: Send {
             Some(ts) => WaitOutcome::Event(ts),
             None => WaitOutcome::Timeout,
         }
+    }
+}
+
+/// 尚未投递的 bar 的索引: 逐行的时间戳、标的编号(指向 `names`)与区间起点
+/// (`i64::MIN` 表示未知)。行序为列式 bar 在前、事件队列里的 bar 在后。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PendingBarIndex {
+    pub ts: Vec<i64>,
+    pub codes: Vec<u32>,
+    pub names: Vec<String>,
+    pub starts: Vec<i64>,
+}
+
+impl PendingBarIndex {
+    fn push(
+        &mut self,
+        lookup: &mut HashMap<String, u32>,
+        ts: i64,
+        symbol: &str,
+        start: Option<i64>,
+    ) {
+        let code = match lookup.get(symbol) {
+            Some(&code) => code,
+            None => {
+                let code = self.names.len() as u32;
+                self.names.push(symbol.to_string());
+                lookup.insert(symbol.to_string(), code);
+                code
+            }
+        };
+        self.ts.push(ts);
+        self.codes.push(code);
+        self.starts.push(start.unwrap_or(i64::MIN));
     }
 }
 
@@ -191,6 +244,98 @@ impl DataClient for SimulatedDataClient {
     fn add_bar_columns(&mut self, columns: BarColumns) -> Result<(), AkQuantError> {
         self.bars.append(columns);
         Ok(())
+    }
+
+    fn is_time_ordered(&self) -> bool {
+        // 列式 bar 与事件队列各自有序即可: 投递时两者按时间戳归并。
+        // 事件队列只看 Bar / Tick, 其余事件没有可比的时间戳。
+        let columns_ordered = self.bars.ts[self.bar_cursor..]
+            .windows(2)
+            .all(|pair| pair[0] <= pair[1]);
+        let mut market = self.events.iter().filter_map(|event| match event {
+            Event::Bar(bar) => Some(bar.timestamp),
+            Event::Tick(tick) => Some(tick.timestamp),
+            _ => None,
+        });
+        let mut last = i64::MIN;
+        columns_ordered
+            && market.all(|ts| {
+                let ordered = ts >= last;
+                last = ts;
+                ordered
+            })
+    }
+
+    fn pending_bar_index(&self) -> Option<PendingBarIndex> {
+        let mut index = PendingBarIndex::default();
+        let mut lookup: HashMap<String, u32> = HashMap::new();
+        let known = self.bars.interval_start.as_ref();
+        for i in self.bar_cursor..self.bars.len() {
+            let start = known.and_then(|col| (col[i] != i64::MIN).then_some(col[i]));
+            index.push(&mut lookup, self.bars.ts[i], &self.bars.symbols[i], start);
+        }
+        for event in &self.events {
+            if let Event::Bar(bar) = event {
+                index.push(&mut lookup, bar.timestamp, &bar.symbol, bar.interval_start);
+            }
+        }
+        Some(index)
+    }
+
+    fn fill_pending_interval_starts(&mut self, starts: &[i64]) -> Result<usize, AkQuantError> {
+        let cursor = self.bar_cursor;
+        let total = self.bars.len();
+        let column_rows = total - cursor;
+        let event_rows = self
+            .events
+            .iter()
+            .filter(|e| matches!(e, Event::Bar(_)))
+            .count();
+        if starts.len() != column_rows + event_rows {
+            return Err(AkQuantError::DataError(format!(
+                "区间起点行数 {} 与尚未投递的 bar 数 {} 不一致",
+                starts.len(),
+                column_rows + event_rows
+            )));
+        }
+        let (column_starts, event_starts) = starts.split_at(column_rows);
+        let event_ts = self.events.iter().filter_map(|e| match e {
+            Event::Bar(bar) => Some(bar.timestamp),
+            _ => None,
+        });
+        let all_ts = self.bars.ts[cursor..].iter().copied().chain(event_ts);
+        if let Some((ts, start)) = all_ts
+            .zip(starts.iter().copied())
+            .find(|&(ts, start)| start != i64::MIN && start >= ts)
+        {
+            return Err(AkQuantError::DataError(format!(
+                "区间起点 {start} 不早于 bar 时间戳 {ts}"
+            )));
+        }
+        let mut filled = 0;
+        if column_starts.iter().any(|&s| s != i64::MIN) {
+            let column = self
+                .bars
+                .interval_start
+                .get_or_insert_with(|| vec![i64::MIN; total]);
+            for (slot, &start) in column[cursor..].iter_mut().zip(column_starts) {
+                if start != i64::MIN && *slot == i64::MIN {
+                    *slot = start;
+                    filled += 1;
+                }
+            }
+        }
+        let bars = self.events.iter_mut().filter_map(|e| match e {
+            Event::Bar(bar) => Some(bar),
+            _ => None,
+        });
+        for (bar, &start) in bars.zip(event_starts) {
+            if start != i64::MIN && bar.interval_start.is_none() {
+                bar.interval_start = Some(start);
+                filled += 1;
+            }
+        }
+        Ok(filled)
     }
 
     fn sort(&mut self) {
@@ -519,4 +664,146 @@ pub enum FeedAction {
     Timer(i64),
     Wait,
     End,
+}
+
+#[cfg(test)]
+mod pending_bar_index_tests {
+    use super::*;
+
+    fn bar(ts: i64, symbol: &str, start: Option<i64>) -> Bar {
+        Bar {
+            timestamp: ts,
+            symbol: symbol.to_string(),
+            open: Decimal::ONE,
+            high: Decimal::ONE,
+            low: Decimal::ONE,
+            close: Decimal::ONE,
+            volume: Decimal::ONE,
+            extra: HashMap::new(),
+            freq: None,
+            interval_start: start,
+        }
+    }
+
+    fn columns(rows: &[(i64, &str)], starts: Option<Vec<i64>>) -> BarColumns {
+        BarColumns {
+            ts: rows.iter().map(|r| r.0).collect(),
+            open: vec![1.0; rows.len()],
+            high: vec![1.0; rows.len()],
+            low: vec![1.0; rows.len()],
+            close: vec![1.0; rows.len()],
+            volume: vec![1.0; rows.len()],
+            symbols: rows.iter().map(|r| r.1.to_string()).collect(),
+            extra: HashMap::new(),
+            interval_start: starts,
+        }
+    }
+
+    #[test]
+    fn is_time_ordered_checks_columns_and_event_queue() {
+        assert!(SimulatedDataClient::new().is_time_ordered());
+        assert!(client().is_time_ordered());
+
+        // 逐标的装入的列式 bar: 标的在前、时间在后
+        let mut by_symbol = SimulatedDataClient::new();
+        by_symbol
+            .add_bar_columns(columns(&[(100, "A"), (300, "A")], None))
+            .unwrap();
+        by_symbol
+            .add_bar_columns(columns(&[(100, "B"), (300, "B")], None))
+            .unwrap();
+        assert!(!by_symbol.is_time_ordered());
+        by_symbol.sort();
+        assert!(by_symbol.is_time_ordered());
+
+        // 事件队列里的 bar 乱序
+        let mut queued = SimulatedDataClient::new();
+        queued.add(Event::Bar(bar(300, "A", None))).unwrap();
+        queued.add(Event::Bar(bar(100, "B", None))).unwrap();
+        assert!(!queued.is_time_ordered());
+        queued.sort();
+        assert!(queued.is_time_ordered());
+
+        // 时间戳相同不算乱序
+        let mut ties = SimulatedDataClient::new();
+        ties.add_bar_columns(columns(&[(100, "B"), (100, "A")], None))
+            .unwrap();
+        assert!(ties.is_time_ordered());
+    }
+
+    fn client() -> SimulatedDataClient {
+        let mut client = SimulatedDataClient::new();
+        client
+            .add_bar_columns(columns(&[(100, "A"), (200, "B"), (300, "A")], None))
+            .unwrap();
+        client.add(Event::Bar(bar(400, "B", None))).unwrap();
+        client.add(Event::Bar(bar(500, "C", Some(450)))).unwrap();
+        client
+    }
+
+    #[test]
+    fn index_lists_column_bars_then_event_bars() {
+        let index = client().pending_bar_index().unwrap();
+        assert_eq!(index.ts, vec![100, 200, 300, 400, 500]);
+        assert_eq!(index.names, vec!["A", "B", "C"]);
+        assert_eq!(index.codes, vec![0, 1, 0, 1, 2]);
+        assert_eq!(
+            index.starts,
+            vec![i64::MIN, i64::MIN, i64::MIN, i64::MIN, 450]
+        );
+    }
+
+    #[test]
+    fn fill_sets_unknown_rows_only_and_reaches_delivered_bars() {
+        let mut client = client();
+        let filled = client
+            .fill_pending_interval_starts(&[50, i64::MIN, 250, 350, 499])
+            .unwrap();
+        // 第 2 行不补; 最后一行已有区间, 不覆盖
+        assert_eq!(filled, 3);
+        let mut seen = Vec::new();
+        while let Some(Event::Bar(b)) = client.next() {
+            seen.push((b.timestamp, b.interval_start));
+        }
+        assert_eq!(
+            seen,
+            vec![
+                (100, Some(50)),
+                (200, None),
+                (300, Some(250)),
+                (400, Some(350)),
+                (500, Some(450)),
+            ]
+        );
+    }
+
+    #[test]
+    fn fill_skips_already_delivered_column_bars() {
+        let mut client = client();
+        client.next();
+        let index = client.pending_bar_index().unwrap();
+        assert_eq!(index.ts, vec![200, 300, 400, 500]);
+        let filled = client
+            .fill_pending_interval_starts(&[150, i64::MIN, i64::MIN, i64::MIN])
+            .unwrap();
+        assert_eq!(filled, 1);
+        assert!(matches!(client.next(), Some(Event::Bar(b)) if b.interval_start == Some(150)));
+    }
+
+    #[test]
+    fn fill_rejects_wrong_length_and_non_positive_interval() {
+        let mut client = client();
+        assert!(client.fill_pending_interval_starts(&[1, 2]).is_err());
+        let late = [100, i64::MIN, i64::MIN, i64::MIN, i64::MIN];
+        assert!(client.fill_pending_interval_starts(&late).is_err());
+        // 报错时不留下半截改动
+        assert!(client.bars.interval_start.is_none());
+    }
+
+    #[test]
+    fn sources_that_cannot_enumerate_return_none() {
+        let mut live = RealtimeDataClient::new();
+        assert!(live.pending_bar_index().is_none());
+        assert_eq!(live.fill_pending_interval_starts(&[1]).unwrap(), 0);
+    }
 }

@@ -110,3 +110,21 @@ runner 不支持只刷新元数据，因此整体重生成后核对：`equity_cu
 - 去掉 `futures_night_weekend` 的 `sessions`（缺省期货时段表无夜盘）：夜盘下的买单排队到周一 09:01 按 3540 成交，runner 报 `total_return_pct`、`net_pnl` 与买单的 `updated_at`/`avg_price`/`commission` 差异。恢复后通过。
 
 复跑 `runner.py` 六个场景全部 PASSED，`pytest tests/golden/test_golden.py` `2 passed`。
+
+## 2026-12-15: `__engine_rule_version__` 2.7.2 → 2.8.0（未声明 `freq` 的带时刻日线补区间）
+
+规则 2.8.0 起，时间戳打在 15:00 等非 0 点时刻的日线及更长周期 K 线不传 `freq` 时，引擎识别后补“时间戳−24h”的 bar 区间，不再按收盘集合竞价撮合。原六个场景都不走这条路径（四个日线场景只有日期、走改写；两个分钟线场景显式传 `freq="1min"`），基线不变、未重新生成。
+
+### 新场景 `stock_daily_close_stamp`（15:00 打戳的 A 股日线，不传 `freq`）
+
+数据：600000.SH，2024-01-02 起 5 个交易日，时间戳打在 15:00；价格序列、策略（`StockT1Strategy`）、费率与 `stock_t1` 相同，`NextOpen`，不传 `freq`。`gen_data.py::gen_stock_daily_close_stamp_data` 只生成这一份数据，其余数据文件未重新生成。
+
+基线核对（逐笔打印，与 `stock_t1` 基线对照）：
+
+- 五笔订单的下单时刻、成交时刻、成交价、手续费、状态与 `stock_t1` 逐项相同：买 11.22、卖 10.10、买 10.50、当日卖出被拒（T+1）、卖 10.60，成交价都是下一根的开盘价。
+- `trading_day_ends` 五项与 `stock_t1` 相同（01-02～01-05、01-08 的 15:00）；期末市值 99875.84516，`total_return_pct` -0.12415484，与 `stock_t1` 相同。
+- simulate_ticks 不变量套件在该场景上生成模拟 tick（每根 4 个）。
+
+### 回退验证
+
+关掉识别（识别器恒返回“不是日线”）：K 线落在收盘集合竞价，第 3、5 笔订单改按下一根的收盘价成交（10.50 → 10.60、10.60 → 10.80），runner 报 `total_return_pct`、`sharpe_ratio`、`max_drawdown_pct`、`net_pnl` 与两笔订单的 `avg_price`/`commission` 差异；simulate_ticks 不变量套件另报“没有生成任何模拟 tick”。第 1、2 笔不变是因为对应的下一根是一字板（开盘价等于收盘价）。恢复后 `pytest tests/golden/test_golden.py` `3 passed`。
