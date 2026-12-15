@@ -302,6 +302,7 @@ impl SettlementManager {
                 timestamp,
                 bar_index,
                 owner_strategy_id: None,
+                raw_price: None,
             };
             let portfolio_value = calculate_account_metrics(
                 portfolio,
@@ -496,6 +497,7 @@ impl SettlementManager {
                 timestamp: ctx.timestamp,
                 bar_index: ctx.bar_index,
                 owner_strategy_id,
+                raw_price: None,
             };
             outcome
                 .forced_liquidation_events
@@ -1060,6 +1062,7 @@ mod tests {
             timestamp: 0,
             bar_index: 0,
             owner_strategy_id: None,
+            raw_price: None,
         };
         tracker.process_trade(&open, dec!(10), None, None, dec!(100000));
         let mut positions = HashMap::new();

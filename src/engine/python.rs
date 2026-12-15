@@ -714,6 +714,7 @@ impl Engine {
             bar_count: 0,
             symbol_whitelist: None,
             simulate_ticks: false,
+            keep_orders_on_zero_volume: false,
             sim_tick_open_orders: HashSet::new(),
             whitelist_filtered_event_count: 0,
             progress_total_steps: 0,
@@ -1228,6 +1229,17 @@ impl Engine {
         Ok(())
     }
 
+    /// 零量 bar 上排队的订单是否继续挂着.
+    ///
+    /// 缺省(关闭)按停牌处理: 下一根 bar 成交的订单遇到该标的的零量 bar 被拒。
+    /// 打开后, 当前交易日内创建的订单留到下一根有量的 bar 撮合; 更早交易日留下的
+    /// 订单照旧拒单。该标的完全没有行情的时间片不受影响, 仍然拒单。
+    ///
+    /// :param enabled: 是否继续挂着
+    fn set_keep_orders_on_zero_volume(&mut self, enabled: bool) {
+        self.keep_orders_on_zero_volume = enabled;
+    }
+
     /// 设置时区偏移 (秒)
     ///
     /// :param offset: 偏移秒数 (例如 UTC+8 为 28800)
@@ -1539,6 +1551,17 @@ impl Engine {
         );
     }
 
+    /// 设置股票印花税时间表
+    ///
+    /// 按成交日(引擎时区下的日期)取税率: 取生效日不晚于成交日的最后一项, 早于
+    /// 第一项的取第一项。空表即只用 ``set_stock_fee_rules`` 给的固定税率。须在
+    /// ``use_china_market`` / ``use_simple_market`` 之后调用(切换市场会重置)。
+    ///
+    /// :param schedule: ``(生效日, 税率)`` 列表, 顺序不限
+    pub fn set_stock_stamp_tax_schedule(&mut self, schedule: Vec<(NaiveDate, f64)>) {
+        self.market_manager.set_stock_stamp_tax_schedule(schedule);
+    }
+
     /// 设置期货费率规则
     ///
     /// :param commission_rate: 佣金率 (如 0.0001)
@@ -1573,6 +1596,14 @@ impl Engine {
     fn set_stock_validation_options(&mut self, enforce_tick_size: bool) {
         self.execution_model
             .set_stock_validation_options(enforce_tick_size);
+    }
+
+    /// 设置股票/基金含滑点成交价的边界
+    ///
+    /// :param clamp_to_bar: 为真时 bar 撮合的成交价钳在当根 ``[最低价, 最高价]`` 内
+    fn set_stock_slippage_price_bounds(&mut self, clamp_to_bar: bool) {
+        self.execution_model
+            .set_stock_slippage_price_bounds(clamp_to_bar);
     }
 
     /// 设置涨跌停撮合拦截
@@ -1728,8 +1759,9 @@ impl Engine {
 
     /// 设置滑点模型
     ///
-    /// :param type: 滑点类型 ("fixed" 或 "percent")
-    /// :param value: 滑点值 (固定金额 或 百分比如 0.001)
+    /// :param type: 滑点类型 ("fixed"、"percent"、"ticks" 或 "zero")
+    /// :param value: 滑点值 (固定金额、比例如 0.001、或跳数; "ticks" 按各标的
+    ///               自己的 tick_size 换算)
     fn set_slippage(&mut self, type_: String, value: f64) -> PyResult<()> {
         let val = Decimal::from_f64(value).unwrap_or(Decimal::ZERO);
         match type_.as_str() {
@@ -1741,13 +1773,17 @@ impl Engine {
                 self.execution_model
                     .set_slippage_model(Box::new(crate::execution::PercentSlippage { rate: val }));
             }
+            "ticks" => {
+                self.execution_model
+                    .set_slippage_model(Box::new(crate::execution::TickSlippage { ticks: val }));
+            }
             "zero" | "none" => {
                 self.execution_model
                     .set_slippage_model(Box::new(crate::execution::ZeroSlippage));
             }
             _ => {
                 return Err(PyValueError::new_err(
-                    "Invalid slippage type. Use 'fixed', 'percent', or 'zero'",
+                    "Invalid slippage type. Use 'fixed', 'percent', 'ticks', or 'zero'",
                 ));
             }
         }

@@ -44,7 +44,27 @@ impl CommonMatcher {
         )
     }
 
+    /// 按订单覆盖或引擎滑点模型计算成交价, 不按 tick 取整。
+    ///
+    /// 卖出价有下限: 基准价为正时, 滑点后不低于 `min(基准价, 1 个 tick)`,
+    /// 避免滑点大于价格时出现 0 或负的成交价; 基准价本身低于 1 跳时不抬高卖价。
+    /// 基准价不为正(如负价期货)时不设下限。
     fn apply_slippage(order: &Order, base_price: Decimal, ctx: &MatchContext) -> Decimal {
+        let tick_size = ctx.instrument.tick_size();
+        let slipped = Self::slipped_price(order, base_price, ctx, tick_size);
+        if order.side == OrderSide::Sell && base_price > Decimal::ZERO {
+            slipped.max(base_price.min(tick_size))
+        } else {
+            slipped
+        }
+    }
+
+    fn slipped_price(
+        order: &Order,
+        base_price: Decimal,
+        ctx: &MatchContext,
+        tick_size: Decimal,
+    ) -> Decimal {
         let override_type = order
             .slippage_type_override
             .as_ref()
@@ -61,8 +81,18 @@ impl CommonMatcher {
             },
             _ => ctx
                 .slippage
-                .calculate_price(base_price, order.quantity, order.side),
+                .calculate_price(base_price, order.quantity, order.side, tick_size),
         }
+    }
+
+    /// 按配置把含滑点的成交价钳在当根 `[最低价, 最高价]` 内: 滑点只能把价格推到
+    /// 当根出现过的最不利价, 不产生当根没有成交过的价格。最高最低价不合法
+    /// (最低价高于最高价)时不钳。
+    fn clamp_to_bar_range(bar: &crate::model::Bar, price: Decimal, ctx: &MatchContext) -> Decimal {
+        if !ctx.clamp_slippage_to_bar || bar.low > bar.high {
+            return price;
+        }
+        price.clamp(bar.low, bar.high)
     }
 
     /// 涨跌停撮合: 返回钳制到板内的成交价, 本根 bar 不允许该方向成交时返回 `None`。
@@ -386,8 +416,10 @@ impl CommonMatcher {
 
                 // 4. 涨跌停拦截: 先把滑点后的成交价钳制回板内, 再判定是否被板拦住。
                 //    被拦住时不拒单、不成交, 订单保留(下方按 TIF 撤销 IOC/FOK)。
+                let raw_price = execute_price;
                 let execute_price = execute_price.and_then(|price| {
                     let slipped = Self::apply_slippage(order, price, ctx);
+                    let slipped = Self::clamp_to_bar_range(bar, slipped, ctx);
                     Self::apply_price_limit(order, bar, slipped, ctx)
                 });
 
@@ -468,6 +500,7 @@ impl CommonMatcher {
                             timestamp: bar.timestamp,
                             bar_index,
                             owner_strategy_id: order.owner_strategy_id.clone(),
+                            raw_price,
                         };
                         return Some(Event::ExecutionReport(order.clone(), Some(trade)));
                     }
@@ -573,6 +606,7 @@ impl CommonMatcher {
                             timestamp: tick.timestamp,
                             bar_index,
                             owner_strategy_id: order.owner_strategy_id.clone(),
+                            raw_price: Some(price),
                         };
                         return Some(Event::ExecutionReport(order.clone(), Some(trade)));
                     }
@@ -653,6 +687,7 @@ impl CommonMatcher {
                             timestamp: execution_timestamp,
                             bar_index,
                             owner_strategy_id: order.owner_strategy_id.clone(),
+                            raw_price: Some(price),
                         };
                         return Some(Event::ExecutionReport(order.clone(), Some(trade)));
                     }

@@ -89,6 +89,8 @@ pub(crate) fn flush_accumulated_trades(
     };
     {
         let prices = engine.last_prices.read().expect("last_prices 读锁被污染");
+        let timezone_name = engine.timezone_name.clone();
+        let timezone_offset = engine.timezone_offset;
         engine.state.order_manager.process_trades(
             std::mem::take(trades_to_process),
             &mut engine.state.portfolio,
@@ -97,6 +99,13 @@ pub(crate) fn flush_accumulated_trades(
             engine.market_manager.model.as_ref(),
             &engine.history_buffer,
             &prices,
+            &|timestamp| {
+                crate::market::core::local_trade_date(
+                    timestamp,
+                    timezone_name.as_deref(),
+                    timezone_offset,
+                )
+            },
         );
     }
     for (symbol, ts) in traded {

@@ -77,7 +77,7 @@ def futures_night_weekend_config() -> Dict[str, Any]:
     }
 
 
-# 七个 golden 场景: (test_name, strategy_cls, data_file, config)。基线比对、流式一致性、
+# 八个 golden 场景: (test_name, strategy_cls, data_file, config)。基线比对、流式一致性、
 # simulate_ticks 不变量三个套件共用这一份, 不各自抄配置。
 # 其中的配置对象(dict、InstrumentConfig)在套件间共用, 必须当作只读, 不得原地修改。
 _SCENARIOS: List[Tuple[str, Any, str, Dict[str, Any]]] = [
@@ -191,7 +191,29 @@ _SCENARIOS: List[Tuple[str, Any, str, Dict[str, Any]]] = [
             "transfer_fee_rate": 0.00002,
         },
     ),
+    # A-share template with the stamp tax schedule (rule 2.9.0): daily bars
+    # across 2023-08-28 under ``broker_profile="cn_stock_standard"``. The sell
+    # filled on 08-25 pays 0.1% stamp tax, the one filled on 08-29 pays 0.05%.
+    (
+        "stock_stamp_tax_schedule",
+        StockT1Strategy,
+        "stock_stamp_tax_schedule.parquet",
+        {"t_plus_one": True, "broker_profile": "cn_stock_standard"},
+    ),
 ]
+
+
+def _cost_kwargs(config: Dict[str, Any]) -> Dict[str, Any]:
+    """场景的费率与手数参数: 配了 ``broker_profile`` 的场景全部取自模板."""
+    if "broker_profile" in config:
+        return {"broker_profile": config["broker_profile"]}
+    return {
+        "lot_size": config.get("lot_size", 1),
+        "commission_rate": config.get("commission_rate", 0.0),
+        "min_commission": config.get("min_commission", 0.0),
+        "stamp_tax_rate": config.get("stamp_tax_rate", 0.0),
+        "transfer_fee_rate": config.get("transfer_fee_rate", 0.0),
+    }
 
 
 def get_file_hash(path: Path) -> str:
@@ -529,11 +551,7 @@ def run_test(
             config=bc_config,
             t_plus_one=t_plus_one,
             fill_policy=aq.NextOpen(),
-            lot_size=config.get("lot_size", 1),
-            commission_rate=config.get("commission_rate", 0.0),
-            min_commission=config.get("min_commission", 0.0),
-            stamp_tax_rate=config.get("stamp_tax_rate", 0.0),
-            transfer_fee_rate=config.get("transfer_fee_rate", 0.0),
+            **_cost_kwargs(config),
             **config.get("run_kwargs", {}),
         )
     except Exception as e:
@@ -593,11 +611,7 @@ def run_stream_consistency_test(
         "config": bc_config,
         "t_plus_one": t_plus_one,
         "fill_policy": aq.NextOpen(),
-        "lot_size": config.get("lot_size", 1),
-        "commission_rate": config.get("commission_rate", 0.0),
-        "min_commission": config.get("min_commission", 0.0),
-        "stamp_tax_rate": config.get("stamp_tax_rate", 0.0),
-        "transfer_fee_rate": config.get("transfer_fee_rate", 0.0),
+        **_cost_kwargs(config),
         "show_progress": False,
         **config.get("run_kwargs", {}),
     }
@@ -702,11 +716,7 @@ def run_simulated_tick_invariance_test(
         config=bc_config,
         t_plus_one=config.get("t_plus_one", False),
         fill_policy=aq.NextOpen(),
-        lot_size=config.get("lot_size", 1),
-        commission_rate=config.get("commission_rate", 0.0),
-        min_commission=config.get("min_commission", 0.0),
-        stamp_tax_rate=config.get("stamp_tax_rate", 0.0),
-        transfer_fee_rate=config.get("transfer_fee_rate", 0.0),
+        **_cost_kwargs(config),
         show_progress=False,
         simulate_ticks=True,
         **config.get("run_kwargs", {}),

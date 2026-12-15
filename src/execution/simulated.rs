@@ -115,6 +115,8 @@ pub struct SimulatedExecutionClient {
     matchers: HashMap<AssetType, Box<dyn ExecutionMatcher>>,
     stock_enforce_tick_size: bool,
     stock_price_limit: StockPriceLimitConfig,
+    /// 股票/基金 bar 撮合时把含滑点的成交价钳在当根 `[最低价, 最高价]` 内。
+    stock_clamp_slippage_to_bar: bool,
     futures_enforce_tick_size: bool,
     futures_enforce_lot_size: bool,
     futures_validation_by_prefix: Vec<(String, Option<bool>, Option<bool>)>,
@@ -306,6 +308,7 @@ impl SimulatedExecutionClient {
             matchers,
             stock_enforce_tick_size: true,
             stock_price_limit: StockPriceLimitConfig::default(),
+            stock_clamp_slippage_to_bar: false,
             futures_enforce_tick_size: true,
             futures_enforce_lot_size: true,
             futures_validation_by_prefix: Vec::new(),
@@ -823,6 +826,11 @@ impl SimulatedExecutionClient {
                                 }
                                 _ => None,
                             },
+                            clamp_slippage_to_bar: self.stock_clamp_slippage_to_bar
+                                && matches!(
+                                    instrument.asset_type,
+                                    AssetType::Stock | AssetType::Fund
+                                ),
                         };
                         let report_opt = matcher.match_order(order, &match_ctx);
                         if let Some(mut report) = report_opt {
@@ -931,7 +939,7 @@ impl SimulatedExecutionClient {
                                 let mut prices_for_margin = ctx.last_prices.clone();
                                 prices_for_margin.insert(trade.symbol.clone(), trade.price);
 
-                                let commission = ctx.market_model.calculate_commission(
+                                let commission = ctx.market_model.calculate_commission_on(
                                     instrument,
                                     trade.side,
                                     trade.price,
@@ -941,6 +949,7 @@ impl SimulatedExecutionClient {
                                         .get(&trade.symbol)
                                         .copied()
                                         .unwrap_or(Decimal::ZERO),
+                                    ctx.trade_date(trade.timestamp),
                                 );
 
                                 let base_used_margin = projected_portfolio
@@ -1032,7 +1041,7 @@ impl SimulatedExecutionClient {
                                         }
 
                                         while new_qty > Decimal::ZERO {
-                                            let new_comm = ctx.market_model.calculate_commission(
+                                            let new_comm = ctx.market_model.calculate_commission_on(
                                                 instrument,
                                                 trade.side,
                                                 trade.price,
@@ -1042,6 +1051,7 @@ impl SimulatedExecutionClient {
                                                     .get(&trade.symbol)
                                                     .copied()
                                                     .unwrap_or(Decimal::ZERO),
+                                                ctx.trade_date(trade.timestamp),
                                             );
                                             let mut resized_projection =
                                                 projected_portfolio.clone();
@@ -1227,7 +1237,7 @@ impl SimulatedExecutionClient {
                                 }
                                 let mut prices_for_margin = ctx.last_prices.clone();
                                 prices_for_margin.insert(trade.symbol.clone(), trade.price);
-                                let commission = ctx.market_model.calculate_commission(
+                                let commission = ctx.market_model.calculate_commission_on(
                                     instrument,
                                     trade.side,
                                     trade.price,
@@ -1237,6 +1247,7 @@ impl SimulatedExecutionClient {
                                         .get(&trade.symbol)
                                         .copied()
                                         .unwrap_or(Decimal::ZERO),
+                                    ctx.trade_date(trade.timestamp),
                                 );
                                 projected_portfolio.adjust_cash(-commission);
                                 if is_futures_margin_account(instrument, ctx.risk_config) {
@@ -1340,6 +1351,10 @@ impl ExecutionClient for SimulatedExecutionClient {
     fn set_stock_validation_options(&mut self, enforce_tick_size: bool) {
         self.stock_enforce_tick_size = enforce_tick_size;
         self.rebuild_stock_matcher();
+    }
+
+    fn set_stock_slippage_price_bounds(&mut self, clamp_to_bar: bool) {
+        self.stock_clamp_slippage_to_bar = clamp_to_bar;
     }
 
     fn set_stock_price_limit_options(

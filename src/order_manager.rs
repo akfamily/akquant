@@ -515,6 +515,7 @@ impl OrderManager {
         market_model: &dyn MarketModel,
         history_buffer: &Arc<RwLock<HistoryBuffer>>,
         last_prices: &HashMap<String, Decimal>,
+        trade_date_of: &dyn Fn(i64) -> Option<chrono::NaiveDate>,
     ) {
         // Filter out zero quantity trades (just in case)
         trades.retain(|t| t.quantity > Decimal::ZERO);
@@ -549,21 +550,23 @@ impl OrderManager {
                             let turnover = trade.price * trade.quantity * instr.multiplier();
                             turnover * override_value
                         }
-                        _ => market_model.calculate_commission(
+                        _ => market_model.calculate_commission_on(
                             instr,
                             trade.side,
                             trade.price,
                             trade.quantity,
                             position_before,
+                            trade_date_of(trade.timestamp),
                         ),
                     };
                 } else {
-                    trade.commission = market_model.calculate_commission(
+                    trade.commission = market_model.calculate_commission_on(
                         instr,
                         trade.side,
                         trade.price,
                         trade.quantity,
                         position_before,
+                        trade_date_of(trade.timestamp),
                     );
                     if let Some((raw, min_commission)) =
                         market_model.brokerage_floor(instr, trade.price, trade.quantity)

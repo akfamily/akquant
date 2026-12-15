@@ -21,7 +21,7 @@
 {"broker_profile": "cn_stock_standard", "initial_cash": 1000000}
 ```
 
-- **印花税**：模板用的是 2023-08-28 起的现行税率 0.0005。回测在此之前的行情，要显式传 `"stamp_tax_rate": 0.001`。
+- **印花税**：模板按每笔卖出的成交日查时间表，2023-08-28 之前 0.001，当日起 0.0005，跨这一天的回测不用手工分段。显式传 `"stamp_tax_rate"` 时全程用该固定税率、不查表。
 - **T+1**：当日买入的股票当日不能卖出，卖单会被拒，原因写在 `orders` 明细的 `reject_reason` 里。
 - **手数**：`lot_size` 为 100 时，买单数量必须是 100 的整数倍，否则会被拒；`order_target_*` 和 sizer 会自动向下取整到整手。
 - 拒单不会抛异常，回测会照常跑完。用 `get_run_details(run_id, "orders")` 查看 `status` 和 `reject_reason`。

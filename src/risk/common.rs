@@ -205,6 +205,11 @@ impl RiskRule for CashMarginRule {
                 ctx.active_orders,
                 order_price,
                 safety_margin,
+                crate::market::core::local_trade_date(
+                    ctx.current_time,
+                    ctx.timezone_name,
+                    ctx.timezone_offset,
+                ),
             )?;
 
             // Nothing to fund: the margin this order releases already covers its
@@ -476,6 +481,7 @@ pub(crate) fn check_affordability(
     active_orders: &[Order],
     price: Decimal,
     safety_margin: Decimal,
+    trade_date: Option<chrono::NaiveDate>,
 ) -> Result<AffordabilityResult, AkQuantError> {
     let mut prices_for_order = prices.clone();
     prices_for_order.insert(order.symbol.clone(), price);
@@ -496,7 +502,7 @@ pub(crate) fn check_affordability(
     let commission = instruments
         .get(&order.symbol)
         .map(|instr| {
-            market_model.calculate_commission(
+            market_model.calculate_commission_on(
                 instr,
                 order.side,
                 price,
@@ -506,6 +512,7 @@ pub(crate) fn check_affordability(
                     .get(&order.symbol)
                     .copied()
                     .unwrap_or(Decimal::ZERO),
+                trade_date,
             )
         })
         .unwrap_or(Decimal::ZERO);

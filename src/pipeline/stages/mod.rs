@@ -62,6 +62,7 @@ mod tests {
             timestamp: 1,
             bar_index: 0,
             owner_strategy_id: None,
+            raw_price: None,
         }
     }
 

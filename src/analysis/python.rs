@@ -292,6 +292,15 @@ impl BacktestResult {
                 .collect::<Vec<_>>(),
         );
 
+        // 滑点前的撮合基准价; 没有这个概念的成交为空值。
+        let s_raw_price = Series::new(
+            "raw_price".into(),
+            executions
+                .iter()
+                .map(|t| t.raw_price.and_then(|price| price.to_f64()))
+                .collect::<Vec<Option<f64>>>(),
+        );
+
         let mut df = DataFrame::new_infer_height(vec![
             s_id.into(),
             s_order_id.into(),
@@ -305,6 +314,7 @@ impl BacktestResult {
             s_bar_index.into(),
             s_owner_strategy_id.into(),
             s_position_effect.into(),
+            s_raw_price.into(),
         ])
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
@@ -399,8 +409,10 @@ impl BacktestResult {
         let mut bar_indexes = Vec::with_capacity(n);
         let mut owner_strategy_ids = Vec::with_capacity(n);
         let mut position_effects = Vec::with_capacity(n);
+        let mut raw_prices: Vec<Option<f64>> = Vec::with_capacity(n);
 
         for t in &self.executions {
+            raw_prices.push(t.raw_price.and_then(|price| price.to_f64()));
             ids.push(t.id.clone());
             order_ids.push(t.order_id.clone());
             symbols.push(t.symbol.clone());
@@ -428,6 +440,7 @@ impl BacktestResult {
         dict.set_item("bar_index", bar_indexes)?;
         dict.set_item("owner_strategy_id", owner_strategy_ids)?;
         dict.set_item("position_effect", position_effects)?;
+        dict.set_item("raw_price", raw_prices)?;
         Ok(dict.into())
     }
 

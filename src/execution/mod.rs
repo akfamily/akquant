@@ -16,7 +16,7 @@ pub use matcher::ExecutionMatcher;
 pub use python::PyExecutionMatcher;
 pub use realtime::RealtimeExecutionClient;
 pub use simulated::SimulatedExecutionClient;
-pub use slippage::{FixedSlippage, PercentSlippage, SlippageModel, ZeroSlippage};
+pub use slippage::{FixedSlippage, PercentSlippage, SlippageModel, TickSlippage, ZeroSlippage};
 
 use crate::context::EngineContext;
 use crate::event::Event;
@@ -87,6 +87,10 @@ pub trait ExecutionClient: Send + Sync {
     }
 
     fn set_stock_validation_options(&mut self, _enforce_tick_size: bool) {}
+
+    /// 股票/基金 bar 撮合时是否把含滑点的成交价钳在当根 `[最低价, 最高价]` 内
+    /// (仅回测有效)。
+    fn set_stock_slippage_price_bounds(&mut self, _clamp_to_bar: bool) {}
 
     /// 设置涨跌停撮合拦截(仅回测有效)。`mode` 为 `"strict"` / `"one_word"`,
     /// 涨跌停价从 bar 自定义字段 `limit_up_key` / `limit_down_key` 读取。

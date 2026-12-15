@@ -137,6 +137,18 @@ impl MarketModel for ChinaMarket {
         quantity: Decimal,
         position_before: Decimal,
     ) -> Decimal {
+        self.calculate_commission_on(instrument, side, price, quantity, position_before, None)
+    }
+
+    fn calculate_commission_on(
+        &self,
+        instrument: &Instrument,
+        side: OrderSide,
+        price: Decimal,
+        quantity: Decimal,
+        position_before: Decimal,
+        trade_date: Option<chrono::NaiveDate>,
+    ) -> Decimal {
         let ov = self.config.fee_overrides.get(instrument.symbol());
         match instrument.asset_type {
             AssetType::Stock => {
@@ -152,6 +164,7 @@ impl MarketModel for ChinaMarket {
                         price,
                         quantity,
                         instrument.multiplier(),
+                        trade_date,
                     )
                 } else {
                     panic!("Stock market configuration not found but received stock order");

@@ -210,6 +210,24 @@ def live_now(strategy: Any) -> pd.Timestamp:
     return now
 
 
+def _require_backtest_trading_days(strategy: Any, kind: str) -> None:
+    """回测里拿不到交易日列表时报错, 不落到实盘的逐次登记.
+
+    逐次登记以墙钟为准, 回测里会把定时器排到真实的今天之后, 永远触发不了。
+    交易日列表来自数据: DataFrame、``add_arrays`` / ``add_bars`` 装入的 ``DataFeed``
+    都能枚举, 只有流式文件(``DataFeed.from_csv`` / ``from_parquet``)不能。
+    """
+    if bool(getattr(strategy, "is_live", False)) or not bool(
+        getattr(strategy, "_framework_in_backtest", False)
+    ):
+        return
+    raise RuntimeError(
+        f"schedule_{kind} 在回测里需要按数据推出交易日列表，当前数据源无法枚举"
+        "（流式文件 DataFeed.from_csv / from_parquet，或数据里没有 K 线）："
+        "请改传 DataFrame，或用 DataFeed.add_arrays / add_bars 装入数据"
+    )
+
+
 def _warn_all_days_calendar_once(strategy: Any) -> None:
     """实盘全日历兜底(未传 trading_calendar 且全是 ALWAYS_OPEN)时告警一次."""
     if getattr(strategy, "_all_days_calendar_warned", False):
@@ -279,6 +297,7 @@ def schedule_daily(strategy: Any, time_str: str, payload: str) -> None:
         return
 
     if not strategy._trading_days:
+        _require_backtest_trading_days(strategy, "daily")
         schedule_live_next(strategy, "daily", time_str, payload)
         return
 
@@ -342,6 +361,7 @@ def _schedule_periodic(strategy: Any, kind: str, time_str: str, payload: str) ->
         pending.append((kind, time_str, payload))
         return
     if not strategy._trading_days:
+        _require_backtest_trading_days(strategy, kind)
         schedule_live_next(strategy, kind, time_str, payload)
         return
     if kind == "weekly":

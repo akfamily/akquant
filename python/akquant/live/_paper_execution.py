@@ -67,34 +67,14 @@ def _asset_name(instrument: Any) -> str:
     return str(_asset_type_to_upper_name(instrument.asset_type))
 
 
-def _resolve_slippage(
-    slippage: Any, instruments: Iterable[Any]
-) -> Optional[Dict[str, Any]]:
-    """与回测同一套规则归一滑点; ``ticks`` 按标的的 tick_size 换算成固定价差."""
+def _resolve_slippage(slippage: Any) -> Optional[Dict[str, Any]]:
+    """与回测同一套规则归一滑点; ``ticks`` 由引擎按各标的的 tick_size 换算."""
     if slippage is None:
         return None
     from ..backtest.engine import _normalize_slippage_policy
 
-    normalized = _normalize_slippage_policy(slippage, resolve_ticks=False)
-    policy: Dict[str, Any] = {
-        "type": str(normalized["type"]),
-        "value": float(normalized["value"]),
-    }
-    if policy["type"] != "ticks":
-        return policy
-    tick_sizes = {
-        float(tick)
-        for inst in instruments
-        if (tick := getattr(inst, "tick_size", None)) is not None
-    }
-    if not tick_sizes:
-        raise ValueError("run_live(slippage={'type': 'ticks'}) 需要标的带 tick_size")
-    if len(tick_sizes) != 1:
-        raise ValueError(
-            "run_live(slippage={'type': 'ticks'}) 要求所有标的的 tick_size 相同, "
-            f"收到 {sorted(tick_sizes)}; 请改用 'fixed' 或 'percent'"
-        )
-    return {"type": "fixed", "value": float(policy["value"]) * tick_sizes.pop()}
+    normalized = _normalize_slippage_policy(slippage)
+    return {"type": str(normalized["type"]), "value": float(normalized["value"])}
 
 
 def resolve_paper_execution_params(
@@ -111,7 +91,7 @@ def resolve_paper_execution_params(
     """校验并归一 paper 撮合参数(连网关之前调用).
 
     :raises ValueError: ``broker_live`` 下传了任一参数; 取值越界; 只有期货/期权
-        标的却传了费率参数; ``ticks`` 滑点无法换算
+        标的却传了费率参数
     :raises TypeError: 数值参数类型错; 滑点给了裸数字
     """
     raw = {
@@ -137,7 +117,7 @@ def resolve_paper_execution_params(
         stamp_tax_rate=_non_negative_float("stamp_tax_rate", stamp_tax_rate),
         transfer_fee_rate=_non_negative_float("transfer_fee_rate", transfer_fee_rate),
         min_commission=_non_negative_float("min_commission", min_commission),
-        slippage=_resolve_slippage(slippage, instrument_list),
+        slippage=_resolve_slippage(slippage),
         volume_limit_pct=_non_negative_float("volume_limit_pct", volume_limit_pct),
     )
     if params.has_fees and instrument_list:

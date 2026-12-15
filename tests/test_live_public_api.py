@@ -10,7 +10,7 @@ def test_streaming_indicator_sink_is_public() -> None:
 
 
 def test_engine_rule_version_is_current() -> None:
-    """规则版本为 2.8.0(带时刻的日线及更长周期 K 线未传 freq 时补 24h 区间)."""
+    """规则版本为 2.9.0(A 股模板的印花税按成交日查时间表)."""
     import akquant
 
-    assert akquant.__engine_rule_version__ == "2.8.0"
+    assert akquant.__engine_rule_version__ == "2.9.0"

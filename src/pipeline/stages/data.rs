@@ -244,6 +244,15 @@ impl DataProcessor {
                     // 所以 seen_symbols 里有它只可能是因为本片有它的 bar。
                     && !(self.tick_symbols.contains(&order.symbol)
                         && !self.seen_symbols.contains(&order.symbol))
+                    // zero_volume_orders="keep_intraday": 本片有它的零量 bar、且订单是
+                    // 当前交易日内创建的, 不拒, 留到下一根有量的 bar 撮合。更早交易日
+                    // 留下的订单照旧拒单: 日线停牌(#334)的行为不变, 订单最多多挂到
+                    // 下一交易日的第一根 bar, 不会无限期占用资金投影。
+                    && !(engine.keep_orders_on_zero_volume
+                        && self.seen_symbols.contains(&order.symbol)
+                        && engine.current_day_span.is_some_and(|(prev_end, end)| {
+                            prev_end < order.created_at && order.created_at <= end
+                        }))
                     && effective_execution_policy_for_order(engine, order).bar_offset == 1
             })
             .cloned()

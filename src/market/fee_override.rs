@@ -33,7 +33,9 @@ impl FeeOverride {
             c.min_commission = v;
         }
         if let Some(v) = self.stamp_tax {
+            // 按品种显式给的税率是固定值, 不再按时间表查
             c.stamp_tax = v;
+            c.stamp_tax_schedule.clear();
         }
         if let Some(v) = self.transfer_fee {
             c.transfer_fee = v;
@@ -76,6 +78,7 @@ impl FeeOverride {
         }
         if let Some(v) = self.stamp_tax {
             c.stamp_tax = v;
+            c.stamp_tax_schedule.clear();
         }
         if let Some(v) = self.transfer_fee {
             c.transfer_fee = v;
