@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.29] - 2026-12-17
+
+### Added
+
+- **`Strategy.preload_bars` 公开只读属性**：返回本次运行预热的历史基础 bar（实盘来自 `run_live(preload_history=...)` 或行情源自动预热，在 `on_start` 及之后的回调里都可用；回测与窗口计算恒为空元组），供指标脚本与策略初始化自建历史缓冲，不再依赖私有 `_preload_events`。它只覆盖运行起点之前的历史，不含尚未到达的未来 bar，且不随 pickle 存档。
+
 ## [0.4.28] - 2026-12-16
 
 ### Added
