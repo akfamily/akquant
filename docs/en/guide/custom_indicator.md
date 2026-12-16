@@ -1112,6 +1112,14 @@ order risk. Indicators computed by hand in `on_bar` and reported through
 `record_indicator` are not replayed; declare them with `self.I()` if they need
 the preload.
 
+Scripts and strategies can read the public read-only property
+`self.preload_bars` (`tuple[Bar, ...]`) in `on_start` and later callbacks: the
+preloaded history bars of this session (not to be confused with the
+`run_live(preload_bars=)` bar-count argument). Backtests and window
+computations have no preload segment, so it is always an empty tuple; it only
+covers history before the run started, never future bars. Seed a custom history
+buffer with it and append each bar in `on_bar`.
+
 Boundaries:
 
 - Rows later than session start are dropped with a warning (no look-ahead).

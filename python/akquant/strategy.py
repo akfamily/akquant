@@ -429,6 +429,9 @@ class Strategy:
     # (见 strategy_preload.py); 回放期间 _indicator_phase 为 "preload", 随
     # record_indicator 进指标流事件的 phase 字段。
     _preload_events: List[Bar]
+    # 预热序列的只读快照: 消费 _preload_events 后仍供 preload_bars 读取;
+    # 属会话级运行时状态, 不入存档(见 __getstate__)。
+    _preload_bars: Tuple[Bar, ...]
     _preload_overlap_guard: Dict[str, int]
     # slot 打 _defer_preload_replay, 由主策略按 _preload_followers 代为回放
     # (见 live/_runner.py::_apply_preload_history)
@@ -816,6 +819,10 @@ class Strategy:
         state.pop("_framework_live_session", None)
         state.pop("_framework_is_live", None)
         state.pop("_replaced_history_tails", None)
+        # 预热序列(及其只读快照)是会话启动时注入的历史行情, 不是策略状态:
+        # 不入存档, 也不随 pickle 带到别处; 续跑时由本次运行入口重新挂上。
+        state.pop("_preload_events", None)
+        state.pop("_preload_bars", None)
         # 运行信息属于"这一次运行", 不是策略状态: 不入存档, 也不随 pickle 带到别处;
         # 续跑与子进程里由运行入口按本次传入的值重新写入。
         state.pop("_framework_run_info", None)
@@ -1130,6 +1137,25 @@ class Strategy:
     def is_restored(self) -> bool:
         """检查策略是否是从快照恢复的."""
         return getattr(self, "_is_restored", False)
+
+    @property
+    def preload_bars(self) -> Tuple[Bar, ...]:
+        """本次运行开始前已到达的历史基础 bar(只读).
+
+        实盘来自 ``run_live(preload_history=...)`` 或行情源自动预热, 在
+        ``on_start`` 与之后的回调里都可用; 回测与窗口计算没有预热段, 恒为空
+        元组。返回的是"截至运行起点可见的历史", 不含运行中尚未到达的 bar。
+        注意别与 ``run_live(preload_bars=)``(预加载根数) 混淆。
+        """
+        cached = self.__dict__.get("_preload_bars")
+        if cached is not None:
+            return cast(Tuple[Bar, ...], cached)
+        events = self.__dict__.get("_preload_events")
+        if not events:
+            return ()
+        snapshot = tuple(events)
+        self.__dict__["_preload_bars"] = snapshot
+        return snapshot
 
     def on_start(self) -> None:
         """
