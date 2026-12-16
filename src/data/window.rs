@@ -30,7 +30,7 @@ use std::sync::Arc;
 
 use crate::calendar::clock::LocalClock;
 use crate::calendar::resolver::{SessionResolver, TradingBlock};
-use crate::model::{AssetType, Bar};
+use crate::model::{AssetType, Bar, BarExtra};
 
 const NS_PER_SEC: i64 = 1_000_000_000;
 
@@ -299,7 +299,7 @@ impl WindowState {
             close: self.close,
             volume: self.volume,
             symbol: symbol.to_string(),
-            extra: HashMap::new(),
+            extra: BarExtra::default(),
             freq: Some(freq_label.to_string()),
             interval_start: self.interval_start,
         }
@@ -998,7 +998,7 @@ impl WindowAggregator {
             close: bar.close,
             volume: bar.volume,
             symbol: bar.symbol.clone(),
-            extra: HashMap::new(),
+            extra: BarExtra::default(),
             freq: None,
             interval_start: span.prev_label,
         };
@@ -1337,7 +1337,7 @@ mod tests {
             close: Decimal::from(close),
             volume: Decimal::from(10),
             symbol: symbol.to_string(),
-            extra,
+            extra: extra.into(),
             freq: None,
             interval_start: None,
         }

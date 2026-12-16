@@ -1,5 +1,7 @@
 """归一化漏斗单测: 覆盖行为并集清单与多源输入(RFC A 期 §15.4/§15.6)."""
 
+from typing import Any, List
+
 import numpy as np
 import pandas as pd
 import pyarrow as pa
@@ -130,6 +132,40 @@ def test_dataframe_to_bars_seconds_autofix_branch() -> None:
     )
     bars = dataframe_to_bars(df, symbol="X")
     assert bars[0].timestamp == 5_000_000_000 * 1_000_000_000
+
+
+def test_dataframe_to_bars_passes_extra_columns() -> None:
+    """非 OHLCV 的数值列透传为 Bar.extra；非数值列跳过（与 arrays 口径一致）."""
+    df = _sample_en()
+    df["factor"] = [1.5, 2.5]
+    df["note"] = ["a", "b"]
+    bars = dataframe_to_bars(df, symbol="X")
+    assert bars[0].extra == {"factor": 1.5}
+    assert bars[1].extra == {"factor": 2.5}
+
+
+def test_dataframe_to_bars_reads_interval_start_column() -> None:
+    """``interval_start`` 时间列按 tz 归一为 UTC 纳秒；NaT 视为未知."""
+    df = _sample_en()
+    starts: List[Any] = ["2023-01-03 09:30:00", None]
+    df["interval_start"] = pd.DatetimeIndex(pd.to_datetime(starts)).tz_localize(
+        "Asia/Shanghai"
+    )
+    bars = dataframe_to_bars(df, symbol="X", tz="Asia/Shanghai")
+    expected = int(pd.Timestamp("2023-01-03 01:30:00", tz="UTC").value)
+    assert bars[0].interval_start == expected
+    assert bars[1].interval_start is None
+    # interval_start 列本身不进入 extra
+    assert "interval_start" not in bars[0].extra
+
+
+def test_dataframe_to_bars_reads_numeric_interval_start_column() -> None:
+    """纳秒整数列的区间起点原样写入；i64 最小值按未知处理."""
+    df = _sample_en()
+    df["interval_start"] = [1_673_000_000_000_000_000, -9_223_372_036_854_775_808]
+    bars = dataframe_to_bars(df, symbol="X")
+    assert bars[0].interval_start == 1_673_000_000_000_000_000
+    assert bars[1].interval_start is None
 
 
 def test_list_of_bars_to_frame() -> None:

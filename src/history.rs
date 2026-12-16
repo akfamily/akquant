@@ -230,8 +230,8 @@ impl SymbolHistory {
                 for _ in 0..cur_len {
                     dq.push_back(f64::NAN);
                 }
-                self.extras.insert(k.clone(), dq);
-                new_extras.push(k.clone());
+                self.extras.insert(k.to_string(), dq);
+                new_extras.push(k.to_string());
             }
         }
         for (k, dq) in self.extras.iter_mut() {
@@ -711,9 +711,8 @@ impl From<HistoryBufferSnapshot> for HistoryBuffer {
 mod replace_tests {
     use super::{HistoryBuffer, feed_bars};
     use crate::data::{WindowAggregator, WindowSubscription};
-    use crate::model::{Bar, Tick};
+    use crate::model::{Bar, BarExtra, Tick};
     use rust_decimal::Decimal;
-    use std::collections::HashMap;
 
     const BASE: i64 = 1_704_159_060_000_000_000; // 2024-01-02 09:31:00 +08:00
     const MINUTE: i64 = 60_000_000_000;
@@ -727,7 +726,7 @@ mod replace_tests {
             close: Decimal::from(close),
             volume: Decimal::from(1),
             symbol: symbol.to_string(),
-            extra: HashMap::new(),
+            extra: BarExtra::default(),
             freq: None,
             interval_start: None,
         }
@@ -825,7 +824,7 @@ mod replace_tests {
 #[cfg(test)]
 mod tests {
     use super::{HistoryBuffer, HistoryBufferSnapshot};
-    use crate::model::Bar;
+    use crate::model::{Bar, BarExtra};
     use rust_decimal::Decimal;
     use std::collections::HashMap;
 
@@ -842,7 +841,7 @@ mod tests {
             close: Decimal::from(close),
             volume: Decimal::from(1000),
             symbol: "TEST".to_string(),
-            extra: extra_map,
+            extra: BarExtra::from_map(extra_map),
             freq: None,
             interval_start: None,
         }

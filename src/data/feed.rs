@@ -529,6 +529,7 @@ impl DataFeed {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::BarExtra;
 
     #[test]
     fn clock_fallback_context_uses_next_timer_timestamp_as_event_time() {
@@ -558,7 +559,7 @@ mod tests {
             low: rust_decimal::Decimal::ONE,
             close: rust_decimal::Decimal::ONE,
             volume: rust_decimal::Decimal::ONE,
-            extra: std::collections::HashMap::new(),
+            extra: BarExtra::default(),
             freq: None,
             interval_start: None,
         }

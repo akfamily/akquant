@@ -2005,6 +2005,7 @@ impl StrategyContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::BarExtra;
 
     #[test]
     fn session_view_prefers_slice_then_resolver() {
@@ -2220,7 +2221,7 @@ mod tests {
             close: Decimal::from(close),
             volume: Decimal::from(1),
             symbol: symbol.to_string(),
-            extra: HashMap::new(),
+            extra: BarExtra::default(),
             freq: None,
             interval_start: None,
         }

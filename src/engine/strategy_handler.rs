@@ -171,7 +171,6 @@ impl StrategyHandler for PyStrategy {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use std::sync::Mutex;
 
     use rust_decimal::Decimal;
@@ -180,7 +179,7 @@ mod tests {
     use super::*;
     use crate::engine::Engine;
     use crate::model::instrument::{InstrumentEnum, StockInstrument};
-    use crate::model::{AssetType, Instrument, Order, OrderSide, OrderType};
+    use crate::model::{AssetType, BarExtra, Instrument, Order, OrderSide, OrderType};
 
     /// 纯 Rust 策略: 首根 bar 市价买入 100 股, 记录收到的回调。
     #[derive(Default)]
@@ -269,7 +268,7 @@ mod tests {
                     low: px,
                     close: px,
                     volume: dec!(100000),
-                    extra: HashMap::new(),
+                    extra: BarExtra::default(),
                     freq: None,
                     interval_start: None,
                 })
