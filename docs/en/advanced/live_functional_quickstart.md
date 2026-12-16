@@ -114,7 +114,54 @@ This places strategy-side `on_order` / `on_trade` logs and gateway/execution war
 - Step 2: run broker_live with minimum order size.
 - Step 3: add advanced logic after connectivity is stable.
 
-## 6. Offline verification: `broker="replay"`
+## 6. User messages: `notify`
+
+When a strategy needs to tell a human something (a signal fired, risk blocked an order, the
+data looks wrong), use `notify` instead of stuffing strings into the log: the message carries
+a stable `key` and goes out as an indicator-stream event. Persistence, the WS broadcast and the
+page display come with the companion live_server release (shipped separately from AKQuant;
+before that version live_server does not consume `user_event`).
+
+```python
+def initialize(ctx):
+    ctx.alerted = False
+
+def on_bar(ctx, bar):
+    if not ctx.alerted and bar.close > 10.5:
+        ctx.notify(
+            "price.above",
+            f"{bar.symbol} broke 10.50",
+            data={"close": float(bar.close)},
+        )
+        ctx.alerted = True
+```
+
+The `ctx` a function-style callback receives *is* the strategy instance, so `ctx.notify(...)`
+and `self.notify(...)` in a class are the same method. Call `notify` from callbacks such as
+`on_start` / `on_bar` / `on_tick`, not from `initialize`: the emitter is attached only after the
+strategy instance has been constructed, so a message sent from `initialize` is silently dropped —
+it never reaches `on_event` in live, and in backtest it never appears in `result.user_messages`.
+
+- **A live run needs a stream consumer first.** Pass `on_event=...` to `run_live` (or inject an
+  `indicator_recorder=` that provides `emit_user_event`). With neither, the entry point attaches
+  no message outlet and `notify` is a silent no-op.
+- `key` is at most 64 characters and is what you group, deduplicate and throttle on; `text` is
+  at most 4000 characters; `level` is `info` / `warn` / `error`; `data` is an optional dict, at
+  most 8192 bytes after JSON serialization. Over-long values raise `ValueError`; a non-dict or
+  unserializable `data` raises `TypeError`.
+- Messages travel through the indicator stream as `channel="user"`, `type="event"`, with
+  `message.key` as the identifier, and usually share one `seq` counter with the indicator points;
+  an injected custom recorder without `emit_user_event` (with `on_event=` also configured) sends
+  them through the fallback channel instead, with its own counter. When `symbol` is omitted the
+  current bar/tick symbol is used.
+- **Forwarding to a group bot is the client's job**: AKQuant itself never makes an external
+  request. The client forwards only while it is connected; while it is offline AKQuant still emits
+  the messages on the stream, and the companion live_server release keeps them for the client to
+  fetch once it reconnects.
+
+See `notify` in the [API reference](../reference/api.md#akquantstrategy) for the full contract.
+
+## 7. Offline verification: `broker="replay"`
 
 `replay` is a built-in deterministic market-data replay source, used to verify
 your strategy's live data path (whether it receives bar/tick events, whether

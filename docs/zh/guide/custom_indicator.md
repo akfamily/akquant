@@ -500,6 +500,11 @@ result.viz.review(data)                      # 指标脚本的指标一样画到
 - **不交易是硬保证**：`aq.Indicator` 上所有交易 API（`buy` / `sell` / `place_*` /
   `order_target*` / `rebalance_*` / `cancel_*` ……）一律抛 `aq.IndicatorCannotTradeError`，
   在引擎回调里误写也会当场报错，不会静默成交。要下单请继承 `aq.Strategy`。
+- **可以发用户消息**：`self.notify(key, text, level=..., symbol=..., data=...)` 在指标脚本里
+  同样可用（`aq.Indicator` 继承 `Strategy`），“不交易”只限制下单与撤单那一类 API。消息的
+  `owner_strategy_id` 就是脚本的 `id`，回测里进 `result.user_messages`，实盘随指标流发出
+  （落库与页面展示见配套版本的 live_server）。参数与上限见
+  [API 参考](../reference/api.md#akquantstrategy) 的 `notify`。
 - **id 不许撞**：脚本 id 与 `strategy_id` 或已有 slot key 重复时直接 `ValueError`；
   `indicators=` 里塞进非 `aq.Indicator` 的类会 `TypeError`——否则“不交易”的保证就没了。
 - **`aq.Strategy` 也能写 `title=` / `id=`**：`class Trend(aq.Strategy, title="趋势", id="trend")`。

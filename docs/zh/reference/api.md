@@ -459,6 +459,7 @@ def merge_results(
 *   交易相关: `order`, `trade`, `risk`, `expiry`
 *   运行异常: `error`
 *   行情流: `tick`
+*   用户消息: `user_event`（`Strategy.notify` 发出，见 [`akquant.Strategy`](#akquantstrategy) 的 `notify`；`payload` 带 `key`、`text`、`data`、`owner_strategy_id`，顶层 `level` 为 `info` / `warn` / `error`）。消费事件的一方用 `akquant.to_user_message(event)` 归一成与本流其他事件同形的信封（`channel="user"`、`type="event"`，消息体在 `message` 下，`data` 已解析），不是 `user_event` 时返回 `None`；`akquant.is_user_stream_event(event)` 只做判定。
 
 **交易事件 payload 常用字段 (`order`/`trade`/`risk`/`expiry`):**
 
@@ -1152,6 +1153,25 @@ def on_pre_open(self, event: Dict[str, Any]) -> None:
 *   `get_trades() -> List[ClosedTrade]`: 获取所有已平仓交易记录。
 *   `subscribe(instrument_id: str)`: 订阅行情。
 *   `log(msg: str, level: int)`: 输出带时间戳的日志。
+*   `notify(key, text, *, level="info", symbol=None, data=None)`: 发一条用户自定义消息，进入指标流事件与 `result.user_messages`。AKQuant 本身不发任何外部请求：实盘会话里消息挂在指标流上发出，落库、WS 广播与页面展示由配套版本的 live_server 提供（该版本与 AKQuant 分开发布，该版本落地前这几项都没有），转发群机器人由客户端做。
+    *   `key`: 消息标识，最长 64 字符（去首尾空白后判定），用于分类、去重、节流。
+    *   `text`: 正文，最长 4000 字符。
+    *   `level`: `info` / `warn` / `error`；`warning` 归一为 `warn`。
+    *   `symbol`: 标的，缺省取当前 bar/tick 的标的，两者都没有时留空。
+    *   `data`: 可选 dict，JSON 序列化后最长 8192 字节；不是 dict 或无法序列化抛 `TypeError`。
+    *   `key` / `text` 为空或超长、`data` 序列化后超长、`level` 不认识时抛 `ValueError`；没有挂上消息出口（例如脱离运行入口单独构造策略）时静默不做事，不抛异常。
+    *   实盘里要有消息出口，`run_live` 必须配流消费者：`on_event=`，或注入自带 `emit_user_event` 的 `indicator_recorder=`。两者都没有时不挂消息出口，`notify` 按上一条静默不做事。
+    *   回测里消息进入 `result.user_messages`（DataFrame）与 `on_event` 的 `user_event`，不推送机器人。
+
+    ```python
+    class Breakout(aq.Strategy):
+        def on_start(self):
+            self.ma = self.I(aq.SMA(20), name="ma20")
+
+        def on_bar(self, bar):
+            if self.ma.is_ready and bar.close > self.ma[0]:
+                self.notify("signal.buy", f"突破 {bar.close:.2f}", symbol=bar.symbol)
+    ```
 *   `schedule(trigger_time, payload)`: 注册单次定时任务。
 *   `schedule_daily(time_str, payload)`: 注册每日定时任务(交易日历上的每个交易日触发，回测与实盘一致)。
 *   `schedule_weekly(time_str, payload)`: 每周首个交易日触发(按交易日历，节假日自动顺延；回测与实盘一致)。
@@ -2013,6 +2033,7 @@ print(parse_option_symbol("m2701-C-3100"))
 *   `trades`: `ClosedTrade` 对象列表。
 *   `executions`: `Trade` 对象列表 (所有成交流水)。
 *   `snapshots`: 每日 `PositionSnapshot` 列表。
+*   `user_messages`: 用户消息明细表（`Strategy.notify`），列 `seq` / `ts` / `timestamp_ms` / `symbol` / `key` / `text` / `level` / `data` / `owner_strategy_id`，按会话内消息序号排序；`data` 是 JSON 串，没有随身字段时为空串。没有消息时是空表，列与有消息时一致：`seq` / `ts` / `timestamp_ms` 始终是 `Int64`，字符串列（`symbol` / `key` / `text` / `level` / `data` / `owner_strategy_id`）在空表里是 `object`。
 
 *   `drawings`: 回测结束时仍存活的策略绘图对象列表（`list[dict]`，结构见[可视化指南](../guide/visualization.md#策略绘图与统计表)）。
 *   `drawings_df()`: 绘图对象表格；`points` / `style` / `table` 保留为嵌套结构，不展开。`export_indicators()` 的导出带 `drawings`，`viz.review(include_drawings=True)`（默认开）在复盘页渲染。

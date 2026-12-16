@@ -113,7 +113,11 @@ from ._strategy_maps import (
     normalize_strategy_int_map,
     validate_strategy_map_keys,
 )
-from ._stream_sink import StreamingIndicatorSink
+from ._stream_sink import (
+    NotifyEmitter,
+    StreamingIndicatorSink,
+    UserMessageStreamSink,
+)
 
 logger = get_logger("gateway.live")
 
@@ -2012,6 +2016,14 @@ class LiveRunner:
         :class:`StreamingIndicatorSink` when ``on_event`` is set. When neither is
         configured, live runs record no indicators (unchanged legacy behavior).
         """
+        # 先统一复位用户消息与指标出口, 再决定是否重装: 同一个策略实例可以被再次
+        # 交给 run_live, 本次没有流消费者时若不清掉上一次会话装上的 emitter /
+        # recorder, notify 与 record_indicator 会继续发进旧会话的回调(在 live_server
+        # 里表现为消息挂到旧 run 下, 或写已关闭的队列时抛错——emitter 的异常是往外
+        # 冒的)。没有出口就是静默 no-op, 所以清理必须早于下面的提前返回。
+        for target in targets:
+            setattr(target, "_notify_emitter", None)
+            setattr(target, "_indicator_recorder", None)
         recorder: IndicatorSink | None = self._indicator_recorder_override
         if recorder is None and self._stream_on_event is not None:
             recorder = StreamingIndicatorSink(
@@ -2020,8 +2032,20 @@ class LiveRunner:
             )
         if recorder is None:
             return
+        # 用户消息出口: 录制器自带 emit_user_event 就用它的 (可选能力, 与
+        # declare/record_drawing 一样按 getattr 探测); 否则用独立 sink, 它自带
+        # 一个 seq 计数器, 不与上面的 recorder 共享。
+        emit_user_event = getattr(recorder, "emit_user_event", None)
+        user_emitter: Optional[NotifyEmitter] = (
+            emit_user_event if callable(emit_user_event) else None
+        )
+        if user_emitter is None and self._stream_on_event is not None:
+            user_emitter = UserMessageStreamSink(
+                self._stream_on_event, run_id=str(self.strategy_id)
+            ).emit
         for target in targets:
             setattr(target, "_indicator_recorder", recorder)
+            setattr(target, "_notify_emitter", user_emitter)
         # 补登挂载前(__init__ 里)的 plot=True 声明; owner 已由
         # _configure_strategy_slots 在本步之前设好。
         for target in targets:

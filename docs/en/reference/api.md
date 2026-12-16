@@ -468,6 +468,7 @@ the full 60-field metrics from a single-run `BacktestResult`.
 *   Trading: `order`, `trade`, `risk`, `expiry`
 *   Runtime exceptions: `error`
 *   Market data: `tick`
+*   User messages: `user_event` (emitted by `Strategy.notify`, see `notify` under [`akquant.Strategy`](#akquantstrategy); the `payload` carries `key`, `text`, `data` and `owner_strategy_id`, and the top-level `level` is `info` / `warn` / `error`). To consume it, `akquant.to_user_message(event)` normalizes the event into the same envelope the rest of the stream uses (`channel="user"`, `type="event"`, message body under `message`, `data` already decoded) and returns `None` for any other event; `akquant.is_user_stream_event(event)` only answers yes/no.
 
 **Common trading payload fields (`order`/`trade`/`risk`/`expiry`):**
 
@@ -1097,6 +1098,25 @@ Note: if you do not pass an explicit `fill_mode` here, the framework defaults to
 *   `get_open_orders(symbol) -> List[Order]`: Get list of open orders.
 *   `subscribe(instrument_id: str)`: Subscribe to market data. Must be called explicitly for multi-asset backtesting or live trading to receive `on_tick`/`on_bar` callbacks.
 *   `log(msg: str, level: int)`: Log with timestamp.
+*   `notify(key, text, *, level="info", symbol=None, data=None)`: Emit a user-defined message. It lands in the indicator stream events and in `result.user_messages`. AKQuant itself never makes an external request: in a live session the message is emitted on the indicator stream, while persistence, WS broadcast and page display come with the companion live_server release (shipped separately from AKQuant; until that version is deployed they are unavailable), and forwarding to a group bot is the client's job.
+    *   `key`: message identifier, at most 64 characters (measured after stripping), used for grouping, deduplication and throttling.
+    *   `text`: body, at most 4000 characters.
+    *   `level`: `info` / `warn` / `error`; `warning` is normalized to `warn`.
+    *   `symbol`: the symbol; defaults to the current bar/tick symbol, and stays empty when there is neither.
+    *   `data`: optional dict, at most 8192 bytes after JSON serialization; a non-dict or an unserializable value raises `TypeError`.
+    *   An empty or over-long `key` / `text`, a `data` payload over the byte limit, or an unknown `level` raises `ValueError`. With no message sink attached (e.g. a strategy constructed outside a run entry point) the call is a silent no-op rather than an error.
+    *   A live session needs a message outlet: `run_live` must be given `on_event=`, or an `indicator_recorder=` that provides `emit_user_event`. With neither, no message outlet is attached and `notify` is a silent no-op, as above.
+    *   In a backtest the message reaches `result.user_messages` (a DataFrame) and `on_event` as `user_event`; no bot is pushed.
+
+    ```python
+    class Breakout(aq.Strategy):
+        def on_start(self):
+            self.ma = self.I(aq.SMA(20), name="ma20")
+
+        def on_bar(self, bar):
+            if self.ma.is_ready and bar.close > self.ma[0]:
+                self.notify("signal.buy", f"breakout {bar.close:.2f}", symbol=bar.symbol)
+    ```
 *   `schedule(trigger_time, payload)`: Register a one-time timer task.
 *   `schedule_daily(time_str, payload)`: Register a daily timer task (fires on every trading day of the trading calendar; same in backtest and live).
 *   `schedule_weekly(time_str, payload)`: Fires on the first trading day of each week (per the trading calendar, rolling over holidays; same in backtest and live).
@@ -1877,6 +1897,7 @@ Backtest result object.
 *   `equity_curve_daily`: Daily end-of-day equity curve.
 *   `cash_curve_daily`: Daily end-of-day cash curve.
 *   `margin_curve_daily`: Daily end-of-day margin curve.
+*   `user_messages`: User-message table (`Strategy.notify`) with the columns `seq` / `ts` / `timestamp_ms` / `symbol` / `key` / `text` / `level` / `data` / `owner_strategy_id`, sorted by the in-session message sequence. `data` is a JSON string, empty when the message carries no fields. With no messages it is an empty table with the same columns as a populated one: `seq` / `ts` / `timestamp_ms` are always `Int64`, while the string columns (`symbol` / `key` / `text` / `level` / `data` / `owner_strategy_id`) are `object` in an empty table.
 
 *   `drawings`: List of strategy drawing objects still alive when the backtest ends (`list[dict]`; structure in the [visualization guide](../guide/visualization.md#strategy-drawings-and-stats-tables)).
 *   `drawings_df()`: Drawing objects as a table; `points` / `style` / `table` stay nested. `export_indicators()` output carries `drawings`, and `viz.review(include_drawings=True)` (default) renders them on the review page.

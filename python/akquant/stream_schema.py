@@ -1,9 +1,10 @@
 """Single source of truth for the frontend stream message schema version.
 
 Both stream bridges (:mod:`akquant.indicator_stream` and
-:mod:`akquant.trade_stream`) stamp every message envelope with
-``schema_version`` so a frontend can negotiate or gracefully degrade when the
-contract evolves. The version follows ``MAJOR.MINOR``:
+:mod:`akquant.trade_stream`, plus :mod:`akquant.user_stream` for strategy
+notifications) stamp every message envelope with ``schema_version`` so a
+frontend can negotiate or gracefully degrade when the contract evolves. The
+version follows ``MAJOR.MINOR``:
 
 - **MAJOR** bumps on breaking envelope/payload changes (fields removed or
   re-typed); a consumer built for an older major should refuse or downgrade.
@@ -131,6 +132,11 @@ History:
   framework removes or restores it at the next frame / bar close. Consumers must
   not persist a ``confirmed=false`` drawing as history. Absent means ``true``.
   Backward compatible: consumers built for 1.12 can ignore the field.
+- ``1.14`` — added the user-message channel message ``type="event"`` produced by
+  :func:`akquant.to_user_message` / :func:`akquant.is_user_stream_event` from
+  ``Strategy.notify``. Fields: ``message.key`` / ``message.text`` /
+  ``message.data`` / ``message.owner_strategy_id`` / ``message.timestamp_ms``.
+  Backward compatible: consumers built for 1.13 ignore the unknown type.
 """
 
-STREAM_SCHEMA_VERSION = "1.13"
+STREAM_SCHEMA_VERSION = "1.14"

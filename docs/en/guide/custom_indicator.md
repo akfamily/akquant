@@ -560,6 +560,12 @@ Things to know:
   `place_*` / `order_target*` / `rebalance_*` / `cancel_*` ...) raises
   `aq.IndicatorCannotTradeError`. A stray order inside `on_bar` fails fast inside the engine
   loop instead of silently filling. Subclass `aq.Strategy` if you need to trade.
+- **Sending user messages is allowed.** `self.notify(key, text, level=..., symbol=..., data=...)`
+  works in an indicator script too (`aq.Indicator` subclasses `Strategy`); the no-trading rule
+  only covers the order and cancel APIs. The message's `owner_strategy_id` is the script's `id`;
+  in a backtest it lands in `result.user_messages`, and in live trading it rides the indicator
+  stream (persistence and page display come with the companion live_server release). See `notify`
+  in the [API reference](../reference/api.md#akquantstrategy) for the arguments and limits.
 - **Ids must not collide.** A script id equal to `strategy_id` or an existing slot key is a
   `ValueError`; a non-`aq.Indicator` class inside `indicators=` is a `TypeError` - otherwise
   the no-trading guarantee would be void.

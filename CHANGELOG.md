@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.26] - 2026-12-16
+
+### Added
+
+- `Strategy.notify()`：策略与 `aq.Indicator` 脚本可发带标识的用户消息（`key` / `text` / `level` / `data`），进入流事件与 `BacktestResult.user_messages`；流协议升至 1.14（`type="event"`）。实盘经指标流送达 live_server（需配套版本）落库与推送，由客户端决定是否转发群机器人——AKQuant 本身不发任何外部请求；客户端离线期间的消息可在恢复后补拉。
+
 ## [0.4.25] - 2026-12-15
 
 ### Added
