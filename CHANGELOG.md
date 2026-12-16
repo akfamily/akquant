@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.28] - 2026-12-16
+
+### Added
+
+- **`StrategyConfig` 补 `stamp_tax_schedule` 与 `zero_volume_orders`**：这两项此前只能经 `run_backtest(...)` / `run_from_checkpoint(...)` 参数传入，按配置对象组织回测（`run_backtest(config=...)`）时无法表达。回落链为参数 > 配置对象 > 模板/存档/默认，显式传了 `stamp_tax_rate` 仍压过配置里的时间表。回测数值与不传时一致。
+- **`dataframe_to_bars` 透传额外列并识别 `interval_start`**：`DataFeedAdapter` 走的这条通道此前丢弃非 OHLCV 列、也不认 `interval_start`，与 `dataframe_to_arrays` 口径不一致。现在非 OHLCV 的数值列按同一口径进入 `Bar.extra`；`interval_start` 列接受时间列（按列时区归一为 UTC 纳秒）或纳秒整数列，`NaT` 与 i64 最小值视为未知。
+
+### Changed
+
+- **`self.stamp_tax_rate` 按当前 bar 的成交日查表**：传了 `stamp_tax_schedule` 时，策略里读到的税率是当前 bar 上卖出对应的那一档（按成交日，即回测时区下的自然日），而不是时间表最新一档；还没有 bar（如 `on_start`）时仍返回最新一档。成交时实际收取的税率不变。
+- **未覆写 `on_bar` / `on_tick` 时跳过逐根用户回调派发**：策略类没有覆写这两个回调、也没有在实例上赋值、也没有经函数式入参传入时，引擎不再逐根进入 Python 回调派发；per-bar / per-tick 的记账、指标推进与订单事件检查照旧。空策略 72,000 根 bar 实测每根省约 0.4 微秒。`on_bar` 这一半已随 0.4.27 发出，本节补记。
+- **`Bar.extra` 改为共享键名 + 分片取值**：此前每根 bar 都新建一份 `HashMap`（复制键名、重新哈希），流水线暂存与策略派发还各深拷贝一份。现在键名跨 bar 共享、只存本行数值，克隆只加引用计数，`insert` 走写时复制。8 列额外列时每根 bar 的开销从约 +4.4 微秒降到约 +1.5 微秒（72,000 bar 空策略 1.064s → 0.853s，约 −20%）。`bar.extra` 仍是读一次拿一个新 dict、赋值整体替换；pickle 与检查点的序列化格式不变，新旧存档双向兼容。
+
+### Fixed
+
+- **tz-aware 时间列带 `NaT` 时归一化为 UTC 纳秒报错**：按列时区归一 `interval_start` 等时间列时，此前用无时区的零时刻填充 `NaT`，索引退化为 object，访问 `.dt` 抛 `AttributeError`。现在按列自身的时区填零时刻，`NaT` 正常当作未知。
+
+
 ## [0.4.27] - 2026-12-16
 
 ### Added
