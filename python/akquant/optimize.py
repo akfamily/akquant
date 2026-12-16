@@ -34,6 +34,7 @@ import numpy as np
 import pandas as pd
 from tqdm import tqdm  # type: ignore
 
+from .akquant import StopFlag
 from .backtest import run_backtest
 from .log import get_logger
 from .params import unknown_param_message
@@ -45,6 +46,10 @@ from .strategy_run_info import plain_run_info
 _WORKER_LOG_QUEUE: Any = None
 OptimizationData = Union[pd.DataFrame, Dict[str, pd.DataFrame]]
 logger = get_logger("optimize")
+
+# 超时后等了这么久还没停下来的任务, 视为停不下来(策略卡在回调里), 中止整个优化。
+# 引擎在时间片之间读停止标志, 正常回测一到两拍就结束; 5 秒只是兜底余量。
+_STOP_GRACE_SECONDS = 5.0
 
 # run_grid_search / 进程池专用的关键字参数：这些键在 run_backtest 中没有对应形参，
 # 一旦透传给 run_backtest 会落入 strategy_kwargs，被 strict_strategy_params 校验拒绝。
@@ -349,6 +354,7 @@ def _run_backtest_safe(
     strategy_cls: Type[Strategy],
     kwargs: Dict[str, Any],
     result_container: Dict[str, Any],
+    stop_flag: Optional[StopFlag] = None,
 ) -> None:
     """Run backtest in a thread and store result/exception."""
     try:
@@ -356,6 +362,8 @@ def _run_backtest_safe(
         # 运行回测
         # 注意：show_progress 在并行时最好关掉
         kwargs["show_progress"] = False
+        if stop_flag is not None:
+            kwargs["stop_flag"] = stop_flag
         result = run_backtest(strategy=strategy_cls, **kwargs)
         metrics_df = result.metrics_df
 
@@ -446,23 +454,36 @@ def _run_single_backtest(args: Dict[str, Any]) -> OptimizationResult:
     if timeout:
         # 使用线程运行回测，支持超时
         result_container: Dict[str, Any] = {}
+        # 每组一个停止标志: 一个标志只停一次会话, 复用会让下一组刚开跑就被停掉。
+        stop_flag = StopFlag()
         t = threading.Thread(
             target=_run_backtest_safe,
             args=(strategy_cls, kwargs, result_container),
+            kwargs={"stop_flag": stop_flag},
             daemon=True,
         )
         t.start()
         t.join(timeout)
 
         if t.is_alive():
-            # 超时
+            # 超时: 置位停止标志, 让引擎在下一个时间片前正常收尾后退出线程。
+            # 不这样做的话, 超时的那一组会带着引擎和行情继续跑, 下一组再开一个
+            # 线程; 线程互相抢占后后续每组都超时, 线程与内存随组合数线性增长。
+            stop_flag.set()
+            t.join(_STOP_GRACE_SECONDS)
+            if t.is_alive():
+                # 策略阻塞在回调里(死循环等), 引擎读不到停止标志。继续下一组只会
+                # 再堆一个线程, 所以中止整个优化, 已完成的结果仍在 db_path 里。
+                raise RuntimeError(
+                    f"参数组合 {params} 的回测超过 {timeout} 秒, 置位停止后 "
+                    f"{_STOP_GRACE_SECONDS} 秒内仍未停下: 策略可能阻塞在回调里, "
+                    "无法中断。已中止整个参数优化, 避免继续堆积线程与内存。"
+                )
             error_msg = f"Timeout after {timeout} seconds"
             metrics = {"error": error_msg}
             # 设置默认 bad metrics 以便后续排序不报错
             metrics["sharpe_ratio"] = -999.0
             metrics["total_return"] = -999.0
-            # 注意：无法强制杀死线程，但如果使用了 maxtasksperchild=1，
-            # 当前进程会在任务结束后退出，从而清理线程。
         else:
             # 正常结束
             if "error" in result_container:
@@ -751,8 +772,10 @@ def run_grid_search(
                        False 表示过滤 (默认: None)
     :param result_filter: 结果筛选函数，接收 metrics 字典，返回 bool。True 表示保留，
                           False 表示过滤 (默认: None)
-    :param timeout: 单次任务超时时间 (秒, 默认: None)。如果设置，
-                    建议也设置 max_tasks_per_child=1 以清理超时线程。
+    :param timeout: 单次任务超时时间 (秒, 默认: None)。超时后置位该组任务的
+                    :class:`StopFlag`, 引擎在下一个时间片前收尾, 该组记为超时;
+                    若宽限期内仍停不下来(策略阻塞在回调里), 整个优化中止并抛
+                    ``RuntimeError``, 已完成的结果仍留在 ``db_path`` 里
     :param max_tasks_per_child: Worker 进程执行多少个任务后重启 (默认: None)。
                                 设置 1 可以避免内存泄漏或超时线程残留。
     :param db_path: SQLite 数据库路径 (可选)。如果提供，将支持断点续传和增量保存。

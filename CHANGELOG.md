@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.27] - 2026-12-16
+
+### Added
+
+- **`run_backtest(stop_flag=)` / `run_from_checkpoint(stop_flag=)`**：回测也能像 `run_live` 一样接受可编程停止标志（`aq.StopFlag`），任意线程调用它的 `set()`，引擎在下一个时间片开始前结束本次回测，走与 `duration` 相同的正常收尾路径（flush 尾部窗口、触发 `on_stop`），返回值是截至停止时刻的结果，不抛异常。
+
+### Fixed
+
+- **参数优化超时后线程与内存逐组堆积**：`run_grid_search(max_workers=1, timeout=...)` 此前把每组回测放在线程里，`join(timeout)` 到点后只把该组记为超时，线程带着引擎和行情继续跑，下一组再开一个；线程互相抢占后后续组合全部超时，线程数与内存随组合数线性增长，在客户端上可占满内存甚至卡死。现在超时后置位该组专属的 `StopFlag`，引擎在下一个时间片前收尾，线程随即退出；5 秒宽限内仍停不下来（策略阻塞在回调里）时中止整个优化并抛 `RuntimeError`，而不是继续堆积线程，已完成的结果仍保留在 `db_path` 续传库里。
+
 ## [0.4.26] - 2026-12-16
 
 ### Added

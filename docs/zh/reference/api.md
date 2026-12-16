@@ -97,6 +97,7 @@ def run_backtest(
     zero_volume_orders: Literal["reject", "keep_intraday"] = "reject",
     run_info: Optional[Mapping[str, Any]] = None,
     pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
+    stop_flag: Optional[StopFlag] = None,
     **kwargs: Any,
 ) -> BacktestResult
 ```
@@ -113,6 +114,7 @@ def run_backtest(
     *   与 `context` 互不影响：`context` 把每个键设成可写的策略属性，用于传策略参数；`run_info` 只读、单独一个命名空间。`context` 里不能有 `run_info` 键（抛 `AttributeError`），策略类（含它继承的 mixin）也不能自己定义 `run_info`（类定义时抛 `TypeError`）。
     *   不入存档：`save_checkpoint` 不保存它，`run_from_checkpoint` 以本次传入的为准，不传就是空映射。
 *   `pre_trade_checks`: 下单前检查，默认 `None`（没有检查，行为与不传完全相同）。可调用对象的序列，每个形如 `check(order, strategy)`：返回 `None` 放行，返回字符串拒单。对本次运行的全部策略（含 `strategies_by_slot` 的各槽位）生效，先于策略级限额与内置风控执行。元素不可调用时在加载数据之前抛 `TypeError`。用法、拒单的呈现与不经过检查的委托见[下单前检查](#pre-trade-checks)。
+*   `stop_flag`: 可编程停止标志（`aq.StopFlag`），默认 `None`。传入后任意线程调用它的 `set()`，引擎在下一个时间片开始前结束本次回测，走正常收尾路径（flush 尾部窗口、触发 `on_stop`），返回值是截至停止时刻的结果，不抛异常。一个标志只停它对应的那一次运行，为一次回测专门新建。参数优化的 `timeout` 就是靠它把超时的组合真正停下来，不再留一个继续跑的线程。
 
 ### `akquant.run_grid_search`
 
@@ -220,6 +222,7 @@ def run_from_checkpoint(
     trading_calendar: Optional[Iterable[Any]] = None,
     run_info: Optional[Mapping[str, Any]] = None,
     pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
+    stop_flag: Optional[StopFlag] = None,
     **kwargs: Any,
 ) -> BacktestResult
 ```

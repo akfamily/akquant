@@ -97,6 +97,7 @@ def run_backtest(
     zero_volume_orders: Literal["reject", "keep_intraday"] = "reject",
     run_info: Optional[Mapping[str, Any]] = None,
     pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
+    stop_flag: Optional[StopFlag] = None,
     **kwargs: Any,
 ) -> BacktestResult
 ```
@@ -140,6 +141,7 @@ def run_backtest(
     *   Independent of `context`: `context` sets each key as a writable strategy attribute and is meant for strategy parameters; `run_info` is read-only and lives in its own namespace. `context` cannot contain a `run_info` key (raises `AttributeError`), and a strategy class (including mixins it inherits from) cannot define its own `run_info` (raises `TypeError` at class definition).
     *   Not checkpointed: `save_checkpoint` does not store it, and `run_from_checkpoint` uses the value passed to that call — an empty mapping when none is passed.
 *   `pre_trade_checks`: Pre-trade checks, default `None` (no checks; behaviour is exactly the same as not passing it). A sequence of callables, each of the form `check(order, strategy)`: return `None` to let the order through, return a string to reject it. Applies to every strategy of the run (including each `strategies_by_slot` slot) and runs before the strategy-level limits and the built-in risk rules. A non-callable element raises `TypeError` before any data is loaded. See [Pre-Trade Checks](#pre-trade-checks) for usage, how a rejection shows up, and which orders are not checked.
+*   `stop_flag`: Programmatic stop flag (`aq.StopFlag`), default `None`. Once passed, any thread can call its `set()` and the engine ends the run before the next timestamp slice, through the normal wind-down path (flushing trailing windows, firing `on_stop`); the return value is the result up to the stop point and no exception is raised. A flag stops only the single run it was passed to, so create a fresh one per run. This is what the parameter-optimization `timeout` uses to actually stop a timed-out combination instead of leaving a thread running.
 *   `strict_strategy_params`: Whether to strictly validate strategy constructor parameters (default `True`).
 *   `**kwargs`: A few engine options are read from it (`multiplier`, `margin_ratio`, `tick_size`, `asset_type`, `instruments`, ...); everything else is treated as a strategy parameter. With a strategy class it must be a declared parameter field; a strategy instance or a functional strategy accepts no other arguments. Unrecognized arguments raise `TypeError` when `strict_strategy_params=True`, and are ignored with a warning when it is `False`. Instrument configs do not go here: use `config=BacktestConfig(instruments_config=...)`.
     *   Raises immediately if unsupported constructor parameters are provided.
@@ -334,6 +336,7 @@ def run_from_checkpoint(
     trading_calendar: Optional[Iterable[Any]] = None,
     run_info: Optional[Mapping[str, Any]] = None,
     pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
+    stop_flag: Optional[StopFlag] = None,
     **kwargs: Any,
 ) -> BacktestResult
 ```

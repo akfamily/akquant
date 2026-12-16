@@ -38,6 +38,7 @@ from ..akquant import (
     OptionMarginModel,
     SessionResolver,
     SettlementType,
+    StopFlag,
     Tick,
     TradingSession,
 )
@@ -3938,6 +3939,7 @@ def run_backtest(
     window_preload: Optional[
         Union[Mapping[str, Any], Callable[[List[str], str, int], Any]]
     ] = None,
+    stop_flag: Optional[StopFlag] = None,
     **kwargs: Any,
 ) -> BacktestResult:
     """
@@ -4036,6 +4038,11 @@ def run_backtest(
         ``on_reject``。检查抛异常或返回值不是 ``None`` / 字符串时回测终止并抛出。
         止损止盈子单、强平、到期处理与撤单不经过检查。元素不可调用时报
         ``TypeError``。不入存档, 回测结束后也不留在策略实例上
+    :param stop_flag: 可编程停止标志 (:class:`StopFlag`)。传入后任意线程调用它的
+        ``set()``, 引擎会在下一个时间片开始前结束本次回测, 走与 ``duration`` 相同的
+        正常收尾路径(flush 尾部窗口、触发 ``on_stop``), 返回值是截至停止时刻的结果,
+        不抛异常。一个标志只停它对应的那一次回测; 为一次运行专门新建标志。参数优化
+        的 ``timeout`` 就是靠它把超时的组合真正停下来
     :param timezone: 时区名称 (默认 "Asia/Shanghai")
     :param sessions: 代码前缀 → 时段模板名或自定义时段表（"default" 为全局默认）；
                      不传时中国时区按资产类型取默认（股票 CN_STOCK、
@@ -5506,6 +5513,10 @@ def run_backtest(
 
     # 4. 配置引擎
     engine = Engine()
+    # 可编程停止: 引擎在每个时间片开始前读取, 命中后按正常收尾路径中断。
+    # 参数优化用它把「超时」真正兑现成停止, 而不是留一个继续跑的线程。
+    if stop_flag is not None:
+        engine.set_stop_flag(stop_flag)
     cast(Any, engine).active_start_time_ns = active_start_time_ns
     for current_strategy in all_strategy_instances:
         setattr(current_strategy, "_engine", engine)
@@ -6813,6 +6824,7 @@ def run_from_checkpoint(
     trading_calendar: Optional[Iterable[Any]] = None,
     run_info: Optional[Mapping[str, Any]] = None,
     pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
+    stop_flag: Optional[StopFlag] = None,
     **kwargs: Any,
 ) -> BacktestResult:
     """
@@ -6843,6 +6855,7 @@ def run_from_checkpoint(
         或存档来自 ``simulate_ticks=True`` 的回测时报 ``ValueError``
     :param pre_trade_checks: 下单前检查，与 ``run_backtest`` 同义。存档里不保存：
         续跑时需重新传入，不传则续跑段没有检查
+    :param stop_flag: 可编程停止标志，与 ``run_backtest`` 同义
     """
     import os
 
@@ -6999,6 +7012,9 @@ def run_from_checkpoint(
     # 先载入存档、后接数据源: 只有日期数据的改写要用存档里已有的合约算会话级收盘
     logger.info(f"Resuming from checkpoint: {checkpoint_path}")
     engine, strategy_instance = load_checkpoint(checkpoint_path, None)
+    # 可编程停止, 与 run_backtest 同一口径(任意线程置位, 时间片之间收尾)
+    if stop_flag is not None:
+        engine.set_stop_flag(stop_flag)
     _reject_simulated_tick_checkpoint(strategy_instance)
     # 快照持久化的运行时配置 (issue #282)；旧快照为 None，走逐项推导降级路径
     restored_backtest_config = getattr(
