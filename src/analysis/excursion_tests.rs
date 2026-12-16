@@ -8,10 +8,9 @@
 use super::tracker::{ExcursionHistories, HistorySeries, TradeTracker};
 use super::types::ClosedTrade;
 use crate::history::SymbolHistory;
-use crate::model::{Bar, OrderSide, PositionEffect, Tick, Trade};
+use crate::model::{Bar, BarExtra, OrderSide, PositionEffect, Tick, Trade};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::*;
-use std::collections::HashMap;
 
 fn bar(timestamp: i64, high: f64, low: f64) -> Bar {
     let mid = Decimal::from_f64((high + low) / 2.0).unwrap();
@@ -23,7 +22,7 @@ fn bar(timestamp: i64, high: f64, low: f64) -> Bar {
         close: mid,
         volume: Decimal::from(1000),
         symbol: "X".to_string(),
-        extra: HashMap::new(),
+        extra: BarExtra::default(),
         freq: None,
         interval_start: None,
     }

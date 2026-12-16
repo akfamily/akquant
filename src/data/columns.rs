@@ -5,12 +5,13 @@
 //! **完全一致**, 保证 golden 逐位不变 (混合路线, 详见 docs/zh/meta/columnar-rfc.md §5.1)。
 
 use crate::log_context::{AkqLogContext, format_event_time_nanos, render_log_message};
-use crate::model::Bar;
+use crate::model::{Bar, BarExtra};
 use numpy::PyReadonlyArray1;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use rust_decimal::prelude::*;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 fn warn_invalid_numeric(field_name: &str, value: f64, symbol: &str, timestamp_ns: i64) {
     log::warn!(
@@ -47,6 +48,8 @@ pub struct BarColumns {
     pub volume: Vec<f64>,
     pub symbols: Vec<String>,
     pub extra: HashMap<String, Vec<f64>>,
+    /// extra 列名缓存, 重构每根 bar 时共享给 `BarExtra` (不必逐根重建键名).
+    pub(crate) extra_keys: Arc<Vec<String>>,
     pub interval_start: Option<Vec<i64>>,
 }
 
@@ -162,6 +165,7 @@ impl BarColumns {
             close: close_view.to_vec(),
             volume: volume_view.to_vec(),
             symbols: sym_vec,
+            extra_keys: Arc::new(extra_map.keys().cloned().collect()),
             extra: extra_map,
             interval_start,
         })
@@ -171,10 +175,7 @@ impl BarColumns {
     pub fn reconstruct_bar(&self, i: usize) -> Bar {
         let ts = self.ts[i];
         let sym = &self.symbols[i];
-        let mut bar_extra: HashMap<String, f64> = HashMap::new();
-        for (k, col) in &self.extra {
-            bar_extra.insert(k.clone(), col[i]);
-        }
+        let extra = BarExtra::from_columns(&self.extra_keys(), &self.extra, i);
         Bar {
             timestamp: ts,
             open: dec_or_zero(self.open[i], "open price", sym, ts),
@@ -183,13 +184,33 @@ impl BarColumns {
             close: dec_or_zero(self.close[i], "close price", sym, ts),
             volume: dec_or_zero(self.volume[i], "volume", sym, ts),
             symbol: sym.clone(),
-            extra: bar_extra,
+            extra,
             freq: None,
             interval_start: self
                 .interval_start
                 .as_ref()
                 .and_then(|v| (v[i] != i64::MIN).then_some(v[i])),
         }
+    }
+
+    /// extra 键名列表 (跨行共享). 缓存与 `extra` 不一致时按当前列重建,
+    /// 保证直接改 `extra` 的调用方仍拿到正确结果.
+    fn extra_keys(&self) -> Arc<Vec<String>> {
+        if self.extra_keys.len() == self.extra.len()
+            && self
+                .extra_keys
+                .iter()
+                .all(|k| self.extra.contains_key(k))
+        {
+            Arc::clone(&self.extra_keys)
+        } else {
+            Arc::new(self.extra.keys().cloned().collect())
+        }
+    }
+
+    /// 按当前 extra 列刷新共享键名列表.
+    fn refresh_extra_keys(&mut self) {
+        self.extra_keys = Arc::new(self.extra.keys().cloned().collect());
     }
 
     /// 重构为 `Vec<Bar>` (与 `from_arrays` 返回等价).
@@ -226,6 +247,7 @@ impl BarColumns {
         for (key, mut col) in other.extra {
             self.extra.entry(key).or_default().append(&mut col);
         }
+        self.refresh_extra_keys();
     }
 
     /// 按时间戳稳定排序，时间戳相等时按 symbol 字典序排序（保证确定性，issue #211）。
@@ -269,6 +291,7 @@ mod tests {
             volume: vec![1.0, 1.0],
             symbols: vec!["A".into(), "A".into()],
             extra: HashMap::new(),
+            extra_keys: Default::default(),
             interval_start: Some(vec![40, i64::MIN]),
         };
         assert_eq!(cols.reconstruct_bar(0).interval_start, Some(40));
@@ -287,6 +310,7 @@ mod tests {
             volume: vec![1.0],
             symbols: vec![sym.into()],
             extra: HashMap::new(),
+            extra_keys: Default::default(),
             interval_start: start.map(|s| vec![s]),
         }
     }

@@ -7,6 +7,139 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::Arc;
+
+/// `Bar.extra` 的存储: 跨 bar 共享的键名 + 本行数值.
+///
+/// 列式数据逐根重构 bar 时键名完全相同, 每根都建 `HashMap` 要复制每个键字符串并
+/// 重新哈希; 派发与流水线暂存还会各自深拷贝一份 (实测 8 列时每 bar 约 5 微秒,
+/// 接近无 extra 时的一半). 这里把键名共享成一个 `Arc`, 数值只存本行切片, 克隆仅
+/// 加引用计数; 需要字典形态时 (`bar.extra` / pickle) 再物化.
+#[derive(Debug, Clone, Default)]
+pub struct BarExtra(Option<Arc<ExtraRow>>);
+
+#[derive(Debug, Clone)]
+struct ExtraRow {
+    keys: Arc<Vec<String>>,
+    values: Box<[f64]>,
+}
+
+impl BarExtra {
+    /// 空 extra.
+    pub fn new() -> Self {
+        Self(None)
+    }
+
+    /// 由字典构建 (Python 传参、聚合器逐根拼装的路径).
+    pub fn from_map(map: HashMap<String, f64>) -> Self {
+        if map.is_empty() {
+            return Self(None);
+        }
+        let (keys, values): (Vec<String>, Vec<f64>) = map.into_iter().unzip();
+        Self::from_parts(Arc::new(keys), values)
+    }
+
+    /// 由列式数据第 `row` 行构建; `keys` 由各 bar 共享, 只复制数值.
+    pub fn from_columns(keys: &Arc<Vec<String>>, columns: &HashMap<String, Vec<f64>>, row: usize) -> Self {
+        if keys.is_empty() {
+            return Self(None);
+        }
+        let values: Vec<f64> = keys
+            .iter()
+            .map(|k| columns.get(k).and_then(|col| col.get(row)).copied().unwrap_or(f64::NAN))
+            .collect();
+        Self::from_parts(Arc::clone(keys), values)
+    }
+
+    fn from_parts(keys: Arc<Vec<String>>, values: Vec<f64>) -> Self {
+        if keys.is_empty() {
+            return Self(None);
+        }
+        debug_assert_eq!(keys.len(), values.len(), "extra 键与值数量不一致");
+        Self(Some(Arc::new(ExtraRow {
+            keys,
+            values: values.into_boxed_slice(),
+        })))
+    }
+
+    /// 字段数.
+    pub fn len(&self) -> usize {
+        self.0.as_ref().map_or(0, |row| row.values.len())
+    }
+
+    /// 是否没有自定义字段.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// 按键取值.
+    pub fn get(&self, key: &str) -> Option<&f64> {
+        let row = self.0.as_ref()?;
+        row.keys
+            .iter()
+            .position(|k| k == key)
+            .map(|i| &row.values[i])
+    }
+
+    /// 逐项遍历 `(键, 值)`.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &f64)> {
+        self.0
+            .iter()
+            .flat_map(|row| row.keys.iter().map(String::as_str).zip(row.values.iter()))
+    }
+
+    /// 写入一个字段 (键名列表是共享的, 需要时按写时复制展开).
+    pub fn insert(&mut self, key: String, value: f64) {
+        let Some(arc) = self.0.as_mut() else {
+            *self = Self::from_map(HashMap::from([(key, value)]));
+            return;
+        };
+        let row = Arc::make_mut(arc);
+        let keys = Arc::make_mut(&mut row.keys);
+        if let Some(i) = keys.iter().position(|k| *k == key) {
+            row.values[i] = value;
+            return;
+        }
+        keys.push(key);
+        let mut values = row.values.to_vec();
+        values.push(value);
+        row.values = values.into_boxed_slice();
+    }
+
+    /// 物化为字典 (Python `bar.extra` 的返回形态).
+    pub fn to_map(&self) -> HashMap<String, f64> {
+        let mut map = HashMap::with_capacity(self.len());
+        for (k, v) in self.iter() {
+            map.insert(k.to_string(), *v);
+        }
+        map
+    }
+}
+
+impl From<HashMap<String, f64>> for BarExtra {
+    fn from(map: HashMap<String, f64>) -> Self {
+        Self::from_map(map)
+    }
+}
+
+/// 序列化为普通映射: 与历史上的 `HashMap<String, f64>` 线格式一致 (pickle/检查点).
+impl Serialize for BarExtra {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(self.len()))?;
+        for (k, v) in self.iter() {
+            map.serialize_entry(k, v)?;
+        }
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for BarExtra {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let map = HashMap::<String, f64>::deserialize(deserializer)?;
+        Ok(Self::from_map(map))
+    }
+}
 
 fn format_timestamp_iso(timestamp: i64) -> String {
     let secs = timestamp.div_euclid(1_000_000_000);
@@ -41,8 +174,7 @@ pub struct Bar {
     pub volume: Decimal,
     #[pyo3(get, set)]
     pub symbol: String, // 标的代码
-    #[pyo3(get, set)]
-    pub extra: HashMap<String, f64>, // 自定义字段
+    pub extra: BarExtra, // 自定义字段
     /// 该 bar 所属周期。基础输入 bar 为 `None`; 引擎 `WindowAggregator` 聚合出的
     /// 窗口 bar 带 `"5min"` / `"1h"` / `"1d"` 之类的标签, 供共用回调分流。
     #[pyo3(get, set)]
@@ -117,7 +249,7 @@ impl Bar {
             close: close_val,
             volume: volume_val,
             symbol,
-            extra: extra.unwrap_or_default(),
+            extra: BarExtra::from_map(extra.unwrap_or_default()),
             freq,
             interval_start,
         })
@@ -182,6 +314,17 @@ impl Bar {
     #[getter]
     pub fn timestamp_iso(&self) -> String {
         format_timestamp_iso(self.timestamp)
+    }
+
+    /// 自定义字段字典 (每次读取返回一份新的 dict).
+    #[getter]
+    fn get_extra(&self) -> HashMap<String, f64> {
+        self.extra.to_map()
+    }
+
+    #[setter]
+    fn set_extra(&mut self, value: HashMap<String, f64>) {
+        self.extra = BarExtra::from_map(value);
     }
 
     pub fn __repr__(&self) -> String {
@@ -439,6 +582,7 @@ pub fn extract_decimal(value: &Bound<'_, PyAny>) -> PyResult<Decimal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data::aggregator::BAR_CLOSE_PRICE_KEY;
 
     /// 加入一档盘口之前的 Tick 序列化格式.
     #[derive(Serialize)]
@@ -461,5 +605,79 @@ mod tests {
         let tick: Tick = rmp_serde::from_slice(&bytes).unwrap();
         assert_eq!(tick.price, Decimal::from(10));
         assert_eq!(tick.book, TopOfBook::default());
+    }
+
+    fn sample_extra() -> HashMap<String, f64> {
+        HashMap::from([
+            ("factor".to_string(), 1.5),
+            ("amount".to_string(), 2.5),
+            (BAR_CLOSE_PRICE_KEY.to_string(), 10.5),
+        ])
+    }
+
+    #[test]
+    fn bar_extra_serde_wire_format_is_plain_map() {
+        // 新格式写出的字节要能被旧的 `HashMap<String, f64>` 读回 (pickle 兼容)
+        let extra = BarExtra::from_map(sample_extra());
+        let bytes = rmp_serde::to_vec_named(&extra).unwrap();
+        let as_map: HashMap<String, f64> = rmp_serde::from_slice(&bytes).unwrap();
+        assert_eq!(as_map, sample_extra());
+
+        // 旧格式 (普通 map) 写出的字节要能被新类型读回
+        let map_bytes = rmp_serde::to_vec_named(&sample_extra()).unwrap();
+        let restored: BarExtra = rmp_serde::from_slice(&map_bytes).unwrap();
+        assert_eq!(restored.to_map(), sample_extra());
+        assert_eq!(restored.len(), 3);
+    }
+
+    #[test]
+    fn bar_extra_roundtrips_through_bar_serde() {
+        let bar = Bar {
+            timestamp: 7,
+            open: Decimal::from(1),
+            high: Decimal::from(2),
+            low: Decimal::from(1),
+            close: Decimal::from(2),
+            volume: Decimal::from(3),
+            symbol: "A".to_string(),
+            extra: BarExtra::from_map(sample_extra()),
+            freq: Some("5min".to_string()),
+            interval_start: Some(0),
+        };
+        let bytes = rmp_serde::to_vec_named(&bar).unwrap();
+        let back: Bar = rmp_serde::from_slice(&bytes).unwrap();
+        assert_eq!(back.extra.to_map(), sample_extra());
+        assert_eq!(back.extra.get("factor"), Some(&1.5));
+        assert_eq!(back.extra.get("missing"), None);
+    }
+
+    #[test]
+    fn bar_extra_insert_is_copy_on_write() {
+        let keys = Arc::new(vec!["factor".to_string()]);
+        let columns = HashMap::from([("factor".to_string(), vec![1.0, 2.0])]);
+        let mut first = BarExtra::from_columns(&keys, &columns, 0);
+        let second = first.clone();
+        first.insert("factor".to_string(), 9.0);
+        first.insert("new".to_string(), 3.0);
+        assert_eq!(first.get("factor"), Some(&9.0));
+        assert_eq!(first.get("new"), Some(&3.0));
+        // 克隆出去的那份不受影响
+        assert_eq!(second.get("factor"), Some(&1.0));
+        assert_eq!(second.get("new"), None);
+        assert_eq!(second.len(), 1);
+    }
+
+    #[test]
+    fn bar_extra_from_columns_copies_row_values() {
+        let keys = Arc::new(vec!["a".to_string(), "b".to_string()]);
+        let columns = HashMap::from([
+            ("a".to_string(), vec![1.0, 2.0]),
+            ("b".to_string(), vec![10.0, 20.0]),
+        ]);
+        let e0 = BarExtra::from_columns(&keys, &columns, 0);
+        let e1 = BarExtra::from_columns(&keys, &columns, 1);
+        assert_eq!(e0.to_map(), HashMap::from([("a".into(), 1.0), ("b".into(), 10.0)]));
+        assert_eq!(e1.to_map(), HashMap::from([("a".into(), 2.0), ("b".into(), 20.0)]));
+        assert!(BarExtra::from_columns(&Arc::new(Vec::new()), &HashMap::new(), 0).is_empty());
     }
 }

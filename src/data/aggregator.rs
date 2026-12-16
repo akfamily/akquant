@@ -286,7 +286,7 @@ impl BarAggregator {
             close: bar.close,
             volume: bar.volume_curr,
             symbol: symbol.to_string(),
-            extra: self.clamped_bar_extra(symbol, bar),
+            extra: self.clamped_bar_extra(symbol, bar).into(),
             freq: None,
             // 区间为 (起点, 终点]
             interval_start: Some(bar.start_ns),

@@ -102,9 +102,8 @@ mod tests {
 
     #[test]
     fn preload_history_feeds_window_aggregator_without_dispatch() {
-        use crate::model::Bar;
+        use crate::model::{Bar, BarExtra};
         use rust_decimal::Decimal;
-        use std::collections::HashMap;
         let mut engine = Engine::new();
         engine.configure_history_depth(100);
         engine
@@ -120,7 +119,7 @@ mod tests {
                 close: Decimal::from(10 + i),
                 volume: Decimal::from(1),
                 symbol: "X".to_string(),
-                extra: HashMap::new(),
+                extra: BarExtra::default(),
                 freq: None,
                 interval_start: None,
             })

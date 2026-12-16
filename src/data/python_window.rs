@@ -5,7 +5,7 @@ use super::window::{WindowAggregator, WindowSubscription};
 use crate::calendar::clock::LocalClock;
 use crate::calendar::python::PySessionResolver;
 use crate::calendar::resolver::{SessionResolver, effective_sessions};
-use crate::model::{AssetType, Bar};
+use crate::model::{AssetType, Bar, BarExtra};
 use numpy::{PyArray1, PyReadonlyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -203,7 +203,7 @@ impl PyWindowAggregator {
                 close: dec(c[i]),
                 volume: dec(v[i]),
                 symbol: symbol.to_string(),
-                extra: HashMap::new(),
+                extra: BarExtra::default(),
                 freq: None,
                 interval_start: starts.and_then(|s| (s[i] != i64::MIN).then_some(s[i])),
             };

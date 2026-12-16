@@ -21,7 +21,7 @@ mod tests {
     use crate::engine::Engine;
     use crate::engine::strategy_handler::{PyStrategy, StrategyHandle};
     use crate::model::{
-        AssetType, Bar, Instrument, InstrumentEnum, Order, OrderSide, OrderStatus, OrderType,
+        AssetType, Bar, BarExtra, Instrument, InstrumentEnum, Order, OrderSide, OrderStatus, OrderType,
         StockInstrument, TimeInForce, Trade,
     };
     use crate::pipeline::processor::Processor;
@@ -361,7 +361,7 @@ mod tests {
             low: dec!(100),
             close: dec!(100),
             volume: dec!(100),
-            extra: HashMap::new(),
+            extra: BarExtra::default(),
             freq: None,
             interval_start: None,
         };
@@ -374,7 +374,7 @@ mod tests {
             low: dec!(205),
             close: dec!(205),
             volume: dec!(200),
-            extra: HashMap::new(),
+            extra: BarExtra::default(),
             freq: None,
             interval_start: None,
         };
@@ -387,7 +387,7 @@ mod tests {
             low: dec!(102),
             close: dec!(102),
             volume: dec!(100),
-            extra: HashMap::new(),
+            extra: BarExtra::default(),
             freq: None,
             interval_start: None,
         };
@@ -480,7 +480,7 @@ mod tests {
             low: dec!(100),
             close: dec!(100),
             volume: dec!(100),
-            extra: HashMap::new(),
+            extra: BarExtra::default(),
             freq: None,
             interval_start: None,
         };
@@ -492,7 +492,7 @@ mod tests {
             low: dec!(101),
             close: dec!(101),
             volume: dec!(100),
-            extra: HashMap::new(),
+            extra: BarExtra::default(),
             freq: None,
             interval_start: None,
         };
@@ -605,7 +605,7 @@ mod tests {
             low: dec!(10),
             close: dec!(10),
             volume: dec!(100),
-            extra: HashMap::new(),
+            extra: BarExtra::default(),
             freq: None,
             interval_start: None,
         };
@@ -712,7 +712,7 @@ mod tests {
             low: dec!(100),
             close: dec!(100),
             volume: dec!(100),
-            extra: HashMap::new(),
+            extra: BarExtra::default(),
             freq: None,
             interval_start: None,
         };
@@ -727,7 +727,7 @@ mod tests {
             low: dec!(50),
             close: dec!(50),
             volume: dec!(100),
-            extra: HashMap::new(),
+            extra: BarExtra::default(),
             freq: None,
             interval_start: None,
         };
@@ -742,7 +742,7 @@ mod tests {
             low: dec!(50),
             close: dec!(50),
             volume: dec!(100),
-            extra: HashMap::new(),
+            extra: BarExtra::default(),
             freq: None,
             interval_start: None,
         };
@@ -831,7 +831,7 @@ mod tests {
                     low: dec!(10),
                     close: dec!(10),
                     volume: dec!(100),
-                    extra: HashMap::new(),
+                    extra: BarExtra::default(),
                     freq: None,
                     interval_start: None,
                 })
@@ -995,7 +995,7 @@ mod tests {
             low: dec!(10),
             close: dec!(10),
             volume: dec!(100),
-            extra: HashMap::new(),
+            extra: BarExtra::default(),
             freq: None,
             interval_start: None,
         }

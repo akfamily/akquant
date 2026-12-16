@@ -19,7 +19,7 @@ use rust_decimal::prelude::*;
 use crate::data::client::DataClient;
 use crate::error::AkQuantError;
 use crate::event::Event;
-use crate::model::Bar;
+use crate::model::{Bar, BarExtra};
 
 /// 默认分块行数.
 pub const DEFAULT_CHUNK_ROWS: usize = 65_536;
@@ -112,7 +112,7 @@ impl ParquetStreamClient {
                 close: Self::dec(close.get(i).unwrap_or(0.0)),
                 volume: Self::dec(volume.get(i).unwrap_or(0.0)),
                 symbol: sym,
-                extra: std::collections::HashMap::new(),
+                extra: BarExtra::default(),
                 freq: None,
                 interval_start: None,
             });

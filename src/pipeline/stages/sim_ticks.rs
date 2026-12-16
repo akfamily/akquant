@@ -53,7 +53,7 @@ pub(crate) fn simulated_ticks(bar: &Bar, prev_event_ts: i64) -> Vec<Tick> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use crate::model::BarExtra;
 
     use rust_decimal_macros::dec;
 
@@ -71,7 +71,7 @@ mod tests {
             low,
             close,
             volume: dec!(1000),
-            extra: HashMap::new(),
+            extra: BarExtra::default(),
             freq: None,
             interval_start: Some(END - MIN),
         }

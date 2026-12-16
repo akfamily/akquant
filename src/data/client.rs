@@ -2,7 +2,7 @@ use crate::data::columns::BarColumns;
 use crate::error::AkQuantError;
 use crate::event::Event;
 use crate::log_context::{AkqLogContext, format_event_time_nanos, render_log_message};
-use crate::model::Bar;
+use crate::model::{Bar, BarExtra};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use rust_decimal::prelude::*;
@@ -493,7 +493,7 @@ impl CsvDataClient {
                     Decimal::ZERO
                 }),
                 symbol: self.symbol.clone(),
-                extra: HashMap::new(),
+                extra: BarExtra::default(),
                 freq: None,
                 interval_start: None,
             };
@@ -679,7 +679,7 @@ mod pending_bar_index_tests {
             low: Decimal::ONE,
             close: Decimal::ONE,
             volume: Decimal::ONE,
-            extra: HashMap::new(),
+            extra: BarExtra::default(),
             freq: None,
             interval_start: start,
         }
@@ -695,6 +695,7 @@ mod pending_bar_index_tests {
             volume: vec![1.0; rows.len()],
             symbols: rows.iter().map(|r| r.1.to_string()).collect(),
             extra: HashMap::new(),
+            extra_keys: Default::default(),
             interval_start: starts,
         }
     }

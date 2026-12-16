@@ -7,7 +7,7 @@ use crate::context::{EngineContext, SessionView};
 use crate::data::FeedAction;
 use crate::engine::Engine;
 use crate::event::Event;
-use crate::model::{Bar, Order, OrderStatus, Tick, TradingSession};
+use crate::model::{Bar, BarExtra, Order, OrderStatus, Tick, TradingSession};
 use crate::pipeline::processor::{Processor, ProcessorResult};
 use chrono::NaiveDate;
 use pyo3::exceptions::PyValueError;
@@ -177,7 +177,7 @@ impl DataProcessor {
                         low: last_price,
                         close: last_price,
                         volume: Decimal::ZERO,
-                        extra: HashMap::default(),
+                        extra: BarExtra::default(),
                         freq: None,
                         interval_start: None,
                     };

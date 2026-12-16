@@ -8,7 +8,8 @@ use crate::execution::slippage::{SlippageModel, ZeroSlippage};
 use crate::execution::{ExecutionClient, crypto, forex, futures, option, stock};
 use crate::log_context::{AkqLogContext, execution_order_context, render_log_message};
 use crate::model::{
-    AssetType, ExecutionPolicyCore, Order, OrderStatus, PriceBasis, TemporalPolicy, TradingSession,
+    AssetType, BarExtra, ExecutionPolicyCore, Order, OrderStatus, PriceBasis, TemporalPolicy,
+    TradingSession,
 };
 use rust_decimal::Decimal;
 use rust_decimal::prelude::*;
@@ -335,7 +336,7 @@ impl SimulatedExecutionClient {
             close: quote.price,
             volume: quote.volume,
             symbol: symbol.to_string(),
-            extra: HashMap::new(),
+            extra: BarExtra::default(),
             freq: None,
             interval_start: None,
         })
@@ -1665,7 +1666,7 @@ mod tests {
             low,
             close,
             volume: Decimal::from(1000),
-            extra: HashMap::new(),
+            extra: BarExtra::default(),
             freq: None,
             interval_start: None,
         }
