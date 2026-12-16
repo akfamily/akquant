@@ -38,6 +38,9 @@ def replay_preload_history(strategy: Any) -> None:
     events = strategy.__dict__.pop("_preload_events", None)
     if not events:
         return
+    # 留下只读快照供公开属性 preload_bars 在整个运行期间读取(它不参与回放,
+    # 回放只认只消费一次的 _preload_events, 不会因此重复计数)。
+    strategy.__dict__["_preload_bars"] = tuple(events)
     if strategy.is_restored:
         logger.info(
             "策略从存档恢复, 指标状态与 warmup 计数已随存档恢复, 跳过预热回放"

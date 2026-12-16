@@ -98,6 +98,39 @@ _TRADING_API = [
 ]
 
 
+class _PreloadBarsIndicator(Indicator):
+    """记录回测里 on_start / on_bar 读到的 preload_bars."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.at_start: tuple[Bar, ...] | None = None
+        self.at_bar: list[tuple[Bar, ...]] = []
+
+    def on_start(self) -> None:
+        self.at_start = self.preload_bars
+
+    def on_bar(self, bar: Bar) -> None:
+        self.at_bar.append(self.preload_bars)
+
+
+def test_indicator_preload_bars_empty_in_backtest() -> None:
+    """回测没有预热, 公开 preload_bars 恒为空元组(不暴露未来 bars)."""
+    script = _PreloadBarsIndicator()
+    run_backtest(
+        strategy=MainStrategy,
+        data=_md(),
+        symbols=[SYMBOL],
+        initial_cash=1e5,
+        show_progress=False,
+        timezone="UTC",
+        strategy_id="main",
+        indicators=[script],
+    )
+
+    assert script.at_start == ()
+    assert script.at_bar and all(item == () for item in script.at_bar)
+
+
 @pytest.mark.parametrize("method,args", _TRADING_API, ids=[m for m, _ in _TRADING_API])
 def test_indicator_blocks_every_trading_api(method: str, args: tuple[Any, ...]) -> None:
     """Indicator 上任何交易 API 都抛 IndicatorCannotTradeError, 是硬保证不是约定."""

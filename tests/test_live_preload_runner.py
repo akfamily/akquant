@@ -148,6 +148,50 @@ def test_preload_keeps_larger_explicit_history_depth() -> None:
     assert strategy.captured == [[10.0, 11.0, 12.0, 20.0]]
 
 
+class _PreloadBarsProbe(Strategy):
+    """记录 on_start 与 on_bar 里读到的公开 preload_bars."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.at_start: Optional[tuple] = None
+        self.at_bar: Optional[tuple] = None
+
+    def on_start(self) -> None:
+        self.at_start = self.preload_bars
+
+    def on_bar(self, bar: Any) -> None:
+        self.at_bar = self.preload_bars
+
+
+def test_preload_bars_public_property_reads_preloaded_history() -> None:
+    """公开只读属性 preload_bars: on_start 与 on_bar 都能读到预热历史."""
+    strategy = _PreloadBarsProbe()
+    _run(strategy, live_bars=[_live_bar()], preload=_preload_frame())
+
+    assert isinstance(strategy.at_start, tuple)
+    assert [float(b.close) for b in strategy.at_start] == [10.0, 11.0, 12.0]
+    assert strategy.at_bar == strategy.at_start
+
+
+def test_preload_bars_is_empty_without_preload() -> None:
+    """没有预热时 preload_bars 为空元组, 而不是 None 或抛错."""
+    strategy = _PreloadBarsProbe()
+    _run(strategy, live_bars=[_live_bar()])
+
+    assert strategy.at_start == ()
+    assert strategy.at_bar == ()
+
+
+def test_preload_bars_excluded_from_pickle_state() -> None:
+    """预热序列属会话级运行时状态, 不进存档."""
+    strategy = _PreloadBarsProbe()
+    _run(strategy, live_bars=[_live_bar()], preload=_preload_frame())
+
+    assert "preload_bars" not in strategy.__getstate__()
+    assert "_preload_bars" not in strategy.__getstate__()
+    assert "_preload_events" not in strategy.__getstate__()
+
+
 def test_preload_does_not_drive_on_bar() -> None:
     """预热只填历史与指标, 不驱动 on_bar(零下单风险)."""
     strategy = _HistoryProbe()
