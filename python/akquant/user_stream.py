@@ -64,7 +64,13 @@ def _timestamp_ms(payload: dict[str, Any], timestamp_ns: int) -> int:
 
 
 def is_user_stream_event(event: BacktestStreamEvent) -> bool:
-    """Return whether the event is a user-message stream event."""
+    """Return whether the event is a user-message stream event.
+
+    非映射事件(第三方把哨兵对象当事件传进来)按"不是用户消息"处理, 而不是抛
+    ``AttributeError``——这个判断在实盘 worker 的每条流事件上都会跑。
+    """
+    if not isinstance(event, dict):
+        return False
     return str(event.get("event_type", "")) == _USER_EVENT_TYPE
 
 

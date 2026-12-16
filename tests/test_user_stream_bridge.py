@@ -50,6 +50,11 @@ def test_is_user_stream_event() -> None:
     assert not is_user_stream_event(_event(event_type="order"))
 
 
+def test_is_user_stream_event_rejects_non_mapping() -> None:
+    """非映射事件不得抛 AttributeError, 按"不是用户消息"处理."""
+    assert is_user_stream_event(cast(BacktestStreamEvent, object())) is False
+
+
 def test_to_user_message_shapes_envelope() -> None:
     """消息信封字段与 1.14 协议一致."""
     message = to_user_message(_event())
