@@ -727,6 +727,7 @@ class Strategy:
             "commission_policy": {"type": "percent", "value": 0.0},
             "min_commission": 0.0,
             "stamp_tax_rate": 0.0,
+            "stamp_tax_schedule": [],
             "transfer_fee_rate": 0.0,
             "lot_size": 1,
         }
@@ -911,6 +912,7 @@ class Strategy:
                 ),
                 "min_commission": self.__dict__.pop("min_commission", 0.0),
                 "stamp_tax_rate": self.__dict__.pop("stamp_tax_rate", 0.0),
+                "stamp_tax_schedule": self.__dict__.pop("stamp_tax_schedule", []),
                 "transfer_fee_rate": self.__dict__.pop("transfer_fee_rate", 0.0),
                 "lot_size": self.__dict__.pop("lot_size", 1),
             }
@@ -4267,6 +4269,7 @@ class Strategy:
         commission_policy: Optional[Dict[str, Any]] = None,
         min_commission: Optional[float] = None,
         stamp_tax_rate: Optional[float] = None,
+        stamp_tax_schedule: Any = None,
         transfer_fee_rate: Optional[float] = None,
         lot_size: Any = None,
     ) -> None:
@@ -4278,6 +4281,8 @@ class Strategy:
             cfg["min_commission"] = float(min_commission)
         if stamp_tax_rate is not None:
             cfg["stamp_tax_rate"] = float(stamp_tax_rate)
+        if stamp_tax_schedule is not None:
+            cfg["stamp_tax_schedule"] = list(stamp_tax_schedule)
         if transfer_fee_rate is not None:
             cfg["transfer_fee_rate"] = float(transfer_fee_rate)
         if lot_size is not None:
@@ -4333,8 +4338,20 @@ class Strategy:
     def stamp_tax_rate(self) -> float:
         """印花税率(只读; 卖出侧).
 
-        经 run_backtest(stamp_tax_rate=)/BacktestConfig 配置。
+        经 run_backtest(stamp_tax_rate=)/BacktestConfig 或
+        StrategyConfig(stamp_tax_schedule=..., stamp_tax_rate=...) 配置。按时间表
+        查表时返回**当前 bar 成交日**适用的税率; 还没有 bar(如 ``on_start``)时
+        返回时间表最新一档。
         """
+        schedule = self._cost_config.get("stamp_tax_schedule") or ()
+        now = self.now
+        if schedule and now is not None:
+            day = now.date()
+            rate = None
+            for effective, value in schedule:
+                if effective <= day:
+                    rate = float(value)
+            return rate if rate is not None else float(schedule[0][1])
         return float(self._cost_config["stamp_tax_rate"])
 
     @stamp_tax_rate.setter

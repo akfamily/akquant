@@ -3933,7 +3933,7 @@ def run_backtest(
     fill_policy: Optional[Union[FillMode, FillPolicy]] = None,
     strict_strategy_params: bool = True,
     simulate_ticks: bool = False,
-    zero_volume_orders: Literal["reject", "keep_intraday"] = "reject",
+    zero_volume_orders: Optional[Literal["reject", "keep_intraday"]] = None,
     run_info: Optional[Mapping[str, Any]] = None,
     pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
     window_preload: Optional[
@@ -3983,6 +3983,8 @@ def run_backtest(
                                broker_profile 模板默认带它。不能与
                                ``stamp_tax_rate`` 同时传。按品种配置的
                                ``InstrumentConfig.stamp_tax_rate`` 仍是固定税率。
+                               未传时可经 ``StrategyConfig(stamp_tax_schedule=...)``
+                               配置。
     :param transfer_fee_rate: 过户费率 (默认 0.0)
     :param min_commission: 最低佣金 (默认 0.0)
     :param slippage: 滑点策略。必须显式传 dict，如
@@ -4006,7 +4008,8 @@ def run_backtest(
     :param strict_strategy_params: 是否严格校验策略构造参数。True 时若参数不匹配将抛错；
                                    False 时保持兼容行为（忽略未知参数并在失败时
                                    回退无参构造）。
-    :param zero_volume_orders: 下一根 bar 成交的订单遇到该标的零量 bar 时怎么办。
+    :param zero_volume_orders: 下一根 bar 成交的订单遇到该标的零量 bar 时怎么办
+        (未传时可经 ``StrategyConfig(zero_volume_orders=...)`` 配置)。
         ``"reject"``(缺省)按停牌拒单。``"keep_intraday"``: 订单创建的那个交易日内
         继续挂着, 留到下一根有量的 bar 撮合(分钟线上个别分钟没有成交的品种用它);
         到下一交易日的第一根 bar 仍是零量时拒单, 所以日线上的停牌仍然拒单。当日
@@ -4329,6 +4332,13 @@ def run_backtest(
         broker_profile_values=broker_profile_values,
         strategy_config=strategy_config,
     )
+    if (
+        stamp_tax_schedule is None
+        and not stamp_tax_rate_explicit
+        and config is not None
+        and config.strategy_config is not None
+    ):
+        stamp_tax_schedule = config.strategy_config.stamp_tax_schedule
     resolved_stamp_tax_schedule = _resolve_stamp_tax_schedule(
         stamp_tax_schedule,
         rate_explicit=stamp_tax_rate_explicit,
@@ -4628,6 +4638,7 @@ def run_backtest(
                 commission_policy=commission_policy,
                 min_commission=min_commission,
                 stamp_tax_rate=stamp_tax_rate,
+                stamp_tax_schedule=resolved_stamp_tax_schedule,
                 transfer_fee_rate=transfer_fee_rate,
                 lot_size=lot_size,
             )
@@ -5793,6 +5804,12 @@ def run_backtest(
         cast(Any, engine).set_strategy_risk_cooldown_bars(normalized_cooldown_bars)
     if history_depth > 0:
         engine.set_history_depth(history_depth)
+    if (
+        zero_volume_orders is None
+        and config is not None
+        and config.strategy_config is not None
+    ):
+        zero_volume_orders = config.strategy_config.zero_volume_orders
     zero_volume_orders = cast(
         Literal["reject", "keep_intraday"],
         _resolve_zero_volume_orders(zero_volume_orders),
@@ -8172,6 +8189,13 @@ def run_from_checkpoint(
         kwargs.get("stamp_tax_rate", kwargs.get("stamp_tax")) is not None
     )
     resume_schedule_input = kwargs.get("stamp_tax_schedule")
+    if (
+        resume_schedule_input is None
+        and not resume_rate_explicit
+        and config is not None
+        and config.strategy_config is not None
+    ):
+        resume_schedule_input = config.strategy_config.stamp_tax_schedule
     if resume_schedule_input is None and not resume_rate_explicit:
         resume_schedule_input = restored_backtest_config.get("stamp_tax_schedule")
     resolved_stamp_tax_schedule = _resolve_stamp_tax_schedule(
@@ -8279,8 +8303,15 @@ def run_from_checkpoint(
     if resolved_stamp_tax_schedule:
         cast(Any, engine).set_stock_stamp_tax_schedule(resolved_stamp_tax_schedule)
     # 零量 bar 的处理同样不在引擎状态里: 本次传入的优先, 否则沿用存档。
+    resume_zero_volume_input = kwargs.get("zero_volume_orders")
+    if (
+        resume_zero_volume_input is None
+        and config is not None
+        and config.strategy_config is not None
+    ):
+        resume_zero_volume_input = config.strategy_config.zero_volume_orders
     resume_zero_volume_orders = _resolve_zero_volume_orders(
-        kwargs.get("zero_volume_orders"),
+        resume_zero_volume_input,
         restored_backtest_config.get("zero_volume_orders"),
     )
     if resume_zero_volume_orders == "keep_intraday":

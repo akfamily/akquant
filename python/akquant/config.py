@@ -749,6 +749,11 @@ class StrategyConfig:
                               When provided, it takes precedence over
                               `commission_rate`.
     :param stamp_tax_rate: Default stamp tax rate (sell side).
+    :param stamp_tax_schedule: 按成交日查表的印花税时间表
+        ``[(生效日, 税率), ...]``；与 ``stamp_tax_rate`` 含义冲突，
+        两者都设时以时间表为准。
+    :param zero_volume_orders: 下一根 bar 成交的订单遇到零量 bar 时怎么办，
+        ``"reject"``（默认）或 ``"keep_intraday"``。
     :param transfer_fee_rate: Default transfer fee rate.
     :param min_commission: Default minimum commission.
 
@@ -785,6 +790,8 @@ class StrategyConfig:
     commission_rate: float = 0.0  # Commission rate (e.g. 0.0003 for 0.03%)
     commission_policy: Optional[Dict[str, Any]] = None
     stamp_tax_rate: float = 0.0  # Stamp tax rate (e.g. 0.0005, sell only)
+    # 按成交日查表; 与 stamp_tax_rate 冲突时以时间表为准
+    stamp_tax_schedule: Optional[List[Tuple[Any, float]]] = None
     transfer_fee_rate: float = 0.0  # Transfer fee rate
     min_commission: float = 0.0  # Minimum commission per order (e.g. 5.0)
 
@@ -793,6 +800,7 @@ class StrategyConfig:
     round_fill_price: bool = True
     slippage: Optional[Dict[str, Any]] = None
     volume_limit_pct: float = 0.0  # 0 表示不限制; 0.25 即最多成交 bar 成交量的 25%
+    zero_volume_orders: Optional[Literal["reject", "keep_intraday"]] = None
 
     # Position Sizing Constraints
     max_long_positions: Optional[int] = None
