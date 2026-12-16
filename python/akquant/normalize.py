@@ -74,7 +74,15 @@ def _timestamps_to_utc_ns(dt_like: Any, tz: Optional[str] = None) -> np.ndarray:
     if not is_aware:
         dt_series = dt_series.astype("datetime64[ns]")
 
-    dt_series = dt_series.fillna(pd.Timestamp(0))
+    # NaT 填充为 Epoch 0。tz-aware 的零时刻必须同 tz: 用 naive 的 Timestamp(0)
+    # 填会让索引退化成 object, 后面的 .dt 访问器直接报错。
+    zero_fill = pd.Timestamp(0)
+    if is_aware:
+        series_tz = (
+            dt_series.tz if isinstance(dt_series, pd.DatetimeIndex) else dt_series.dt.tz
+        )
+        zero_fill = pd.Timestamp(0, tz="UTC").tz_convert(series_tz)
+    dt_series = dt_series.fillna(zero_fill)
 
     if isinstance(dt_series, pd.Index):
         dt_series_s = dt_series.to_series(index=dt_series)
@@ -261,9 +269,52 @@ def dataframe_to_bars(
     else:
         symbol_val = "UNKNOWN"
 
+    # extra 数值列: 与 ``dataframe_to_arrays`` 同口径, 非 OHLCV 的数值列作为
+    # Bar 自定义字段透传 (适配器路径此前会静默丢弃这些列)。
+    used_columns = set(field_to_col.values())
+    extra_columns: Dict[str, Any] = {}
+    for col in df.columns:
+        if col in used_columns or str(col) == "interval_start":
+            continue
+        try:
+            if pd.api.types.is_numeric_dtype(df[col]):
+                extra_columns[str(col)] = df[col].fillna(0.0).astype(float).values
+        except Exception:
+            pass
+
     bars = from_arrays(
-        timestamps, opens, highs, lows, closes, volumes, symbol_val, symbols_list, None
+        timestamps,
+        opens,
+        highs,
+        lows,
+        closes,
+        volumes,
+        symbol_val,
+        symbols_list,
+        extra_columns or None,
     )
+
+    # 区间起点列: 接受时间列(按 ``tz`` 归一为 UTC 纳秒)或纳秒整数列; 缺失/NaT
+    # 视为未知(None), i64 最小值同样按未知处理。
+    if "interval_start" in df.columns:
+        raw_starts = df["interval_start"]
+        if pd.api.types.is_datetime64_any_dtype(raw_starts):
+            converted = _timestamps_to_utc_ns(
+                pd.DatetimeIndex(pd.to_datetime(raw_starts, errors="coerce")), tz
+            )
+            start_values: List[Any] = [
+                None if pd.isna(raw) else int(ns)
+                for raw, ns in zip(list(raw_starts), list(converted))
+            ]
+        else:
+            start_values = [
+                None if pd.isna(v) else int(v)
+                for v in list(pd.to_numeric(raw_starts, errors="coerce"))
+            ]
+        for bar, value in zip(bars, start_values):
+            bar.interval_start = (
+                None if value is None or value == -9_223_372_036_854_775_808 else value
+            )
 
     # 秒级时间戳自动修正: 有效纳秒时间戳(2023 年)约 1.6e18,
     # 10_000_000_000 秒已是 2286 年, 故 < 1e10 视为秒级, 乘 1e9.
