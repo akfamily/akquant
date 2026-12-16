@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.27] - 2026-12-16
+
 ### Added
 
 - **`run_backtest(stop_flag=)` / `run_from_checkpoint(stop_flag=)`**：回测也能像 `run_live` 一样接受可编程停止标志（`aq.StopFlag`），任意线程调用它的 `set()`，引擎在下一个时间片开始前结束本次回测，走与 `duration` 相同的正常收尾路径（flush 尾部窗口、触发 `on_stop`），返回值是截至停止时刻的结果，不抛异常。
