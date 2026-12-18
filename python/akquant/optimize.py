@@ -44,6 +44,8 @@ from .strategy import _legacy_init_arg_names as _legacy_init_arg_names_impl
 from .strategy_run_info import plain_run_info
 
 _WORKER_LOG_QUEUE: Any = None
+# 并行进程池经 initializer 下发一次的公共回测参数（含 data），任务里不再重复带
+_WORKER_SHARED_KWARGS: Optional[Dict[str, Any]] = None
 OptimizationData = Union[pd.DataFrame, Dict[str, pd.DataFrame]]
 logger = get_logger("optimize")
 
@@ -419,6 +421,9 @@ def _run_single_backtest(args: Dict[str, Any]) -> OptimizationResult:
     strategy_cls = args["strategy_cls"]
     params = args["params"]
     backtest_kwargs = args["backtest_kwargs"]
+    if _WORKER_SHARED_KWARGS is not None:
+        # 并行 worker：公共参数（含 data）由 initializer 下发，任务里只带差异项
+        backtest_kwargs = {**_WORKER_SHARED_KWARGS, **backtest_kwargs}
     warmup_calc = args.get("warmup_calc")
     timeout = args.get("timeout")
 
@@ -517,10 +522,13 @@ def _run_single_backtest(args: Dict[str, Any]) -> OptimizationResult:
     )
 
 
-def _init_worker_logging(log_queue: Any) -> None:
-    """Initialize worker logger with queue handler."""
-    global _WORKER_LOG_QUEUE
+def _init_worker_logging(
+    log_queue: Any, shared_kwargs: Optional[Dict[str, Any]] = None
+) -> None:
+    """Initialize worker logger with queue handler and shared backtest kwargs."""
+    global _WORKER_LOG_QUEUE, _WORKER_SHARED_KWARGS
     _WORKER_LOG_QUEUE = log_queue
+    _WORKER_SHARED_KWARGS = shared_kwargs
     if log_queue is None:
         return
     logger = get_logger()
@@ -1000,16 +1008,22 @@ def run_grid_search(
                 "max_workers": max_workers,
                 "max_tasks_per_child": max_tasks_per_child,
             }
-            if pool_initializer is not None:
-                executor_kwargs["initializer"] = pool_initializer
-                executor_kwargs["initargs"] = (log_queue,)
+            executor_kwargs["initializer"] = (
+                pool_initializer
+                if pool_initializer is not None
+                else _init_worker_logging
+            )
+            # data 与公共回测参数随 initializer 每个 worker 只 pickle 一次；
+            # 任务里去掉 data，避免每组参数都重复序列化整份行情。
+            executor_kwargs["initargs"] = (log_queue, {"data": data, **backtest_kwargs})
+            worker_tasks = [{**task, "backtest_kwargs": {}} for task in tasks]
             executor_factory = cast(Any, ProcessPoolExecutor)
             try:
                 with executor_factory(**executor_kwargs) as executor:
                     # Submit 所有任务，保留 task 索引用于错误时重建 OptimizationResult
                     futures = {
-                        executor.submit(_run_single_backtest, task): idx
-                        for idx, task in enumerate(tasks)
+                        executor.submit(_run_single_backtest, worker_task): idx
+                        for idx, worker_task in enumerate(worker_tasks)
                     }
 
                     # 按完成顺序收集结果（非提交顺序）
