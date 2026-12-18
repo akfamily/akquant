@@ -5968,6 +5968,33 @@ def test_rust_context_parser_extracts_stop_limit_deferred_fields() -> None:
     assert typed_record.event_time_iso == "1970-01-01T00:00:06Z"
 
 
+def test_run_single_backtest_uses_worker_shared_kwargs() -> None:
+    """并行 worker 从 initializer 下发的共享参数取 data，任务里不再带 data."""
+    from akquant import optimize as opt
+
+    data = _build_benchmark_data(n=20, symbol="OPT_SHARED")
+    old_shared = opt._WORKER_SHARED_KWARGS
+    opt._WORKER_SHARED_KWARGS = {
+        "data": data,
+        "initial_cash": 100000.0,
+        "show_progress": False,
+    }
+    try:
+        result = opt._run_single_backtest(
+            {
+                "strategy_cls": NoopStrategy,
+                "params": {"dummy": 1},
+                "backtest_kwargs": {},
+                "warmup_calc": None,
+                "timeout": None,
+            }
+        )
+    finally:
+        opt._WORKER_SHARED_KWARGS = old_shared
+    assert result.error is None
+    assert "sharpe_ratio" in result.metrics
+
+
 def test_run_grid_search_parallel_warns_worker_log_visibility(caplog: Any) -> None:
     """Parallel grid search should log worker visibility warning once."""
     data = _build_benchmark_data(n=20, symbol="OPT_LOG_VISIBILITY")

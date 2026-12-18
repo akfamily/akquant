@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.30] - 2026-12-18
+
+### Changed
+
+- **参数优化并行时行情只下发一次**：`run_grid_search(max_workers>1)` 把 `data` 与公共回测参数经进程池 initializer 每个 worker 只 pickle 一次，任务里不再重复携带整份行情；串行路径不变。
+
 ## [0.4.29] - 2026-12-17
 
 ### Added
