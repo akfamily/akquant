@@ -22,7 +22,9 @@ from .log import get_logger
 from .order_rules import (
     InstrumentRule,
     quantity_rule_violation,
+    resolve_trade_state,
     round_quantity_to_rule,
+    trade_state_reject_reason,
 )
 from .pre_trade import (
     evaluate_pre_trade_checks,
@@ -804,6 +806,9 @@ def _sim_pre_trade_reject_reason(
     没有检查(不传 ``pre_trade_checks`` 或传空列表)时只读一次属性就返回。检查出错时
     回测抛出、模拟盘按拒单处理(见 ``pre_trade.run_pre_trade_checks``)。
     """
+    state_reason = _trade_state_reject_reason(strategy, symbol)
+    if state_reason is not None:
+        return state_reason
     rule_reason = _quantity_rule_reject_reason(strategy, side, symbol, quantity)
     if rule_reason is not None:
         return rule_reason
@@ -1330,6 +1335,25 @@ def _quantity_rule_reject_reason(
         quantity,
         lot_size=lot,
     )
+
+
+def _trade_state_reject_reason(strategy: Any, symbol: str) -> Optional[str]:
+    """下单前按当日交易状态检查(停牌等); 无规则、无约束或可交易时返回 ``None``.
+
+    规则标志在策略实例上(``_board_rules_resolver``), 按当前行情时间解析,
+    因此同一标的在不同交易日可得到不同结论.
+    """
+    resolver = getattr(strategy, "_board_rules_resolver", None)
+    if resolver is None:
+        return None
+    now = getattr(strategy, "now", None)
+    try:
+        state = resolve_trade_state(resolver, symbol, now)
+    except Exception:
+        if not bool(getattr(strategy, "_framework_is_live", False)):
+            raise
+        return "Order rejected by trade state: state resolution failed"
+    return trade_state_reject_reason(state)
 
 
 def round_sizer_quantity(strategy: Any, symbol: str, quantity: float) -> float:

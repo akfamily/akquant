@@ -1310,6 +1310,8 @@ class BacktestResult:
             return "Position Limit"
         if "quantity rule" in reason_lower or "minimum quantity" in reason_lower:
             return "Quantity Rule"
+        if "trade state" in reason_lower or "trading halted" in reason_lower:
+            return "Trade State"
         if "order quantity" in reason_lower or "lot size" in reason_lower:
             return "Order Size Limit"
         if "order value" in reason_lower:

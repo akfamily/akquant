@@ -22,7 +22,14 @@ from akquant import (
     run_backtest,
     run_live,
 )
-from akquant.order_rules import CNStockBoardRules, InstrumentRule, resolve_board_rules
+from akquant.order_rules import (
+    CNStockBoardRules,
+    InstrumentRule,
+    TradeState,
+    resolve_board_rules,
+    resolve_trade_state,
+    trade_state_reject_reason,
+)
 
 
 def _bars(symbol: str, days: int = 2, start: str = "2025-01-02") -> List[Bar]:
@@ -421,3 +428,182 @@ def test_checkpoint_resume_keeps_explicit_quantity_rule(tmp_path: Any) -> None:
     # 规则若在续跑时丢失, 撮合层会按 lot_size=100 以"not a multiple of lot size"拒单
     assert str(row["status"]).lower() != "rejected", row[["status", "reject_reason"]]
     assert not str(row["reject_reason"] or "")
+
+
+# ---------------------------------------------------------------------------
+# 第二期: 按交易日的交易状态(停牌等), 由数据侧通过 state_provider 注入
+# ---------------------------------------------------------------------------
+
+
+def test_trade_state_rejects_non_positive_price_limit_pct() -> None:
+    """price_limit_pct 必须为正数."""
+    with pytest.raises(ValueError, match="price_limit_pct"):
+        TradeState(price_limit_pct=0.0)
+
+
+def test_state_provider_attaches_trade_state_and_receives_timestamp() -> None:
+    """state_provider 返回的状态写入 InstrumentRule.trade_state, 时间戳原样透传."""
+    seen: list[tuple[str, Any]] = []
+
+    def provider(symbol: str, timestamp: Any) -> Optional[TradeState]:
+        seen.append((symbol, timestamp))
+        return TradeState(tradeable=False, reason="停牌一天", board="main")
+
+    rules = CNStockBoardRules(state_provider=provider)
+    rule = rules.resolve_rule("600000.SH", "2025-01-02")
+    assert rule.min_quantity == 100 and rule.quantity_step == 100
+    assert rule.trade_state == TradeState(
+        tradeable=False, reason="停牌一天", board="main"
+    )
+    assert seen == [("600000.SH", "2025-01-02")]
+
+
+def test_state_provider_missing_state_non_strict_vs_strict() -> None:
+    """提供者返回 None: 非严格放行, 严格视为不可交易."""
+
+    def provider(symbol: str, timestamp: Any) -> Optional[TradeState]:
+        return None
+
+    relaxed = CNStockBoardRules(state_provider=provider)
+    assert relaxed.resolve_rule("600000.SH").trade_state is None
+    assert trade_state_reject_reason(resolve_trade_state(relaxed, "600000.SH")) is None
+
+    strict = CNStockBoardRules(state_provider=provider, strict=True)
+    state = resolve_trade_state(strict, "600000.SH")
+    assert state is not None and not state.tradeable
+    reason = trade_state_reject_reason(state)
+    assert reason is not None and "trade state" in reason.lower()
+
+
+class _EveryBarOrder(Strategy):
+    """每根 K 线都下一笔买单, 用于验证状态按日解析."""
+
+    def __init__(self, quantity: float) -> None:
+        super().__init__()
+        self.quantity = quantity
+        self.orders: List[Any] = []
+
+    def on_bar(self, bar: Bar) -> None:
+        """每根 bar 买入一次."""
+        self.buy(bar.symbol, self.quantity)
+
+    def on_order(self, order: Any) -> None:
+        """记录订单."""
+        self.orders.append(order)
+
+
+def _run_state_backtest(
+    rules: Any,
+    *,
+    quantity: float = 100,
+    days: int = 2,
+) -> Any:
+    """用 ``days`` 根日线跑每根 bar 买入一次的回测."""
+    strategy = _EveryBarOrder(quantity)
+    result = run_backtest(
+        data=_bars("600000.SH", days=days),
+        strategy=strategy,
+        symbols="600000.SH",
+        fill_policy=CurrentClose(),
+        broker_profile="cn_stock_standard",
+        board_rules=rules,
+        show_progress=False,
+    )
+    return result
+
+
+def test_halted_day_rejects_new_order_and_is_classified() -> None:
+    """停牌日的新申报被预检拒绝, 并归类为 Trade State."""
+
+    def provider(symbol: str, timestamp: Any) -> Optional[TradeState]:
+        if timestamp is None:
+            return TradeState(tradeable=True)
+        ts = pd.Timestamp(timestamp)
+        if (
+            ts.tz_localize(None) if ts.tzinfo is not None else ts
+        ).date().isoformat() == ("2025-01-02"):
+            return TradeState(tradeable=False, reason="临时停牌")
+        return TradeState(tradeable=True)
+
+    result = _run_state_backtest(CNStockBoardRules(state_provider=provider), days=1)
+    row = result.orders_df.iloc[0]
+    assert str(row["status"]).lower() == "rejected"
+    reason = str(row["reject_reason"] or "")
+    assert "trade state" in reason.lower() and "临时停牌" in reason
+    types = result.top_reject_reason_types()
+    assert "Trade State" in set(types["reject_reason_type"])
+
+
+def test_trade_state_resolved_per_trading_day() -> None:
+    """同一标的首日停牌拒单、次日恢复交易成交, 证明状态按行情时间动态解析."""
+
+    def provider(symbol: str, timestamp: Any) -> Optional[TradeState]:
+        if timestamp is None:
+            return None
+        ts = pd.Timestamp(timestamp)
+        naive = ts.tz_localize(None) if ts.tzinfo is not None else ts
+        if naive.date().isoformat() == "2025-01-02":
+            return TradeState(tradeable=False, reason="停牌")
+        return TradeState(tradeable=True)
+
+    result = _run_state_backtest(CNStockBoardRules(state_provider=provider), days=2)
+    statuses = result.orders_df["status"].str.lower().tolist()
+    assert statuses == ["rejected", "filled"], result.orders_df[
+        ["status", "reject_reason"]
+    ]
+
+
+def test_strict_missing_state_rejects_but_non_strict_passes() -> None:
+    """严格模式缺状态拒单; 非严格模式缺状态照常成交."""
+
+    def provider(symbol: str, timestamp: Any) -> Optional[TradeState]:
+        return None
+
+    strict_result = _run_state_backtest(
+        CNStockBoardRules(state_provider=provider, strict=True), days=1
+    )
+    assert str(strict_result.orders_df.iloc[0]["status"]).lower() == "rejected"
+
+    relaxed_result = _run_state_backtest(
+        CNStockBoardRules(state_provider=provider), days=1
+    )
+    assert str(relaxed_result.orders_df.iloc[0]["status"]).lower() == "filled"
+
+
+def test_custom_resolver_trade_state_is_honoured() -> None:
+    """只实现 resolve_rule 的自定义规则对象也能通过 trade_state 字段生效."""
+
+    class _Custom:
+        def resolve_rule(self, symbol: str, timestamp: Any = None) -> InstrumentRule:
+            return InstrumentRule(
+                min_quantity=100,
+                quantity_step=100,
+                trade_state=TradeState(tradeable=False, reason="custom halt"),
+            )
+
+    result = _run_state_backtest(_Custom(), days=1)
+    reason = str(result.orders_df.iloc[0]["reject_reason"] or "")
+    assert "custom halt" in reason
+
+
+def test_live_pre_trade_checks_trade_state() -> None:
+    """实盘(paper)预检同样按交易状态拒单."""
+    rules = CNStockBoardRules(
+        state_provider=lambda symbol, timestamp: TradeState(tradeable=False)
+    )
+    strategy = _FirstBarOrder(100)
+    run_live(
+        strategy_cls=strategy,
+        instruments=[_live_instrument("600000.SH")],
+        broker="replay",
+        trading_mode="paper",
+        gateway_options={"bars": _bars("600000.SH")},
+        cash=1_000_000.0,
+        show_progress=False,
+        duration="60s",
+        board_rules=rules,
+    )
+    assert strategy.orders, "未产生订单记录"
+    order = next(iter(strategy.orders.values()))
+    assert str(order.status).lower().endswith("rejected"), order.status
+    assert "trade state" in str(order.reject_reason or "").lower()

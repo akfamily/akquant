@@ -3,7 +3,12 @@ from typing import Any, Callable, Optional, cast
 
 from ..akquant import OrderStatus, check_strategy_limits
 from ..log import build_log_extra, get_logger
-from ..order_rules import InstrumentRule, quantity_rule_violation
+from ..order_rules import (
+    InstrumentRule,
+    quantity_rule_violation,
+    resolve_trade_state,
+    trade_state_reject_reason,
+)
 from ..pre_trade import evaluate_pre_trade_checks, take_pre_trade_exemption
 from ..utils.price import round_to_tick
 from .broker_event_adapter import StrategyOrder
@@ -615,6 +620,21 @@ class BrokerOrderSubmitter:
             )
             return None
 
+    def _trade_state_reject_reason(self, symbol: str) -> str | None:
+        """按当日交易状态(停牌等)预检, 可交易或无规则时返回 None."""
+        resolver = getattr(self._strategy, "_board_rules_resolver", None)
+        if resolver is None:
+            return None
+        try:
+            now = self._strategy.now
+        except Exception:
+            now = None
+        try:
+            state = resolve_trade_state(resolver, symbol, now)
+        except Exception:
+            return "Order rejected by trade state: state resolution failed"
+        return trade_state_reject_reason(state)
+
     def _quantity_rule_reject_reason(
         self, side: str, symbol: str, quantity: float
     ) -> str | None:
@@ -659,6 +679,9 @@ class BrokerOrderSubmitter:
         ``order_type`` 是策略下单时写的委托类型(没写为 ``None``): 与回测同口径,
         没写时按是否给了 ``price`` / ``trigger_price`` 推断, 写了就照写的报给检查。
         """
+        state_reason = self._trade_state_reject_reason(symbol)
+        if state_reason is not None:
+            return state_reason
         rule_reason = self._quantity_rule_reject_reason(side, symbol, quantity)
         if rule_reason is not None:
             return rule_reason

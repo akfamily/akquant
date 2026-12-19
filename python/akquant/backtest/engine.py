@@ -6567,6 +6567,8 @@ def run_backtest(
 
     for current_strategy in all_strategy_instances:
         current_strategy._set_instrument_snapshots(instrument_snapshots)
+        # 当日交易状态(停牌等)按行情时间动态解析, 预检时读取该规则对象
+        current_strategy._board_rules_resolver = board_rule_resolver
 
     # 被前置过滤掉的标的只发一条汇总日志, 不逐个刷屏 —— 传全市场数据只关心
     # 几个标的是本变更的主要动机场景, 逐标的告警会淹没输出。
@@ -6875,6 +6877,7 @@ def run_from_checkpoint(
     trading_calendar: Optional[Iterable[Any]] = None,
     run_info: Optional[Mapping[str, Any]] = None,
     pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
+    board_rules: Optional[Any] = None,
     stop_flag: Optional[StopFlag] = None,
     **kwargs: Any,
 ) -> BacktestResult:
@@ -6906,6 +6909,9 @@ def run_from_checkpoint(
         或存档来自 ``simulate_ticks=True`` 的回测时报 ``ValueError``
     :param pre_trade_checks: 下单前检查，与 ``run_backtest`` 同义。存档里不保存：
         续跑时需重新传入，不传则续跑段没有检查
+    :param board_rules: 申报数量与交易状态规则，与 ``run_backtest`` 同义。存档不保存
+        规则对象本身(自定义 ``state_provider`` 不可序列化)，续跑时需重新传入，
+        续跑段的动态交易状态校验才生效
     :param stop_flag: 可编程停止标志，与 ``run_backtest`` 同义
     """
     import os
@@ -6919,6 +6925,7 @@ def run_from_checkpoint(
         )
     frozen_run_info = freeze_run_info(run_info)
     checked_pre_trade_checks = validate_pre_trade_checks(pre_trade_checks)
+    resume_board_rule_resolver = resolve_board_rules(board_rules)
 
     logger = get_logger("backtest")
     if not has_configured_handler(logger.name, namespace_only=True):
@@ -8177,6 +8184,7 @@ def run_from_checkpoint(
     merged_instrument_snapshots.update(warm_start_instrument_snapshots)
     for current_strategy in all_strategy_instances:
         current_strategy._set_instrument_snapshots(merged_instrument_snapshots)
+        current_strategy._board_rules_resolver = resume_board_rule_resolver
 
     # 2.6 Re-configure Market Model
     # Engine restoration might lose market model config if not in State.

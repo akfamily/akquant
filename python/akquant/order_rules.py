@@ -11,14 +11,41 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from decimal import ROUND_FLOOR, Decimal, InvalidOperation
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional, cast
 
 __all__ = [
     "InstrumentRule",
+    "TradeState",
     "CNStockBoardRules",
     "resolve_board_rules",
+    "resolve_trade_state",
+    "trade_state_reject_reason",
     "quantity_rule_violation",
 ]
+
+
+@dataclass(frozen=True)
+class TradeState:
+    """标的在某个交易日的交易状态(由数据侧按日提供).
+
+    :param tradeable: ``False`` 表示当日停牌, 不可新申报.
+    :param price_limit_mode: 涨跌幅规则标记(如 ``"main"`` / ``"st"`` / ``"star"``),
+        仅作记录, 框架不据此拦截.
+    :param price_limit_pct: 当日涨跌幅限制比例(小数, 如 ``0.10``), 仅作记录.
+    :param board: 板块标记(如 ``"main"`` / ``"star"`` / ``"bse"``).
+    :param reason: 不可交易时的说明(写入拒单原因).
+    """
+
+    tradeable: bool = True
+    price_limit_mode: Optional[str] = None
+    price_limit_pct: Optional[float] = None
+    board: Optional[str] = None
+    reason: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        """校验涨跌幅比例必须为正数."""
+        if self.price_limit_pct is not None and float(self.price_limit_pct) <= 0:
+            raise ValueError(f"price_limit_pct must be > 0, got {self.price_limit_pct}")
 
 
 @dataclass(frozen=True)
@@ -29,11 +56,13 @@ class InstrumentRule:
     :param quantity_step: 数量递增单位(可为小数); ``None`` 表示未设置.
     :param sell_odd_lot_exempt: 卖出是否豁免最低数量约束(默认豁免, 剩余零股可一次性
         卖出).
+    :param trade_state: 该标的当日的交易状态; ``None`` 表示无状态约束.
     """
 
     min_quantity: Optional[float] = None
     quantity_step: Optional[float] = None
     sell_odd_lot_exempt: bool = True
+    trade_state: Optional[TradeState] = None
 
     def __post_init__(self) -> None:
         """校验数量字段必须为正数."""
@@ -113,28 +142,98 @@ class CNStockBoardRules:
     沪深主板、创业板 100 股起、步长 100; 科创板(688/689) 200 股起、步长 1;
     北交所(920 及旧 4/8 开头代码) 100 股起、步长 1. ``overrides`` 可按完整代码
     覆盖单个标的.
+
+    ``state_provider`` 可选, 由下游按交易日注入交易状态表:
+    ``state_provider(symbol, timestamp) -> TradeState | None``(``timestamp`` 为
+    下单时的行情时间, 回测为当根 bar 时间, 无则 ``None``). 框架不内置历史 ST /
+    停复牌数据. 非严格模式(默认)下提供者返回 ``None`` 视为无约束; ``strict=True``
+    时提供者返回 ``None`` 视为不可交易.
     """
 
     overrides: Mapping[str, InstrumentRule] = field(default_factory=dict)
+    state_provider: Optional[Callable[[str, Any], Optional[TradeState]]] = None
+    strict: bool = False
+
+    def resolve_trade_state(
+        self, symbol: str, timestamp: Any = None
+    ) -> Optional[TradeState]:
+        """按交易日解析交易状态; 未配置提供者返回 ``None``."""
+        if self.state_provider is None:
+            if self.strict:
+                return TradeState(
+                    tradeable=False, reason="trade state provider is not configured"
+                )
+            return None
+        state = self.state_provider(symbol, timestamp)
+        if state is not None and not isinstance(state, TradeState):
+            raise TypeError(
+                "state_provider must return TradeState or None, got "
+                f"{type(state).__name__}"
+            )
+        if state is None and self.strict:
+            return TradeState(
+                tradeable=False, reason="trade state unavailable for this trading day"
+            )
+        return state
 
     def resolve_rule(self, symbol: str, timestamp: Any = None) -> InstrumentRule:
-        """按证券代码解析数量规则(``timestamp`` 预留, 当前规则与日期无关)."""
+        """按证券代码与交易时间解析行情数量规则与当日交易状态."""
         override = self.overrides.get(symbol)
         if override is not None:
-            return override
-        code = str(symbol).split(".")[0].strip()
-        if code.startswith(("688", "689")):
-            return InstrumentRule(min_quantity=200, quantity_step=1)
-        if code.startswith("920") or (
-            len(code) == 6 and code[0] in ("4", "8") and code.isdigit()
+            base = override
+        else:
+            code = str(symbol).split(".")[0].strip()
+            if code.startswith(("688", "689")):
+                base = InstrumentRule(min_quantity=200, quantity_step=1)
+            elif code.startswith("920") or (
+                len(code) == 6 and code[0] in ("4", "8") and code.isdigit()
+            ):
+                base = InstrumentRule(min_quantity=100, quantity_step=1)
+            else:
+                base = InstrumentRule(min_quantity=100, quantity_step=100)
+        if base.trade_state is not None or (
+            self.state_provider is None and not self.strict
         ):
-            return InstrumentRule(min_quantity=100, quantity_step=1)
-        return InstrumentRule(min_quantity=100, quantity_step=100)
+            return base
+        state = self.resolve_trade_state(symbol, timestamp)
+        if state is None:
+            return base
+        return InstrumentRule(
+            min_quantity=base.min_quantity,
+            quantity_step=base.quantity_step,
+            sell_odd_lot_exempt=base.sell_odd_lot_exempt,
+            trade_state=state,
+        )
 
 
 _BUILTIN_BOARD_RULES = {
     "cn_stock": CNStockBoardRules,
 }
+
+
+def resolve_trade_state(
+    resolver: Any, symbol: str, timestamp: Any = None
+) -> Optional[TradeState]:
+    """从规则对象解析某标的在 ``timestamp`` 的交易状态; 无规则或无约束返回 ``None``.
+
+    优先调用 ``resolve_trade_state``; 只实现 ``resolve_rule`` 的自定义规则对象
+    则读取返回值的 ``trade_state`` 属性.
+    """
+    if resolver is None:
+        return None
+    state_fn = getattr(resolver, "resolve_trade_state", None)
+    if callable(state_fn):
+        return cast(Optional[TradeState], state_fn(symbol, timestamp))
+    rule = resolver.resolve_rule(symbol, timestamp)
+    return cast(Optional[TradeState], getattr(rule, "trade_state", None))
+
+
+def trade_state_reject_reason(state: Optional[TradeState]) -> Optional[str]:
+    """交易状态不可交易时返回拒单原因(含 ``trade state``), 否则返回 ``None``."""
+    if state is None or state.tradeable:
+        return None
+    detail = f": {state.reason}" if state.reason else ""
+    return f"Order rejected by trade state: trading halted{detail}"
 
 
 def resolve_board_rules(board_rules: Any) -> Any:

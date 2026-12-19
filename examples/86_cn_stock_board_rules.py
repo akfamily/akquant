@@ -7,15 +7,18 @@
 - 北交所(920 及旧 4/8 开头): 100 股起, 步长 1(101 股合法)。
 
 本示例用合成日线逐笔验证 issue #540 的数量边界、卖出零股豁免、目标仓位取整与
-拒单分类。预期结果在断言中写明; 不启用 ``board_rules`` 时保持旧的 ``lot_size``
-整除行为。适用版本 0.4.30 及之后的开发版。
+拒单分类, 并演示第二期的按交易日交易状态校验(停牌日拒单、复牌日放行)。
+预期结果在断言中写明; 不启用 ``board_rules`` 时保持旧的 ``lot_size`` 整除行为,
+也不内置历史 ST / 停复牌数据, 交易状态由数据侧通过 ``state_provider`` 注入。
+适用版本 0.4.30 及之后的开发版。
 """
 
-from typing import Any, List, Tuple
+from typing import Any, List, Optional, Tuple
 
 import akquant as aq
 import pandas as pd
 from akquant import Bar, BoolParam, CurrentClose, FloatParam, Strategy
+from akquant.order_rules import CNStockBoardRules, TradeState
 
 
 def make_bars(symbol: str, days: int = 2) -> List[Bar]:
@@ -104,8 +107,46 @@ def main() -> None:
     print("拒单分类:\n", types[["reject_reason_type", "count"]].to_string(index=False))
     assert "Quantity Rule" in set(types["reject_reason_type"])
 
-    # 目标仓位取整: 201 股在科创板合法; 100 股不足最低量不产生订单
+    # 第二期: 按交易日解析交易状态(首日停牌拒单, 次日复牌成交)
+    demo_trade_state()
     print("示例验证通过。")
+
+
+class EveryBarOrder(Strategy):
+    """每根 K 线都按固定数量买入一次."""
+
+    def on_bar(self, bar: Bar) -> None:
+        """每根 bar 下买单."""
+        self.buy(bar.symbol, 100)
+
+
+def demo_trade_state() -> None:
+    """演示 state_provider: 首日停牌拒单并归类为 Trade State, 次日成交."""
+
+    def provider(symbol: str, timestamp: Optional[pd.Timestamp]) -> TradeState:
+        if timestamp is None:
+            return TradeState(tradeable=True)
+        day = pd.Timestamp(timestamp).date().isoformat()
+        if day == "2025-01-02":
+            return TradeState(tradeable=False, reason="临时停牌", board="main")
+        return TradeState(tradeable=True, board="main")
+
+    rules = CNStockBoardRules(state_provider=provider)
+    result = aq.run_backtest(
+        data=make_bars("600000.SH", days=2),
+        strategy=EveryBarOrder(),
+        symbols="600000.SH",
+        fill_policy=CurrentClose(),
+        broker_profile="cn_stock_standard",
+        board_rules=rules,
+        show_progress=False,
+    )
+    rows = result.orders_df[["status", "reject_reason"]]
+    print("按交易日交易状态(首日停牌):\n", rows.to_string(index=False))
+    statuses = result.orders_df["status"].str.lower().tolist()
+    assert statuses == ["rejected", "filled"], rows
+    types = result.top_reject_reason_types()
+    assert "Trade State" in set(types["reject_reason_type"])
 
 
 if __name__ == "__main__":
