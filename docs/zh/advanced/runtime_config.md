@@ -218,6 +218,8 @@ result = run_backtest(
 >
 > 0.3.74 起 `cn_stock_t1_low_fee` 的 `volume_limit_pct=0.25` 才真正生效（此前因默认值判断被跳过）；`cn_stock_standard`（0.2）与 `cn_stock_sim_high_slippage`（0.1）被截断的成交量也改为按 `lot_size` 向下取整到整手。
 
+> **分板块申报数量**：`broker_profile` 的 `lot_size=100` 只表达“100 股一手”。如需按板块区分最低买入量与递增单位，可在 `run_backtest` 传 `board_rules="cn_stock"`：沪深主板、创业板 100 股起、步长 100；科创板（688/689）200 股起、步长 1；北交所 100 股起、步长 1。也可在 `InstrumentConfig` 上直接设置 `min_quantity` / `quantity_step`（显式配置优先于预设）。卖出不受最低买入量约束，剩余零股可一次性卖出。不传 `board_rules` 时保持旧的 `lot_size` 整除校验。
+
 快速示例：
 
 ```python
