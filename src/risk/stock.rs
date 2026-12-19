@@ -140,6 +140,8 @@ mod tests {
             inner: InstrumentEnum::Stock(StockInstrument {
                 symbol: symbol.clone(),
                 lot_size: Decimal::from(100),
+                min_quantity: None,
+                quantity_step: None,
                 tick_size: Decimal::new(1, 2),
                 expiry_date: None,
                 sellable_after_days: 1,
@@ -199,6 +201,8 @@ mod tests {
             inner: InstrumentEnum::Stock(StockInstrument {
                 symbol: symbol.clone(),
                 lot_size: Decimal::from(100),
+                min_quantity: None,
+                quantity_step: None,
                 tick_size: Decimal::new(1, 2),
                 expiry_date: None,
                 sellable_after_days: 1,
@@ -255,6 +259,8 @@ mod tests {
             inner: InstrumentEnum::Stock(StockInstrument {
                 symbol: symbol.clone(),
                 lot_size: Decimal::from(100),
+                min_quantity: None,
+                quantity_step: None,
                 tick_size: Decimal::new(1, 2),
                 expiry_date: None,
                 sellable_after_days: 1,

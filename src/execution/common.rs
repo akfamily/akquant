@@ -208,32 +208,59 @@ impl CommonMatcher {
         let volume_limit_pct = ctx.volume_limit_pct;
         let bar_index = ctx.bar_index;
 
-        // 0. 检查最小交易单位 (Lot Size)
-        // 仅针对买入订单，且必须存在标的定义
-        if check_lot_size
-            && order.side == OrderSide::Buy
-            && order.quantity % instrument.lot_size() != Decimal::ZERO
-        {
-            order.status = OrderStatus::Rejected;
-            order.reject_reason = format!(
-                "Quantity {} is not a multiple of lot size {}",
-                order.quantity,
-                instrument.lot_size()
-            );
-            match event {
-                Event::Bar(b) => order.updated_at = b.timestamp,
-                Event::Tick(t) => order.updated_at = t.timestamp,
-                Event::Timer(t) => order.updated_at = Self::effective_timer_execution_timestamp(t),
-                _ => {}
+        // 0. 检查数量规则: 买入须 >= 最低买入量, 且 (数量 - 最低买入量) 为递增单位的
+        // 整数倍。未设置 min_quantity / quantity_step 时两者均回落到 lot_size,
+        // 退化为旧的"lot_size 整除"校验并保留原拒单文案。
+        if check_lot_size && order.side == OrderSide::Buy {
+            let min_qty = instrument.min_quantity();
+            let step = instrument.quantity_step();
+            let reject_reason = if min_qty > Decimal::ZERO && order.quantity < min_qty {
+                Some(format!(
+                    "Quantity {} violates quantity rule: below minimum quantity {}",
+                    order.quantity, min_qty
+                ))
+            } else if step > Decimal::ZERO
+                && (order.quantity - min_qty.max(Decimal::ZERO)) % step != Decimal::ZERO
+            {
+                let legacy =
+                    min_qty == instrument.lot_size() && step == instrument.lot_size();
+                Some(if legacy {
+                    format!(
+                        "Quantity {} is not a multiple of lot size {}",
+                        order.quantity,
+                        instrument.lot_size()
+                    )
+                } else {
+                    format!(
+                        "Quantity {} violates quantity rule: not aligned to quantity step {} from minimum quantity {}",
+                        order.quantity,
+                        step,
+                        min_qty.max(Decimal::ZERO)
+                    )
+                })
+            } else {
+                None
+            };
+            if let Some(reason) = reject_reason {
+                order.status = OrderStatus::Rejected;
+                order.reject_reason = reason;
+                match event {
+                    Event::Bar(b) => order.updated_at = b.timestamp,
+                    Event::Tick(t) => order.updated_at = t.timestamp,
+                    Event::Timer(t) => {
+                        order.updated_at = Self::effective_timer_execution_timestamp(t)
+                    }
+                    _ => {}
+                }
+                log::warn!(
+                    "{}",
+                    render_log_message(
+                        format!("Rejected order because {}", order.reject_reason),
+                        execution_order_context_from_event(order, event),
+                    )
+                );
+                return Some(Event::ExecutionReport(order.clone(), None));
             }
-            log::warn!(
-                "{}",
-                render_log_message(
-                    format!("Rejected order because {}", order.reject_reason),
-                    execution_order_context_from_event(order, event),
-                )
-            );
-            return Some(Event::ExecutionReport(order.clone(), None));
         }
 
         match event {
@@ -442,15 +469,38 @@ impl CommonMatcher {
                         {
                             Some(raw) if remaining <= raw => remaining,
                             Some(raw) => {
-                                let lot = instrument.lot_size();
-                                let lot = if lot > Decimal::ZERO {
-                                    lot
+                                if order.side == OrderSide::Buy {
+                                    // 买单按数量规则取到不超过 raw 的最大合法量;
+                                    // 不足最低买入量时本根不成交。
+                                    let min_q = instrument.min_quantity();
+                                    let step = instrument.quantity_step();
+                                    let min_q = if min_q > Decimal::ZERO {
+                                        min_q
+                                    } else {
+                                        Decimal::ZERO
+                                    };
+                                    let step = if step > Decimal::ZERO {
+                                        step
+                                    } else {
+                                        Decimal::ONE
+                                    };
+                                    if raw < min_q {
+                                        Decimal::ZERO
+                                    } else {
+                                        let steps = ((raw - min_q) / step).floor();
+                                        (min_q + steps * step).min(raw)
+                                    }
                                 } else {
-                                    Decimal::ONE
-                                };
-                                raw.checked_div(lot)
-                                    .map(|lots| lots.floor() * lot)
-                                    .unwrap_or(raw)
+                                    let lot = instrument.lot_size();
+                                    let lot = if lot > Decimal::ZERO {
+                                        lot
+                                    } else {
+                                        Decimal::ONE
+                                    };
+                                    raw.checked_div(lot)
+                                        .map(|lots| lots.floor() * lot)
+                                        .unwrap_or(raw)
+                                }
                             }
                             None => Decimal::MAX,
                         }

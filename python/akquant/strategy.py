@@ -273,6 +273,8 @@ class InstrumentSnapshot:
     margin_ratio: float
     tick_size: float
     lot_size: float
+    min_quantity: Optional[float] = None
+    quantity_step: Optional[float] = None
     option_margin_model: Optional[InstrumentOptionMarginModelName] = None
     option_type: Optional[InstrumentOptionTypeName] = None
     strike_price: Optional[float] = None

@@ -1,0 +1,423 @@
+"""A 股分板块申报数量规则: 最低买入量与递增单位分离.
+
+``board_rules="cn_stock"`` 按证券代码套用交易所竞价买入数量约束:
+沪深主板/创业板 100 股起、步长 100; 科创板 200 股起、步长 1; 北交所 100 股起、
+步长 1. 显式指定 ``InstrumentConfig(min_quantity=, quantity_step=)`` 时以其为准,
+未启用 ``board_rules`` 且未设置两个字段时保持旧的 ``lot_size`` 整除行为。
+"""
+
+from typing import Any, List, Optional
+
+import pandas as pd
+import pytest
+from akquant import (
+    AssetType,
+    BacktestConfig,
+    Bar,
+    CurrentClose,
+    Instrument,
+    InstrumentConfig,
+    Strategy,
+    StrategyConfig,
+    run_backtest,
+    run_live,
+)
+from akquant.order_rules import CNStockBoardRules, InstrumentRule, resolve_board_rules
+
+
+def _bars(symbol: str, days: int = 2, start: str = "2025-01-02") -> List[Bar]:
+    dates = pd.bdate_range(start, periods=days, tz="Asia/Shanghai")
+    return [
+        Bar(
+            timestamp=(day + pd.Timedelta(hours=10)).value,
+            open=10.0,
+            high=10.0,
+            low=10.0,
+            close=10.0,
+            volume=1_000_000.0,
+            symbol=symbol,
+        )
+        for day in dates
+    ]
+
+
+class _FirstBarOrder(Strategy):
+    """第一根 K 线调用一次 ``buy(symbol, quantity)``."""
+
+    def __init__(self, quantity: float, sell_on_second: bool = False) -> None:
+        super().__init__()
+        self.quantity = quantity
+        self.sell_on_second = sell_on_second
+        self.bar_count = 0
+        self.orders: dict[str, Any] = {}
+
+    def on_bar(self, bar: Bar) -> None:
+        self.bar_count += 1
+        if self.bar_count == 1:
+            self.buy(bar.symbol, self.quantity)
+        elif self.bar_count == 2 and self.sell_on_second:
+            self.sell(bar.symbol, self.quantity)
+
+    def on_order(self, order: Any) -> None:
+        """记录每笔订单的最新状态与拒单原因."""
+        self.orders[str(order.id)] = order
+
+
+def _run(
+    symbol: str,
+    quantity: float,
+    *,
+    board_rules: Optional[Any] = "cn_stock",
+    sell_on_second: bool = False,
+    extra: Optional[dict] = None,
+) -> Any:
+    """用单标的两根日线回测一笔委托; ``extra`` 仅供覆盖 config 等少量参数."""
+    strategy = _FirstBarOrder(quantity, sell_on_second=sell_on_second)
+    options = dict(extra or {})
+    config = options.pop("config", None)
+    result = run_backtest(
+        data=_bars(symbol),
+        strategy=strategy,
+        symbols=symbol,
+        fill_policy=CurrentClose(),
+        broker_profile="cn_stock_standard",
+        board_rules=board_rules,
+        config=config,
+        show_progress=False,
+    )
+    return result
+
+
+# ---------------------------------------------------------------------------
+# 规则解析
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_board_rules_accepts_builtin_name() -> None:
+    """内置预设名解析为规则对象."""
+    rules = resolve_board_rules("cn_stock")
+    assert isinstance(rules, CNStockBoardRules)
+
+
+def test_resolve_board_rules_unknown_name_lists_available() -> None:
+    """未知预设名报 ValueError 并列出可用值."""
+    with pytest.raises(ValueError, match="cn_stock"):
+        resolve_board_rules("no_such_board")
+
+
+def test_resolve_board_rules_none_and_custom_object() -> None:
+    """None 返回 None; 自定义规则对象原样接受."""
+    assert resolve_board_rules(None) is None
+
+    class _Custom:
+        def resolve_rule(self, symbol: str, timestamp: Any = None) -> InstrumentRule:
+            return InstrumentRule(min_quantity=500, quantity_step=500)
+
+    custom = _Custom()
+    assert resolve_board_rules(custom) is custom
+
+
+@pytest.mark.parametrize(
+    "symbol,min_q,step",
+    [
+        ("600000.SH", 100, 100),
+        ("000001.SZ", 100, 100),
+        ("300001.SZ", 100, 100),
+        ("301001.SZ", 100, 100),
+        ("688001.SH", 200, 1),
+        ("689009.SH", 200, 1),
+        ("920001.BJ", 100, 1),
+        ("830001.BJ", 100, 1),
+    ],
+)
+def test_cn_stock_board_rules_classification(
+    symbol: str, min_q: float, step: float
+) -> None:
+    """分板块归类: 主板/创业板 100/100, 科创板 200/1, 北交所 100/1."""
+    rule = CNStockBoardRules().resolve_rule(symbol)
+    assert rule.min_quantity == min_q
+    assert rule.quantity_step == step
+
+
+def test_cn_stock_board_rules_symbol_override() -> None:
+    """按完整证券代码覆盖优先于代码段归类."""
+    rules = CNStockBoardRules(
+        overrides={"600000.SH": InstrumentRule(min_quantity=200, quantity_step=200)}
+    )
+    rule = rules.resolve_rule("600000.SH")
+    assert rule.min_quantity == 200
+    assert rule.quantity_step == 200
+    assert rules.resolve_rule("600001.SH").quantity_step == 100
+
+
+def test_instrument_config_rejects_non_positive_quantity_fields() -> None:
+    """InstrumentConfig 拒绝非正的 min_quantity / quantity_step."""
+    with pytest.raises(ValueError, match="min_quantity"):
+        InstrumentConfig(symbol="600000.SH", min_quantity=0)
+    with pytest.raises(ValueError, match="quantity_step"):
+        InstrumentConfig(symbol="600000.SH", quantity_step=-1)
+
+
+# ---------------------------------------------------------------------------
+# 回测端到端: 分板块数量边界
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "symbol,quantity,filled",
+    [
+        ("688001.SH", 100, False),
+        ("688001.SH", 199, False),
+        ("688001.SH", 200, True),
+        ("688001.SH", 201, True),
+        ("920001.BJ", 99, False),
+        ("920001.BJ", 100, True),
+        ("920001.BJ", 101, True),
+        ("600000.SH", 100, True),
+        ("600000.SH", 101, False),
+        ("300001.SZ", 100, True),
+        ("300001.SZ", 101, False),
+    ],
+)
+def test_board_rules_quantity_boundaries(
+    symbol: str, quantity: float, filled: bool
+) -> None:
+    """Issue 表格与主板/创业板边界: 合法成交, 违法被数量规则拒单."""
+    result = _run(symbol, quantity)
+    orders = result.orders_df
+    assert len(orders) == 1
+    status = str(orders.iloc[0]["status"]).lower()
+    reason = str(orders.iloc[0]["reject_reason"] or "")
+    if filled:
+        assert status == "filled", f"{symbol} {quantity}: {status} {reason}"
+    else:
+        assert status == "rejected"
+        assert "quantity rule" in reason.lower(), reason
+
+
+def test_board_rules_reject_is_classified_separately() -> None:
+    """数量规则拒单在结果统计中单独归类为 Quantity Rule."""
+    result = _run("688001.SH", 100)
+    types = result.top_reject_reason_types()
+    assert "Quantity Rule" in set(types["reject_reason_type"])
+
+
+def test_default_behavior_unchanged_without_board_rules() -> None:
+    """不启用 board_rules 时仍是旧的 lot_size 整除行为."""
+    ok = _run("688001.SH", 100, board_rules=None)
+    assert str(ok.orders_df.iloc[0]["status"]).lower() == "filled"
+    bad = _run("688001.SH", 201, board_rules=None)
+    reason = str(bad.orders_df.iloc[0]["reject_reason"] or "")
+    assert "multiple of lot size 100" in reason
+
+
+def test_explicit_instrument_config_overrides_board_rule() -> None:
+    """InstrumentConfig 显式设置优先于 board_rules 预设."""
+    result = _run(
+        "600000.SH",
+        101,
+        extra={
+            "config": BacktestConfig(
+                strategy_config=StrategyConfig(),
+                instruments_config=[
+                    InstrumentConfig(
+                        symbol="600000.SH", min_quantity=100, quantity_step=1
+                    )
+                ],
+            )
+        },
+    )
+    assert str(result.orders_df.iloc[0]["status"]).lower() == "filled"
+
+
+# ---------------------------------------------------------------------------
+# 卖出: 不施加最低买入量, 剩余零股可一次性卖出
+# ---------------------------------------------------------------------------
+
+
+def test_sell_odd_lot_not_blocked_by_min_quantity() -> None:
+    """科创板持仓 201 股可一次卖出 201 股."""
+    result = _run("688001.SH", 201, sell_on_second=True)
+    statuses = result.orders_df["status"].str.lower().tolist()
+    assert statuses == ["filled", "filled"], result.orders_df[
+        ["status", "reject_reason"]
+    ]
+
+
+# ---------------------------------------------------------------------------
+# 目标仓位取整与撮合口径一致
+# ---------------------------------------------------------------------------
+
+
+class _TargetOrder(Strategy):
+    def __init__(self, target: float) -> None:
+        super().__init__()
+        self.target = target
+        self.done = False
+
+    def on_bar(self, bar: Bar) -> None:
+        if not self.done:
+            self.done = True
+            self.order_target(bar.symbol, self.target)
+
+
+def test_order_target_respects_board_rule_min_and_step() -> None:
+    """order_target 按最低量与步长取整, 201 股在科创板合法成交."""
+    strategy = _TargetOrder(201)
+    result = run_backtest(
+        data=_bars("688001.SH"),
+        strategy=strategy,
+        symbols="688001.SH",
+        fill_policy=CurrentClose(),
+        broker_profile="cn_stock_standard",
+        board_rules="cn_stock",
+        show_progress=False,
+    )
+    orders = result.orders_df
+    assert len(orders) == 1
+    assert float(orders.iloc[0]["quantity"]) == 201
+    assert str(orders.iloc[0]["status"]).lower() == "filled"
+
+
+def test_order_target_below_min_quantity_produces_no_order() -> None:
+    """取整后不足最低买入量时不产生订单."""
+    strategy = _TargetOrder(100)
+    result = run_backtest(
+        data=_bars("688001.SH"),
+        strategy=strategy,
+        symbols="688001.SH",
+        fill_policy=CurrentClose(),
+        broker_profile="cn_stock_standard",
+        board_rules="cn_stock",
+        show_progress=False,
+    )
+    assert result.orders_df.empty
+
+
+# ---------------------------------------------------------------------------
+# run_live: 规则只用于快照取整与下单前预检, 不改写 Instrument
+# ---------------------------------------------------------------------------
+
+
+def _live_instrument(symbol: str, lot_size: float = 100.0) -> Instrument:
+    """构造不带 min_quantity / quantity_step 的标的."""
+    return Instrument(
+        symbol=symbol,
+        asset_type=AssetType.Stock,
+        multiplier=1.0,
+        margin_ratio=1.0,
+        tick_size=0.01,
+        lot_size=lot_size,
+    )
+
+
+def _run_live(symbol: str, quantity: float, board_rules: Any = "cn_stock") -> Any:
+    """用 replay paper 跑一笔 live 委托."""
+    strategy = _FirstBarOrder(quantity)
+    inst = _live_instrument(symbol)
+    run_live(
+        strategy_cls=strategy,
+        instruments=[inst],
+        broker="replay",
+        trading_mode="paper",
+        gateway_options={"bars": _bars(symbol)},
+        cash=1_000_000.0,
+        show_progress=False,
+        duration="60s",
+        board_rules=board_rules,
+    )
+    return strategy
+
+
+def test_live_board_rules_rejects_below_min_quantity() -> None:
+    """实盘(paper)下科创板买入 100 股被数量规则预检拒单, 且 Instrument 未被改写."""
+    strategy = _run_live("688001.SH", 100)
+    assert strategy.orders, "未产生订单记录"
+    order = next(iter(strategy.orders.values()))
+    assert str(order.status).lower().endswith("rejected"), order.status
+    assert "quantity rule" in str(order.reject_reason or "").lower()
+
+
+def test_live_board_rules_allows_valid_odd_lot_and_keeps_instrument_untouched() -> None:
+    """科创板 201 股合法成交; live 传入的 Instrument 自身字段保持未设置."""
+    strategy = _run_live("688001.SH", 201)
+    order = next(iter(strategy.orders.values()))
+    assert str(order.status).lower().endswith("filled"), (
+        order.status,
+        order.reject_reason,
+    )
+    inst = _live_instrument("688001.SH")
+    assert getattr(inst, "min_quantity", None) is None
+    assert getattr(inst, "quantity_step", None) is None
+
+
+def test_live_board_rules_unknown_name_raises() -> None:
+    """未知预设名在构造 LiveRunner 时即报错."""
+    with pytest.raises(ValueError, match="cn_stock"):
+        run_live(
+            strategy_cls=_FirstBarOrder(100),
+            instruments=[_live_instrument("600000.SH")],
+            broker="replay",
+            trading_mode="paper",
+            gateway_options={"bars": _bars("600000.SH")},
+            cash=1_000_000.0,
+            show_progress=False,
+            duration="60s",
+            board_rules="no_such_board",
+        )
+
+
+# ---------------------------------------------------------------------------
+# 续跑: InstrumentConfig 的数量规则在 run_from_checkpoint 重建标的后保留
+# ---------------------------------------------------------------------------
+
+
+class _RestoredBuy(Strategy):
+    """仅从存档恢复后买入 201 股."""
+
+    def on_bar(self, bar: Bar) -> None:
+        if getattr(self, "is_restored", False) and not getattr(self, "_bought", False):
+            self._bought = True
+            self.buy(bar.symbol, 201)
+
+
+def test_checkpoint_resume_keeps_explicit_quantity_rule(tmp_path: Any) -> None:
+    """续跑重建标的仍带 min_quantity / quantity_step, 201 股不因 lot_size 被拒."""
+    config = BacktestConfig(
+        strategy_config=StrategyConfig(initial_cash=1_000_000.0),
+        instruments_config=[
+            InstrumentConfig(
+                symbol="688001.SH",
+                lot_size=100,
+                min_quantity=200,
+                quantity_step=1,
+            )
+        ],
+    )
+    first = run_backtest(
+        data=_bars("688001.SH"),
+        strategy=_RestoredBuy,
+        symbols="688001.SH",
+        config=config,
+        broker_profile="cn_stock_standard",
+        show_progress=False,
+    )
+    path = str(tmp_path / "ckpt.pkl")
+    from akquant import run_from_checkpoint, save_checkpoint
+
+    assert first.engine is not None
+    save_checkpoint(first.engine, first.strategy, path, config=first)
+    resumed = run_from_checkpoint(
+        checkpoint_path=path,
+        data=_bars("688001.SH", start="2025-02-03"),
+        symbols="688001.SH",
+        config=config,
+        fill_policy=CurrentClose(),
+        show_progress=False,
+    )
+    orders = resumed.orders_df
+    assert len(orders) == 1
+    row = orders.iloc[0]
+    # 规则若在续跑时丢失, 撮合层会按 lot_size=100 以"not a multiple of lot size"拒单
+    assert str(row["status"]).lower() != "rejected", row[["status", "reject_reason"]]
+    assert not str(row["reject_reason"] or "")

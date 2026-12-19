@@ -149,6 +149,8 @@ mod tests {
             inner: InstrumentEnum::Stock(StockInstrument {
                 symbol: symbol.to_string(),
                 lot_size: Decimal::from(100),
+                min_quantity: None,
+                quantity_step: None,
                 tick_size: Decimal::from_str("0.01").unwrap(),
                 expiry_date: None,
                 sellable_after_days: 1,

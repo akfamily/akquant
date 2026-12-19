@@ -1,0 +1,198 @@
+"""申报数量规则: 最低买入量与递增单位分离, 以及 A 股分板块预设.
+
+规则按 ``resolve_rule(symbol, timestamp)`` 协议解析, 返回 :class:`InstrumentRule`.
+``run_backtest(board_rules="cn_stock")`` 时按证券代码套用交易所竞价买入数量约束,
+并写入标的的 ``min_quantity`` / ``quantity_step`` (下单取整与撮合校验共用);
+也接受实现了 ``resolve_rule`` 的自定义规则对象。未启用时保持旧的 ``lot_size``
+整除行为。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from decimal import ROUND_FLOOR, Decimal, InvalidOperation
+from typing import Any, Mapping, Optional
+
+__all__ = [
+    "InstrumentRule",
+    "CNStockBoardRules",
+    "resolve_board_rules",
+    "quantity_rule_violation",
+]
+
+
+@dataclass(frozen=True)
+class InstrumentRule:
+    """标的的数量规则.
+
+    :param min_quantity: 单笔委托最小数量(买入侧生效); ``None`` 表示未设置.
+    :param quantity_step: 数量递增单位(可为小数); ``None`` 表示未设置.
+    :param sell_odd_lot_exempt: 卖出是否豁免最低数量约束(默认豁免, 剩余零股可一次性
+        卖出).
+    """
+
+    min_quantity: Optional[float] = None
+    quantity_step: Optional[float] = None
+    sell_odd_lot_exempt: bool = True
+
+    def __post_init__(self) -> None:
+        """校验数量字段必须为正数."""
+        for name in ("min_quantity", "quantity_step"):
+            value = getattr(self, name)
+            if value is not None and float(value) <= 0:
+                raise ValueError(f"{name} must be > 0, got {value}")
+
+
+def _to_decimal(value: Optional[float]) -> Optional[Decimal]:
+    """把浮点数量转成十进制; 非法值返回 ``None``."""
+    if value is None:
+        return None
+    try:
+        decimal_value = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+    if not decimal_value.is_finite():
+        return None
+    return decimal_value
+
+
+def quantity_rule_violation(
+    rule: InstrumentRule,
+    side: str,
+    quantity: float,
+    *,
+    lot_size: Optional[float] = None,
+) -> Optional[str]:
+    """检查一笔委托是否违反数量规则, 违反时返回拒单原因(含 ``quantity rule``).
+
+    买入: 数量不得小于 ``min_quantity``, 且 ``(数量 - min_quantity)`` 须为
+    ``quantity_step`` 的整数倍. 卖出: 默认豁免最低数量(零股一次性卖出), 只检查
+    递增单位. 未设置的字段回落到 ``lot_size``; 两者都拿不到时不做校验.
+
+    :param rule: 数量规则.
+    :param side: ``"buy"`` 或 ``"sell"``.
+    :param quantity: 委托数量(正数).
+    :param lot_size: 缺省回落用的最小交易单位.
+    :return: 拒单原因; 合法时为 ``None``.
+    """
+    qty = _to_decimal(quantity)
+    if qty is None:
+        return f"Order quantity {quantity} violates quantity rule: invalid quantity"
+    fallback = _to_decimal(lot_size) if lot_size is not None else None
+    if side == "sell":
+        # 卖出不施加最低买入量; 剩余零股可一次性卖出, 只在显式设置步长时校验递增单位
+        if rule.sell_odd_lot_exempt:
+            min_q = None
+        else:
+            min_q = _to_decimal(rule.min_quantity) or fallback
+        step = _to_decimal(rule.quantity_step)
+    else:
+        min_q = _to_decimal(rule.min_quantity) or fallback
+        step = _to_decimal(rule.quantity_step) or fallback
+    if min_q is not None and qty < min_q:
+        return (
+            f"Order quantity {quantity} violates quantity rule: "
+            f"below minimum quantity {min_q:f}"
+        )
+    if step is not None and step > 0:
+        base = min_q if min_q is not None else Decimal(0)
+        remainder = (qty - base) % step
+        if remainder != 0:
+            return (
+                f"Order quantity {quantity} violates quantity rule: "
+                f"not aligned to quantity step {step:f} "
+                f"from minimum quantity {base:f}"
+            )
+    return None
+
+
+@dataclass(frozen=True)
+class CNStockBoardRules:
+    """A 股分板块竞价买入数量预设.
+
+    沪深主板、创业板 100 股起、步长 100; 科创板(688/689) 200 股起、步长 1;
+    北交所(920 及旧 4/8 开头代码) 100 股起、步长 1. ``overrides`` 可按完整代码
+    覆盖单个标的.
+    """
+
+    overrides: Mapping[str, InstrumentRule] = field(default_factory=dict)
+
+    def resolve_rule(self, symbol: str, timestamp: Any = None) -> InstrumentRule:
+        """按证券代码解析数量规则(``timestamp`` 预留, 当前规则与日期无关)."""
+        override = self.overrides.get(symbol)
+        if override is not None:
+            return override
+        code = str(symbol).split(".")[0].strip()
+        if code.startswith(("688", "689")):
+            return InstrumentRule(min_quantity=200, quantity_step=1)
+        if code.startswith("920") or (
+            len(code) == 6 and code[0] in ("4", "8") and code.isdigit()
+        ):
+            return InstrumentRule(min_quantity=100, quantity_step=1)
+        return InstrumentRule(min_quantity=100, quantity_step=100)
+
+
+_BUILTIN_BOARD_RULES = {
+    "cn_stock": CNStockBoardRules,
+}
+
+
+def resolve_board_rules(board_rules: Any) -> Any:
+    """把 ``board_rules`` 入参归一成规则对象, 未传返回 ``None``.
+
+    :param board_rules: ``None`` / 内置预设名字符串 / 实现了 ``resolve_rule`` 的对象.
+    :raises ValueError: 未知的预设名或不满足协议的对象.
+    """
+    if board_rules is None:
+        return None
+    if isinstance(board_rules, str):
+        key = board_rules.strip().lower()
+        factory = _BUILTIN_BOARD_RULES.get(key)
+        if factory is None:
+            available = ", ".join(sorted(_BUILTIN_BOARD_RULES))
+            raise ValueError(
+                f"Unsupported board_rules: {board_rules!r}; available: {available}"
+            )
+        return factory()
+    resolver = getattr(board_rules, "resolve_rule", None)
+    if not callable(resolver):
+        raise ValueError(
+            "board_rules must be a preset name or an object with resolve_rule(symbol, "
+            f"timestamp), got {type(board_rules).__name__}"
+        )
+    return board_rules
+
+
+def round_quantity_to_rule(
+    quantity: float,
+    min_quantity: Optional[float],
+    quantity_step: Optional[float],
+    *,
+    side: str = "buy",
+    sell_odd_lot_exempt: bool = True,
+) -> float:
+    """把数量向下取整到规则允许的最大合法值(不足最低量时返回 0).
+
+    口径与 :func:`quantity_rule_violation` 一致: 买入合法数量为
+    ``min + k * step``; 卖出在豁免最低量时按 ``step`` 向下取整.
+    """
+    qty = _to_decimal(quantity)
+    if qty is None or qty <= 0:
+        return 0.0
+    min_q = _to_decimal(min_quantity)
+    step = _to_decimal(quantity_step)
+    if step is not None and step <= 0:
+        step = None
+    if side == "sell" and sell_odd_lot_exempt:
+        min_q = None
+    if min_q is not None and step is None:
+        step = min_q
+    if step is None:
+        return float(qty) if min_q is None else 0.0
+    if min_q is not None:
+        if qty < min_q:
+            return 0.0
+        steps = ((qty - min_q) / step).to_integral_value(rounding=ROUND_FLOOR)
+        return float(min_q + steps * step)
+    steps = (qty / step).to_integral_value(rounding=ROUND_FLOOR)
+    return float(steps * step)

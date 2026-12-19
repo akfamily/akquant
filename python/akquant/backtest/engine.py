@@ -69,6 +69,7 @@ from ..normalize import (
     resolve_columns,
     to_indicator_frame,
 )
+from ..order_rules import resolve_board_rules
 from ..params import unknown_param_message
 from ..pre_trade import PreTradeCheck, validate_pre_trade_checks
 from ..risk import apply_risk_config
@@ -3936,6 +3937,7 @@ def run_backtest(
     zero_volume_orders: Optional[Literal["reject", "keep_intraday"]] = None,
     run_info: Optional[Mapping[str, Any]] = None,
     pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
+    board_rules: Optional[Any] = None,
     window_preload: Optional[
         Union[Mapping[str, Any], Callable[[List[str], str, int], Any]]
     ] = None,
@@ -4132,6 +4134,12 @@ def run_backtest(
                            如 "cn_stock_standard" / "cn_stock_t1_low_fee" /
                            "cn_stock_sim_high_slippage"，
                            用于快速注入一组回测参数默认值。
+    :param board_rules: 可选的申报数量规则。传 ``"cn_stock"`` 时按证券代码套用 A 股
+        分板块竞价买入约束(沪深主板/创业板 100 股起、步长 100; 科创板 200 股起、
+        步长 1; 北交所 100 股起、步长 1), 并写入标的的 ``min_quantity`` /
+        ``quantity_step``; 也可传实现 ``resolve_rule(symbol, timestamp)`` 的规则
+        对象。不传时保持旧的 ``lot_size`` 整除行为。``InstrumentConfig`` 上显式
+        设置的 ``min_quantity`` / ``quantity_step`` 优先于预设。
     故障速查可参考 docs/zh/advanced/runtime_config.md，
     英文文档参考 docs/en/advanced/runtime_config.md
     :param kwargs: 少数引擎参数经它传入(如 ``multiplier``、``margin_ratio``、
@@ -4168,6 +4176,7 @@ def run_backtest(
     # 最先校验: 取值不合规时在加载数据、构造策略之前报错
     frozen_run_info = freeze_run_info(run_info)
     checked_pre_trade_checks = validate_pre_trade_checks(pre_trade_checks)
+    board_rule_resolver = resolve_board_rules(board_rules)
     reject_framework_context_keys(context)
     strategy_config = config.strategy_config if config is not None else None
     (
@@ -4708,6 +4717,8 @@ def run_backtest(
                     )
                 ),
                 lot_size=float(getattr(prebuilt, "lot_size", 1.0) or 1.0),
+                min_quantity=getattr(prebuilt, "min_quantity", None),
+                quantity_step=getattr(prebuilt, "quantity_step", None),
                 implied_volatility=(
                     float(getattr(prebuilt, "implied_volatility"))
                     if getattr(prebuilt, "implied_volatility", None) is not None
@@ -4796,6 +4807,8 @@ def run_backtest(
             ),
             tick_size=float(conf.tick_size),
             lot_size=conf_lot,
+            min_quantity=getattr(conf, "min_quantity", None),
+            quantity_step=getattr(conf, "quantity_step", None),
             option_type=_option_type_to_upper_name(conf.option_type),
             strike_price=(
                 float(conf.strike_price) if conf.strike_price is not None else None
@@ -6309,6 +6322,8 @@ def run_backtest(
                     )
                 ),
                 lot_size=float(getattr(prebuilt, "lot_size", 1.0) or 1.0),
+                min_quantity=getattr(prebuilt, "min_quantity", None),
+                quantity_step=getattr(prebuilt, "quantity_step", None),
                 implied_volatility=(
                     float(getattr(prebuilt, "implied_volatility"))
                     if getattr(prebuilt, "implied_volatility", None) is not None
@@ -6479,6 +6494,21 @@ def run_backtest(
         # Ensure lot is float for Rust binding if expected
         p_lot_f: float = float(p_lot)
 
+        # 申报数量规则: InstrumentConfig 显式值优先于 board_rules 预设
+        p_min_quantity: Optional[float] = (
+            getattr(i_conf, "min_quantity", None) if i_conf is not None else None
+        )
+        p_quantity_step: Optional[float] = (
+            getattr(i_conf, "quantity_step", None) if i_conf is not None else None
+        )
+        if board_rule_resolver is not None:
+            rule = board_rule_resolver.resolve_rule(sym, None)
+            if rule is not None:
+                if p_min_quantity is None:
+                    p_min_quantity = rule.min_quantity
+                if p_quantity_step is None:
+                    p_quantity_step = rule.quantity_step
+
         instr = Instrument(
             sym,
             p_asset_type,
@@ -6496,6 +6526,8 @@ def run_backtest(
             p_implied_volatility,
             p_reference_volatility,
             p_sellable_after_days,
+            min_quantity=p_min_quantity,
+            quantity_step=p_quantity_step,
         )
         engine.add_instrument(instr)
         instrument_snapshots[sym] = InstrumentSnapshot(
@@ -6508,6 +6540,8 @@ def run_backtest(
             ),
             tick_size=float(p_tick),
             lot_size=float(p_lot_f),
+            min_quantity=p_min_quantity,
+            quantity_step=p_quantity_step,
             option_type=_option_type_to_upper_name(p_opt_type),
             strike_price=float(p_strike) if p_strike is not None else None,
             expiry_date=p_expiry,
@@ -8074,6 +8108,12 @@ def run_from_checkpoint(
             if conf is not None and conf.sellable_after_days is not None
             else None
         )
+        p_min_quantity = (
+            getattr(conf, "min_quantity", None) if conf is not None else None
+        )
+        p_quantity_step = (
+            getattr(conf, "quantity_step", None) if conf is not None else None
+        )
         instr = Instrument(
             symbol=sym,
             asset_type=p_asset_type,
@@ -8091,6 +8131,8 @@ def run_from_checkpoint(
             implied_volatility=p_implied_volatility,
             reference_volatility=p_reference_volatility,
             sellable_after_days=p_sellable_after_days,
+            min_quantity=p_min_quantity,
+            quantity_step=p_quantity_step,
         )
         engine.add_instrument(instr)
         warm_start_instrument_snapshots[sym] = InstrumentSnapshot(
@@ -8103,6 +8145,8 @@ def run_from_checkpoint(
             ),
             tick_size=float(p_tick_size),
             lot_size=float(p_lot_size),
+            min_quantity=p_min_quantity,
+            quantity_step=p_quantity_step,
             option_type=_option_type_to_upper_name(p_option_type),
             strike_price=(
                 float(p_strike_price) if p_strike_price is not None else None

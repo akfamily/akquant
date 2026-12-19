@@ -658,6 +658,8 @@ mod tests {
             inner: InstrumentEnum::Stock(StockInstrument {
                 symbol: symbol.to_string(),
                 lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
                 tick_size: Decimal::new(1, 2),
                 expiry_date: None,
                 sellable_after_days: 1,
@@ -1106,6 +1108,8 @@ mod tests {
                 inner: InstrumentEnum::Stock(StockInstrument {
                     symbol: "STK".to_string(),
                     lot_size: Decimal::ONE,
+                    min_quantity: None,
+                    quantity_step: None,
                     tick_size: dec!(0.01),
                     expiry_date: Some(20231201),
                     sellable_after_days: 1,

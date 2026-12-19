@@ -116,6 +116,7 @@ def run_live(
     history_refresh: Optional[str] = None,
     history_refresh_timeout: float = 20.0,
     pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
+    board_rules: Optional[Any] = None,
     stop_flag: Optional[StopFlag] = None,
     state_store: Optional[Union[str, "os.PathLike[str]", StateStore]] = None,
 ) -> None:
@@ -397,6 +398,12 @@ def run_live(
                              处理、``paper`` 模式下外部信号通道送入的委托与撤单
                              不经过检查。元素不可调用时在连接网关之前抛
                              ``TypeError``
+    :param board_rules: 可选的申报数量规则，与 ``run_backtest`` 同名同义：传
+                             ``"cn_stock"`` 或实现 ``resolve_rule(symbol, timestamp)``
+                             的对象。只用于策略快照取整(``order_target*`` / sizer)
+                             与下单前预检拒单，不改写交给网关的 ``Instrument``；
+                             ``Instrument`` 上显式设置的 ``min_quantity`` /
+                             ``quantity_step`` 优先。
     :param stop_flag: 可编程停止标志（``akquant.StopFlag``）。任意线程调用它的
                       ``set()`` 后，会话在主循环的下一次管线步进时按正常路径结束
                       （行情停摆时最多等一个等待超时，约 1 秒）：flush 尾部窗口、
@@ -487,6 +494,7 @@ def run_live(
         history_refresh=history_refresh,
         history_refresh_timeout=history_refresh_timeout,
         pre_trade_checks=pre_trade_checks,
+        board_rules=board_rules,
         state_store=state_store,
         stop_flag=stop_flag,
     )

@@ -191,6 +191,8 @@ fn option_margin_without_option_type_matches_pinned_values() {
         inner: InstrumentEnum::Stock(StockInstrument {
             symbol: "STK".to_string(),
             lot_size: Decimal::ONE,
+            min_quantity: None,
+            quantity_step: None,
             tick_size: Decimal::new(1, 2),
             expiry_date: None,
             sellable_after_days: 1,

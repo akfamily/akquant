@@ -42,6 +42,7 @@ from ..gateway.symbol_match import normalize_symbol_for_match
 from ..gateway.trader_base import TraderGatewayBase
 from ..indicator_recording import IndicatorSink, declare_plotted_indicators
 from ..log import build_log_extra, get_logger
+from ..order_rules import resolve_board_rules
 from ..pre_trade import PreTradeCheck, validate_pre_trade_checks
 from ..schema import DEFAULT_INPUT_TIMEZONE
 from ..sessions_config import (
@@ -307,8 +308,48 @@ def _resolve_recovery_intervals(options: dict[str, Any]) -> tuple[float, float, 
     return tick, account, sync
 
 
+def _apply_board_rules_to_instrument(inst: Instrument, board_rules: Any) -> Instrument:
+    """给引擎用的标的副本补上 board_rules 的数量规则(不改调用方传入的 Instrument).
+
+    replay/paper 的本地撮合由引擎按 Instrument 校验数量; 规则只补未显式设置的
+    ``min_quantity`` / ``quantity_step``, 其余字段原样复制。
+    """
+    min_quantity = getattr(inst, "min_quantity", None)
+    quantity_step = getattr(inst, "quantity_step", None)
+    if min_quantity is not None and quantity_step is not None:
+        return inst
+    rule = board_rules.resolve_rule(str(inst.symbol), None)
+    if rule is None:
+        return inst
+    if min_quantity is None:
+        min_quantity = rule.min_quantity
+    if quantity_step is None:
+        quantity_step = rule.quantity_step
+    return Instrument(
+        symbol=str(inst.symbol),
+        asset_type=inst.asset_type,
+        multiplier=float(inst.multiplier),
+        margin_ratio=float(inst.margin_ratio),
+        tick_size=float(inst.tick_size),
+        option_type=getattr(inst, "option_type", None),
+        strike_price=getattr(inst, "strike_price", None),
+        expiry_date=getattr(inst, "expiry_date", None),
+        lot_size=float(inst.lot_size),
+        underlying_symbol=getattr(inst, "underlying_symbol", None),
+        settlement_type=getattr(inst, "settlement_type", None),
+        settlement_price=getattr(inst, "settlement_price", None),
+        option_margin_model=getattr(inst, "option_margin_model", None),
+        implied_volatility=getattr(inst, "implied_volatility", None),
+        reference_volatility=getattr(inst, "reference_volatility", None),
+        sellable_after_days=getattr(inst, "sellable_after_days", None),
+        min_quantity=min_quantity,
+        quantity_step=quantity_step,
+    )
+
+
 def _instruments_to_snapshots(
     instruments: List[Instrument],
+    board_rules: Any = None,
 ) -> Dict[str, InstrumentSnapshot]:
     """把 live 的 ``Instrument`` 列表转成策略侧可读的标的快照.
 
@@ -333,6 +374,16 @@ def _instruments_to_snapshots(
     snapshots: Dict[str, InstrumentSnapshot] = {}
     for inst in instruments or []:
         symbol = str(inst.symbol)
+        min_quantity = getattr(inst, "min_quantity", None)
+        quantity_step = getattr(inst, "quantity_step", None)
+        if board_rules is not None and (min_quantity is None or quantity_step is None):
+            # 规则只补 Instrument 上未显式设置的字段, 不改写 Instrument 本身
+            rule = board_rules.resolve_rule(symbol, None)
+            if rule is not None:
+                if min_quantity is None:
+                    min_quantity = rule.min_quantity
+                if quantity_step is None:
+                    quantity_step = rule.quantity_step
         snapshots[symbol] = InstrumentSnapshot(
             symbol=symbol,
             asset_type=_asset_type_to_upper_name(inst.asset_type),
@@ -340,6 +391,8 @@ def _instruments_to_snapshots(
             margin_ratio=float(inst.margin_ratio),
             tick_size=float(inst.tick_size),
             lot_size=float(inst.lot_size),
+            min_quantity=min_quantity,
+            quantity_step=quantity_step,
             option_margin_model=_option_margin_model_to_upper_name(
                 inst.option_margin_model
             ),
@@ -532,6 +585,7 @@ class LiveRunner:
         history_refresh: Optional[str] = None,
         history_refresh_timeout: float = DEFAULT_PROVIDER_TIMEOUT_SECONDS,
         pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
+        board_rules: Optional[Any] = None,
         stop_flag: Optional[Any] = None,
         state_store: Optional[Any] = None,
     ):
@@ -717,6 +771,8 @@ class LiveRunner:
         )
         # 下单前检查: 构造时校验(元素不可调用即报错), run() 里写到各策略实例上。
         self._pre_trade_checks = validate_pre_trade_checks(pre_trade_checks)
+        # 申报数量规则: 只用于策略快照取整与下单前预检, 不改写交给网关的 Instrument
+        self._board_rules = resolve_board_rules(board_rules)
         # 策略状态变量的存储: 构造时归一(类型错立即报错), run() 里挂到各策略实例上。
         self._state_store = resolve_state_store(state_store)
         self._state_session: Optional[LiveStateSession] = None
@@ -821,7 +877,10 @@ class LiveRunner:
         self.engine.add_data(self.feed)
         self.engine.set_cash(cash)
 
+        board_rules = getattr(self, "_board_rules", None)
         for instrument in self.instruments:
+            if board_rules is not None:
+                instrument = _apply_board_rules_to_instrument(instrument, board_rules)
             self.engine.add_instrument(instrument)
 
         if self.trading_mode == "broker_live":
@@ -1796,7 +1855,8 @@ class LiveRunner:
         self._install_subscription_forwarder(strategy_targets)
         # getattr 兜底与同方法内 trading_mode 一致: 允许绕过 __init__ 的调用方。
         instrument_snapshots = _instruments_to_snapshots(
-            getattr(self, "instruments", None) or []
+            getattr(self, "instruments", None) or [],
+            getattr(self, "_board_rules", None),
         )
         for target in strategy_targets:
             target._set_instrument_snapshots(instrument_snapshots)
