@@ -90,33 +90,35 @@ fn validate_instrument_inputs(
 pub struct StockInstrument {
     pub symbol: String,
     pub lot_size: Decimal,
+    pub tick_size: Decimal,
+    pub expiry_date: Option<u32>,
+    /// 买入份额需 N 个交易日后可卖(0=T+0,1=T+1)。
+    #[serde(default)]
+    pub sellable_after_days: u32,
+    // 以下字段必须保持在末尾: rmp_serde 按位置数组编码, 旧存档缺尾部字段时取默认值。
     /// 单笔委托最小数量; None 时回落到 lot_size。
     #[serde(default)]
     pub min_quantity: Option<Decimal>,
     /// 数量递增单位(可为小数); None 时回落到 lot_size。
     #[serde(default)]
     pub quantity_step: Option<Decimal>,
-    pub tick_size: Decimal,
-    pub expiry_date: Option<u32>,
-    /// 买入份额需 N 个交易日后可卖(0=T+0,1=T+1)。
-    #[serde(default)]
-    pub sellable_after_days: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FundInstrument {
     pub symbol: String,
     pub lot_size: Decimal,
+    pub tick_size: Decimal,
+    /// 买入份额需 N 个交易日后可卖(0=T+0,1=T+1)。
+    #[serde(default)]
+    pub sellable_after_days: u32,
+    // 以下字段必须保持在末尾(同 StockInstrument, 兼容按位置编码的旧存档)。
     /// 单笔委托最小数量; None 时回落到 lot_size。
     #[serde(default)]
     pub min_quantity: Option<Decimal>,
     /// 数量递增单位(可为小数); None 时回落到 lot_size。
     #[serde(default)]
     pub quantity_step: Option<Decimal>,
-    pub tick_size: Decimal,
-    /// 买入份额需 N 个交易日后可卖(0=T+0,1=T+1)。
-    #[serde(default)]
-    pub sellable_after_days: u32,
     // Add other fund-specific fields if needed
 }
 
@@ -154,28 +156,30 @@ pub struct OptionInstrument {
 pub struct CryptoInstrument {
     pub symbol: String,
     pub lot_size: Decimal, // Usually small (e.g. 0.0001)
+    pub tick_size: Decimal,
+    pub multiplier: Decimal, // Usually 1.0 for Spot, but contract size for futures
+    // 以下字段必须保持在末尾(兼容按位置编码的旧存档)。
     /// 单笔委托最小数量; None 时回落到 lot_size。
     #[serde(default)]
     pub min_quantity: Option<Decimal>,
     /// 数量递增单位(可为小数); None 时回落到 lot_size。
     #[serde(default)]
     pub quantity_step: Option<Decimal>,
-    pub tick_size: Decimal,
-    pub multiplier: Decimal, // Usually 1.0 for Spot, but contract size for futures
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ForexInstrument {
     pub symbol: String,
     pub lot_size: Decimal,   // Standard lot is 100,000 units
+    pub tick_size: Decimal,  // Pip size (e.g. 0.0001)
+    pub multiplier: Decimal, // Usually 1.0
+    // 以下字段必须保持在末尾(兼容按位置编码的旧存档)。
     /// 单笔委托最小数量; None 时回落到 lot_size。
     #[serde(default)]
     pub min_quantity: Option<Decimal>,
     /// 数量递增单位(可为小数); None 时回落到 lot_size。
     #[serde(default)]
     pub quantity_step: Option<Decimal>,
-    pub tick_size: Decimal,  // Pip size (e.g. 0.0001)
-    pub multiplier: Decimal, // Usually 1.0
 }
 
 #[gen_stub_pyclass]

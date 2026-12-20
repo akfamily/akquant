@@ -214,7 +214,20 @@ impl CommonMatcher {
         if check_lot_size && order.side == OrderSide::Buy {
             let min_qty = instrument.min_quantity();
             let step = instrument.quantity_step();
-            let reject_reason = if min_qty > Decimal::ZERO && order.quantity < min_qty {
+            let lot_size = instrument.lot_size();
+            // 两个新字段都未显式设置时回落到 lot_size: 完整保留旧的"lot_size 整除"
+            // 校验(含小于一手的情形)与原拒单文案。
+            let legacy = min_qty == lot_size && step == lot_size;
+            let reject_reason = if legacy {
+                if lot_size > Decimal::ZERO && order.quantity % lot_size != Decimal::ZERO {
+                    Some(format!(
+                        "Quantity {} is not a multiple of lot size {}",
+                        order.quantity, lot_size
+                    ))
+                } else {
+                    None
+                }
+            } else if min_qty > Decimal::ZERO && order.quantity < min_qty {
                 Some(format!(
                     "Quantity {} violates quantity rule: below minimum quantity {}",
                     order.quantity, min_qty
@@ -222,22 +235,12 @@ impl CommonMatcher {
             } else if step > Decimal::ZERO
                 && (order.quantity - min_qty.max(Decimal::ZERO)) % step != Decimal::ZERO
             {
-                let legacy =
-                    min_qty == instrument.lot_size() && step == instrument.lot_size();
-                Some(if legacy {
-                    format!(
-                        "Quantity {} is not a multiple of lot size {}",
-                        order.quantity,
-                        instrument.lot_size()
-                    )
-                } else {
-                    format!(
-                        "Quantity {} violates quantity rule: not aligned to quantity step {} from minimum quantity {}",
-                        order.quantity,
-                        step,
-                        min_qty.max(Decimal::ZERO)
-                    )
-                })
+                Some(format!(
+                    "Quantity {} violates quantity rule: not aligned to quantity step {} from minimum quantity {}",
+                    order.quantity,
+                    step,
+                    min_qty.max(Decimal::ZERO)
+                ))
             } else {
                 None
             };
