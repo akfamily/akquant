@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.31] - 2026-12-20
+
 ### Added
 
 - **A 股分板块申报数量规则（#540）**：`Instrument` / `InstrumentConfig` / `InstrumentSnapshot` 新增 `min_quantity` 与 `quantity_step`，把最低买入量与递增单位分开（买单须满足 `q >= min_quantity` 且 `(q - min_quantity) % quantity_step == 0`；卖出不受最低买入量约束，剩余零股可一次性卖出；两字段未设置时回落到 `lot_size`，旧行为与旧拒单文案不变）。`run_backtest(board_rules="cn_stock")`、`run_live(board_rules=...)` 与 `run_from_checkpoint(board_rules=...)` 支持内置预设：沪深主板/创业板 100 股起、步长 100，科创板（688/689）200 股起、步长 1，北交所（920 及 4/8 开头 6 位代码）100 股起、步长 1；`CNStockBoardRules(overrides=...)` 可按代码覆盖，也可传入实现 `resolve_rule(symbol, timestamp)` 的自定义规则对象。预检、行情快照、`sizer` / `order_target` 取整与续跑重建标的对称生效；`run_live` 只给本地撮合传 Instrument 副本，不改写调用方对象。拒单统计新增 `Quantity Rule` 分类与 `quantity_rule_reject_count`。新增示例 `examples/86_cn_stock_board_rules.py`。
