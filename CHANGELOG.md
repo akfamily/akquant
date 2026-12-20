@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A 股分板块申报数量规则（#540）**：`Instrument` / `InstrumentConfig` / `InstrumentSnapshot` 新增 `min_quantity` 与 `quantity_step`，把最低买入量与递增单位分开（买单须满足 `q >= min_quantity` 且 `(q - min_quantity) % quantity_step == 0`；卖出不受最低买入量约束，剩余零股可一次性卖出；两字段未设置时回落到 `lot_size`，旧行为与旧拒单文案不变）。`run_backtest(board_rules="cn_stock")`、`run_live(board_rules=...)` 与 `run_from_checkpoint(board_rules=...)` 支持内置预设：沪深主板/创业板 100 股起、步长 100，科创板（688/689）200 股起、步长 1，北交所（920 及 4/8 开头 6 位代码）100 股起、步长 1；`CNStockBoardRules(overrides=...)` 可按代码覆盖，也可传入实现 `resolve_rule(symbol, timestamp)` 的自定义规则对象。预检、行情快照、`sizer` / `order_target` 取整与续跑重建标的对称生效；`run_live` 只给本地撮合传 Instrument 副本，不改写调用方对象。拒单统计新增 `Quantity Rule` 分类与 `quantity_rule_reject_count`。新增示例 `examples/86_cn_stock_board_rules.py`。
+- **按交易日解析交易状态（#540 第二期）**：`order_rules` 新增 `TradeState` 与 `CNStockBoardRules(state_provider=..., strict=...)`，`state_provider(symbol, timestamp) -> TradeState | None` 由数据侧注入停牌/风险警示等按日状态（框架不内置历史 ST 名录或停复牌时间表）。`tradeable=False` 时新申报在回测/实盘预检阶段被拒单（原因含 `trade state`），结果统计单独归类为 `Trade State`；缺失状态时非严格模式放行、`strict=True` 视为不可交易。
+- **涨跌停拦截缺列时按比例推导**：同时启用 `board_rules` 与 `ChinaStockConfig(enforce_price_limit=True)`，且行情（DataFrame 或 `{symbol: DataFrame}` 输入）缺 `limit_up` / `limit_down` 列时，`run_backtest` 按前收盘价与当日 `TradeState.price_limit_pct` 推导上下限（`round(prev_close × (1 ± pct))`，按 `tick_size` 四舍五入，`derive_price_limits` 亦可单独调用）并只填补缺失单元格，已有值不覆盖；当日未给出比例时保持缺失、撮合放行。
+
+### Changed
+
+- **`README.md` 印花税说明**：改为按成交日查表（`CN_STOCK_STAMP_TAX_SCHEDULE`）的准确口径，显式 `stamp_tax_rate` 会覆盖整段时间表；教材第 6 章同步修订 ST 涨跌幅（沪深主板风险警示股自 2026-07-06 起由 ±5% 调整为 ±10%）并补充涨跌停拦截说明。
+
 ## [0.4.30] - 2026-12-18
 
 ### Changed
