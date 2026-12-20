@@ -22,10 +22,12 @@ from akquant import (
     run_backtest,
     run_live,
 )
+from akquant.config import ChinaStockConfig
 from akquant.order_rules import (
     CNStockBoardRules,
     InstrumentRule,
     TradeState,
+    derive_price_limits,
     resolve_board_rules,
     resolve_trade_state,
     trade_state_reject_reason,
@@ -607,3 +609,131 @@ def test_live_pre_trade_checks_trade_state() -> None:
     order = next(iter(strategy.orders.values()))
     assert str(order.status).lower().endswith("rejected"), order.status
     assert "trade state" in str(order.reject_reason or "").lower()
+
+
+# ---------------------------------------------------------------------------
+# 与 #504 涨跌停拦截联动: 缺上下限列时按 trade_state.price_limit_pct 推导
+# ---------------------------------------------------------------------------
+
+
+def test_derive_price_limits_formula_and_rounding() -> None:
+    """按前收盘价推导, 四舍五入到最小价位; 首行无前收盘价为 None."""
+
+    def provider(symbol: str, timestamp: Any) -> Optional[TradeState]:
+        return TradeState(tradeable=True, price_limit_pct=0.10)
+
+    up, down = derive_price_limits(
+        [10.05, 10.05, 10.0],
+        ["d1", "d2", "d3"],
+        CNStockBoardRules(state_provider=provider),
+        "600000.SH",
+    )
+    assert up[0] is None and down[0] is None
+    # 10.05 * 1.10 = 11.055 -> 11.06; 10.05 * 0.90 = 9.045 -> 9.05
+    assert up[1] == pytest.approx(11.06)
+    assert down[1] == pytest.approx(9.05)
+    # 第 3 行的前收盘仍是 10.05
+    assert up[2] == pytest.approx(11.06)
+    assert down[2] == pytest.approx(9.05)
+
+
+def _limit_feed(
+    bars: List[tuple[float, float, float, float]],
+    *,
+    limits: Optional[tuple[float, float]] = None,
+) -> pd.DataFrame:
+    """构造带 symbol 列的日线 DataFrame; ``limits`` 给定则附 limit_up/down 列."""
+    frame = pd.DataFrame(
+        {
+            "timestamp": pd.to_datetime(
+                [f"2026-01-{day:02d}" for day in range(5, 5 + len(bars))]
+            ),
+            "open": [b[0] for b in bars],
+            "high": [b[1] for b in bars],
+            "low": [b[2] for b in bars],
+            "close": [b[3] for b in bars],
+            "volume": 1_000_000.0,
+            "symbol": "600008.SH",
+        }
+    )
+    if limits is not None:
+        frame["limit_up"] = limits[0]
+        frame["limit_down"] = limits[1]
+    return frame
+
+
+_LIMIT_UP_BARS = [
+    (10.0, 10.2, 9.9, 10.0),
+    (11.0, 11.0, 11.0, 11.0),
+    (12.1, 12.1, 12.1, 12.1),
+]
+
+
+def _run_limit_backtest(
+    frame: Any,
+    *,
+    enforce: bool,
+    pct: Optional[float] = 0.10,
+) -> Any:
+    """第一根 bar 买 100 股; 可选择开启涨跌停拦截并注入状态提供者."""
+    rules = CNStockBoardRules(
+        state_provider=lambda symbol, timestamp: (
+            TradeState(tradeable=True, price_limit_pct=pct) if pct is not None else None
+        )
+    )
+    config = BacktestConfig(
+        strategy_config=StrategyConfig(initial_cash=100_000.0, commission_rate=0.0),
+        instruments_config=[
+            InstrumentConfig(symbol="600008.SH", asset_type="STOCK", tick_size=0.01)
+        ],
+        china_stock=ChinaStockConfig(enforce_price_limit=enforce),
+    )
+    return run_backtest(
+        data=frame,
+        strategy=_FirstBarOrder(100),
+        symbols="600008.SH",
+        broker_profile="cn_stock_standard",
+        board_rules=rules,
+        config=config,
+        show_progress=False,
+    )
+
+
+def test_derived_price_limit_blocks_limit_up_fill() -> None:
+    """行情无上下限列: 按 trade_state.price_limit_pct 推导出涨停价并拦截买单."""
+    frame = _limit_feed(_LIMIT_UP_BARS)
+    assert "limit_up" not in frame.columns
+    blocked = _run_limit_backtest(frame, enforce=True)
+    assert blocked.executions_df.empty
+
+    # 不开拦截则正常成交(证明拦截来自推导出的涨跌停列)
+    allowed = _run_limit_backtest(frame, enforce=False)
+    assert len(allowed.executions_df) == 1
+
+
+def test_derived_price_limit_keeps_existing_columns() -> None:
+    """行情已有涨跌停列时不覆盖已有值."""
+    frame = _limit_feed(_LIMIT_UP_BARS, limits=(12.0, 8.0))
+    result = _run_limit_backtest(frame, enforce=True)
+    # 已有涨停 12.0, 11.0 的成交价低于它, 放行
+    assert len(result.executions_df) == 1
+    assert "limit_up" in frame.columns
+    # 调用方的 DataFrame 不被改写/新增列
+    assert float(frame["limit_up"].iloc[0]) == 12.0
+    plain = _limit_feed(_LIMIT_UP_BARS)
+    _run_limit_backtest(plain, enforce=True)
+    assert "limit_up" not in plain.columns
+
+
+def test_derived_price_limit_missing_pct_passes() -> None:
+    """状态未给出 price_limit_pct 时不推导, 撮合放行."""
+    frame = _limit_feed(_LIMIT_UP_BARS)
+    result = _run_limit_backtest(frame, enforce=True, pct=None)
+    assert len(result.executions_df) == 1
+
+
+def test_derived_price_limit_supports_dict_of_frames() -> None:
+    """dict[symbol, DataFrame] 输入同样按标的推导涨跌停价."""
+    frame = _limit_feed(_LIMIT_UP_BARS)
+    blocked = _run_limit_backtest({"600008.SH": frame}, enforce=True)
+    assert blocked.executions_df.empty

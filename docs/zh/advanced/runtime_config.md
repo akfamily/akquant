@@ -222,6 +222,8 @@ result = run_backtest(
 
 > **按交易日的交易状态**：停牌、风险警示等随交易日变化的状态由数据侧提供。传入 `CNStockBoardRules(state_provider=fn)`，其中 `fn(symbol, timestamp) -> TradeState`（`timestamp` 为下单时的行情时间，无则 `None`），返回 `TradeState(tradeable=False, reason=...)` 时该日新申报在预检阶段被拒单并归类为 `Trade State`；返回 `None` 时非严格模式放行，`strict=True` 视为不可交易。框架不内置历史 ST 名录或停复牌时间表。`run_backtest`、`run_live` 与续跑 `run_from_checkpoint(board_rules=...)` 均按同一协议校验。
 
+> **与涨跌停拦截联动**：同时开启 `ChinaStockConfig(enforce_price_limit=True)` 且行情（DataFrame 或 `{symbol: DataFrame}` 输入）缺少 `limit_up` / `limit_down` 列时，`run_backtest` 会按前收盘价与当日 `TradeState.price_limit_pct` 推导涨跌停价（`round(prev_close × (1 ± pct))`，按 `tick_size` 四舍五入）并只填补缺失单元格，已有值不覆盖；当日未给出 `price_limit_pct` 时保持缺失、撮合放行。也可以自行预先算好上下限列传入。
+
 快速示例：
 
 ```python

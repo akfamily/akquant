@@ -10,8 +10,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from decimal import ROUND_FLOOR, Decimal, InvalidOperation
-from typing import Any, Callable, Mapping, Optional, cast
+from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal, InvalidOperation
+from typing import Any, Callable, Mapping, Optional, Sequence, Tuple, cast
 
 __all__ = [
     "InstrumentRule",
@@ -20,6 +20,7 @@ __all__ = [
     "resolve_board_rules",
     "resolve_trade_state",
     "trade_state_reject_reason",
+    "derive_price_limits",
     "quantity_rule_violation",
 ]
 
@@ -295,3 +296,57 @@ def round_quantity_to_rule(
         return float(min_q + steps * step)
     steps = (qty / step).to_integral_value(rounding=ROUND_FLOOR)
     return float(steps * step)
+
+
+def _round_to_tick(value: Decimal, tick_size: Decimal) -> Decimal:
+    """按最小变动价位四舍五入(ROUND_HALF_UP, 与交易所涨跌停价取整口径一致)."""
+    return (value / tick_size).quantize(
+        Decimal("1"), rounding=ROUND_HALF_UP
+    ) * tick_size
+
+
+def derive_price_limits(
+    closes: Sequence[Optional[float]],
+    timestamps: Sequence[Any],
+    resolver: Any,
+    symbol: str,
+    *,
+    tick_size: float = 0.01,
+) -> Tuple[list[Optional[float]], list[Optional[float]]]:
+    """按前收盘价与当日 ``TradeState.price_limit_pct`` 推导每行涨跌停价.
+
+    口径: ``limit_up = round(prev_close * (1 + pct))``,
+    ``limit_down = round(prev_close * (1 - pct))``, 按 ``tick_size`` 四舍五入.
+    第 0 行没有前收盘价, 或当日状态缺失 / 未给出 ``price_limit_pct``, 或前收盘价
+    无效时, 对应涨跌停价为 ``None``(撮合层对缺失的一侧放行).
+
+    :param closes: 与 ``timestamps`` 等长的收盘价序列(按时间升序).
+    :param timestamps: 每行的行情时间, 原样传给 ``resolve_trade_state``.
+    :param resolver: 规则对象(``resolve_trade_state`` 或 ``resolve_rule`` 协议).
+    :param symbol: 标的代码.
+    :param tick_size: 最小变动价位, 必须为正数.
+    :return: ``(limit_up, limit_down)`` 两个与输入等长的列表.
+    """
+    tick = _to_decimal(tick_size)
+    if tick is None or tick <= 0:
+        raise ValueError(f"tick_size must be > 0, got {tick_size}")
+    count = len(closes)
+    limit_up: list[Optional[float]] = [None] * count
+    limit_down: list[Optional[float]] = [None] * count
+    for index in range(1, count):
+        prev_raw = closes[index - 1]
+        if prev_raw is None:
+            continue
+        prev_close = _to_decimal(prev_raw)
+        if prev_close is None or prev_close <= 0:
+            continue
+        state = resolve_trade_state(resolver, symbol, timestamps[index])
+        if state is None or state.price_limit_pct is None:
+            continue
+        pct = _to_decimal(state.price_limit_pct)
+        if pct is None or pct <= 0:
+            continue
+        one = Decimal(1)
+        limit_up[index] = float(_round_to_tick(prev_close * (one + pct), tick))
+        limit_down[index] = float(_round_to_tick(prev_close * (one - pct), tick))
+    return limit_up, limit_down

@@ -69,7 +69,7 @@ from ..normalize import (
     resolve_columns,
     to_indicator_frame,
 )
-from ..order_rules import resolve_board_rules
+from ..order_rules import derive_price_limits, resolve_board_rules
 from ..params import unknown_param_message
 from ..pre_trade import PreTradeCheck, validate_pre_trade_checks
 from ..risk import apply_risk_config
@@ -2525,6 +2525,175 @@ def _apply_china_stock_config(
         engine.set_stock_slippage_price_bounds(True)
 
 
+def _tick_size_map_from_config(config: Any) -> Dict[str, float]:
+    """从配置的 ``instruments_config`` 提取各标的 ``tick_size``, 缺省 0.01."""
+    ticks: Dict[str, float] = {}
+    if config is None:
+        return ticks
+    items = getattr(config, "instruments_config", None) or []
+    if isinstance(items, dict):
+        items = list(items.values())
+    for inst in items:
+        sym = getattr(inst, "symbol", None)
+        tick = getattr(inst, "tick_size", None)
+        if sym and tick:
+            ticks[str(sym)] = float(tick)
+    return ticks
+
+
+def _derive_frame_price_limits(
+    frame: pd.DataFrame,
+    symbol: str,
+    resolver: Any,
+    tick_size: float,
+) -> Optional[Tuple[List[Optional[float]], List[Optional[float]]]]:
+    """按单标的行情帧的收盘价推导逐行涨跌停价; 缺收盘价或时间列返回 ``None``."""
+    cols = resolve_columns(frame)
+    close_col = cols.get("close")
+    if close_col is None or frame.empty:
+        return None
+    if isinstance(frame.index, pd.DatetimeIndex):
+        timestamps: List[Any] = list(frame.index)
+    else:
+        ts_col = cols.get("timestamp")
+        if ts_col is None:
+            return None
+        timestamps = list(pd.to_datetime(frame[ts_col], errors="coerce"))
+    closes = [
+        float(v) if pd.notna(v) else None
+        for v in pd.to_numeric(frame[close_col], errors="coerce").tolist()
+    ]
+    # 撮合用时间升序: 先排序计算前收盘, 再映射回原行序
+    order = sorted(range(len(timestamps)), key=lambda i: timestamps[i])
+    sorted_closes = [closes[i] for i in order]
+    sorted_ts = [timestamps[i] for i in order]
+    up_sorted, down_sorted = derive_price_limits(
+        sorted_closes, sorted_ts, resolver, symbol, tick_size=tick_size
+    )
+    up: List[Optional[float]] = [None] * len(timestamps)
+    down: List[Optional[float]] = [None] * len(timestamps)
+    for pos, original_index in enumerate(order):
+        up[original_index] = up_sorted[pos]
+        down[original_index] = down_sorted[pos]
+    return up, down
+
+
+def _fill_limit_columns(
+    frame: pd.DataFrame,
+    up: Sequence[Optional[float]],
+    down: Sequence[Optional[float]],
+    up_key: str,
+    down_key: str,
+) -> Optional[pd.DataFrame]:
+    """只填补缺失或为 NaN 的涨跌停价单元格; 没有可填内容时返回 ``None``."""
+    existing_up = frame[up_key] if up_key in frame.columns else None
+    existing_down = frame[down_key] if down_key in frame.columns else None
+
+    def _series(values: Sequence[Optional[float]], existing: Any) -> Any:
+        derived = pd.Series(list(values), index=frame.index, dtype="float64")
+        if existing is None:
+            return derived
+        existing_num = pd.to_numeric(existing, errors="coerce")
+        return derived.where(existing_num.isna(), existing_num)
+
+    new_up = _series(up, existing_up)
+    new_down = _series(down, existing_down)
+    if new_up.isna().all() and new_down.isna().all():
+        return None
+    result = frame.copy()
+    if up_key in result.columns and down_key in result.columns:
+        existing_up_num = pd.to_numeric(result[up_key], errors="coerce")
+        existing_down_num = pd.to_numeric(result[down_key], errors="coerce")
+        if (existing_up_num.notna() | new_up.isna()).all() and (
+            existing_down_num.notna() | new_down.isna()
+        ).all():
+            return None
+    if up_key not in result.columns or new_up.notna().any():
+        result[up_key] = new_up
+    if down_key not in result.columns or new_down.notna().any():
+        result[down_key] = new_down
+    return result
+
+
+def _maybe_derive_price_limit_columns(
+    data: Any,
+    resolver: Any,
+    stock_config: Optional[ChinaStockConfig],
+    symbols: Any,
+    config: Any,
+) -> Any:
+    """行情缺涨跌停列时, 用 ``trade_state.price_limit_pct`` 按前收盘价推导并补齐.
+
+    仅在同时满足: 传了 ``board_rules``、``ChinaStockConfig.enforce_price_limit=True``、
+    输入是 DataFrame 或 ``{symbol: DataFrame}`` 时生效; 已有且非 NaN 的涨跌停单元格
+    保持原值不变; 当日状态未给出 ``price_limit_pct`` 的行保持缺失(撮合层放行).
+    """
+    if resolver is None or stock_config is None:
+        return data
+    if not stock_config.enforce_price_limit:
+        return data
+    up_key = stock_config.limit_up_key
+    down_key = stock_config.limit_down_key
+    tick_map = _tick_size_map_from_config(config)
+    fallback_symbol = symbols if isinstance(symbols, str) else None
+    if isinstance(data, pd.DataFrame):
+        cols = resolve_columns(data)
+        symbol_col = cols.get("symbol")
+        if symbol_col is not None:
+            pieces: List[pd.DataFrame] = []
+            changed = False
+            for sym, group in data.groupby(symbol_col, sort=False):
+                sym_str = str(sym)
+                derived = _derive_frame_price_limits(
+                    group, sym_str, resolver, tick_map.get(sym_str, 0.01)
+                )
+                filled = None
+                if derived is not None:
+                    filled = _fill_limit_columns(
+                        group, derived[0], derived[1], up_key, down_key
+                    )
+                if filled is not None:
+                    pieces.append(filled)
+                    changed = True
+                else:
+                    pieces.append(group)
+            if not changed:
+                return data
+            return pd.concat(pieces).sort_index(kind="stable")
+        if fallback_symbol is None:
+            return data
+        derived = _derive_frame_price_limits(
+            data, fallback_symbol, resolver, tick_map.get(fallback_symbol, 0.01)
+        )
+        if derived is None:
+            return data
+        filled = _fill_limit_columns(data, derived[0], derived[1], up_key, down_key)
+        return filled if filled is not None else data
+    if isinstance(data, dict):
+        changed = False
+        out: Dict[Any, Any] = {}
+        for sym, item in data.items():
+            if isinstance(item, pd.DataFrame):
+                sym_str = str(sym)
+                derived = _derive_frame_price_limits(
+                    item, sym_str, resolver, tick_map.get(sym_str, 0.01)
+                )
+                filled = None
+                if derived is not None:
+                    filled = _fill_limit_columns(
+                        item, derived[0], derived[1], up_key, down_key
+                    )
+                if filled is not None:
+                    out[sym] = filled
+                    changed = True
+                else:
+                    out[sym] = item
+            else:
+                out[sym] = item
+        return out if changed else data
+    return data
+
+
 def _restore_china_stock_config(saved: Any) -> Optional[ChinaStockConfig]:
     """用存档快照重建 ``ChinaStockConfig``; 快照缺失或无法识别时为 None(旧存档)."""
     if not isinstance(saved, dict):
@@ -4177,6 +4346,14 @@ def run_backtest(
     frozen_run_info = freeze_run_info(run_info)
     checked_pre_trade_checks = validate_pre_trade_checks(pre_trade_checks)
     board_rule_resolver = resolve_board_rules(board_rules)
+    if board_rule_resolver is not None and config is not None:
+        data = _maybe_derive_price_limit_columns(
+            data,
+            board_rule_resolver,
+            config.china_stock,
+            symbols,
+            config,
+        )
     reject_framework_context_keys(context)
     strategy_config = config.strategy_config if config is not None else None
     (
