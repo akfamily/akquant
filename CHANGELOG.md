@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.32] - 2026-12-21
+
 ### Changed
 
 - **撮合预检按品种取候选在途订单**：模拟交易所为在途订单维护 `symbol -> 订单 id` 索引，Bar/Tick 行情事件只遍历该品种的在途订单，不再为每个事件扫描全部在途订单；定时器等无品种事件、集合竞价统一撮合与注册自定义撮合器的场景仍按原口径处理，撮合顺序（先卖后买）、资金推演与告警文案不变。`scripts/bench_engine_perbar.py` 新增 `multisymbol` 档（100 标的各挂一笔不会成交的限价单），该档每根 bar 由约 182 微秒降到约 130 微秒（约 −29%，吞吐 +40%）。
