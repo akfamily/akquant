@@ -112,6 +112,13 @@ pub struct SimulatedExecutionClient {
     orders: HashMap<String, Order>,
     // List of order_ids to maintain submission order (for matching fairness)
     order_queue: Vec<String>,
+    /// 品种 -> 该品种在途订单 id(按提交顺序), 供 `match_with_events` 按事件品种取
+    /// 候选订单, 免去每个行情事件遍历全部在途订单。与 `order_queue` 同步维护:
+    /// `on_order` 追加, `cleanup_finished_orders` 移除; 订单的 symbol 不会变。
+    symbol_orders: HashMap<String, Vec<String>>,
+    /// 是否注册过自定义撮合器。`PyExecutionMatcher` 不校验事件与订单的品种
+    /// (由用户 Python 代码决定), 注册过时 `match_with_events` 退回遍历整个队列。
+    has_custom_matcher: bool,
     // Matchers
     matchers: HashMap<AssetType, Box<dyn ExecutionMatcher>>,
     stock_enforce_tick_size: bool,
@@ -306,6 +313,8 @@ impl SimulatedExecutionClient {
             bar_volume_used: HashMap::new(),
             orders: HashMap::new(),
             order_queue: Vec::new(),
+            symbol_orders: HashMap::new(),
+            has_custom_matcher: false,
             matchers,
             stock_enforce_tick_size: true,
             stock_price_limit: StockPriceLimitConfig::default(),
@@ -621,6 +630,26 @@ impl SimulatedExecutionClient {
         queue
     }
 
+    /// 单个品种的在途订单队列, 排序口径与 [`Self::sorted_queue`] 相同。
+    /// `match_with_events` 的 Bar/Tick 事件只可能撮合同品种订单, 按事件品种取
+    /// 候选即可; 顺序(先卖后买, 同方向按提交顺序)与全量队列里的相对顺序一致。
+    fn sorted_symbol_queue(&self, symbol: &str) -> Vec<String> {
+        let mut queue: Vec<String> = match self.symbol_orders.get(symbol) {
+            Some(ids) => ids.clone(),
+            None => return Vec::new(),
+        };
+        queue.sort_by_key(|order_id| {
+            self.orders
+                .get(order_id)
+                .map(|order| match order.side {
+                    crate::model::OrderSide::Sell => 0_u8,
+                    crate::model::OrderSide::Buy => 1_u8,
+                })
+                .unwrap_or(2_u8)
+        });
+        queue
+    }
+
     fn sync_order_from_report(&mut self, report: &Event) {
         if let Event::ExecutionReport(updated_order, _) = report
             && let Some(existing) = self.orders.get_mut(&updated_order.id)
@@ -647,7 +676,16 @@ impl SimulatedExecutionClient {
             }
         }
         for id in finished_ids {
-            self.orders.remove(&id);
+            if let Some(order) = self.orders.remove(&id) {
+                let mut empty = false;
+                if let Some(ids) = self.symbol_orders.get_mut(&order.symbol) {
+                    ids.retain(|queued| queued != &id);
+                    empty = ids.is_empty();
+                }
+                if empty {
+                    self.symbol_orders.remove(&order.symbol);
+                }
+            }
             self.created_off_bar_ids.remove(&id);
             // 只有打开 simulate_ticks 时才登记过(关闭时不多做一次集合删除)
             if self.simulated_ticks {
@@ -698,10 +736,17 @@ impl SimulatedExecutionClient {
             .iter()
             .map(|u| (&u.event, Some(u)))
             .chain(events.iter().map(|e| (e, None)));
-        // 撮合顺序(先卖后买)只取决于队列成员与买卖方向, 循环里两者都不变(入队在
-        // on_order, 出队在末尾的 cleanup_finished_orders), 各轮共用一份。
-        let queue = self.sorted_queue();
         for (event, uncross) in passes {
+            // Bar/Tick 事件只撮合同品种订单(集合竞价统一撮合也只选本品种), 按事件
+            // 品种取候选即可; 定时器等无品种事件、或注册过自定义撮合器时仍遍历
+            // 全量队列。排序口径不变(先卖后买, 同方向按提交顺序)。
+            let queue = match uncross {
+                Some(u) => self.sorted_symbol_queue(&u.symbol),
+                None => match Self::event_symbol(event) {
+                    Some(symbol) if !self.has_custom_matcher => self.sorted_symbol_queue(symbol),
+                    _ => self.sorted_queue(),
+                },
+            };
             for order_id in &queue {
                 let mut synced_report: Option<Event> = None;
                 // 先按引用做只读筛选, 过了筛选再克隆快照: 多数订单在这里就被跳过
@@ -1341,6 +1386,7 @@ impl ExecutionClient for SimulatedExecutionClient {
 
     fn register_matcher(&mut self, asset_type: AssetType, matcher: Box<dyn ExecutionMatcher>) {
         self.matchers.insert(asset_type, matcher);
+        self.has_custom_matcher = true;
     }
 
     fn set_futures_validation_options(&mut self, enforce_tick_size: bool, enforce_lot_size: bool) {
@@ -1425,8 +1471,10 @@ impl ExecutionClient for SimulatedExecutionClient {
             order.status = OrderStatus::Submitted;
         }
         let id = order.id.clone();
+        let symbol = order.symbol.clone();
         self.orders.insert(id.clone(), order);
-        self.order_queue.push(id);
+        self.order_queue.push(id.clone());
+        self.symbol_orders.entry(symbol).or_default().push(id);
     }
 
     fn knows_order(&self, order_id: &str) -> bool {
@@ -1629,6 +1677,26 @@ mod tests {
             }),
         };
         map.insert("AAPL".to_string(), aapl);
+        map
+    }
+
+    fn create_two_stock_instruments() -> HashMap<String, Instrument> {
+        use crate::model::instrument::{InstrumentEnum, StockInstrument};
+
+        let mut map = create_test_instruments();
+        let msft = Instrument {
+            asset_type: AssetType::Stock,
+            inner: InstrumentEnum::Stock(StockInstrument {
+                symbol: "MSFT".to_string(),
+                lot_size: Decimal::from(100),
+                min_quantity: None,
+                quantity_step: None,
+                tick_size: Decimal::new(1, 2),
+                expiry_date: None,
+                sellable_after_days: 1,
+            }),
+        };
+        map.insert("MSFT".to_string(), msft);
         map
     }
 
@@ -3241,6 +3309,186 @@ mod tests {
             assert!(sim.orders.is_empty(), "{status:?}");
             assert!(sim.order_queue.is_empty(), "{status:?}");
         }
+    }
+
+    #[test]
+    fn test_symbol_index_isolates_pending_orders() {
+        // 按品种索引后, 某一品种的行情事件只撮合它自己的在途订单; 别的品种订单
+        // 原样留在队列与索引里。成交清理后索引同步收缩。
+        let mut sim = SimulatedExecutionClient::new();
+        let instruments = create_two_stock_instruments();
+        let aapl = create_test_order(
+            "AAPL",
+            crate::model::OrderSide::Buy,
+            crate::model::OrderType::Market,
+            Decimal::from(100),
+            None,
+        );
+        let msft = create_test_order(
+            "MSFT",
+            crate::model::OrderSide::Buy,
+            crate::model::OrderType::Market,
+            Decimal::from(100),
+            None,
+        );
+        let aapl_id = aapl.id.clone();
+        let msft_id = msft.id.clone();
+        sim.on_order(aapl);
+        sim.on_order(msft);
+        assert_eq!(sim.symbol_orders.get("AAPL"), Some(&vec![aapl_id.clone()]));
+        assert_eq!(sim.symbol_orders.get("MSFT"), Some(&vec![msft_id.clone()]));
+
+        let portfolio = crate::portfolio::Portfolio {
+            cash: Decimal::from(100000),
+            positions: HashMap::new().into(),
+            available_positions: HashMap::new().into(),
+        };
+        let last_prices = HashMap::new();
+        let risk_manager = crate::risk::RiskManager::new();
+        let trade_tracker = crate::analysis::TradeTracker::new();
+        let market_model = crate::market::MarketConfig::China(crate::market::ChinaMarketConfig {
+            stock: Some(crate::market::stock::StockConfig::default()),
+            ..Default::default()
+        })
+        .create_model();
+        let ctx = crate::context::EngineContext {
+            instruments: &instruments,
+            portfolio: &portfolio,
+            last_prices: &last_prices,
+            trade_tracker: &trade_tracker,
+            market_model: market_model.as_ref(),
+            execution_policy_core: ExecutionPolicyCore::default(),
+            bar_index: 0,
+            current_time: 0,
+            session: TradingSession::Continuous,
+            active_orders: &[],
+            risk_config: &risk_manager.config,
+            timezone_name: None,
+            timezone_offset: 0,
+            trading_day: None,
+            sessions: crate::context::SessionView::continuous(),
+        };
+
+        // MSFT 的行情只成交 MSFT
+        let msft_bar = create_test_bar(
+            "MSFT",
+            Decimal::from(100),
+            Decimal::from(100),
+            Decimal::from(100),
+            Decimal::from(100),
+        );
+        let events = sim.on_event(&Event::Bar(msft_bar), &ctx);
+        assert_eq!(events.len(), 1, "{events:?}");
+        match &events[0] {
+            Event::ExecutionReport(order, Some(trade)) => {
+                assert_eq!(order.symbol, "MSFT");
+                assert_eq!(trade.symbol, "MSFT");
+            }
+            other => panic!("unexpected event {other:?}"),
+        }
+        assert!(sim.orders.contains_key(&aapl_id));
+        assert!(!sim.orders.contains_key(&msft_id));
+        assert_eq!(sim.order_queue, vec![aapl_id.clone()]);
+        assert!(sim.symbol_orders.get("MSFT").is_none());
+        assert_eq!(sim.symbol_orders.get("AAPL"), Some(&vec![aapl_id.clone()]));
+
+        // 随后 AAPL 的行情成交 AAPL, 索引与队列一起清空
+        let aapl_bar = create_test_bar(
+            "AAPL",
+            Decimal::from(100),
+            Decimal::from(100),
+            Decimal::from(100),
+            Decimal::from(100),
+        );
+        let events = sim.on_event(&Event::Bar(aapl_bar), &ctx);
+        assert_eq!(events.len(), 1, "{events:?}");
+        match &events[0] {
+            Event::ExecutionReport(order, Some(trade)) => {
+                assert_eq!(order.symbol, "AAPL");
+                assert_eq!(trade.symbol, "AAPL");
+            }
+            other => panic!("unexpected event {other:?}"),
+        }
+        assert!(sim.orders.is_empty());
+        assert!(sim.order_queue.is_empty());
+        assert!(sim.symbol_orders.is_empty());
+    }
+
+    #[test]
+    fn test_timer_event_scans_all_symbols() {
+        // 定时器没有品种, 仍须遍历全部在途订单: 两个品种的市价单都在定时器上成交。
+        let mut sim = SimulatedExecutionClient::new();
+        let instruments = create_two_stock_instruments();
+        let aapl = create_test_order(
+            "AAPL",
+            crate::model::OrderSide::Buy,
+            crate::model::OrderType::Market,
+            Decimal::from(100),
+            None,
+        );
+        let msft = create_test_order(
+            "MSFT",
+            crate::model::OrderSide::Buy,
+            crate::model::OrderType::Market,
+            Decimal::from(100),
+            None,
+        );
+        sim.on_order(aapl);
+        sim.on_order(msft);
+
+        let portfolio = crate::portfolio::Portfolio {
+            cash: Decimal::from(1000000),
+            positions: HashMap::new().into(),
+            available_positions: HashMap::new().into(),
+        };
+        let mut last_prices = HashMap::new();
+        last_prices.insert("AAPL".to_string(), Decimal::from(100));
+        last_prices.insert("MSFT".to_string(), Decimal::from(200));
+        let risk_manager = crate::risk::RiskManager::new();
+        let trade_tracker = crate::analysis::TradeTracker::new();
+        let market_model = crate::market::MarketConfig::China(crate::market::ChinaMarketConfig {
+            stock: Some(crate::market::stock::StockConfig::default()),
+            ..Default::default()
+        })
+        .create_model();
+        let ctx = crate::context::EngineContext {
+            instruments: &instruments,
+            portfolio: &portfolio,
+            last_prices: &last_prices,
+            trade_tracker: &trade_tracker,
+            market_model: market_model.as_ref(),
+            execution_policy_core: ExecutionPolicyCore {
+                price_basis: PriceBasis::Close,
+                bar_offset: 0,
+                temporal: TemporalPolicy::SameCycle,
+            },
+            bar_index: 0,
+            current_time: 0,
+            session: TradingSession::Continuous,
+            active_orders: &[],
+            risk_config: &risk_manager.config,
+            timezone_name: None,
+            timezone_offset: 0,
+            trading_day: None,
+            sessions: crate::context::SessionView::continuous(),
+        };
+        let timer = crate::model::Timer {
+            timestamp: 0,
+            payload: String::new(),
+            owner: None,
+        };
+        let events = sim.on_event(&Event::Timer(timer), &ctx);
+        let filled_symbols: Vec<String> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::ExecutionReport(order, Some(_)) => Some(order.symbol.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(filled_symbols, vec!["AAPL".to_string(), "MSFT".to_string()]);
+        assert!(sim.orders.is_empty());
+        assert!(sim.order_queue.is_empty());
+        assert!(sim.symbol_orders.is_empty());
     }
 
     #[test]
