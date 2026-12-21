@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal, InvalidOperation
-from typing import Any, Callable, Mapping, Optional, Sequence, Tuple, cast
+from typing import Any, Callable, Mapping, Optional, Sequence, Tuple, Union, cast
 
 __all__ = [
     "InstrumentRule",
@@ -22,6 +22,7 @@ __all__ = [
     "trade_state_reject_reason",
     "derive_price_limits",
     "quantity_rule_violation",
+    "quantity_rule_from_snapshot",
 ]
 
 
@@ -32,14 +33,15 @@ class TradeState:
     :param tradeable: ``False`` 表示当日停牌, 不可新申报.
     :param price_limit_mode: 涨跌幅规则标记(如 ``"main"`` / ``"st"`` / ``"star"``),
         仅作记录, 框架不据此拦截.
-    :param price_limit_pct: 当日涨跌幅限制比例(小数, 如 ``0.10``), 仅作记录.
+    :param price_limit_pct: 当日涨跌幅限制比例(小数, 如 ``0.10``; 也接受
+        ``Decimal``), 仅作记录.
     :param board: 板块标记(如 ``"main"`` / ``"star"`` / ``"bse"``).
     :param reason: 不可交易时的说明(写入拒单原因).
     """
 
     tradeable: bool = True
     price_limit_mode: Optional[str] = None
-    price_limit_pct: Optional[float] = None
+    price_limit_pct: Optional[Union[float, Decimal]] = None
     board: Optional[str] = None
     reason: Optional[str] = None
 
@@ -73,7 +75,27 @@ class InstrumentRule:
                 raise ValueError(f"{name} must be > 0, got {value}")
 
 
-def _to_decimal(value: Optional[float]) -> Optional[Decimal]:
+def quantity_rule_from_snapshot(
+    snapshot: Any, *, lot_size: float
+) -> Optional[Tuple[float, float]]:
+    """从标的快照解析 ``(min_quantity, quantity_step)``.
+
+    两个字段都未设置时返回 ``None``(保持旧的 ``lot_size`` 整除行为); 只设置
+    其中一个时, 另一个回落到 ``lot_size``. 回测与实盘预检共用这一处解析.
+    """
+    if snapshot is None:
+        return None
+    min_raw = getattr(snapshot, "min_quantity", None)
+    step_raw = getattr(snapshot, "quantity_step", None)
+    if min_raw is None and step_raw is None:
+        return None
+    lot = float(lot_size or 1.0)
+    min_q = float(min_raw) if min_raw is not None else lot
+    step = float(step_raw) if step_raw is not None else lot
+    return (min_q if min_q > 0 else lot), (step if step > 0 else lot)
+
+
+def _to_decimal(value: Optional[Union[float, Decimal]]) -> Optional[Decimal]:
     """把浮点数量转成十进制; 非法值返回 ``None``."""
     if value is None:
         return None

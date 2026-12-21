@@ -6,6 +6,8 @@
 未启用 ``board_rules`` 且未设置两个字段时保持旧的 ``lot_size`` 整除行为。
 """
 
+from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any, List, Optional
 
 import pandas as pd
@@ -28,6 +30,8 @@ from akquant.order_rules import (
     InstrumentRule,
     TradeState,
     derive_price_limits,
+    quantity_rule_from_snapshot,
+    quantity_rule_violation,
     resolve_board_rules,
     resolve_trade_state,
     trade_state_reject_reason,
@@ -737,3 +741,120 @@ def test_derived_price_limit_supports_dict_of_frames() -> None:
     frame = _limit_feed(_LIMIT_UP_BARS)
     blocked = _run_limit_backtest({"600008.SH": frame}, enforce=True)
     assert blocked.executions_df.empty
+
+
+def test_quantity_rule_from_snapshot_parses_and_falls_back() -> None:
+    """快照两字段都未设置返回 None; 只设一个时另一个回落到 lot_size."""
+    empty = SimpleNamespace(min_quantity=None, quantity_step=None)
+    assert quantity_rule_from_snapshot(empty, lot_size=100) is None
+    assert quantity_rule_from_snapshot(None, lot_size=100) is None
+    only_min = SimpleNamespace(min_quantity=200, quantity_step=None)
+    assert quantity_rule_from_snapshot(only_min, lot_size=100) == (200.0, 100.0)
+    only_step = SimpleNamespace(min_quantity=None, quantity_step=1)
+    assert quantity_rule_from_snapshot(only_step, lot_size=100) == (100.0, 1.0)
+    both = SimpleNamespace(min_quantity=200, quantity_step=1)
+    assert quantity_rule_from_snapshot(both, lot_size=100) == (200.0, 1.0)
+
+
+class _BoardRulesProbe(Strategy):
+    """第一根 K 线记录 ``self.board_rules``."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.seen: List[Any] = []
+
+    def on_bar(self, bar: Bar) -> None:
+        """记录本次运行生效的规则对象."""
+        if not self.seen:
+            self.seen.append(self.board_rules)
+
+
+def test_strategy_board_rules_public_property() -> None:
+    """``board_rules`` 是策略公开只读属性: 未配置为 None, 运行中为解析后的规则对象."""
+    standalone = _BoardRulesProbe()
+    assert standalone.board_rules is None
+    probe = _BoardRulesProbe()
+    run_backtest(
+        data=_bars("600000.SH"),
+        strategy=probe,
+        symbols="600000.SH",
+        broker_profile="cn_stock_standard",
+        board_rules="cn_stock",
+        show_progress=False,
+    )
+    assert len(probe.seen) == 1
+    assert isinstance(probe.seen[0], CNStockBoardRules)
+
+
+def test_trade_state_accepts_decimal_price_limit_pct() -> None:
+    """``TradeState.price_limit_pct`` 也接受 Decimal 并正常推导涨跌停价."""
+    rules = CNStockBoardRules(
+        state_provider=lambda symbol, ts: TradeState(price_limit_pct=Decimal("0.1"))
+    )
+    stamps = [pd.Timestamp("2025-01-02"), pd.Timestamp("2025-01-03")]
+    up, down = derive_price_limits([10.0, 10.0], stamps, rules, "600000.SH")
+    assert up[1] == pytest.approx(11.0)
+    assert down[1] == pytest.approx(9.0)
+
+
+def test_live_trade_state_resolution_failure_logs_and_rejects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """实盘状态解析抛异常时转拒单, 并记录 warning 而不是静默吞掉."""
+    import akquant.strategy_trading_api as sta
+
+    warnings: List[Any] = []
+
+    def fake_warning(*args: Any, **kwargs: Any) -> None:
+        warnings.append((args, kwargs))
+
+    monkeypatch.setattr(sta.logger, "warning", fake_warning)
+
+    class _BrokenRules:
+        def resolve_trade_state(self, symbol: str, timestamp: Any) -> Any:
+            raise RuntimeError("boom")
+
+    fake = SimpleNamespace(
+        board_rules=_BrokenRules(),
+        now=None,
+        _framework_is_live=True,
+    )
+    reason = sta._trade_state_reject_reason(fake, "600000.SH")
+    assert reason == "Order rejected by trade state: state resolution failed"
+    assert len(warnings) == 1
+    assert warnings[0][1].get("exc_info") is True
+
+
+@pytest.mark.parametrize(
+    "symbol,quantity",
+    [
+        ("688001.SH", 1),
+        ("688001.SH", 100),
+        ("688001.SH", 199),
+        ("688001.SH", 200),
+        ("688001.SH", 201),
+        ("920001.BJ", 99),
+        ("920001.BJ", 100),
+        ("920001.BJ", 101),
+        ("430001.BJ", 100),
+        ("430001.BJ", 101),
+        ("600000.SH", 99),
+        ("600000.SH", 100),
+        ("600000.SH", 101),
+        ("600000.SH", 200),
+        ("300001.SZ", 100),
+        ("300001.SZ", 101),
+    ],
+)
+def test_python_rule_check_matches_engine_outcome(symbol: str, quantity: float) -> None:
+    """Python 预检的 quantity_rule_violation 与引擎实际成交/拒单结论一致."""
+    rule = CNStockBoardRules().resolve_rule(symbol)
+    reason = quantity_rule_violation(rule, "buy", quantity, lot_size=100)
+    result = _run(symbol, quantity)
+    status = str(result.orders_df.iloc[0]["status"]).lower()
+    if reason is None:
+        assert status == "filled", f"{symbol} {quantity}: {status} / {reason}"
+    else:
+        assert status == "rejected", f"{symbol} {quantity}: {status}"
+        reject_reason = str(result.orders_df.iloc[0]["reject_reason"] or "")
+        assert "quantity rule" in reject_reason.lower(), reject_reason

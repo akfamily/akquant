@@ -21,6 +21,7 @@ from .execution.receipt import OrderLeg, OrderReceipt
 from .log import get_logger
 from .order_rules import (
     InstrumentRule,
+    quantity_rule_from_snapshot,
     quantity_rule_violation,
     resolve_trade_state,
     round_quantity_to_rule,
@@ -809,7 +810,7 @@ def _sim_pre_trade_reject_reason(
     state_reason = _trade_state_reject_reason(strategy, symbol)
     if state_reason is not None:
         return state_reason
-    rule_reason = _quantity_rule_reject_reason(strategy, side, symbol, quantity)
+    rule_reason = quantity_rule_reject_reason(strategy, side, symbol, quantity)
     if rule_reason is not None:
         return rule_reason
     checks = getattr(strategy, "_framework_pre_trade_checks", None)
@@ -1300,7 +1301,7 @@ def _resolve_lot_size(strategy: Any, symbol: str) -> int:
     return registered
 
 
-def _resolve_quantity_rule(strategy: Any, symbol: str) -> Optional[Tuple[float, float]]:
+def resolve_quantity_rule(strategy: Any, symbol: str) -> Optional[Tuple[float, float]]:
     """解析标的的申报数量规则, 返回 ``(min_quantity, quantity_step)``.
 
     标的未显式设置 ``min_quantity`` / ``quantity_step`` 两个字段时返回 ``None``
@@ -1308,23 +1309,16 @@ def _resolve_quantity_rule(strategy: Any, symbol: str) -> Optional[Tuple[float, 
     ``_resolve_lot_size`` 解析出的最小交易单位。
     """
     snapshot = (getattr(strategy, "_instrument_snapshots", None) or {}).get(symbol)
-    if snapshot is None:
-        return None
-    min_raw = getattr(snapshot, "min_quantity", None)
-    step_raw = getattr(snapshot, "quantity_step", None)
-    if min_raw is None and step_raw is None:
-        return None
-    lot = float(_resolve_lot_size(strategy, symbol) or 1)
-    min_q = float(min_raw) if min_raw is not None else lot
-    step = float(step_raw) if step_raw is not None else lot
-    return (min_q if min_q > 0 else lot), (step if step > 0 else lot)
+    return quantity_rule_from_snapshot(
+        snapshot, lot_size=float(_resolve_lot_size(strategy, symbol) or 1)
+    )
 
 
-def _quantity_rule_reject_reason(
+def quantity_rule_reject_reason(
     strategy: Any, side: str, symbol: str, quantity: float
 ) -> Optional[str]:
     """下单前按标的分板块数量规则检查; 未设置规则或合法时返回 ``None``."""
-    rule = _resolve_quantity_rule(strategy, symbol)
+    rule = resolve_quantity_rule(strategy, symbol)
     if rule is None:
         return None
     snapshot = (getattr(strategy, "_instrument_snapshots", None) or {}).get(symbol)
@@ -1340,10 +1334,10 @@ def _quantity_rule_reject_reason(
 def _trade_state_reject_reason(strategy: Any, symbol: str) -> Optional[str]:
     """下单前按当日交易状态检查(停牌等); 无规则、无约束或可交易时返回 ``None``.
 
-    规则标志在策略实例上(``_board_rules_resolver``), 按当前行情时间解析,
+    规则对象经 ``strategy.board_rules`` 读取, 按当前行情时间解析,
     因此同一标的在不同交易日可得到不同结论.
     """
-    resolver = getattr(strategy, "_board_rules_resolver", None)
+    resolver = getattr(strategy, "board_rules", None)
     if resolver is None:
         return None
     now = getattr(strategy, "now", None)
@@ -1352,6 +1346,10 @@ def _trade_state_reject_reason(strategy: Any, symbol: str) -> Optional[str]:
     except Exception:
         if not bool(getattr(strategy, "_framework_is_live", False)):
             raise
+        logger.warning(
+            "按当日交易状态预检时解析失败, 本笔按拒单处理",
+            exc_info=True,
+        )
         return "Order rejected by trade state: state resolution failed"
     return trade_state_reject_reason(state)
 
@@ -1367,7 +1365,7 @@ def round_sizer_quantity(strategy: Any, symbol: str, quantity: float) -> float:
     """
     if quantity <= 0:
         return quantity
-    rule = _resolve_quantity_rule(strategy, symbol)
+    rule = resolve_quantity_rule(strategy, symbol)
     if rule is not None:
         return round_quantity_to_rule(quantity, rule[0], rule[1], side="buy")
     lot_size = _resolve_lot_size(strategy, symbol)
@@ -1547,7 +1545,7 @@ def calculate_max_buy_qty(
             unit_cost * (1 + float(strategy.transfer_fee_rate) * fee_scale)
         )
 
-    rule = _resolve_quantity_rule(strategy, symbol)
+    rule = resolve_quantity_rule(strategy, symbol)
     if rule is not None:
         return round_quantity_to_rule(est_qty, rule[0], rule[1], side="buy")
     current_lot_size = _resolve_lot_size(strategy, symbol)
@@ -1648,7 +1646,7 @@ def _round_target_delta(
 ) -> float:
     """目标持仓的差额按手数取整(``round_to_lot`` 为假时原样返回)."""
     if round_to_lot:
-        rule = _resolve_quantity_rule(strategy, symbol)
+        rule = resolve_quantity_rule(strategy, symbol)
         if rule is not None:
             if delta_qty > 0:
                 delta_qty = round_quantity_to_rule(

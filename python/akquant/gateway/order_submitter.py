@@ -3,12 +3,7 @@ from typing import Any, Callable, Optional, cast
 
 from ..akquant import OrderStatus, check_strategy_limits
 from ..log import build_log_extra, get_logger
-from ..order_rules import (
-    InstrumentRule,
-    quantity_rule_violation,
-    resolve_trade_state,
-    trade_state_reject_reason,
-)
+from ..order_rules import resolve_trade_state, trade_state_reject_reason
 from ..pre_trade import evaluate_pre_trade_checks, take_pre_trade_exemption
 from ..utils.price import round_to_tick
 from .broker_event_adapter import StrategyOrder
@@ -622,7 +617,7 @@ class BrokerOrderSubmitter:
 
     def _trade_state_reject_reason(self, symbol: str) -> str | None:
         """按当日交易状态(停牌等)预检, 可交易或无规则时返回 None."""
-        resolver = getattr(self._strategy, "_board_rules_resolver", None)
+        resolver = getattr(self._strategy, "board_rules", None)
         if resolver is None:
             return None
         try:
@@ -632,6 +627,11 @@ class BrokerOrderSubmitter:
         try:
             state = resolve_trade_state(resolver, symbol, now)
         except Exception:
+            logger.warning(
+                "按当日交易状态预检时解析失败, 本笔按拒单处理",
+                exc_info=True,
+                extra=build_log_extra(phase="gateway"),
+            )
             return "Order rejected by trade state: state resolution failed"
         return trade_state_reject_reason(state)
 
@@ -639,23 +639,9 @@ class BrokerOrderSubmitter:
         self, side: str, symbol: str, quantity: float
     ) -> str | None:
         """按标的的申报数量规则(min_quantity / quantity_step)预检, 合法返回 None."""
-        snapshots = getattr(self._strategy, "_instrument_snapshots", None) or {}
-        snapshot = snapshots.get(symbol)
-        if snapshot is None:
-            return None
-        min_raw = getattr(snapshot, "min_quantity", None)
-        step_raw = getattr(snapshot, "quantity_step", None)
-        if min_raw is None and step_raw is None:
-            return None
-        lot = float(getattr(snapshot, "lot_size", 1.0) or 1.0)
-        min_q = float(min_raw) if min_raw is not None else lot
-        step = float(step_raw) if step_raw is not None else lot
-        return quantity_rule_violation(
-            InstrumentRule(min_quantity=min_q, quantity_step=step),
-            side,
-            quantity,
-            lot_size=lot,
-        )
+        from ..strategy_trading_api import quantity_rule_reject_reason
+
+        return quantity_rule_reject_reason(self._strategy, side, symbol, quantity)
 
     def _run_pre_trade_checks(
         self,

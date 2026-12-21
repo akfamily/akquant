@@ -1558,6 +1558,15 @@ class Strategy:
         return _format_time_impl(self, timestamp, fmt)
 
     @property
+    def board_rules(self) -> Any:
+        """本次运行生效的申报数量 / 交易状态规则对象.
+
+        即 ``run_backtest`` / ``run_live`` / ``run_from_checkpoint`` 的
+        ``board_rules`` 参数解析后的对象; 未配置时为 ``None``.
+        """
+        return self._board_rules_resolver
+
+    @property
     def now(self) -> Optional[pd.Timestamp]:
         """
         获取当前回测时间的本地时间表示.
