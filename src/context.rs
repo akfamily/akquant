@@ -434,24 +434,6 @@ impl StrategyContext {
         self.active_orders_arc = update.active_orders.clone();
         self.closed_trades = update.closed_trades;
 
-        // Lazy update: clear the vector but don't fill it yet.
-        // We will rely on a getter to populate it if accessed, or just update it here if needed.
-        // For true zero-copy, we need to implement a custom getter for active_orders.
-        // But PyO3 #[pyo3(get)] generates a simple field access.
-        // To fix this properly, we should rename the field active_orders -> _active_orders_cache
-        // and expose a getter method active_orders() that populates it on demand.
-        //
-        // HOWEVER, for this "Zero-Copy" optimization step, let's just avoid the clone if the list is empty.
-
-        if update.active_orders.is_empty() {
-            self.active_orders.clear();
-        } else {
-            // Still copying for now to maintain API compatibility without breaking changes
-            // Optimization: reuse capacity
-            self.active_orders.clear();
-            self.active_orders.extend_from_slice(&update.active_orders);
-        }
-
         self.recent_trades = update.recent_trades;
         self.recent_rejected_orders = update.recent_rejected_orders;
         self.recent_expired_orders = update.recent_expired_orders;
@@ -518,8 +500,6 @@ pub struct StrategyContext {
     pub noted_oco_pairs: Vec<(String, String)>,
     /// 本回调里被下单前检查拒掉的订单号: 提交时命运已定(不会成交), 不算在途单
     pub pre_rejected_order_ids: Vec<String>,
-    #[pyo3(get)]
-    pub active_orders: Vec<Order>, // Existing pending orders
     #[pyo3(get)]
     pub timers: Vec<Timer>, // Accumulated timers
 
@@ -630,7 +610,6 @@ impl StrategyContext {
             canceled_order_ids: Vec::new(),
             noted_oco_pairs: Vec::new(),
             pre_rejected_order_ids: Vec::new(),
-            active_orders: init.active_orders.as_ref().clone(),
             timers: Vec::new(),
             orders_arc: Arc::new(RwLock::new(Vec::new())),
             canceled_order_ids_arc: Arc::new(RwLock::new(Vec::new())),
@@ -760,7 +739,7 @@ impl StrategyContext {
     ) -> Decimal {
         let mut projected = self.positions.get(symbol).copied().unwrap_or(Decimal::ZERO);
         let pending: Vec<&Order> = self
-            .active_orders
+            .active_orders_arc
             .iter()
             .chain(self.orders.iter())
             .filter(|order| {
@@ -951,7 +930,6 @@ impl StrategyContext {
             canceled_order_ids: Vec::new(),
             noted_oco_pairs: Vec::new(),
             pre_rejected_order_ids: Vec::new(),
-            active_orders: active_orders.clone().unwrap_or_default(),
             timers: Vec::new(),
             orders_arc: Arc::new(RwLock::new(Vec::new())),
             canceled_order_ids_arc: Arc::new(RwLock::new(Vec::new())),
@@ -1036,7 +1014,7 @@ impl StrategyContext {
             ledger.stage_b(
                 StageBInput {
                     new_orders: &self.orders,
-                    active: &self.active_orders,
+                    active: &self.active_orders_arc,
                     trades: &self.recent_trades,
                     finalized: &self.recent_finalized_orders,
                 },
@@ -1055,7 +1033,7 @@ impl StrategyContext {
                 let first = ledger.stage_a(
                     StageAInput {
                         canceled_ids: &self.canceled_order_ids,
-                        active: &self.active_orders,
+                        active: &self.active_orders_arc,
                         rejected: &self.recent_rejected_orders,
                         expired: &self.recent_expired_orders,
                     },
@@ -1092,7 +1070,7 @@ impl StrategyContext {
         self.order_ledger
             .lock()
             .expect("order_ledger 锁被污染")
-            .find(order_id, &self.active_orders)
+            .find(order_id, &self.active_orders_arc)
     }
 
     /// 把历史缓冲区的保留长度加到至少 ``capacity``(只增不减, 已有数据保留).
@@ -1445,6 +1423,13 @@ impl StrategyContext {
         self.closed_trades.to_vec()
     }
 
+    /// 当前在途订单快照(往期挂单)。每次读取都从共享 `Arc` 重新克隆成 Python 列表,
+    /// 引擎内部不再每根 bar 维护一份 `Vec<Order>` 副本。
+    #[getter]
+    fn get_active_orders(&self) -> Vec<Order> {
+        self.active_orders_arc.as_ref().clone()
+    }
+
     /// 在途订单预占的资金。延后计算的情形下第一次读取时算出并记住。
     #[getter]
     fn get_account_frozen_cash(&self) -> f64 {
@@ -1487,8 +1472,8 @@ impl StrategyContext {
             available_positions: self.available_positions.clone(),
         };
         let mut pending: Vec<Order> =
-            Vec::with_capacity(self.active_orders.len() + self.orders.len());
-        pending.extend(self.active_orders.iter().cloned());
+            Vec::with_capacity(self.active_orders_arc.len() + self.orders.len());
+        pending.extend(self.active_orders_arc.iter().cloned());
         // 被下单前检查拒掉的订单不会成交, 不占买入力
         pending.extend(
             self.orders
@@ -2413,7 +2398,7 @@ mod tests {
         let ctx_holding = |orders: Vec<Order>| {
             let mut ctx = ctx_with(ContextSessions::default(), 0);
             ctx.positions = Arc::new(HashMap::from([("X".to_string(), dec!(100))]));
-            ctx.active_orders = orders;
+            ctx.active_orders_arc = Arc::new(orders);
             ctx
         };
         let x = || "X".to_string();

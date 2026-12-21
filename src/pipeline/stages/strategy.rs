@@ -97,8 +97,17 @@ impl Processor for StrategyProcessor {
             // 的单。后者要在 slot 之间累加,否则多策略下 slot 1 看不到 slot 0 本
             // 周期的平仓单——而 ctx.positions 是账户级全局,两边口径必须一致,
             // 否则 auto 拆腿/目标仓位的投影会漏掉别的策略的减仓意图。
-            let mut cycle_orders = engine.state.order_manager.active_orders.clone();
-            let mut active_orders = Arc::new(cycle_orders.clone());
+            // 单策略槽不需要跨槽累加: 直接克隆一次进 `Arc`, 省掉 `cycle_orders` 那份副本。
+            let mut cycle_orders = if slot_count > 1 {
+                engine.state.order_manager.active_orders.clone()
+            } else {
+                Vec::new()
+            };
+            let mut active_orders = Arc::new(if slot_count > 1 {
+                cycle_orders.clone()
+            } else {
+                engine.state.order_manager.active_orders.clone()
+            });
             let step_trades = engine.state.order_manager.current_step_trades.clone();
             let step_rejected_orders = engine
                 .state
