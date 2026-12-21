@@ -215,6 +215,7 @@ pub fn calculate_account_metrics(
     risk_config: &RiskConfig,
 ) -> AccountMetrics {
     let stock_ratio_override = stock_margin_ratio_override(risk_config);
+    let margin_account = risk_config.is_margin_account();
     // 保证金与其余指标合并在一趟遍历里算(以前先单独遍历一遍算保证金): 两者累加
     // 都按 `positions.iter()` 的顺序逐项进行, 每项元素的加数与原实现相同, Decimal
     // 结果逐位一致。保证金累加保持原来 `MarginEngine::used_margin` 的溢出封顶口径。
@@ -265,8 +266,16 @@ pub fn calculate_account_metrics(
         }
 
         let multiplier = instrument.multiplier();
-        let notional = quantity.abs() * price * multiplier;
-        if is_futures_margin_account(instrument, risk_config) {
+        // 乘数为 1(股票/基金等)时跳过乘法: `x * 1` 在 Decimal 里值、位数都相同。
+        let with_multiplier = |value: Decimal| -> Decimal {
+            if multiplier == Decimal::ONE {
+                value
+            } else {
+                value * multiplier
+            }
+        };
+        if margin_account && instrument.asset_type == AssetType::Futures {
+            let notional = with_multiplier(quantity.abs() * price);
             let unrealized = trade_tracker.get_unrealized_pnl(symbol, price);
             metrics.notional_value += notional;
             metrics.unrealized_pnl += unrealized;
@@ -275,11 +284,11 @@ pub fn calculate_account_metrics(
             continue;
         }
 
-        let exposure = *quantity * price * multiplier;
+        let exposure = with_multiplier(*quantity * price);
         metrics.market_value += exposure;
         metrics.equity += exposure;
         if *quantity < Decimal::ZERO {
-            metrics.short_market_value += notional;
+            metrics.short_market_value += with_multiplier(quantity.abs() * price);
         } else {
             long_market_value += exposure;
         }
