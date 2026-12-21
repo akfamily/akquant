@@ -215,11 +215,13 @@ pub fn calculate_account_metrics(
     risk_config: &RiskConfig,
 ) -> AccountMetrics {
     let stock_ratio_override = stock_margin_ratio_override(risk_config);
-    let used_margin =
-        portfolio.calculate_used_margin_with_stock_ratio(prices, instruments, stock_ratio_override);
+    // 保证金与其余指标合并在一趟遍历里算(以前先单独遍历一遍算保证金): 两者累加
+    // 都按 `positions.iter()` 的顺序逐项进行, 每项元素的加数与原实现相同, Decimal
+    // 结果逐位一致。保证金累加保持原来 `MarginEngine::used_margin` 的溢出封顶口径。
+    let mut used_margin = Decimal::ZERO;
+    let mut used_margin_capped = false;
     let mut metrics = AccountMetrics {
         equity: portfolio.cash,
-        used_margin,
         ..AccountMetrics::default()
     };
 
@@ -247,18 +249,25 @@ pub fn calculate_account_metrics(
             continue;
         };
 
+        let margin = crate::margin::MarginEngine::position_margin(
+            *quantity,
+            price,
+            instrument,
+            prices,
+            instruments,
+            stock_ratio_override,
+        );
+        if !used_margin_capped {
+            used_margin = used_margin.checked_add(margin).unwrap_or(Decimal::MAX);
+            if used_margin == Decimal::MAX {
+                used_margin_capped = true;
+            }
+        }
+
         let multiplier = instrument.multiplier();
         let notional = quantity.abs() * price * multiplier;
         if is_futures_margin_account(instrument, risk_config) {
             let unrealized = trade_tracker.get_unrealized_pnl(symbol, price);
-            let margin = crate::margin::MarginEngine::position_margin(
-                *quantity,
-                price,
-                instrument,
-                prices,
-                instruments,
-                stock_ratio_override,
-            );
             metrics.notional_value += notional;
             metrics.unrealized_pnl += unrealized;
             metrics.equity += unrealized;
@@ -275,6 +284,7 @@ pub fn calculate_account_metrics(
             long_market_value += exposure;
         }
     }
+    metrics.used_margin = used_margin;
 
     // 分母 = 多头敞口 + 空头敞口(总敞口)；market_value 为净值，空头会与 short_market_value 抵消。
     maintenance_denominator += long_market_value + metrics.short_market_value;
