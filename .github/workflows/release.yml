@@ -23,17 +23,22 @@ env:
 jobs:
   # 版本号自洽校验（pyproject.toml / Cargo.toml / Cargo.lock / CHANGELOG.md，tag 上再加 tag）。
   # 各构建 job 都依赖它：PyPI 版本号一经占用不可重用，发错要在花 10 分钟构建之前拦下。
+  # tag 构建还要求发版提交已合入 main：流水线只看 tag 名，在 dev 上直接打 tag 也能发布，
+  # 但 main 不前进（文档站不部署、main 上的测试不跑）。合入后重跑本次流水线即可，不必重打 tag。
   check-release:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          # 判断 tag 是否在 main 的历史里需要完整历史
+          fetch-depth: 0
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
       - name: Verify release metadata
         env:
           TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
-        run: python scripts/check_release.py ${TAG:+"$TAG"}
+        run: python scripts/check_release.py ${TAG:+"$TAG" --require-merged-into origin/main}
 
   # PR 等其余事件只做 smoke check
   linux-smoke:

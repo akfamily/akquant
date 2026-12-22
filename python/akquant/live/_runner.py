@@ -1212,7 +1212,17 @@ class LiveRunner:
         - 非主线程: ``signal.signal`` 只能在主线程调用, 平台把 ``run_live`` 跑在
           线程池里时装不上。此时**只告警并放行** —— 收不到 SIGTERM 收尾远好过
           让任务根本起不来。
+
+        非主线程且调用方传了 ``stop_flag`` 时直接跳过, 不注册也不告警: 宿主已有
+        停止入口, 注册必然失败, 那条告警只是每个会话一条的噪声。主线程不跳过,
+        ``StopFlag`` 与 ``terminate()`` 两个入口并存。
         """
+        if (
+            getattr(self, "stop_flag", None) is not None
+            and threading.current_thread() is not threading.main_thread()
+        ):
+            yield
+            return
 
         def _on_terminate(signum: int, frame: Any) -> None:
             raise KeyboardInterrupt(f"received signal {signum} (SIGTERM)")

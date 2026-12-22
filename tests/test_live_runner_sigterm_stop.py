@@ -19,6 +19,7 @@ import threading
 from typing import Any
 
 import pytest
+from akquant import StopFlag
 from akquant.live._runner import LiveRunner
 
 
@@ -101,3 +102,50 @@ def test_guard_is_a_noop_off_the_main_thread(caplog: Any) -> None:
     assert outcome == ["entered"]
     assert signal.getsignal(signal.SIGTERM) is original
     assert [r for r in caplog.records if "SIGTERM" in r.getMessage()] != []
+
+
+def test_guard_is_silent_off_the_main_thread_with_stop_flag(caplog: Any) -> None:
+    """非主线程且已传 ``stop_flag``: 不尝试注册, 也不告警.
+
+    宿主把会话嵌进工作线程并用 ``StopFlag`` 停止时(指标服务的进程内会话),
+    停止入口已经有了, 注册 SIGTERM 必然失败且毫无用处。此前每个会话启动都
+    打一条 WARNING, 一屏几十个指标就是几十条噪声, 把真正的告警淹掉。
+    """
+    runner = _bare_runner()
+    runner.stop_flag = StopFlag()
+    original = signal.getsignal(signal.SIGTERM)
+    outcome: list[str] = []
+
+    def body() -> None:
+        try:
+            with runner._termination_signal_guard():
+                outcome.append("entered")
+        except BaseException as exc:  # noqa: BLE001 - 测试要捕获一切
+            outcome.append(f"raised:{type(exc).__name__}")
+
+    with caplog.at_level("WARNING", logger="akquant.gateway.live"):
+        worker = threading.Thread(target=body)
+        worker.start()
+        worker.join()
+
+    assert outcome == ["entered"]
+    assert signal.getsignal(signal.SIGTERM) is original
+    assert [r for r in caplog.records if "SIGTERM" in r.getMessage()] == []
+
+
+def test_guard_still_installs_on_the_main_thread_with_stop_flag() -> None:
+    """主线程即使传了 ``stop_flag`` 也照常注册: 两个停止入口并存.
+
+    独立进程里的会话同时可能被 ``StopFlag`` 和平台的 ``terminate()`` 停止,
+    跳过注册只适用于"装不上"的非主线程, 不能扩大到主线程。
+    """
+    runner = _bare_runner()
+    runner.stop_flag = StopFlag()
+    original = signal.getsignal(signal.SIGTERM)
+
+    with runner._termination_signal_guard():
+        installed = signal.getsignal(signal.SIGTERM)
+        assert callable(installed)
+        assert installed is not original
+
+    assert signal.getsignal(signal.SIGTERM) is original
