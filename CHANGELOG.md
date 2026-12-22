@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **（实盘）非主线程且传了 `stop_flag` 时不再尝试注册 `SIGTERM`**：`run_live` 跑在工作线程里时 `signal.signal` 必然失败，此前每个会话启动都会打一条“无法注册 SIGTERM handler”的 WARNING；宿主在同一进程里内嵌多个会话并用 `StopFlag` 停止时，这条告警每个会话一条，淹没真正的告警。现在这种情况直接跳过注册、不打告警，停止仍由 `StopFlag` 触发并走正常收尾。主线程不受影响（`StopFlag` 与 `SIGTERM` 两个入口并存）；非主线程且未传 `stop_flag` 时仍照旧告警并放行。
+
 ## [0.4.32] - 2026-12-21
 
 ### Changed
