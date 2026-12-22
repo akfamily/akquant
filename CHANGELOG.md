@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **（实盘）非主线程且传了 `stop_flag` 时不再尝试注册 `SIGTERM`**：`run_live` 跑在工作线程里时 `signal.signal` 必然失败，此前每个会话启动都会打一条“无法注册 SIGTERM handler”的 WARNING；宿主在同一进程里内嵌多个会话并用 `StopFlag` 停止时，这条告警每个会话一条，淹没真正的告警。现在这种情况直接跳过注册、不打告警，停止仍由 `StopFlag` 触发并走正常收尾。主线程不受影响（`StopFlag` 与 `SIGTERM` 两个入口并存）；非主线程且未传 `stop_flag` 时仍照旧告警并放行。
+- **（发版流程）tag 构建要求发版提交已合入 `main`**：`scripts/check_release.py` 新增 `--require-merged-into BRANCH`，`release.yml` 的 `check-release` 在 tag 构建时传 `origin/main`，发版提交不在 `main` 历史里就失败、不进入构建。此前流水线只看 tag 名，0.4.31、0.4.32 的 tag 直接打在 `dev` 上也照常发布，`main` 因此落后两个版本（文档站未部署、`main` 上的测试未跑）。对使用者无影响。
 
 ## [0.4.32] - 2026-12-21
 

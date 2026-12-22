@@ -1,5 +1,7 @@
 import importlib.util
 import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -232,6 +234,66 @@ def test_dist_with_bad_artifacts_fails(tmp_path: Path, names: list[str]) -> None
     for name in names:
         (dist / name).touch()
     assert _run(root, "v1.2.3", "--dist", str(dist)) == 1
+
+
+def _git(root: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+        cwd=root,
+        check=True,
+        capture_output=True,
+    )
+
+
+def _make_git_repo(root: Path) -> Path:
+    """建一个临时 git 仓库: dev 比 main 多一个尚未合入的发版提交, 停在 dev."""
+    _make_repo(root)
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "base")
+    _git(root, "checkout", "-q", "-b", "dev")
+    (root / "note.txt").write_text("release\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "release")
+    return root
+
+
+requires_git = pytest.mark.skipif(shutil.which("git") is None, reason="需要 git")
+
+
+@requires_git
+def test_tag_on_commit_not_merged_into_main_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """发版提交还没合入 main 就打 tag 时失败, 不进入构建.
+
+    0.4.31、0.4.32 就是在 dev 上直接打的 tag: 发布成功, 但 main 落后两个版本,
+    文档站没部署、main 上的测试也没跑。
+    """
+    root = _make_git_repo(tmp_path)
+    assert _run(root, "v1.2.3", "--require-merged-into", "main") == 1
+    assert "main" in capsys.readouterr().out
+
+
+@requires_git
+def test_tag_on_commit_merged_into_main_passes(tmp_path: Path) -> None:
+    """合入 main 之后同一个提交通过(已打的 tag 重跑即可, 不必换版本号)."""
+    root = _make_git_repo(tmp_path)
+    _git(root, "checkout", "-q", "main")
+    _git(root, "merge", "-q", "--no-ff", "-m", "merge dev", "dev")
+    assert _run(root, "v1.2.3", "--require-merged-into", "main") == 0
+    _git(root, "checkout", "-q", "dev")
+    assert _run(root, "v1.2.3", "--require-merged-into", "main") == 0
+
+
+@requires_git
+def test_unknown_branch_ref_fails_instead_of_passing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """目标分支不存在(没 fetch 到)时报错, 不能当成校验通过."""
+    root = _make_git_repo(tmp_path)
+    assert _run(root, "v1.2.3", "--require-merged-into", "origin/main") == 1
+    assert "origin/main" in capsys.readouterr().out
 
 
 def test_real_repo_is_consistent() -> None:

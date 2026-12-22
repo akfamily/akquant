@@ -7,10 +7,14 @@ PyPI 的版本号一经占用即不可重用，发错只能改用下一个号，
 与之一致。注册表还会到 PyPI 项目说明（即 README.md）里找 mcp-name 标记确认包的
 归属，标记中的名称必须与 server.json 的 name 一致。
 
-另有两个可选动作（只在 release job 里用）：
+另有三个可选动作：
+    --require-merged-into BRANCH
+                     要求当前提交已在该分支的历史里（tag 构建时传 origin/main：
+                     发版提交必须先合入 main 再发布）
     --dist DIR       校验构建产物文件名都带着这个版本号
                      （构建后端取错版本时只有看产物才能发现）
     --notes-out FILE 把 CHANGELOG 中该版本的段落写出，作为 GitHub Release 正文
+后两个只在 release job 里用。
 
 只依赖标准库（tomllib 需 Python 3.11+），CI 中无需安装任何依赖。
 """
@@ -18,6 +22,7 @@ PyPI 的版本号一经占用即不可重用，发错只能改用下一个号，
 import argparse
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -130,6 +135,29 @@ def check_dist(dist: Path, version: str) -> list[str]:
     return errors
 
 
+def check_merged_into(root: Path, branch: str) -> list[str]:
+    """当前提交必须已在 ``branch`` 的历史里(发版提交先合入再打 tag); 返回错误列表.
+
+    tag 触发的流水线只看 tag 名, 在 dev 上直接打 tag 也会照常发布, 但 main 不会
+    前进: 文档站不部署、main 上的测试不跑。目标分支不存在时同样报错, 不当作通过。
+    """
+
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", *args], cwd=root, capture_output=True, text=True, check=False
+        )
+
+    if git("rev-parse", "--verify", "--quiet", f"{branch}^{{commit}}").returncode != 0:
+        return [f"找不到分支 {branch}，无法确认发版提交是否已合入（先 git fetch）"]
+    if git("merge-base", "--is-ancestor", "HEAD", branch).returncode != 0:
+        head = git("rev-parse", "--short", "HEAD").stdout.strip()
+        return [
+            f"发版提交 {head} 尚未合入 {branch}：先开 PR 合入再发布"
+            "（已打的 tag 不必重打，合入后重跑本次流水线即可）"
+        ]
+    return []
+
+
 def main(argv: list[str] | None = None) -> int:
     """命令行入口，校验通过返回 0."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -139,6 +167,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dist", type=Path, help="构建产物目录")
     parser.add_argument(
         "--notes-out", type=Path, help="写出该版本 CHANGELOG 段落的文件"
+    )
+    parser.add_argument(
+        "--require-merged-into",
+        metavar="BRANCH",
+        help="要求当前提交已在该分支的历史里，如 origin/main",
     )
     parser.add_argument(
         "--root", type=Path, default=PROJECT_ROOT, help=argparse.SUPPRESS
@@ -167,6 +200,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.dist is not None:
         errors.extend(check_dist(args.dist, version))
+
+    if args.require_merged_into:
+        errors.extend(check_merged_into(args.root, args.require_merged_into))
 
     if errors:
         for error in errors:
