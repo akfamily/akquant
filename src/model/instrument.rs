@@ -95,6 +95,13 @@ pub struct StockInstrument {
     /// 买入份额需 N 个交易日后可卖(0=T+0,1=T+1)。
     #[serde(default)]
     pub sellable_after_days: u32,
+    // 以下字段必须保持在末尾: rmp_serde 按位置数组编码, 旧存档缺尾部字段时取默认值。
+    /// 单笔委托最小数量; None 时回落到 lot_size。
+    #[serde(default)]
+    pub min_quantity: Option<Decimal>,
+    /// 数量递增单位(可为小数); None 时回落到 lot_size。
+    #[serde(default)]
+    pub quantity_step: Option<Decimal>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -105,6 +112,13 @@ pub struct FundInstrument {
     /// 买入份额需 N 个交易日后可卖(0=T+0,1=T+1)。
     #[serde(default)]
     pub sellable_after_days: u32,
+    // 以下字段必须保持在末尾(同 StockInstrument, 兼容按位置编码的旧存档)。
+    /// 单笔委托最小数量; None 时回落到 lot_size。
+    #[serde(default)]
+    pub min_quantity: Option<Decimal>,
+    /// 数量递增单位(可为小数); None 时回落到 lot_size。
+    #[serde(default)]
+    pub quantity_step: Option<Decimal>,
     // Add other fund-specific fields if needed
 }
 
@@ -144,6 +158,13 @@ pub struct CryptoInstrument {
     pub lot_size: Decimal, // Usually small (e.g. 0.0001)
     pub tick_size: Decimal,
     pub multiplier: Decimal, // Usually 1.0 for Spot, but contract size for futures
+    // 以下字段必须保持在末尾(兼容按位置编码的旧存档)。
+    /// 单笔委托最小数量; None 时回落到 lot_size。
+    #[serde(default)]
+    pub min_quantity: Option<Decimal>,
+    /// 数量递增单位(可为小数); None 时回落到 lot_size。
+    #[serde(default)]
+    pub quantity_step: Option<Decimal>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -152,6 +173,13 @@ pub struct ForexInstrument {
     pub lot_size: Decimal,   // Standard lot is 100,000 units
     pub tick_size: Decimal,  // Pip size (e.g. 0.0001)
     pub multiplier: Decimal, // Usually 1.0
+    // 以下字段必须保持在末尾(兼容按位置编码的旧存档)。
+    /// 单笔委托最小数量; None 时回落到 lot_size。
+    #[serde(default)]
+    pub min_quantity: Option<Decimal>,
+    /// 数量递增单位(可为小数); None 时回落到 lot_size。
+    #[serde(default)]
+    pub quantity_step: Option<Decimal>,
 }
 
 #[gen_stub_pyclass]
@@ -227,7 +255,7 @@ impl Instrument {
     /// :param settlement_type: 结算方式 (可选)
     #[new]
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (symbol, asset_type, multiplier=None, margin_ratio=None, tick_size=None, option_type=None, strike_price=None, expiry_date=None, lot_size=None, underlying_symbol=None, settlement_type=None, settlement_price=None, option_margin_model=None, implied_volatility=None, reference_volatility=None, sellable_after_days=None))]
+    #[pyo3(signature = (symbol, asset_type, multiplier=None, margin_ratio=None, tick_size=None, option_type=None, strike_price=None, expiry_date=None, lot_size=None, underlying_symbol=None, settlement_type=None, settlement_price=None, option_margin_model=None, implied_volatility=None, reference_volatility=None, sellable_after_days=None, min_quantity=None, quantity_step=None))]
     pub fn new(
         symbol: String,
         asset_type: AssetType,
@@ -245,6 +273,8 @@ impl Instrument {
         implied_volatility: Option<&Bound<'_, PyAny>>,
         reference_volatility: Option<&Bound<'_, PyAny>>,
         sellable_after_days: Option<u32>,
+        min_quantity: Option<&Bound<'_, PyAny>>,
+        quantity_step: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let clean_symbol = normalize_symbol_suffix(symbol.trim());
         let sellable_after_days_val = sellable_after_days.unwrap_or(1);
@@ -271,6 +301,14 @@ impl Instrument {
             .map(extract_decimal)
             .transpose()?
             .unwrap_or(Decimal::ONE);
+        let min_quantity_val = min_quantity.map(extract_decimal).transpose()?;
+        let quantity_step_val = quantity_step.map(extract_decimal).transpose()?;
+        if let Some(v) = min_quantity_val {
+            ensure_positive(v, "min_quantity")?;
+        }
+        if let Some(v) = quantity_step_val {
+            ensure_positive(v, "quantity_step")?;
+        }
         let settlement_price_val = settlement_price.map(extract_decimal).transpose()?;
         let strike_price_val = strike_price.map(extract_decimal).transpose()?;
         let implied_volatility_val = implied_volatility.map(extract_decimal).transpose()?;
@@ -296,12 +334,16 @@ impl Instrument {
                 tick_size: tick_val,
                 expiry_date,
                 sellable_after_days: sellable_after_days_val,
+                min_quantity: min_quantity_val,
+                quantity_step: quantity_step_val,
             }),
             AssetType::Fund => InstrumentEnum::Fund(FundInstrument {
                 symbol: clean_symbol.clone(),
                 lot_size: lot_val,
                 tick_size: tick_val,
                 sellable_after_days: sellable_after_days_val,
+                min_quantity: min_quantity_val,
+                quantity_step: quantity_step_val,
             }),
             AssetType::Futures => InstrumentEnum::Futures(FuturesInstrument {
                 symbol: clean_symbol.clone(),
@@ -332,12 +374,16 @@ impl Instrument {
                 lot_size: lot_val,
                 tick_size: tick_val,
                 multiplier: multiplier_val,
+                min_quantity: min_quantity_val,
+                quantity_step: quantity_step_val,
             }),
             AssetType::Forex => InstrumentEnum::Forex(ForexInstrument {
                 symbol: clean_symbol.clone(),
                 lot_size: lot_val,
                 tick_size: tick_val,
                 multiplier: multiplier_val,
+                min_quantity: min_quantity_val,
+                quantity_step: quantity_step_val,
             }),
         };
 
@@ -367,6 +413,20 @@ impl Instrument {
     #[getter]
     pub fn get_lot_size(&self) -> f64 {
         decimal_to_f64_nearest(self.lot_size()).unwrap_or(1.0)
+    }
+
+    /// 显式设置的单笔委托最小数量; 未设置时为 None(调用方自行回落到 lot_size)。
+    #[getter]
+    pub fn get_min_quantity(&self) -> Option<f64> {
+        self.explicit_min_quantity()
+            .and_then(decimal_to_f64_nearest)
+    }
+
+    /// 显式设置的数量递增单位; 未设置时为 None(调用方自行回落到 lot_size)。
+    #[getter]
+    pub fn get_quantity_step(&self) -> Option<f64> {
+        self.explicit_quantity_step()
+            .and_then(decimal_to_f64_nearest)
     }
 
     #[getter]
@@ -454,6 +514,38 @@ impl Instrument {
             InstrumentEnum::Forex(f) => f.lot_size,
             _ => Decimal::ONE,
         }
+    }
+
+    fn explicit_min_quantity(&self) -> Option<Decimal> {
+        match &self.inner {
+            InstrumentEnum::Stock(s) => s.min_quantity,
+            InstrumentEnum::Fund(f) => f.min_quantity,
+            InstrumentEnum::Crypto(c) => c.min_quantity,
+            InstrumentEnum::Forex(f) => f.min_quantity,
+            _ => None,
+        }
+    }
+
+    fn explicit_quantity_step(&self) -> Option<Decimal> {
+        match &self.inner {
+            InstrumentEnum::Stock(s) => s.quantity_step,
+            InstrumentEnum::Fund(f) => f.quantity_step,
+            InstrumentEnum::Crypto(c) => c.quantity_step,
+            InstrumentEnum::Forex(f) => f.quantity_step,
+            _ => None,
+        }
+    }
+
+    /// 单笔委托最小数量; 未显式设置时回落到 ``lot_size``。
+    pub fn min_quantity(&self) -> Decimal {
+        self.explicit_min_quantity()
+            .unwrap_or_else(|| self.lot_size())
+    }
+
+    /// 数量递增单位; 未显式设置时回落到 ``lot_size``。
+    pub fn quantity_step(&self) -> Decimal {
+        self.explicit_quantity_step()
+            .unwrap_or_else(|| self.lot_size())
     }
 
     pub fn tick_size(&self) -> Decimal {
@@ -559,6 +651,50 @@ mod tests {
         assert_eq!(decimal_to_f64_nearest(Decimal::new(1, 3)), Some(0.001));
     }
 
+    fn stock_instrument(
+        lot_size: Decimal,
+        min_quantity: Option<Decimal>,
+        quantity_step: Option<Decimal>,
+    ) -> Instrument {
+        Instrument {
+            asset_type: AssetType::Stock,
+            inner: InstrumentEnum::Stock(StockInstrument {
+                symbol: "600000.SH".to_string(),
+                lot_size,
+                tick_size: Decimal::new(1, 2),
+                expiry_date: None,
+                sellable_after_days: 1,
+                min_quantity,
+                quantity_step,
+            }),
+        }
+    }
+
+    #[test]
+    fn test_min_quantity_and_step_fallback_to_lot_size() {
+        let inst = stock_instrument(Decimal::new(100, 0), None, None);
+        assert_eq!(inst.min_quantity(), Decimal::new(100, 0));
+        assert_eq!(inst.quantity_step(), Decimal::new(100, 0));
+        assert!(inst.explicit_min_quantity().is_none());
+        assert!(inst.explicit_quantity_step().is_none());
+    }
+
+    #[test]
+    fn test_explicit_min_quantity_and_step_override_lot_size() {
+        let inst = stock_instrument(
+            Decimal::new(100, 0),
+            Some(Decimal::new(200, 0)),
+            Some(Decimal::ONE),
+        );
+        assert_eq!(inst.min_quantity(), Decimal::new(200, 0));
+        assert_eq!(inst.quantity_step(), Decimal::ONE);
+        assert_eq!(inst.lot_size(), Decimal::new(100, 0));
+        // 只设一项时另一项仍回落到 lot_size
+        let step_only = stock_instrument(Decimal::new(100, 0), None, Some(Decimal::ONE));
+        assert_eq!(step_only.min_quantity(), Decimal::new(100, 0));
+        assert_eq!(step_only.quantity_step(), Decimal::ONE);
+    }
+
     #[test]
     fn test_instrument_new_rejects_empty_symbol() {
         let result = validate_instrument_inputs(
@@ -606,6 +742,8 @@ mod tests {
             Some(20260101),
             None,
             Some("".to_string()),
+            None,
+            None,
             None,
             None,
             None,

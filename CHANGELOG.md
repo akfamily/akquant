@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.32] - 2026-12-21
+
+### Changed
+
+- **撮合预检按品种取候选在途订单**：模拟交易所为在途订单维护 `symbol -> 订单 id` 索引，Bar/Tick 行情事件只遍历该品种的在途订单，不再为每个事件扫描全部在途订单；定时器等无品种事件、集合竞价统一撮合与注册自定义撮合器的场景仍按原口径处理，撮合顺序（先卖后买）、资金推演与告警文案不变。`scripts/bench_engine_perbar.py` 新增 `multisymbol` 档（100 标的各挂一笔不会成交的限价单），该档每根 bar 由约 182 微秒降到约 130 微秒（约 −29%，吞吐 +40%）。
+- **策略上下文不再逐根 bar 复制在途订单**：`StrategyContext` 内部一律使用共享的在途订单快照，删掉 `update_state` 里每根 bar 把全部在途订单深拷贝进 `Vec<Order>` 的缓存；Python 侧 `ctx.active_orders` 改为读取时从快照克隆（返回值与原来一致）。单策略槽派发时也不再先克隆一份用于跨槽累加的副本。`multisymbol` 档（100 笔在途订单）每根 bar 由约 140 微秒降到约 111 微秒（约 −21%，吞吐 +26%）。
+- **账户指标持仓单趟遍历**：`calculate_account_metrics` 把已用保证金求和与持仓指标汇总合并为同一次遍历（每个持仓的保证金只算一次，期货分支复用），两路累加仍严格按持仓顺序逐项进行，Decimal 结果与原实现逐位一致。`positions` 档（500 持仓、每根 bar 一个价格变动）每根 bar 由约 104 微秒降到约 89 微秒（吞吐 +17%）。
+- **账户指标与线性保证金少做冗余运算**：`calculate_account_metrics` 每轮循环只取一次保证金账户判定；乘数为 1 的品种（股票/基金等）不再连乘两次 1，多头非期货持仓也不再计算用不到的 notional。股票/基金走默认乘数与保证金比例时，线性保证金直接按 `|数量| × |价格|`（溢出封顶口径不变），与逐项连乘 1 结果逐位一致。`positions` 档每根 bar 再降到约 74 微秒（吞吐再 +21%，连同上一项累计约 −29%）。
+
+## [0.4.31] - 2026-12-20
+
+### Added
+
+- **A 股分板块申报数量规则（#540）**：`Instrument` / `InstrumentConfig` / `InstrumentSnapshot` 新增 `min_quantity` 与 `quantity_step`，把最低买入量与递增单位分开（买单须满足 `q >= min_quantity` 且 `(q - min_quantity) % quantity_step == 0`；卖出不受最低买入量约束，剩余零股可一次性卖出；两字段未设置时回落到 `lot_size`，旧行为与旧拒单文案不变）。`run_backtest(board_rules="cn_stock")`、`run_live(board_rules=...)` 与 `run_from_checkpoint(board_rules=...)` 支持内置预设：沪深主板/创业板 100 股起、步长 100，科创板（688/689）200 股起、步长 1，北交所（920 及 4/8 开头 6 位代码）100 股起、步长 1；`CNStockBoardRules(overrides=...)` 可按代码覆盖，也可传入实现 `resolve_rule(symbol, timestamp)` 的自定义规则对象。预检、行情快照、`sizer` / `order_target` 取整与续跑重建标的对称生效；`run_live` 只给本地撮合传 Instrument 副本，不改写调用方对象。拒单统计新增 `Quantity Rule` 分类与 `quantity_rule_reject_count`。新增示例 `examples/86_cn_stock_board_rules.py`。
+- **按交易日解析交易状态（#540 第二期）**：`order_rules` 新增 `TradeState` 与 `CNStockBoardRules(state_provider=..., strict=...)`，`state_provider(symbol, timestamp) -> TradeState | None` 由数据侧注入停牌/风险警示等按日状态（框架不内置历史 ST 名录或停复牌时间表）。`tradeable=False` 时新申报在回测/实盘预检阶段被拒单（原因含 `trade state`），结果统计单独归类为 `Trade State`；缺失状态时非严格模式放行、`strict=True` 视为不可交易。
+- **涨跌停拦截缺列时按比例推导**：同时启用 `board_rules` 与 `ChinaStockConfig(enforce_price_limit=True)`，且行情（DataFrame 或 `{symbol: DataFrame}` 输入）缺 `limit_up` / `limit_down` 列时，`run_backtest` 按前收盘价与当日 `TradeState.price_limit_pct` 推导上下限（`round(prev_close × (1 ± pct))`，按 `tick_size` 四舍五入，`derive_price_limits` 亦可单独调用）并只填补缺失单元格，已有值不覆盖；当日未给出比例时保持缺失、撮合放行。
+
+### Changed
+
+- **`README.md` 印花税说明**：改为按成交日查表（`CN_STOCK_STAMP_TAX_SCHEDULE`）的准确口径，显式 `stamp_tax_rate` 会覆盖整段时间表；教材第 6 章同步修订 ST 涨跌幅（沪深主板风险警示股自 2026-07-06 起由 ±5% 调整为 ±10%）并补充涨跌停拦截说明。
+
 ## [0.4.30] - 2026-12-18
 
 ### Changed

@@ -2,6 +2,7 @@
 
 ## 1. Basic Examples
 
+*   [A-Share Board Quantity Rules](https://github.com/akfamily/akquant/blob/main/examples/86_cn_stock_board_rules.py): Synthetic daily bars verify minimum buy quantity and step size for the main board, ChiNext, STAR Market and BSE under `run_backtest(board_rules="cn_stock")`, odd-lot sell exemption, and reject classification.
 *   [Examples Directory Index](https://github.com/akfamily/akquant/blob/main/examples/README.md): Quick entry to all scripts under `examples/`, including scenario-based shortest run paths.
 *   [Quick Start](../start/quickstart.md): Complete workflow covering manual data backtesting and AKShare data backtesting.
 *   [Unified Event Callback Example](https://github.com/akfamily/akquant/blob/main/examples/08_event_callbacks.py): A single entry covering `on_start/on_bar/on_order/on_trade/on_reject/on_timer/on_portfolio_update/on_stop`.

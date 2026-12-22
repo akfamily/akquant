@@ -231,3 +231,17 @@ result = run_backtest(
 ```
 
 If you already have broker-confirmed live parameters, prefer explicit values such as `commission_rate`, `slippage`, and `lot_size` as your final baseline.
+
+## 12. A-Share Board Rules and Trading State
+
+Pass `board_rules="cn_stock"` to `run_backtest`, `run_live`, or `run_from_checkpoint` to apply exchange-board order-quantity rules:
+
+- Main board / ChiNext: minimum 100 shares, step 100
+- STAR Market (`688` / `689`): minimum 200 shares, step 1
+- Beijing Stock Exchange (`920`, and legacy 6-digit codes starting with `4` / `8`): minimum 100 shares, step 1
+
+Sells are exempt from the minimum buy quantity (odd lots can be sold in one order). A custom rule object implementing `resolve_rule(symbol, timestamp)` or `CNStockBoardRules(overrides=..., state_provider=..., strict=...)` can be passed instead; explicit `InstrumentConfig.min_quantity` / `quantity_step` take precedence over the preset. Rejected orders are counted under the `Quantity Rule` category.
+
+For per-trading-day state such as suspensions, pass a `state_provider(symbol, timestamp) -> TradeState | None`. Returning `TradeState(tradeable=False, reason=...)` rejects new orders for that day in pre-trade checks (classified as `Trade State`); returning `None` allows orders unless `strict=True`. The framework does not bundle historical ST or suspension schedules.
+
+When `board_rules` is combined with `ChinaStockConfig(enforce_price_limit=True)` and the input data (DataFrame or `{symbol: DataFrame}`) lacks `limit_up` / `limit_down` columns, `run_backtest` derives them from the previous close and the day's `TradeState.price_limit_pct` (`round(prev_close x (1 +/- pct))`, rounded to `tick_size`) and only fills missing cells. This derivation is backtest-only: `run_live` does not derive limit columns, and `List[Bar]` input is not covered.

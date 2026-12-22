@@ -50,6 +50,9 @@ PROFILES: Dict[str, Dict[str, int]] = {
     # 单标的只有日期的日线、空 on_bar: 每个交易日一次的 Python 侧日期/会话记账
     # (2026-11 逐日 tz_localize 曾占这一档的六成; 分钟线档位摊薄后看不出来)
     "daily": {"symbols": 1, "days": 1500},
+    # 100 标的各挂一笔不易成交的限价单: 每个行情事件都要遍历全部在途订单的撮合
+    # 预检路径(O(事件数 × 在途订单数), 2026-12 候选 1 的基准)
+    "multisymbol": {"symbols": 100, "days": 1800},
 }
 
 #: 会下单的档位: 每轮跑完核对订单确实成交(见 `_require_fills`)。
@@ -249,6 +252,24 @@ def _build_on_bar_strategy_class(profile: str) -> Any:
 
         return HoldingStrategy
 
+    if profile == "multisymbol":
+
+        class PendingStrategy(aq.Strategy):
+            def on_start(self) -> None:
+                self.placed: set[str] = set()
+
+            def on_bar(self, bar: Any) -> None:
+                if bar.symbol in self.placed:
+                    return
+                self.placed.add(bar.symbol)
+                self.buy(
+                    symbol=bar.symbol,
+                    quantity=100,
+                    price=round(float(bar.close) * 0.5, 2),
+                )
+
+        return PendingStrategy
+
     sell_back = profile == "churn"
 
     class OrderStrategy(aq.Strategy):
@@ -275,7 +296,14 @@ def run_profile(profile: str, rounds: int, positions: int) -> RunStats:
     hold = positions if profile == "positions" else 0
     data = _make_data(n_sym, n_day, cfg.get("bars_per_day", 1))
     symbols = sorted(data["symbol"].unique().tolist())
-    if profile in ("indicators", "holdings", "accumulate", "churn", "daily"):
+    if profile in (
+        "indicators",
+        "holdings",
+        "accumulate",
+        "churn",
+        "daily",
+        "multisymbol",
+    ):
         strategy_cls = _build_on_bar_strategy_class(profile)
     else:
         strategy_cls = _build_strategy_class(hold)

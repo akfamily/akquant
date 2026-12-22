@@ -33,6 +33,14 @@ impl MarginEngine {
                 * instrument.multiplier().abs()
                 * override_ratio.abs();
         }
+        // 股票/基金默认乘数与保证金比例都是 1: 与 LinearMarginCalculator 的
+        // `checked_mul_or_cap(|q|,|p|)` 再连乘两次 1 逐位一致, 省两次查算。
+        if instrument.multiplier() == Decimal::ONE && instrument.margin_ratio() == Decimal::ONE {
+            return quantity
+                .abs()
+                .checked_mul(price.abs())
+                .unwrap_or(Decimal::MAX);
+        }
         LinearMarginCalculator.calculate_margin(quantity, price, instrument, None)
     }
 

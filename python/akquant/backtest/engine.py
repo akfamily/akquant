@@ -69,6 +69,7 @@ from ..normalize import (
     resolve_columns,
     to_indicator_frame,
 )
+from ..order_rules import derive_price_limits, resolve_board_rules
 from ..params import unknown_param_message
 from ..pre_trade import PreTradeCheck, validate_pre_trade_checks
 from ..risk import apply_risk_config
@@ -2524,6 +2525,175 @@ def _apply_china_stock_config(
         engine.set_stock_slippage_price_bounds(True)
 
 
+def _tick_size_map_from_config(config: Any) -> Dict[str, float]:
+    """从配置的 ``instruments_config`` 提取各标的 ``tick_size``, 缺省 0.01."""
+    ticks: Dict[str, float] = {}
+    if config is None:
+        return ticks
+    items = getattr(config, "instruments_config", None) or []
+    if isinstance(items, dict):
+        items = list(items.values())
+    for inst in items:
+        sym = getattr(inst, "symbol", None)
+        tick = getattr(inst, "tick_size", None)
+        if sym and tick:
+            ticks[str(sym)] = float(tick)
+    return ticks
+
+
+def _derive_frame_price_limits(
+    frame: pd.DataFrame,
+    symbol: str,
+    resolver: Any,
+    tick_size: float,
+) -> Optional[Tuple[List[Optional[float]], List[Optional[float]]]]:
+    """按单标的行情帧的收盘价推导逐行涨跌停价; 缺收盘价或时间列返回 ``None``."""
+    cols = resolve_columns(frame)
+    close_col = cols.get("close")
+    if close_col is None or frame.empty:
+        return None
+    if isinstance(frame.index, pd.DatetimeIndex):
+        timestamps: List[Any] = list(frame.index)
+    else:
+        ts_col = cols.get("timestamp")
+        if ts_col is None:
+            return None
+        timestamps = list(pd.to_datetime(frame[ts_col], errors="coerce"))
+    closes = [
+        float(v) if pd.notna(v) else None
+        for v in pd.to_numeric(frame[close_col], errors="coerce").tolist()
+    ]
+    # 撮合用时间升序: 先排序计算前收盘, 再映射回原行序
+    order = sorted(range(len(timestamps)), key=lambda i: timestamps[i])
+    sorted_closes = [closes[i] for i in order]
+    sorted_ts = [timestamps[i] for i in order]
+    up_sorted, down_sorted = derive_price_limits(
+        sorted_closes, sorted_ts, resolver, symbol, tick_size=tick_size
+    )
+    up: List[Optional[float]] = [None] * len(timestamps)
+    down: List[Optional[float]] = [None] * len(timestamps)
+    for pos, original_index in enumerate(order):
+        up[original_index] = up_sorted[pos]
+        down[original_index] = down_sorted[pos]
+    return up, down
+
+
+def _fill_limit_columns(
+    frame: pd.DataFrame,
+    up: Sequence[Optional[float]],
+    down: Sequence[Optional[float]],
+    up_key: str,
+    down_key: str,
+) -> Optional[pd.DataFrame]:
+    """只填补缺失或为 NaN 的涨跌停价单元格; 没有可填内容时返回 ``None``."""
+    existing_up = frame[up_key] if up_key in frame.columns else None
+    existing_down = frame[down_key] if down_key in frame.columns else None
+
+    def _series(values: Sequence[Optional[float]], existing: Any) -> Any:
+        derived = pd.Series(list(values), index=frame.index, dtype="float64")
+        if existing is None:
+            return derived
+        existing_num = pd.to_numeric(existing, errors="coerce")
+        return derived.where(existing_num.isna(), existing_num)
+
+    new_up = _series(up, existing_up)
+    new_down = _series(down, existing_down)
+    if new_up.isna().all() and new_down.isna().all():
+        return None
+    result = frame.copy()
+    if up_key in result.columns and down_key in result.columns:
+        existing_up_num = pd.to_numeric(result[up_key], errors="coerce")
+        existing_down_num = pd.to_numeric(result[down_key], errors="coerce")
+        if (existing_up_num.notna() | new_up.isna()).all() and (
+            existing_down_num.notna() | new_down.isna()
+        ).all():
+            return None
+    if up_key not in result.columns or new_up.notna().any():
+        result[up_key] = new_up
+    if down_key not in result.columns or new_down.notna().any():
+        result[down_key] = new_down
+    return result
+
+
+def _maybe_derive_price_limit_columns(
+    data: Any,
+    resolver: Any,
+    stock_config: Optional[ChinaStockConfig],
+    symbols: Any,
+    config: Any,
+) -> Any:
+    """行情缺涨跌停列时, 用 ``trade_state.price_limit_pct`` 按前收盘价推导并补齐.
+
+    仅在同时满足: 传了 ``board_rules``、``ChinaStockConfig.enforce_price_limit=True``、
+    输入是 DataFrame 或 ``{symbol: DataFrame}`` 时生效; 已有且非 NaN 的涨跌停单元格
+    保持原值不变; 当日状态未给出 ``price_limit_pct`` 的行保持缺失(撮合层放行).
+    """
+    if resolver is None or stock_config is None:
+        return data
+    if not stock_config.enforce_price_limit:
+        return data
+    up_key = stock_config.limit_up_key
+    down_key = stock_config.limit_down_key
+    tick_map = _tick_size_map_from_config(config)
+    fallback_symbol = symbols if isinstance(symbols, str) else None
+    if isinstance(data, pd.DataFrame):
+        cols = resolve_columns(data)
+        symbol_col = cols.get("symbol")
+        if symbol_col is not None:
+            pieces: List[pd.DataFrame] = []
+            changed = False
+            for sym, group in data.groupby(symbol_col, sort=False):
+                sym_str = str(sym)
+                derived = _derive_frame_price_limits(
+                    group, sym_str, resolver, tick_map.get(sym_str, 0.01)
+                )
+                filled = None
+                if derived is not None:
+                    filled = _fill_limit_columns(
+                        group, derived[0], derived[1], up_key, down_key
+                    )
+                if filled is not None:
+                    pieces.append(filled)
+                    changed = True
+                else:
+                    pieces.append(group)
+            if not changed:
+                return data
+            return pd.concat(pieces).sort_index(kind="stable")
+        if fallback_symbol is None:
+            return data
+        derived = _derive_frame_price_limits(
+            data, fallback_symbol, resolver, tick_map.get(fallback_symbol, 0.01)
+        )
+        if derived is None:
+            return data
+        filled = _fill_limit_columns(data, derived[0], derived[1], up_key, down_key)
+        return filled if filled is not None else data
+    if isinstance(data, dict):
+        changed = False
+        out: Dict[Any, Any] = {}
+        for sym, item in data.items():
+            if isinstance(item, pd.DataFrame):
+                sym_str = str(sym)
+                derived = _derive_frame_price_limits(
+                    item, sym_str, resolver, tick_map.get(sym_str, 0.01)
+                )
+                filled = None
+                if derived is not None:
+                    filled = _fill_limit_columns(
+                        item, derived[0], derived[1], up_key, down_key
+                    )
+                if filled is not None:
+                    out[sym] = filled
+                    changed = True
+                else:
+                    out[sym] = item
+            else:
+                out[sym] = item
+        return out if changed else data
+    return data
+
+
 def _restore_china_stock_config(saved: Any) -> Optional[ChinaStockConfig]:
     """用存档快照重建 ``ChinaStockConfig``; 快照缺失或无法识别时为 None(旧存档)."""
     if not isinstance(saved, dict):
@@ -3936,6 +4106,7 @@ def run_backtest(
     zero_volume_orders: Optional[Literal["reject", "keep_intraday"]] = None,
     run_info: Optional[Mapping[str, Any]] = None,
     pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
+    board_rules: Optional[Any] = None,
     window_preload: Optional[
         Union[Mapping[str, Any], Callable[[List[str], str, int], Any]]
     ] = None,
@@ -4132,6 +4303,12 @@ def run_backtest(
                            如 "cn_stock_standard" / "cn_stock_t1_low_fee" /
                            "cn_stock_sim_high_slippage"，
                            用于快速注入一组回测参数默认值。
+    :param board_rules: 可选的申报数量规则。传 ``"cn_stock"`` 时按证券代码套用 A 股
+        分板块竞价买入约束(沪深主板/创业板 100 股起、步长 100; 科创板 200 股起、
+        步长 1; 北交所 100 股起、步长 1), 并写入标的的 ``min_quantity`` /
+        ``quantity_step``; 也可传实现 ``resolve_rule(symbol, timestamp)`` 的规则
+        对象。不传时保持旧的 ``lot_size`` 整除行为。``InstrumentConfig`` 上显式
+        设置的 ``min_quantity`` / ``quantity_step`` 优先于预设。
     故障速查可参考 docs/zh/advanced/runtime_config.md，
     英文文档参考 docs/en/advanced/runtime_config.md
     :param kwargs: 少数引擎参数经它传入(如 ``multiplier``、``margin_ratio``、
@@ -4168,6 +4345,15 @@ def run_backtest(
     # 最先校验: 取值不合规时在加载数据、构造策略之前报错
     frozen_run_info = freeze_run_info(run_info)
     checked_pre_trade_checks = validate_pre_trade_checks(pre_trade_checks)
+    board_rule_resolver = resolve_board_rules(board_rules)
+    if board_rule_resolver is not None and config is not None:
+        data = _maybe_derive_price_limit_columns(
+            data,
+            board_rule_resolver,
+            config.china_stock,
+            symbols,
+            config,
+        )
     reject_framework_context_keys(context)
     strategy_config = config.strategy_config if config is not None else None
     (
@@ -4708,6 +4894,8 @@ def run_backtest(
                     )
                 ),
                 lot_size=float(getattr(prebuilt, "lot_size", 1.0) or 1.0),
+                min_quantity=getattr(prebuilt, "min_quantity", None),
+                quantity_step=getattr(prebuilt, "quantity_step", None),
                 implied_volatility=(
                     float(getattr(prebuilt, "implied_volatility"))
                     if getattr(prebuilt, "implied_volatility", None) is not None
@@ -4796,6 +4984,8 @@ def run_backtest(
             ),
             tick_size=float(conf.tick_size),
             lot_size=conf_lot,
+            min_quantity=getattr(conf, "min_quantity", None),
+            quantity_step=getattr(conf, "quantity_step", None),
             option_type=_option_type_to_upper_name(conf.option_type),
             strike_price=(
                 float(conf.strike_price) if conf.strike_price is not None else None
@@ -6309,6 +6499,8 @@ def run_backtest(
                     )
                 ),
                 lot_size=float(getattr(prebuilt, "lot_size", 1.0) or 1.0),
+                min_quantity=getattr(prebuilt, "min_quantity", None),
+                quantity_step=getattr(prebuilt, "quantity_step", None),
                 implied_volatility=(
                     float(getattr(prebuilt, "implied_volatility"))
                     if getattr(prebuilt, "implied_volatility", None) is not None
@@ -6479,6 +6671,21 @@ def run_backtest(
         # Ensure lot is float for Rust binding if expected
         p_lot_f: float = float(p_lot)
 
+        # 申报数量规则: InstrumentConfig 显式值优先于 board_rules 预设
+        p_min_quantity: Optional[float] = (
+            getattr(i_conf, "min_quantity", None) if i_conf is not None else None
+        )
+        p_quantity_step: Optional[float] = (
+            getattr(i_conf, "quantity_step", None) if i_conf is not None else None
+        )
+        if board_rule_resolver is not None:
+            rule = board_rule_resolver.resolve_rule(sym, None)
+            if rule is not None:
+                if p_min_quantity is None:
+                    p_min_quantity = rule.min_quantity
+                if p_quantity_step is None:
+                    p_quantity_step = rule.quantity_step
+
         instr = Instrument(
             sym,
             p_asset_type,
@@ -6496,6 +6703,8 @@ def run_backtest(
             p_implied_volatility,
             p_reference_volatility,
             p_sellable_after_days,
+            min_quantity=p_min_quantity,
+            quantity_step=p_quantity_step,
         )
         engine.add_instrument(instr)
         instrument_snapshots[sym] = InstrumentSnapshot(
@@ -6508,6 +6717,8 @@ def run_backtest(
             ),
             tick_size=float(p_tick),
             lot_size=float(p_lot_f),
+            min_quantity=p_min_quantity,
+            quantity_step=p_quantity_step,
             option_type=_option_type_to_upper_name(p_opt_type),
             strike_price=float(p_strike) if p_strike is not None else None,
             expiry_date=p_expiry,
@@ -6533,6 +6744,8 @@ def run_backtest(
 
     for current_strategy in all_strategy_instances:
         current_strategy._set_instrument_snapshots(instrument_snapshots)
+        # 当日交易状态(停牌等)按行情时间动态解析, 预检时读取该规则对象
+        current_strategy._board_rules_resolver = board_rule_resolver
 
     # 被前置过滤掉的标的只发一条汇总日志, 不逐个刷屏 —— 传全市场数据只关心
     # 几个标的是本变更的主要动机场景, 逐标的告警会淹没输出。
@@ -6841,6 +7054,7 @@ def run_from_checkpoint(
     trading_calendar: Optional[Iterable[Any]] = None,
     run_info: Optional[Mapping[str, Any]] = None,
     pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
+    board_rules: Optional[Any] = None,
     stop_flag: Optional[StopFlag] = None,
     **kwargs: Any,
 ) -> BacktestResult:
@@ -6872,6 +7086,9 @@ def run_from_checkpoint(
         或存档来自 ``simulate_ticks=True`` 的回测时报 ``ValueError``
     :param pre_trade_checks: 下单前检查，与 ``run_backtest`` 同义。存档里不保存：
         续跑时需重新传入，不传则续跑段没有检查
+    :param board_rules: 申报数量与交易状态规则，与 ``run_backtest`` 同义。存档不保存
+        规则对象本身(自定义 ``state_provider`` 不可序列化)，续跑时需重新传入，
+        续跑段的动态交易状态校验才生效
     :param stop_flag: 可编程停止标志，与 ``run_backtest`` 同义
     """
     import os
@@ -6885,6 +7102,7 @@ def run_from_checkpoint(
         )
     frozen_run_info = freeze_run_info(run_info)
     checked_pre_trade_checks = validate_pre_trade_checks(pre_trade_checks)
+    resume_board_rule_resolver = resolve_board_rules(board_rules)
 
     logger = get_logger("backtest")
     if not has_configured_handler(logger.name, namespace_only=True):
@@ -8074,6 +8292,12 @@ def run_from_checkpoint(
             if conf is not None and conf.sellable_after_days is not None
             else None
         )
+        p_min_quantity = (
+            getattr(conf, "min_quantity", None) if conf is not None else None
+        )
+        p_quantity_step = (
+            getattr(conf, "quantity_step", None) if conf is not None else None
+        )
         instr = Instrument(
             symbol=sym,
             asset_type=p_asset_type,
@@ -8091,6 +8315,8 @@ def run_from_checkpoint(
             implied_volatility=p_implied_volatility,
             reference_volatility=p_reference_volatility,
             sellable_after_days=p_sellable_after_days,
+            min_quantity=p_min_quantity,
+            quantity_step=p_quantity_step,
         )
         engine.add_instrument(instr)
         warm_start_instrument_snapshots[sym] = InstrumentSnapshot(
@@ -8103,6 +8329,8 @@ def run_from_checkpoint(
             ),
             tick_size=float(p_tick_size),
             lot_size=float(p_lot_size),
+            min_quantity=p_min_quantity,
+            quantity_step=p_quantity_step,
             option_type=_option_type_to_upper_name(p_option_type),
             strike_price=(
                 float(p_strike_price) if p_strike_price is not None else None
@@ -8133,6 +8361,7 @@ def run_from_checkpoint(
     merged_instrument_snapshots.update(warm_start_instrument_snapshots)
     for current_strategy in all_strategy_instances:
         current_strategy._set_instrument_snapshots(merged_instrument_snapshots)
+        current_strategy._board_rules_resolver = resume_board_rule_resolver
 
     # 2.6 Re-configure Market Model
     # Engine restoration might lose market model config if not in State.

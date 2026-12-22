@@ -1622,6 +1622,8 @@ class Instrument:
     multiplier: float
     margin_ratio: float
     lot_size: float
+    min_quantity: typing.Optional[float]
+    quantity_step: typing.Optional[float]
     tick_size: float
     option_margin_model: typing.Optional[akquant.OptionMarginModel]
     implied_volatility: typing.Optional[float]
@@ -1649,6 +1651,8 @@ class Instrument:
         implied_volatility: typing.Optional[float] = ...,
         reference_volatility: typing.Optional[float] = ...,
         sellable_after_days: typing.Optional[int] = ...,
+        min_quantity: typing.Optional[float] = ...,
+        quantity_step: typing.Optional[float] = ...,
     ) -> "Instrument": ...
 
 class LiveTradeStats:

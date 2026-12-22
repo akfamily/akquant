@@ -218,6 +218,12 @@ result = run_backtest(
 >
 > 0.3.74 起 `cn_stock_t1_low_fee` 的 `volume_limit_pct=0.25` 才真正生效（此前因默认值判断被跳过）；`cn_stock_standard`（0.2）与 `cn_stock_sim_high_slippage`（0.1）被截断的成交量也改为按 `lot_size` 向下取整到整手。
 
+> **分板块申报数量**：`broker_profile` 的 `lot_size=100` 只表达“100 股一手”。如需按板块区分最低买入量与递增单位，可在 `run_backtest` 传 `board_rules="cn_stock"`：沪深主板、创业板 100 股起、步长 100；科创板（688/689）200 股起、步长 1；北交所 100 股起、步长 1。也可在 `InstrumentConfig` 上直接设置 `min_quantity` / `quantity_step`（显式配置优先于预设）。卖出不受最低买入量约束，剩余零股可一次性卖出。不传 `board_rules` 时保持旧的 `lot_size` 整除校验。
+
+> **按交易日的交易状态**：停牌、风险警示等随交易日变化的状态由数据侧提供。传入 `CNStockBoardRules(state_provider=fn)`，其中 `fn(symbol, timestamp) -> TradeState`（`timestamp` 为下单时的行情时间，无则 `None`），返回 `TradeState(tradeable=False, reason=...)` 时该日新申报在预检阶段被拒单并归类为 `Trade State`；返回 `None` 时非严格模式放行，`strict=True` 视为不可交易。框架不内置历史 ST 名录或停复牌时间表。`run_backtest`、`run_live` 与续跑 `run_from_checkpoint(board_rules=...)` 均按同一协议校验。
+
+> **与涨跌停拦截联动**：同时开启 `ChinaStockConfig(enforce_price_limit=True)` 且行情（DataFrame 或 `{symbol: DataFrame}` 输入）缺少 `limit_up` / `limit_down` 列时，`run_backtest` 会按前收盘价与当日 `TradeState.price_limit_pct` 推导涨跌停价（`round(prev_close × (1 ± pct))`，按 `tick_size` 四舍五入）并只填补缺失单元格，已有值不覆盖；当日未给出 `price_limit_pct` 时保持缺失、撮合放行。也可以自行预先算好上下限列传入。缺列推导只在回测侧对 DataFrame 或 `{symbol: DataFrame}` 输入生效：`run_live` 不推导涨跌停列，`List[Bar]` 输入也不在推导范围内。
+
 快速示例：
 
 ```python

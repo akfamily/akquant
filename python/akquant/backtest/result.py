@@ -1249,9 +1249,13 @@ class BacktestResult:
         position_limit_mask = position_limit_mask | reason_lower.str.contains(
             "is restricted", regex=False
         )
-        order_size_mask = reason_lower.str.contains(
-            "order quantity", regex=False
-        ) | reason_lower.str.contains("lot size", regex=False)
+        quantity_rule_mask = reason_lower.str.contains(
+            "quantity rule", regex=False
+        ) | reason_lower.str.contains("minimum quantity", regex=False)
+        order_size_mask = (
+            reason_lower.str.contains("order quantity", regex=False)
+            | reason_lower.str.contains("lot size", regex=False)
+        ) & ~quantity_rule_mask
         order_value_mask = reason_lower.str.contains("order value", regex=False)
         strategy_budget_mask = reason_lower.str.contains(
             "risk budget", regex=False
@@ -1265,6 +1269,7 @@ class BacktestResult:
             | reduce_only_mask
             | position_limit_mask
             | order_size_mask
+            | quantity_rule_mask
             | order_value_mask
             | strategy_budget_mask
             | portfolio_budget_mask
@@ -1275,6 +1280,7 @@ class BacktestResult:
             "reduce_only_reject_count": reduce_only_mask.astype(int),
             "position_limit_reject_count": position_limit_mask.astype(int),
             "order_size_limit_reject_count": order_size_mask.astype(int),
+            "quantity_rule_reject_count": quantity_rule_mask.astype(int),
             "order_value_limit_reject_count": order_value_mask.astype(int),
             "strategy_risk_budget_reject_count": strategy_budget_mask.astype(int),
             "portfolio_risk_budget_reject_count": portfolio_budget_mask.astype(int),
@@ -1302,6 +1308,10 @@ class BacktestResult:
             or "is restricted" in reason_lower
         ):
             return "Position Limit"
+        if "quantity rule" in reason_lower or "minimum quantity" in reason_lower:
+            return "Quantity Rule"
+        if "trade state" in reason_lower or "trading halted" in reason_lower:
+            return "Trade State"
         if "order quantity" in reason_lower or "lot size" in reason_lower:
             return "Order Size Limit"
         if "order value" in reason_lower:

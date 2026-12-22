@@ -228,6 +228,9 @@ class InstrumentConfig:
     margin_ratio: float = None  # type: ignore[assignment]
     tick_size: Optional[float] = None
     lot_size: Optional[int] = None
+    # 申报数量规则: 最低买入量与递增单位分离(未设置时回落到 lot_size)。
+    min_quantity: Optional[float] = None
+    quantity_step: Optional[float] = None
 
     # Costs & Execution (Asset Specific)
     commission_rate: Optional[float] = None
@@ -326,6 +329,10 @@ class InstrumentConfig:
                 raise ValueError(f"Unsupported settlement_type: {self.settlement_type}")
         if self.lot_size is not None and self.lot_size <= 0:
             raise ValueError("lot_size must be > 0")
+        if self.min_quantity is not None and self.min_quantity <= 0:
+            raise ValueError("min_quantity must be > 0")
+        if self.quantity_step is not None and self.quantity_step <= 0:
+            raise ValueError("quantity_step must be > 0")
         if self.reference_volatility is not None and self.reference_volatility <= 0:
             raise ValueError("reference_volatility must be > 0")
         if self.sellable_after_days is not None and self.sellable_after_days not in (

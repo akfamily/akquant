@@ -113,6 +113,8 @@ mod tests {
             inner: InstrumentEnum::Fund(FundInstrument {
                 symbol: "510300".to_string(),
                 lot_size: Decimal::from(100),
+                min_quantity: None,
+                quantity_step: None,
                 tick_size: Decimal::from_str("0.001").unwrap(),
                 sellable_after_days: 1,
             }),
