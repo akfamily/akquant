@@ -20,6 +20,7 @@ from .execution.base import AccountSnapshot, PositionDetail, PositionLeg
 from .execution.receipt import OrderLeg, OrderReceipt
 from .log import get_logger
 from .order_rules import (
+    CNStockBoardRules,
     InstrumentRule,
     quantity_rule_from_snapshot,
     quantity_rule_violation,
@@ -810,7 +811,9 @@ def _sim_pre_trade_reject_reason(
     state_reason = _trade_state_reject_reason(strategy, symbol)
     if state_reason is not None:
         return state_reason
-    rule_reason = quantity_rule_reject_reason(strategy, side, symbol, quantity)
+    rule_reason = quantity_rule_reject_reason(
+        strategy, side, symbol, quantity, position_effect=position_effect
+    )
     if rule_reason is not None:
         return rule_reason
     checks = getattr(strategy, "_framework_pre_trade_checks", None)
@@ -1315,19 +1318,44 @@ def resolve_quantity_rule(strategy: Any, symbol: str) -> Optional[Tuple[float, f
 
 
 def quantity_rule_reject_reason(
-    strategy: Any, side: str, symbol: str, quantity: float
+    strategy: Any,
+    side: str,
+    symbol: str,
+    quantity: float,
+    *,
+    position_effect: str = "auto",
 ) -> Optional[str]:
     """下单前按标的分板块数量规则检查; 未设置规则或合法时返回 ``None``."""
     rule = resolve_quantity_rule(strategy, symbol)
     if rule is None:
         return None
+    # Broker submission uses "Buy"/"Sell", while the simulation path uses lowercase.
+    side = side.lower()
     snapshot = (getattr(strategy, "_instrument_snapshots", None) or {}).get(symbol)
     lot = float(getattr(snapshot, "lot_size", 1.0) or 1.0)
+    position = None
+    resolver = getattr(strategy, "board_rules", None)
+    # Only relax the standard mainland-board round lot rule, not arbitrary
+    # instrument-specific quantity steps or opening sell orders.
+    if (
+        side == "sell"
+        and position_effect != "open"
+        and isinstance(resolver, CNStockBoardRules)
+        and rule == (100.0, 100.0)
+        and getattr(resolver.overrides.get(symbol), "sell_odd_lot_exempt", True)
+        and float(quantity) % rule[1] != 0
+    ):
+        getter = getattr(
+            getattr(strategy, "execution", None), "get_closable_position", None
+        )
+        if callable(getter):
+            position = float(getter(symbol))
     return quantity_rule_violation(
         InstrumentRule(min_quantity=rule[0], quantity_step=rule[1]),
         side,
         quantity,
         lot_size=lot,
+        position_quantity=position,
     )
 
 

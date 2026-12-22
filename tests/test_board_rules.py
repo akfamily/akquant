@@ -858,3 +858,93 @@ def test_python_rule_check_matches_engine_outcome(symbol: str, quantity: float) 
         assert status == "rejected", f"{symbol} {quantity}: {status}"
         reject_reason = str(result.orders_df.iloc[0]["reject_reason"] or "")
         assert "quantity rule" in reject_reason.lower(), reject_reason
+
+
+@pytest.mark.parametrize("symbol", ["600519.SH", "300750.SZ"])
+@pytest.mark.parametrize(
+    "position, quantity, allowed",
+    [
+        (79, 79, True),
+        (121, 121, True),
+        (179, 179, True),
+        (179, 79, True),
+        (279, 179, True),
+        (179, 100, True),
+        (200, 79, False),
+        (79, 39, False),
+        (79, 179, False),
+        (0, 79, False),
+        (-79, 79, False),
+        (79.5, 79.5, False),
+    ],
+)
+def test_odd_lot_sell_precheck(
+    symbol: str, position: float, quantity: float, allowed: bool
+) -> None:
+    """回测与实盘共用的预检应使用扣除在途平仓单后的可平持仓."""
+    from akquant.strategy_trading_api import (
+        _sim_pre_trade_reject_reason,
+        quantity_rule_reject_reason,
+    )
+
+    rule = CNStockBoardRules().resolve_rule(symbol)
+    strategy = SimpleNamespace(
+        board_rules=CNStockBoardRules(),
+        _instrument_snapshots={symbol: rule},
+        execution=SimpleNamespace(
+            get_closable_position=lambda _: position,
+            get_position=lambda _: 200,
+        ),
+    )
+    reason = quantity_rule_reject_reason(strategy, "sell", symbol, quantity)
+    assert (reason is None) == allowed
+    assert (
+        _sim_pre_trade_reject_reason(
+            strategy, "sell", symbol, quantity, None, None, None, "auto", False, None
+        )
+        is None
+    ) == allowed
+    assert _sim_pre_trade_reject_reason(
+        strategy, "sell", symbol, 79, None, None, None, "open", False, None
+    )
+    assert quantity_rule_reject_reason(
+        strategy, "sell", symbol, 79, position_effect="open"
+    )
+    assert quantity_rule_reject_reason(strategy, "buy", symbol, 79)
+
+
+def test_odd_lot_exemption_requires_position_and_opt_in() -> None:
+    """未知持仓、显式禁用豁免或小数步长不应放宽校验."""
+    rule = CNStockBoardRules().resolve_rule("600519.SH")
+    assert quantity_rule_violation(rule, "sell", 79)
+    strict = InstrumentRule(
+        min_quantity=100, quantity_step=100, sell_odd_lot_exempt=False
+    )
+    assert quantity_rule_violation(strict, "sell", 179, position_quantity=179)
+    fractional = InstrumentRule(quantity_step=0.1)
+    assert quantity_rule_violation(fractional, "sell", 0.15, position_quantity=0.15)
+
+
+def test_odd_lot_precheck_preserves_custom_rules_and_unknown_closable() -> None:
+    """不放宽通用自定义步长、禁用豁免的覆盖规则或未知可平持仓."""
+    from akquant.strategy_trading_api import quantity_rule_reject_reason
+
+    symbol = "600519.SH"
+    rule = InstrumentRule(min_quantity=100, quantity_step=100)
+    strategy = SimpleNamespace(
+        board_rules=None,
+        _instrument_snapshots={symbol: rule},
+        execution=SimpleNamespace(get_closable_position=lambda _: 79),
+    )
+    assert quantity_rule_reject_reason(strategy, "sell", symbol, 79)
+    strategy.board_rules = CNStockBoardRules(
+        overrides={
+            symbol: InstrumentRule(
+                min_quantity=100, quantity_step=100, sell_odd_lot_exempt=False
+            )
+        }
+    )
+    assert quantity_rule_reject_reason(strategy, "sell", symbol, 79)
+    strategy.board_rules = CNStockBoardRules()
+    strategy.execution = SimpleNamespace(get_position=lambda _: 79)
+    assert quantity_rule_reject_reason(strategy, "sell", symbol, 79)

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A 股主板/创业板零股卖出（#542）**：启用 `CNStockBoardRules` 后允许一次卖出全部零股余额（含一次清仓）；买入、开仓卖单及未满足零股条件的卖出仍按原数量规则校验。
+
 ## [0.4.33] - 2026-12-22
 
 ### Changed

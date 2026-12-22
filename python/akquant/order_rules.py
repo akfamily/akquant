@@ -114,16 +114,19 @@ def quantity_rule_violation(
     quantity: float,
     *,
     lot_size: Optional[float] = None,
+    position_quantity: Optional[float] = None,
 ) -> Optional[str]:
     """检查一笔委托是否违反数量规则, 违反时返回拒单原因(含 ``quantity rule``).
 
     买入: 数量不得小于 ``min_quantity``, 且 ``(数量 - min_quantity)`` 须为
     ``quantity_step`` 的整数倍. 卖出: 默认豁免最低数量(零股一次性卖出), 只检查
-    递增单位. 未设置的字段回落到 ``lot_size``; 两者都拿不到时不做校验.
+    递增单位. 已知可平持仓时, 可一次卖出全部零股, 使剩余持仓为零或整手.
+    未设置的字段回落到 ``lot_size``; 两者都拿不到时不做校验.
 
     :param rule: 数量规则.
     :param side: ``"buy"`` 或 ``"sell"``.
     :param quantity: 委托数量(正数).
+    :param position_quantity: 可平多头持仓, 未提供时仍严格检查步长.
     :param lot_size: 缺省回落用的最小交易单位.
     :return: 拒单原因; 合法时为 ``None``.
     """
@@ -150,6 +153,22 @@ def quantity_rule_violation(
         base = min_q if min_q is not None else Decimal(0)
         remainder = (qty - base) % step
         if remainder != 0:
+            # 仅对整数股一次卖完零股余额的情形豁免, 不放宽小数单位的精度限制.
+            if (
+                side == "sell"
+                and rule.sell_odd_lot_exempt
+                and step > 1
+                and step == step.to_integral_value()
+                and qty > 0
+                and qty == qty.to_integral_value()
+            ):
+                position = _to_decimal(position_quantity)
+                if (
+                    position is not None
+                    and qty <= position
+                    and (position - qty) % step == 0
+                ):
+                    return None
             return (
                 f"Order quantity {quantity} violates quantity rule: "
                 f"not aligned to quantity step {step:f} "

@@ -636,12 +636,14 @@ class BrokerOrderSubmitter:
         return trade_state_reject_reason(state)
 
     def _quantity_rule_reject_reason(
-        self, side: str, symbol: str, quantity: float
+        self, side: str, symbol: str, quantity: float, *, position_effect: str = "auto"
     ) -> str | None:
         """按标的的申报数量规则(min_quantity / quantity_step)预检, 合法返回 None."""
         from ..strategy_trading_api import quantity_rule_reject_reason
 
-        return quantity_rule_reject_reason(self._strategy, side, symbol, quantity)
+        return quantity_rule_reject_reason(
+            self._strategy, side, symbol, quantity, position_effect=position_effect
+        )
 
     def _run_pre_trade_checks(
         self,
@@ -668,7 +670,9 @@ class BrokerOrderSubmitter:
         state_reason = self._trade_state_reject_reason(symbol)
         if state_reason is not None:
             return state_reason
-        rule_reason = self._quantity_rule_reject_reason(side, symbol, quantity)
+        rule_reason = self._quantity_rule_reject_reason(
+            side, symbol, quantity, position_effect=position_effect
+        )
         if rule_reason is not None:
             return rule_reason
         checks = getattr(self._strategy, "_framework_pre_trade_checks", None)

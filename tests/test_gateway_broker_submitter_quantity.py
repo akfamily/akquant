@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 from akquant.gateway.broker_models import BrokerCapability, UnifiedOrderRequest
 from akquant.gateway.order_submitter import BrokerOrderSubmitter
+from akquant.order_rules import CNStockBoardRules
 from akquant.sizer import FixedSize, PercentSizer
 
 
@@ -34,6 +35,7 @@ class _Strategy:
     _owner_strategy_id = "_default"
     broker_ready = True
     ctx = None
+    board_rules: Any = None
 
     def __init__(
         self,
@@ -229,3 +231,39 @@ def test_explicit_buy_quantity_not_rounded() -> None:
         symbol="600000.SH", side="Buy", price=10.0, quantity=1050
     )
     assert [r.quantity for r in captured] == [1050.0]
+
+
+@pytest.mark.parametrize(
+    "position, quantity, effect, allowed",
+    [
+        (79, 79, "auto", True),
+        (179, 79, "auto", True),
+        (200, 79, "auto", False),
+        (79, 39, "auto", False),
+        (79, 79, "open", False),
+    ],
+)
+def test_board_rule_odd_lot_sell_before_broker_submission(
+    position: float, quantity: float, effect: str, allowed: bool
+) -> None:
+    """仅合法零股卖出可到达测试柜台; 显式开仓不豁免."""
+
+    class _OddLotExecution(_Execution):
+        def get_closable_position(self, symbol: str | None = None) -> float:
+            return position
+
+    symbol = "600000.SH"
+    captured: list[UnifiedOrderRequest] = []
+    strategy = _Strategy(execution=_OddLotExecution(available=position))
+    strategy.board_rules = CNStockBoardRules()
+    strategy._instrument_snapshots = {symbol: strategy.board_rules.resolve_rule(symbol)}
+    cap = BrokerCapability(
+        broker_name="test",
+        position_effect=True,
+        supports_short_sell=True,
+        supported_position_effects=("auto", "open", "close"),
+    )
+    _submitter(strategy, captured, cap).submit_order(
+        symbol=symbol, side="Sell", quantity=quantity, position_effect=effect
+    )
+    assert [req.quantity for req in captured] == ([quantity] if allowed else [])
