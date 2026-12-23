@@ -39,6 +39,18 @@ def test_search_truncates_and_validates() -> None:
         search_api("buy", limit=0)
 
 
+def test_search_kind_filter() -> None:
+    """Kind 限定条目类型; 未知或空白 kind 报错."""
+    out = search_api("buy", limit=100, kind="method")
+    assert out["results"]
+    assert all(r["kind"] == "method" for r in out["results"])
+    assert "Strategy.buy" in [r["name"] for r in out["results"]]
+    with pytest.raises(ServiceError, match="kind"):
+        search_api("buy", kind="nope")
+    with pytest.raises(ServiceError):
+        search_api("buy", kind="  ")
+
+
 def test_get_api_shapes() -> None:
     """函数、方法、参数三类条目都有签名与文档."""
     rb = get_api("run_backtest")
