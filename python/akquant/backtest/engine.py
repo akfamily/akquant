@@ -7537,9 +7537,9 @@ def run_from_checkpoint(
         或存档来自 ``simulate_ticks=True`` 的回测时报 ``ValueError``
     :param pre_trade_checks: 下单前检查，与 ``run_backtest`` 同义。存档里不保存：
         续跑时需重新传入，不传则续跑段没有检查
-    :param board_rules: 已删除，传非 ``None`` 抛 ``TypeError``；完整续跑规则见
-        Task 8（改用 ``market_rules=MarketRulesConfig(state_provider=...,
-        rule_tables=[CNStockRules()])``）
+    :param board_rules: 已删除，传非 ``None`` 抛 ``TypeError``；请改用
+        ``market_rules=MarketRulesConfig(state_provider=...,
+        rule_tables=[CNStockRules()])``
     :param stop_flag: 可编程停止标志，与 ``run_backtest`` 同义
     """
     import os
