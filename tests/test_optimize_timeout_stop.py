@@ -136,7 +136,10 @@ def test_grid_timeout_does_not_pile_up_threads(monkeypatch: pytest.MonkeyPatch) 
                 symbols=["600000.SH"],
                 initial_cash=100000.0,
                 max_workers=1,
-                timeout=0.3,
+                # 4 组各跑 timeout 秒，累计要明显短于单轮耗时（约 1 秒），末尾的
+                # seen < total 才不随机器速度翻转：取 0.3 时累计 1.2 秒，已压在
+                # 单轮耗时上（本机约 90%，CI 实测超过一整轮）。
+                timeout=0.1,
                 max_tasks_per_child=1,
                 raise_on_all_failed=False,
                 show_progress=False,

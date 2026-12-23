@@ -7,12 +7,24 @@ on:
     tags:
       - 'v*.*.*'
   pull_request:
+    # labeled: 给 PR 打 ci:macos 标签后才触发 macOS job（GitHub macOS runner 资源紧张）
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
+    inputs:
+      run_macos:
+        description: 'Run the macOS job (limited GitHub macOS runner pool)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
-# tag 构建并发布 wheel；push main 用同样的编译参数完整构建一遍但不上传，
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# tag 构建并发布 wheel；push main 用同样的编译参数完整构建 Linux / Windows 但不含 macOS，
 # 只为把 sccache 写进 main 作用域——tag 运行读不到别的 tag 写的缓存，
 # 只能读当前 ref 和默认分支的。两者编译参数必须一致，否则缓存键对不上。
 env:
@@ -223,9 +235,18 @@ jobs:
           name: wheels-windows-${{ matrix.target }}
           path: dist
 
+  # macOS runner 池小、排队慢：普通 PR 与 push main 不再申请 macOS runner。
+  # 只在 tag 发布、PR 打 ci:macos 标签或 workflow_dispatch(run_macos) 时运行。
+  # main 上的 sccache 预热因此取消；需要时在发版前手动 dispatch 预热。
   macos:
     runs-on: macos-latest
     needs: check-release
+    timeout-minutes: 90
+    if: >-
+      startsWith(github.ref, 'refs/tags/') ||
+      (github.event_name == 'pull_request' &&
+       contains(github.event.pull_request.labels.*.name, 'ci:macos')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.run_macos)
     strategy:
       matrix:
         target: [aarch64]

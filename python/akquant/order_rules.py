@@ -21,9 +21,15 @@ __all__ = [
     "resolve_trade_state",
     "trade_state_reject_reason",
     "derive_price_limits",
+    "normalize_order_side",
+    "normalize_position_effect",
     "quantity_rule_violation",
     "quantity_rule_from_snapshot",
+    "resolve_legal_quantity",
 ]
+
+_VALID_ORDER_SIDES = ("buy", "sell")
+_VALID_POSITION_EFFECTS = ("auto", "open", "close", "close_today", "close_yesterday")
 
 
 @dataclass(frozen=True)
@@ -57,8 +63,8 @@ class InstrumentRule:
 
     :param min_quantity: 单笔委托最小数量(买入侧生效); ``None`` 表示未设置.
     :param quantity_step: 数量递增单位(可为小数); ``None`` 表示未设置.
-    :param sell_odd_lot_exempt: 卖出是否豁免最低数量约束(默认豁免, 剩余零股可一次性
-        卖出).
+    :param sell_odd_lot_exempt: 卖出是否豁免最低量与整手约束(默认豁免). 豁免整手时
+        仅允许一次性卖出零股余额, 使剩余持仓为 0 或整手; 显式开仓卖单不豁免.
     :param trade_state: 该标的当日的交易状态; ``None`` 表示无状态约束.
     """
 
@@ -108,39 +114,110 @@ def _to_decimal(value: Optional[Union[float, Decimal]]) -> Optional[Decimal]:
     return decimal_value
 
 
+def normalize_order_side(side: Any) -> str:
+    """把买卖方向归一为规范小写 ``"buy"`` / ``"sell"``.
+
+    兼容 ``"Buy"`` / ``"Sell"``、``OrderSide`` 枚举; 其他值抛 ``ValueError``,
+    不再把未知方向静默当成买入.
+    """
+    if isinstance(side, str):
+        value = side.strip().lower()
+    else:
+        value = str(side).split(".")[-1].strip().lower()
+    if value not in _VALID_ORDER_SIDES:
+        raise ValueError(f"side must be one of {_VALID_ORDER_SIDES}, got {side!r}")
+    return value
+
+
+def normalize_position_effect(position_effect: Any) -> str:
+    """把仓位效应归一为规范小写; ``None`` 视为 ``"auto"``."""
+    if position_effect is None:
+        return "auto"
+    if isinstance(position_effect, str):
+        value = position_effect.strip().lower()
+    else:
+        value = str(position_effect).split(".")[-1].strip().lower()
+    if value not in _VALID_POSITION_EFFECTS:
+        raise ValueError(
+            f"position_effect must be one of {_VALID_POSITION_EFFECTS}, "
+            f"got {position_effect!r}"
+        )
+    return value
+
+
+def _quantity_bounds(
+    rule: InstrumentRule,
+    side: str,
+    position_effect: str,
+    fallback: Optional[Decimal],
+) -> Tuple[Optional[Decimal], Optional[Decimal], bool]:
+    """解析生效的最低量、步长与是否适用零股豁免(返回 ``(min_q, step, allow)``)."""
+    # 买入与显式开仓卖单走严格口径; 减仓卖出按 sell_odd_lot_exempt 决定是否豁免
+    opening = side == "buy" or position_effect == "open"
+    if opening:
+        min_q = _to_decimal(rule.min_quantity) or fallback
+        step = _to_decimal(rule.quantity_step) or fallback
+        return min_q, step, False
+    allow = bool(rule.sell_odd_lot_exempt)
+    min_q = None if allow else (_to_decimal(rule.min_quantity) or fallback)
+    step = _to_decimal(rule.quantity_step)
+    if min_q is not None and step is None:
+        step = min_q
+    return min_q, step, allow
+
+
+def _odd_lot_close_allowed(
+    step: Optional[Decimal], qty: Decimal, closable: Optional[float]
+) -> bool:
+    """卖出零股余额是否合法: 剩余持仓为 0 或整手.
+
+    仅适用于整数股与整数步长; 可平持仓未知(``None`` / 非法值)时交给柜台裁决,
+    不在这里拦截.
+    """
+    if step is None or step <= Decimal(1) or step != step.to_integral_value():
+        return False
+    if qty <= 0 or qty != qty.to_integral_value():
+        return False
+    if closable is None:
+        return True
+    position = _to_decimal(closable)
+    if position is None:
+        return True
+    return qty <= position and (position - qty) % step == 0
+
+
 def quantity_rule_violation(
     rule: InstrumentRule,
     side: str,
     quantity: float,
     *,
     lot_size: Optional[float] = None,
+    closable_quantity: Optional[float] = None,
+    position_effect: str = "auto",
 ) -> Optional[str]:
     """检查一笔委托是否违反数量规则, 违反时返回拒单原因(含 ``quantity rule``).
 
-    买入: 数量不得小于 ``min_quantity``, 且 ``(数量 - min_quantity)`` 须为
-    ``quantity_step`` 的整数倍. 卖出: 默认豁免最低数量(零股一次性卖出), 只检查
-    递增单位. 未设置的字段回落到 ``lot_size``; 两者都拿不到时不做校验.
+    买入与显式开仓卖单: 数量不得小于 ``min_quantity``, 且 ``(数量 - min_quantity)``
+    须为 ``quantity_step`` 的整数倍. 减仓卖出(``auto`` / ``close`` 等): 默认豁免
+    最低数量; 已知可平持仓时, 可一次卖出全部零股, 使剩余持仓为零或整手.
+    未设置的字段回落到 ``lot_size``; 两者都拿不到时不做校验.
 
     :param rule: 数量规则.
-    :param side: ``"buy"`` 或 ``"sell"``.
+    :param side: ``"buy"`` 或 ``"sell"`` (兼容 ``"Buy"`` / ``"Sell"`` 与枚举).
     :param quantity: 委托数量(正数).
     :param lot_size: 缺省回落用的最小交易单位.
+    :param closable_quantity: 可平持仓(扣除在途减仓单); ``None`` 表示未知, 零股
+        卖单交给柜台裁决.
+    :param position_effect: ``"auto"`` / ``"open"`` / ``"close"`` 等仓位效应.
     :return: 拒单原因; 合法时为 ``None``.
     """
+    normalized_side = normalize_order_side(side)
+    effect = normalize_position_effect(position_effect)
     qty = _to_decimal(quantity)
     if qty is None:
         return f"Order quantity {quantity} violates quantity rule: invalid quantity"
     fallback = _to_decimal(lot_size) if lot_size is not None else None
-    if side == "sell":
-        # 卖出不施加最低买入量; 剩余零股可一次性卖出, 只在显式设置步长时校验递增单位
-        if rule.sell_odd_lot_exempt:
-            min_q = None
-        else:
-            min_q = _to_decimal(rule.min_quantity) or fallback
-        step = _to_decimal(rule.quantity_step)
-    else:
-        min_q = _to_decimal(rule.min_quantity) or fallback
-        step = _to_decimal(rule.quantity_step) or fallback
+    min_q, step, allow = _quantity_bounds(rule, normalized_side, effect, fallback)
     if min_q is not None and qty < min_q:
         return (
             f"Order quantity {quantity} violates quantity rule: "
@@ -150,6 +227,8 @@ def quantity_rule_violation(
         base = min_q if min_q is not None else Decimal(0)
         remainder = (qty - base) % step
         if remainder != 0:
+            if allow and _odd_lot_close_allowed(step, qty, closable_quantity):
+                return None
             return (
                 f"Order quantity {quantity} violates quantity rule: "
                 f"not aligned to quantity step {step:f} "
@@ -285,39 +364,42 @@ def resolve_board_rules(board_rules: Any) -> Any:
     return board_rules
 
 
-def round_quantity_to_rule(
-    quantity: float,
-    min_quantity: Optional[float],
-    quantity_step: Optional[float],
+def resolve_legal_quantity(
+    rule: InstrumentRule,
+    side: str,
+    desired: float,
     *,
-    side: str = "buy",
-    sell_odd_lot_exempt: bool = True,
+    lot_size: Optional[float] = None,
+    closable_quantity: Optional[float] = None,
+    position_effect: str = "auto",
 ) -> float:
-    """把数量向下取整到规则允许的最大合法值(不足最低量时返回 0).
+    """返回不超过 ``desired`` 的最大合法数量(无合法数量时返回 0).
 
-    口径与 :func:`quantity_rule_violation` 一致: 买入合法数量为
-    ``min + k * step``; 卖出在豁免最低量时按 ``step`` 向下取整.
+    与 :func:`quantity_rule_violation` 共用同一判定: 数量本身就是合法零股卖出时
+    原样返回, 否则按最低量 / 步长向下取整.
     """
-    qty = _to_decimal(quantity)
+    normalized_side = normalize_order_side(side)
+    effect = normalize_position_effect(position_effect)
+    qty = _to_decimal(desired)
     if qty is None or qty <= 0:
         return 0.0
-    min_q = _to_decimal(min_quantity)
-    step = _to_decimal(quantity_step)
+    fallback = _to_decimal(lot_size) if lot_size is not None else None
+    min_q, step, allow = _quantity_bounds(rule, normalized_side, effect, fallback)
     if step is not None and step <= 0:
         step = None
-    if side == "sell" and sell_odd_lot_exempt:
-        min_q = None
-    if min_q is not None and step is None:
-        step = min_q
+    if min_q is not None and qty < min_q:
+        return 0.0
     if step is None:
-        return float(qty) if min_q is None else 0.0
-    if min_q is not None:
-        if qty < min_q:
-            return 0.0
-        steps = ((qty - min_q) / step).to_integral_value(rounding=ROUND_FLOOR)
-        return float(min_q + steps * step)
-    steps = (qty / step).to_integral_value(rounding=ROUND_FLOOR)
-    return float(steps * step)
+        return float(qty)
+    base = min_q if min_q is not None else Decimal(0)
+    if (qty - base) % step == 0:
+        return float(qty)
+    if allow and _odd_lot_close_allowed(step, qty, closable_quantity):
+        return float(qty)
+    steps = ((qty - base) / step).to_integral_value(rounding=ROUND_FLOOR)
+    if steps <= 0:
+        return float(base) if base > 0 and qty >= base else 0.0
+    return float(base + steps * step)
 
 
 def _round_to_tick(value: Decimal, tick_size: Decimal) -> Decimal:

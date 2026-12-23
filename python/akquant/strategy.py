@@ -285,6 +285,7 @@ class InstrumentSnapshot:
     settlement_type: Optional[InstrumentSettlementMode] = None
     settlement_price: Optional[float] = None
     static_attrs: Dict[str, InstrumentStaticValue] = field(default_factory=dict)
+    sell_odd_lot_exempt: bool = True
 
 
 def _finalize_param_model(model_cls: type, *, module_name: str, name: str) -> type:

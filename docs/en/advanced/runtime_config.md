@@ -240,7 +240,7 @@ Pass `board_rules="cn_stock"` to `run_backtest`, `run_live`, or `run_from_checkp
 - STAR Market (`688` / `689`): minimum 200 shares, step 1
 - Beijing Stock Exchange (`920`, and legacy 6-digit codes starting with `4` / `8`): minimum 100 shares, step 1
 
-Sells are exempt from the minimum buy quantity (odd lots can be sold in one order). A custom rule object implementing `resolve_rule(symbol, timestamp)` or `CNStockBoardRules(overrides=..., state_provider=..., strict=...)` can be passed instead; explicit `InstrumentConfig.min_quantity` / `quantity_step` take precedence over the preset. Rejected orders are counted under the `Quantity Rule` category.
+Reducing sells (`auto` / `close`) are exempt from the minimum buy quantity, and an odd-lot sell may sell the entire odd-lot remainder when the remaining position becomes zero or a round lot (e.g. holding 179 shares may sell 79, 100, or 179); if the closable position is unknown the order is left to the broker. Explicit opening sells (`position_effect="open"` / `short`) follow the strict buy-side minimum and step checks. A custom rule object implementing `resolve_rule(symbol, timestamp)` or `CNStockBoardRules(overrides=..., state_provider=..., strict=...)` can be passed instead; explicit `InstrumentConfig.min_quantity` / `quantity_step` take precedence over the preset. Rejected orders are counted under the `Quantity Rule` category.
 
 For per-trading-day state such as suspensions, pass a `state_provider(symbol, timestamp) -> TradeState | None`. Returning `TradeState(tradeable=False, reason=...)` rejects new orders for that day in pre-trade checks (classified as `Trade State`); returning `None` allows orders unless `strict=True`. The framework does not bundle historical ST or suspension schedules.
 

@@ -46,7 +46,7 @@ mod tests {
     use super::*;
     use crate::model::{
         ExecutionPolicyCore, Instrument, InstrumentEnum, OrderSide, OrderStatus, OrderType,
-        PriceBasis, StockInstrument, TemporalPolicy, TimeInForce,
+        PositionEffect, PriceBasis, StockInstrument, TemporalPolicy, TimeInForce,
     };
     use rust_decimal::Decimal;
     use rust_decimal_macros::dec;
@@ -144,6 +144,67 @@ mod tests {
         let ctx = tick_ctx(&event, &instr);
         matcher.match_order(&mut order, &ctx);
         assert_ne!(order.status, OrderStatus::Rejected);
+    }
+
+    #[test]
+    fn test_open_sell_rejects_quantity_below_lot_size() {
+        let matcher = StockMatcher::default();
+        let instr = create_instrument();
+        let mut order = create_order(OrderSide::Sell, OrderType::Limit, Some(dec!(2.83)), None);
+        order.position_effect = PositionEffect::Open;
+        order.quantity = dec!(50);
+        let event = Event::Tick(create_tick(dec!(2.83), 100));
+        let ctx = tick_ctx(&event, &instr);
+        matcher.match_order(&mut order, &ctx);
+        assert_eq!(order.status, OrderStatus::Rejected);
+        assert!(order.reject_reason.contains("multiple of lot size"));
+    }
+
+    #[test]
+    fn test_open_sell_accepts_aligned_quantity() {
+        let matcher = StockMatcher::default();
+        let instr = create_instrument();
+        let mut order = create_order(OrderSide::Sell, OrderType::Limit, Some(dec!(2.83)), None);
+        order.position_effect = PositionEffect::Open;
+        order.quantity = dec!(100);
+        let event = Event::Tick(create_tick(dec!(2.83), 100));
+        let ctx = tick_ctx(&event, &instr);
+        matcher.match_order(&mut order, &ctx);
+        assert_ne!(order.status, OrderStatus::Rejected);
+    }
+
+    #[test]
+    fn test_reducing_sell_skips_quantity_rule() {
+        let matcher = StockMatcher::default();
+        let instr = create_instrument();
+        for effect in [PositionEffect::Auto, PositionEffect::Close] {
+            let mut order =
+                create_order(OrderSide::Sell, OrderType::Limit, Some(dec!(2.83)), None);
+            order.position_effect = effect;
+            order.quantity = dec!(50);
+            let event = Event::Tick(create_tick(dec!(2.83), 100));
+            let ctx = tick_ctx(&event, &instr);
+            matcher.match_order(&mut order, &ctx);
+            assert_ne!(order.status, OrderStatus::Rejected);
+        }
+    }
+
+    #[test]
+    fn test_open_sell_rejects_below_explicit_min_quantity() {
+        let matcher = StockMatcher::default();
+        let mut instr = create_instrument();
+        if let InstrumentEnum::Stock(ref mut stock) = instr.inner {
+            stock.min_quantity = Some(dec!(200));
+            stock.quantity_step = Some(dec!(1));
+        }
+        let mut order = create_order(OrderSide::Sell, OrderType::Limit, Some(dec!(2.83)), None);
+        order.position_effect = PositionEffect::Open;
+        order.quantity = dec!(100);
+        let event = Event::Tick(create_tick(dec!(2.83), 100));
+        let ctx = tick_ctx(&event, &instr);
+        matcher.match_order(&mut order, &ctx);
+        assert_eq!(order.status, OrderStatus::Rejected);
+        assert!(order.reject_reason.contains("below minimum quantity"));
     }
 
     #[test]
