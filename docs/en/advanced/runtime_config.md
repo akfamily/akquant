@@ -245,3 +245,15 @@ Reducing sells (`auto` / `close`) are exempt from the minimum buy quantity, and 
 For per-trading-day state such as suspensions, pass a `state_provider(symbol, timestamp) -> TradeState | None`. Returning `TradeState(tradeable=False, reason=...)` rejects new orders for that day in pre-trade checks (classified as `Trade State`); returning `None` allows orders unless `strict=True`. The framework does not bundle historical ST or suspension schedules.
 
 When `board_rules` is combined with `ChinaStockConfig(enforce_price_limit=True)` and the input data (DataFrame or `{symbol: DataFrame}`) lacks `limit_up` / `limit_down` columns, `run_backtest` derives them from the previous close and the day's `TradeState.price_limit_pct` (`round(prev_close x (1 +/- pct))`, rounded to `tick_size`) and only fills missing cells. This derivation is backtest-only: `run_live` does not derive limit columns, and `List[Bar]` input is not covered.
+
+## 13. Per-Instrument Trading Rules Audit (`instrument_rules`)
+
+`run_backtest` / `run_from_checkpoint` write each instrument's resolved rules to `result.resolved_config["instrument_rules"]`, which contains `default_sellable_after_days`, `default_source`, and `instruments` (keyed by symbol). Each entry in `instruments` records the full resolved spec:
+
+- `identity`: market, exchange, board and other identity fields;
+- `contract`: tick size, lot size, multiplier and other contract specs;
+- `trading`: T+N, price-limit ratio, margin ratio and validation flags;
+- `cost` / `execution`: cost and execution preferences;
+- `sources` / `rule_ids` / `rule_version`: per-field source, matched rule IDs and rule-table version.
+
+`price_limit_pct` source priority: explicit instrument config > daily trade state > effective-date rule table > none.

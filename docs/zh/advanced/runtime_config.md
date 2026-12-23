@@ -237,3 +237,15 @@ result = run_backtest(
 ```
 
 如果你已有明确的券商实盘参数，建议直接显式传入 `commission_rate`、`slippage`、`lot_size` 等字段，作为最终基线。
+
+## 12. 品种级交易规则审计（instrument_rules）
+
+`run_backtest` / `run_from_checkpoint` 把每个品种解析后的规则写入 `result.resolved_config["instrument_rules"]`，由 `default_sellable_after_days`、`default_source` 与 `instruments`（按代码索引）组成。`instruments` 按品种记录解析后的完整规格：
+
+- `identity`：市场、交易所、板块等身份字段；
+- `contract`：tick、lot、乘数等合约规格；
+- `trading`：T+N、涨跌停比例、保证金、校验开关；
+- `cost` / `execution`：成本与执行偏好；
+- `sources` / `rule_ids` / `rule_version`：每个字段的来源、命中的规则与规则表版本。
+
+`price_limit_pct` 的来源优先级为：显式品种配置 > 每日交易状态 > 生效日期规则表 > 无。

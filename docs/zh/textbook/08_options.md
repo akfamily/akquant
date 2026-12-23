@@ -287,7 +287,7 @@ $$ Margin = \text{权利金} + \max(12\% \times S - \text{虚值额}, 7\% \times
 
 **会话收尾补结算**：如果数据在到期日盘中结束（没有到达收盘，当日日终结算不会发生），会话结束时会对到期日不晚于最后交易日的持仓补跑一次到期结算；数据到达收盘时，到期结算已在当日日终结算中完成，不会重复。补结算对期权与期货 / 股票都覆盖，结果计入最终权益，并触发 `on_expiry` 与流式 `expiry` 事件（即使回测通过 checkpoint 拆分运行也不会丢失）；broker 实盘不做补结算（到期由柜台处理），但 `run_live` 的 paper/replay 会话结束时同样会补结算（若在到期日当天停止，用的是当时已知的最新价而非真正的到期日收盘价）。
 
-**已知限制**：到期一律按现金结算内在价值近似，不做实物交割，也不支持主动行权；`run_from_checkpoint` 若第二阶段调用完全不传 `instruments`，第一阶段仅由数据键重新登记的期权会被判定为 STOCK；期货市场规则（`ChinaFuturesConfig`、期货前缀费率规则）续跑时仍不会重新下发（交易时段 `sessions` 与 `trading_calendar` 已随存档保存，续跑沿用）；续跑沿用存档 `instrument_rules` 中每个品种的 `sellable_after_days`（存档无此字段时按市场/资产类别默认解析，旧 `t_plus_one` 字段不再读取）；到期平仓合成成交的 `mae`/`mfe` 恒为 0（未回放持仓期内价格历史）。
+**已知限制**：到期一律按现金结算内在价值近似，不做实物交割，也不支持主动行权；`run_from_checkpoint` 若第二阶段调用完全不传 `instruments`，第一阶段仅由数据键重新登记的期权会被判定为 STOCK；期货市场规则（`ChinaFuturesConfig`、期货前缀费率规则）续跑时仍不会重新下发（交易时段 `sessions` 与 `trading_calendar` 已随存档保存，续跑沿用）；续跑沿用存档 `instrument_rules["instruments"]` 中每个品种的 `sellable_after_days`（存档无此字段时按市场/资产类别默认解析，旧 `t_plus_one` 字段不再读取）；到期平仓合成成交的 `mae`/`mfe` 恒为 0（未回放持仓期内价格历史）。
 
 ## 8.9 波动率套利 (Volatility Arbitrage)
 
