@@ -73,6 +73,9 @@ from ..order_rules import derive_price_limits, resolve_board_rules
 from ..params import unknown_param_message
 from ..pre_trade import PreTradeCheck, validate_pre_trade_checks
 from ..risk import apply_risk_config
+from ..rules.models import UNSET, InstrumentSpec, RuleSource
+from ..rules.resolver import resolve_instrument_spec
+from ..rules.tables.cn_stock import CNStockPriceLimitTable
 from ..schema import COLUMN_ALIASES
 from ..sessions_config import (
     SessionsArg,
@@ -6585,7 +6588,8 @@ def run_backtest(
         return best_template
 
     instrument_snapshots: Dict[str, InstrumentSnapshot] = {}
-    instrument_rules: Dict[str, InstrumentTradingRule] = {}
+    instrument_specs: Dict[str, InstrumentSpec] = {}
+    price_limit_table = CNStockPriceLimitTable()
 
     for sym in symbols:
         # Priority: Pre-built Instrument > Config > Default
@@ -6594,26 +6598,36 @@ def run_backtest(
             prebuilt_asset = _asset_type_to_upper_name(
                 getattr(prebuilt, "asset_type", "")
             )
-            prebuilt_rule = resolve_instrument_rule(
+            prebuilt_spec = resolve_instrument_spec(
                 sym,
                 prebuilt_asset,
-                explicit=getattr(prebuilt, "sellable_after_days", None),
                 market=getattr(prebuilt, "market", None),
-                default_override=default_override,
+                board=getattr(prebuilt, "board", None),
+                tick_size=getattr(prebuilt, "tick_size", UNSET),
+                lot_size=getattr(prebuilt, "lot_size", UNSET),
+                multiplier=getattr(prebuilt, "multiplier", UNSET),
+                margin_ratio=getattr(prebuilt, "margin_ratio", UNSET),
+                min_quantity=getattr(prebuilt, "min_quantity", UNSET),
+                quantity_step=getattr(prebuilt, "quantity_step", UNSET),
+                sellable_after_days=getattr(prebuilt, "sellable_after_days", None),
+                price_limit_pct=getattr(prebuilt, "price_limit_pct", None),
+                default_sellable_after_days=default_override,
                 timezone=timezone,
-                explicit_source=SOURCE_INSTRUMENT_OBJECT,
+                price_limit_table=price_limit_table,
+                contract_source=RuleSource.INSTRUMENT_OBJECT.value,
+                explicit_sellable_source=SOURCE_INSTRUMENT_OBJECT,
             )
-            instrument_rules[sym] = prebuilt_rule
+            instrument_specs[sym] = prebuilt_spec
             resolved_prebuilt = prebuilt
             if hasattr(prebuilt, "with_sellable_after_days"):
                 resolved_prebuilt = prebuilt.with_sellable_after_days(
-                    prebuilt_rule.sellable_after_days
+                    prebuilt_spec.trading.sellable_after_days
                 )
             engine.add_instrument(resolved_prebuilt)
             instrument_snapshots[sym] = InstrumentSnapshot(
                 symbol=sym,
                 asset_type=prebuilt_asset,
-                sellable_after_days=prebuilt_rule.sellable_after_days,
+                sellable_after_days=prebuilt_spec.trading.sellable_after_days,
                 multiplier=float(getattr(prebuilt, "multiplier", 1.0)),
                 margin_ratio=float(getattr(prebuilt, "margin_ratio", 1.0)),
                 option_margin_model=_option_margin_model_to_upper_name(
@@ -6660,6 +6674,21 @@ def run_backtest(
         # Check specific config
         i_conf = inst_conf_map.get(sym)
         futures_template = _match_futures_template(sym)
+
+        # 申报数量规则: InstrumentConfig 显式值优先于 board_rules 预设
+        p_min_quantity: Optional[float] = (
+            getattr(i_conf, "min_quantity", None) if i_conf is not None else None
+        )
+        p_quantity_step: Optional[float] = (
+            getattr(i_conf, "quantity_step", None) if i_conf is not None else None
+        )
+        if board_rule_resolver is not None:
+            board_rule = board_rule_resolver.resolve_rule(sym, None)
+            if board_rule is not None:
+                if p_min_quantity is None:
+                    p_min_quantity = board_rule.min_quantity
+                if p_quantity_step is None:
+                    p_quantity_step = board_rule.quantity_step
 
         if i_conf:
             p_asset_type = _parse_asset_type(i_conf.asset_type)
@@ -6712,16 +6741,27 @@ def run_backtest(
                 i_conf.settlement_type
             )
             p_settlement_price = i_conf.settlement_price
-            rule = resolve_instrument_rule(
+            spec = resolve_instrument_spec(
                 sym,
                 p_asset_type,
-                explicit=i_conf.sellable_after_days,
                 market=getattr(i_conf, "market", None),
-                default_override=default_override,
+                board=getattr(i_conf, "board", None),
+                tick_size=p_tick,
+                lot_size=p_lot,
+                multiplier=p_multiplier,
+                margin_ratio=p_margin,
+                min_quantity=p_min_quantity,
+                quantity_step=p_quantity_step,
+                sellable_after_days=i_conf.sellable_after_days,
+                price_limit_pct=getattr(i_conf, "price_limit_pct", None),
+                default_sellable_after_days=default_override,
                 timezone=timezone,
+                price_limit_table=price_limit_table,
+                contract_source=RuleSource.INSTRUMENT_CONFIG.value,
+                explicit_sellable_source=SOURCE_INSTRUMENT_CONFIG,
             )
-            instrument_rules[sym] = rule
-            p_sellable_after_days = rule.sellable_after_days
+            instrument_specs[sym] = spec
+            p_sellable_after_days = spec.trading.sellable_after_days
             static_attrs = getattr(i_conf, "static_attrs", {})
             if static_attrs is None:
                 static_attrs = {}
@@ -6774,16 +6814,22 @@ def run_backtest(
                 default_settlement_type
             )
             p_settlement_price = default_settlement_price
-            rule = resolve_instrument_rule(
+            spec = resolve_instrument_spec(
                 sym,
                 p_asset_type,
-                explicit=None,
-                market=None,
-                default_override=default_override,
+                tick_size=p_tick,
+                lot_size=p_lot,
+                multiplier=p_multiplier,
+                margin_ratio=p_margin,
+                min_quantity=p_min_quantity,
+                quantity_step=p_quantity_step,
+                default_sellable_after_days=default_override,
                 timezone=timezone,
+                price_limit_table=price_limit_table,
+                contract_source=RuleSource.FRAMEWORK_DEFAULT.value,
             )
-            instrument_rules[sym] = rule
-            p_sellable_after_days = rule.sellable_after_days
+            instrument_specs[sym] = spec
+            p_sellable_after_days = spec.trading.sellable_after_days
             static_attrs = {}
 
         if p_asset_type != AssetType.Futures:
@@ -6812,21 +6858,6 @@ def run_backtest(
 
         # Ensure lot is float for Rust binding if expected
         p_lot_f: float = float(p_lot)
-
-        # 申报数量规则: InstrumentConfig 显式值优先于 board_rules 预设
-        p_min_quantity: Optional[float] = (
-            getattr(i_conf, "min_quantity", None) if i_conf is not None else None
-        )
-        p_quantity_step: Optional[float] = (
-            getattr(i_conf, "quantity_step", None) if i_conf is not None else None
-        )
-        if board_rule_resolver is not None:
-            rule = board_rule_resolver.resolve_rule(sym, None)
-            if rule is not None:
-                if p_min_quantity is None:
-                    p_min_quantity = rule.min_quantity
-                if p_quantity_step is None:
-                    p_quantity_step = rule.quantity_step
 
         instr = Instrument(
             sym,
@@ -7130,11 +7161,13 @@ def run_backtest(
         history_depth=history_depth,
         resolved_policy=resolved_policy,
         risk_config=current_risk_config,
-        instrument_rules=build_resolved_rules(
-            instrument_rules.values(),
-            default_sellable_after_days=default_override,
-            default_source=default_days_source,
-        ).to_config_dict(),
+        instrument_rules={
+            "default_sellable_after_days": default_override,
+            "default_source": default_days_source,
+            "instruments": {
+                sym: spec.to_dict() for sym, spec in instrument_specs.items()
+            },
+        },
     )
     analyzer_outputs: Dict[str, Dict[str, Any]] = {}
     if analyzer_manager.plugins:
