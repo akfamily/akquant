@@ -2563,8 +2563,17 @@ def _derive_frame_price_limits(
     symbol: str,
     resolver: Any,
     tick_size: float,
+    *,
+    static_price_limit_pct: Optional[float] = None,
+    board: Optional[str] = None,
+    price_limit_table: Optional[Any] = None,
+    timezone: Optional[str] = None,
 ) -> Optional[Tuple[List[Optional[float]], List[Optional[float]]]]:
-    """按单标的行情帧的收盘价推导逐行涨跌停价; 缺收盘价或时间列返回 ``None``."""
+    """按单标的行情帧的收盘价推导逐行涨跌停价; 缺收盘价或时间列返回 ``None``.
+
+    带时区的时间戳先换算到 ``timezone``(交易所时区), 再按交易日推导前收盘;
+    naive 时间戳视为交易所本地时间, 原样使用。
+    """
     cols = resolve_columns(frame)
     close_col = cols.get("close")
     if close_col is None or frame.empty:
@@ -2576,16 +2585,52 @@ def _derive_frame_price_limits(
         if ts_col is None:
             return None
         timestamps = list(pd.to_datetime(frame[ts_col], errors="coerce"))
+    if timezone is not None:
+        normalized: List[Any] = []
+        for ts in timestamps:
+            stamp = pd.Timestamp(ts)
+            if stamp.tzinfo is not None:
+                stamp = stamp.tz_convert(timezone)
+            normalized.append(stamp)
+        timestamps = normalized
     closes = [
         float(v) if pd.notna(v) else None
         for v in pd.to_numeric(frame[close_col], errors="coerce").tolist()
     ]
+    prev_col = cols.get("prev_close") or cols.get("pre_close")
+    if prev_col is None:
+        lower_cols = {str(c).lower(): c for c in frame.columns}
+        prev_col = lower_cols.get("prev_close") or lower_cols.get("pre_close")
+    prev_closes: Optional[List[Optional[float]]] = None
+    if prev_col is not None:
+        prev_closes = [
+            float(v) if pd.notna(v) else None
+            for v in pd.to_numeric(frame[prev_col], errors="coerce").tolist()
+        ]
+
+    def _static_pct(ts: Any) -> Optional[float]:
+        if static_price_limit_pct is not None:
+            return static_price_limit_pct
+        if board is None or price_limit_table is None:
+            return None
+        day = pd.Timestamp(ts).date()
+        entry = price_limit_table.lookup(board, day)
+        return entry.pct if entry is not None else None
+
     # 撮合用时间升序: 先排序计算前收盘, 再映射回原行序
     order = sorted(range(len(timestamps)), key=lambda i: timestamps[i])
     sorted_closes = [closes[i] for i in order]
     sorted_ts = [timestamps[i] for i in order]
     up_sorted, down_sorted = derive_price_limits(
-        sorted_closes, sorted_ts, resolver, symbol, tick_size=tick_size
+        sorted_closes,
+        sorted_ts,
+        resolver,
+        symbol,
+        tick_size=tick_size,
+        prev_closes=(
+            [prev_closes[i] for i in order] if prev_closes is not None else None
+        ),
+        static_price_limit_pct=_static_pct,
     )
     up: List[Optional[float]] = [None] * len(timestamps)
     down: List[Optional[float]] = [None] * len(timestamps)
@@ -2638,20 +2683,25 @@ def _maybe_derive_price_limit_columns(
     stock_config: Optional[ChinaStockConfig],
     symbols: Any,
     config: Any,
+    *,
+    static_price_limit_by_symbol: Optional[Mapping[str, Optional[float]]] = None,
+    price_limit_table: Optional[Any] = None,
+    board_by_symbol: Optional[Mapping[str, Optional[str]]] = None,
 ) -> Any:
-    """行情缺涨跌停列时, 用 ``trade_state.price_limit_pct`` 按前收盘价推导并补齐.
+    """行情缺涨跌停列时, 按显式静态比例、板块规则表或当日状态推导并补齐.
 
-    仅在同时满足: 传了 ``board_rules``、``ChinaStockConfig.enforce_price_limit=True``、
-    输入是 DataFrame 或 ``{symbol: DataFrame}`` 时生效; 已有且非 NaN 的涨跌停单元格
-    保持原值不变; 当日状态未给出 ``price_limit_pct`` 的行保持缺失(撮合层放行).
+    仅在 ``ChinaStockConfig.enforce_price_limit=True`` 且输入是 DataFrame 或
+    ``{symbol: DataFrame}`` 时生效; 已有且非 NaN 的涨跌停单元格保持原值不变;
+    当日状态与静态比例都未给出 ``price_limit_pct`` 的行保持缺失(撮合层放行).
     """
-    if resolver is None or stock_config is None:
+    if stock_config is None:
         return data
     if not stock_config.enforce_price_limit:
         return data
     up_key = stock_config.limit_up_key
     down_key = stock_config.limit_down_key
     tick_map = _tick_size_map_from_config(config)
+    timezone = getattr(config, "timezone", None)
     fallback_symbol = symbols if isinstance(symbols, str) else None
     if isinstance(data, pd.DataFrame):
         cols = resolve_columns(data)
@@ -2661,8 +2711,25 @@ def _maybe_derive_price_limit_columns(
             changed = False
             for sym, group in data.groupby(symbol_col, sort=False):
                 sym_str = str(sym)
+                static_pct = (
+                    static_price_limit_by_symbol.get(sym_str)
+                    if static_price_limit_by_symbol is not None
+                    else None
+                )
+                board = (
+                    board_by_symbol.get(sym_str)
+                    if board_by_symbol is not None
+                    else None
+                )
                 derived = _derive_frame_price_limits(
-                    group, sym_str, resolver, tick_map.get(sym_str, 0.01)
+                    group,
+                    sym_str,
+                    resolver,
+                    tick_map.get(sym_str, 0.01),
+                    static_price_limit_pct=static_pct,
+                    board=board,
+                    price_limit_table=price_limit_table,
+                    timezone=timezone,
                 )
                 filled = None
                 if derived is not None:
@@ -2679,8 +2746,25 @@ def _maybe_derive_price_limit_columns(
             return pd.concat(pieces).sort_index(kind="stable")
         if fallback_symbol is None:
             return data
+        static_pct = (
+            static_price_limit_by_symbol.get(fallback_symbol)
+            if static_price_limit_by_symbol is not None
+            else None
+        )
+        board = (
+            board_by_symbol.get(fallback_symbol)
+            if board_by_symbol is not None
+            else None
+        )
         derived = _derive_frame_price_limits(
-            data, fallback_symbol, resolver, tick_map.get(fallback_symbol, 0.01)
+            data,
+            fallback_symbol,
+            resolver,
+            tick_map.get(fallback_symbol, 0.01),
+            static_price_limit_pct=static_pct,
+            board=board,
+            price_limit_table=price_limit_table,
+            timezone=timezone,
         )
         if derived is None:
             return data
@@ -2692,8 +2776,25 @@ def _maybe_derive_price_limit_columns(
         for sym, item in data.items():
             if isinstance(item, pd.DataFrame):
                 sym_str = str(sym)
+                static_pct = (
+                    static_price_limit_by_symbol.get(sym_str)
+                    if static_price_limit_by_symbol is not None
+                    else None
+                )
+                board = (
+                    board_by_symbol.get(sym_str)
+                    if board_by_symbol is not None
+                    else None
+                )
                 derived = _derive_frame_price_limits(
-                    item, sym_str, resolver, tick_map.get(sym_str, 0.01)
+                    item,
+                    sym_str,
+                    resolver,
+                    tick_map.get(sym_str, 0.01),
+                    static_price_limit_pct=static_pct,
+                    board=board,
+                    price_limit_table=price_limit_table,
+                    timezone=timezone,
                 )
                 filled = None
                 if derived is not None:
@@ -4395,13 +4496,34 @@ def run_backtest(
     frozen_run_info = freeze_run_info(run_info)
     checked_pre_trade_checks = validate_pre_trade_checks(pre_trade_checks)
     board_rule_resolver = resolve_board_rules(board_rules)
-    if board_rule_resolver is not None and config is not None:
+    if (
+        config is not None
+        and config.china_stock is not None
+        and config.china_stock.enforce_price_limit
+    ):
+        static_pct_by_symbol: Dict[str, Optional[float]] = {}
+        board_by_symbol: Dict[str, Optional[str]] = {}
+        if config.instruments_config:
+            inst_items = config.instruments_config
+            if isinstance(inst_items, dict):
+                inst_items = list(inst_items.values())
+            for inst_conf in inst_items:
+                conf_symbol = getattr(inst_conf, "symbol", None)
+                if conf_symbol is None:
+                    continue
+                static_pct_by_symbol[str(conf_symbol)] = getattr(
+                    inst_conf, "price_limit_pct", None
+                )
+                board_by_symbol[str(conf_symbol)] = getattr(inst_conf, "board", None)
         data = _maybe_derive_price_limit_columns(
             data,
             board_rule_resolver,
             config.china_stock,
             symbols,
             config,
+            static_price_limit_by_symbol=static_pct_by_symbol,
+            price_limit_table=CNStockPriceLimitTable(),
+            board_by_symbol=board_by_symbol,
         )
     reject_framework_context_keys(context)
     strategy_config = config.strategy_config if config is not None else None
