@@ -113,8 +113,9 @@ def _resolve_contract_field(
     field: str,
     explicit_source: str,
     sources: Dict[str, str],
+    default_source: str = RuleSource.FRAMEWORK_DEFAULT.value,
 ) -> Tuple[float, str]:
-    """按 显式 > 预设 > 期货模板 > 框架默认 解析合约数值字段并记录来源."""
+    """按 显式 > 预设 > 期货模板 > 默认 解析合约数值字段并记录来源."""
     if explicit is not UNSET and explicit is not None:
         resolved = float(explicit)
         if resolved <= 0:
@@ -133,7 +134,7 @@ def _resolve_contract_field(
             raise ValueError(f"{field} must be > 0, got {template_value!r}")
         sources[field] = RuleSource.RULE_TABLE.value
         return resolved, "template"
-    sources[field] = RuleSource.FRAMEWORK_DEFAULT.value
+    sources[field] = default_source
     return default, "default"
 
 
@@ -247,6 +248,8 @@ def resolve_instrument_spec(
     default_volume_limit_pct: float = 0.0,
     default_round_fill_price: bool = True,
     default_sources: Optional[Mapping[str, str]] = None,
+    default_lot_size: Optional[float] = None,
+    default_lot_source: Optional[str] = None,
 ) -> InstrumentSpec:
     """按显式配置、运行级入参、券商模板、当日状态、规则表与默认值解析品种规则."""
     explicit_defaults_map: Dict[str, Any] = dict(explicit_defaults or {})
@@ -331,14 +334,25 @@ def resolve_instrument_spec(
         sources=sources,
     )
     template_used = template_used or tick_kind == "template"
+    if default_lot_size is not None:
+        default_lot_value = float(default_lot_size)
+        if default_lot_value <= 0:
+            raise ValueError(f"lot_size must be > 0, got {default_lot_size!r}")
+        default_lot_default_source = (
+            default_lot_source or RuleSource.FRAMEWORK_DEFAULT.value
+        )
+    else:
+        default_lot_value = 1.0
+        default_lot_default_source = RuleSource.FRAMEWORK_DEFAULT.value
     resolved_lot, lot_kind = _resolve_contract_field(
         lot_size,
         preset_value=preset_values.get("lot_size"),
         template_value=getattr(futures_template, "lot_size", None),
-        default=1.0,
+        default=default_lot_value,
         field="lot_size",
         explicit_source=contract_source,
         sources=sources,
+        default_source=default_lot_default_source,
     )
     template_used = template_used or lot_kind == "template"
     resolved_multiplier, multiplier_kind = _resolve_contract_field(

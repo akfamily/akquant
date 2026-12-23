@@ -177,6 +177,9 @@ _SCENARIOS: List[Tuple[str, Any, str, Dict[str, Any]]] = [
     # and strategy as ``stock_t1``. The engine must recognise them as daily bars
     # and fill ``timestamp - 24h`` intervals, so NextOpen market orders fill at
     # the next bar's open instead of its close (closing-auction price).
+    # 合成行情沿用 stock_t1 的涨跌停日价格(600000.SH 数字代码能推导 ±10%),
+    # 场景主题是收盘戳而非涨跌停, 关闭拦截以保持第二期冻结的基线;
+    # 多板块涨跌停 golden 场景按 spec 留第三期新增。
     (
         "stock_daily_close_stamp",
         StockT1Strategy,
@@ -187,18 +190,31 @@ _SCENARIOS: List[Tuple[str, Any, str, Dict[str, Any]]] = [
             "min_commission": 5.0,
             "stamp_tax_rate": 0.001,
             "transfer_fee_rate": 0.00002,
+            "enforce_price_limit": False,
         },
     ),
     # A-share template with the stamp tax schedule (rule 2.9.0): daily bars
     # across 2023-08-28 under ``broker_profile="cn_stock_standard"``. The sell
     # filled on 08-25 pays 0.1% stamp tax, the one filled on 08-29 pays 0.05%.
+    # 同 stock_daily_close_stamp: 合成行情按涨跌停日构造, 场景主题是印花税,
+    # 关闭拦截以保持第二期冻结的基线; 多板块涨跌停 golden 场景按 spec 留第三期新增。
     (
         "stock_stamp_tax_schedule",
         StockT1Strategy,
         "stock_stamp_tax_schedule.parquet",
-        {"broker_profile": "cn_stock_standard"},
+        {
+            "broker_profile": "cn_stock_standard",
+            "enforce_price_limit": False,
+        },
     ),
 ]
+
+
+def _market_rules_for(config: Dict[str, Any]) -> MarketRulesConfig:
+    """按场景决定涨跌停拦截: 默认走 ``MarketRulesConfig()``(开启拦截)."""
+    if config.get("enforce_price_limit", True):
+        return MarketRulesConfig()
+    return MarketRulesConfig(enforce_price_limit=False)
 
 
 def _cost_kwargs(config: Dict[str, Any]) -> Dict[str, Any]:
@@ -536,8 +552,7 @@ def run_test(
     bc_config = BacktestConfig(
         strategy_config=StrategyConfig(initial_cash=initial_cash),
         instruments_config=instr_configs,
-        # Golden 场景不覆盖涨跌停: 合成行情可能超出 ±10%, 关闭默认拦截以保持基线
-        market_rules=MarketRulesConfig(enforce_price_limit=False),
+        market_rules=_market_rules_for(config),
     )
 
     # 默认交易制度由资产类别/市场推导; 场景可显式覆盖 default_sellable_after_days.
@@ -603,8 +618,7 @@ def run_stream_consistency_test(
     bc_config = BacktestConfig(
         strategy_config=StrategyConfig(initial_cash=initial_cash),
         instruments_config=instr_configs,
-        # Golden 场景不覆盖涨跌停: 合成行情可能超出 ±10%, 关闭默认拦截以保持基线
-        market_rules=MarketRulesConfig(enforce_price_limit=False),
+        market_rules=_market_rules_for(config),
     )
     run_kwargs: Dict[str, Any] = {
         "data": df,
@@ -699,7 +713,7 @@ def run_simulated_tick_invariance_test(
             initial_cash=config.get("initial_cash", 100000.0)
         ),
         instruments_config=config.get("instruments_config", []),
-        market_rules=MarketRulesConfig(enforce_price_limit=False),
+        market_rules=_market_rules_for(config),
     )
     delivered = {"ticks": 0}
 

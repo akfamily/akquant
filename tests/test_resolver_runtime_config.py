@@ -1,5 +1,6 @@
 from datetime import date
 
+import pytest
 from akquant import InstrumentConfig
 from akquant.rules import (
     BUILTIN_BROKER_PROFILES,
@@ -347,3 +348,22 @@ def test_builtin_broker_profile_flows_into_spec() -> None:
     assert spec.cost.commission_rate == 0.0003
     assert spec.sources["commission_rate"] == "broker_profile"
     assert spec.execution.slippage == {"type": "percent", "value": 0.0002}
+
+
+def test_default_lot_size_layer_and_validation() -> None:
+    """default_lot_size 作为回退层并记录来源; 非正数抛 ValueError."""
+    spec = resolve_instrument_spec(
+        "600000.SH",
+        "STOCK",
+        default_lot_size=100.0,
+        default_lot_source="explicit_default",
+    )
+    assert spec.contract.lot_size == 100.0
+    assert spec.sources["lot_size"] == "explicit_default"
+
+    defaulted = resolve_instrument_spec("600000.SH", "STOCK")
+    assert defaulted.contract.lot_size == 1.0
+    assert defaulted.sources["lot_size"] == "framework_default"
+
+    with pytest.raises(ValueError, match="lot_size"):
+        resolve_instrument_spec("600000.SH", "STOCK", default_lot_size=0)

@@ -3436,23 +3436,6 @@ def _normalize_strategy_slippage_map(
     return normalized
 
 
-def _build_instrument_slippage_map(
-    inst_conf_map: Dict[str, Any], logger: logging.Logger
-) -> Optional[Dict[str, SlippagePolicy]]:
-    """收集 InstrumentConfig.slippage 为 {symbol: policy}, 校验口径同策略级滑点."""
-    result: Dict[str, SlippagePolicy] = {}
-    for symbol, conf in inst_conf_map.items():
-        raw = getattr(conf, "slippage", None)
-        if raw is None:
-            continue
-        result[str(symbol)] = _normalize_slippage_policy(
-            raw,
-            logger=logger,
-            scope=f"InstrumentConfig[{symbol}].slippage",
-        )
-    return result or None
-
-
 def _apply_fund_fee_rules(
     engine: Any,
     *,
@@ -4436,14 +4419,21 @@ def _resolve_config_spec(
     *,
     trading_date: Optional[dt_module.date] = None,
     fallback_lot_size: Optional[float] = None,
+    fallback_lot_source: Optional[str] = None,
     extra_overrides: Optional[Mapping[str, Any]] = None,
 ) -> InstrumentSpec:
-    """解析 ``InstrumentConfig``; 未设 asset_type 且无法推断时回落到运行级默认."""
+    """解析 ``InstrumentConfig``; 未设 asset_type 且无法推断时回落到运行级默认.
+
+    运行级 ``fallback_lot_size`` 以解析器的 default 层传入（来源由
+    ``fallback_lot_source`` 记录），不写进显式覆盖：优先级保持为
+    显式 ``InstrumentConfig.lot_size`` > 预设 > 期货模板 > 运行级回退 > 框架默认。
+    """
     overrides: Dict[str, Any] = dict(extra_overrides or {})
-    if fallback_lot_size is not None and getattr(conf, "product_preset", None) is None:
-        raw_lot = getattr(conf, "lot_size", UNSET)
-        if raw_lot is UNSET or raw_lot is None:
-            overrides["lot_size"] = float(fallback_lot_size)
+    if fallback_lot_size is not None:
+        overrides["default_lot_size"] = float(fallback_lot_size)
+        overrides["default_lot_source"] = (
+            fallback_lot_source or RuleSource.FRAMEWORK_DEFAULT.value
+        )
     try:
         return resolver.resolve_config(conf, trading_date=trading_date, **overrides)
     except ValueError as exc:
@@ -4867,6 +4857,7 @@ def run_backtest(
     explicit_slippage = slippage
     explicit_volume_limit_pct = volume_limit_pct
     explicit_stamp_tax_schedule = stamp_tax_schedule
+    explicit_lot_size = lot_size
     raw_profile = broker_profile
     if raw_profile is None and config is not None:
         raw_profile = config.broker_profile
@@ -4904,6 +4895,13 @@ def run_backtest(
             min_commission = cast(
                 Optional[float], broker_profile_values.get("min_commission")
             )
+    # 运行级 lot_size 回退的来源: 显式入参 > 券商模板 > 框架默认(1.0)。
+    if explicit_lot_size is not None:
+        lot_size_default_source = RuleSource.EXPLICIT_DEFAULT.value
+    elif lot_size is not None:
+        lot_size_default_source = RuleSource.BROKER_PROFILE.value
+    else:
+        lot_size_default_source = RuleSource.FRAMEWORK_DEFAULT.value
     # 指标脚本是"只画图不交易"的 slot: 复用多策略拓扑, 在风控校验之前并入 slot 表,
     # 让后续所有按 slot key 的校验/归属/窗口订阅合并对它一视同仁。
     # 先解析策略(含 strategy_source 加载), 让类定义行的 id 参与 strategy_id 对账:
@@ -5487,6 +5485,7 @@ def run_backtest(
             preliminary_default_asset_type,
             trading_date=None,
             fallback_lot_size=symbol_lot_size,
+            fallback_lot_source=lot_size_default_source,
         )
         preliminary_snapshots[sym] = instrument_snapshot_from_spec(
             preliminary_conf_spec,
@@ -7041,6 +7040,11 @@ def run_backtest(
         elif isinstance(lot_size, dict):
             current_lot_size = lot_size.get(sym)
         fallback_lot_size = float(current_lot_size or 1.0)
+        fallback_lot_source = (
+            lot_size_default_source
+            if current_lot_size is not None
+            else RuleSource.FRAMEWORK_DEFAULT.value
+        )
 
         # Check specific config
         i_conf = inst_conf_map.get(sym)
@@ -7062,6 +7066,7 @@ def run_backtest(
                 default_asset_type,
                 trading_date=run_trading_date,
                 fallback_lot_size=fallback_lot_size,
+                fallback_lot_source=fallback_lot_source,
                 extra_overrides=option_overrides,
             )
             static_attrs = getattr(i_conf, "static_attrs", {})
@@ -7087,7 +7092,8 @@ def run_backtest(
                 sym,
                 default_asset_type,
                 tick_size=default_tick_size,
-                lot_size=fallback_lot_size,
+                default_lot_size=fallback_lot_size,
+                default_lot_source=fallback_lot_source,
                 multiplier=default_multiplier,
                 margin_ratio=default_margin_ratio,
                 trading_date=run_trading_date,
@@ -7531,9 +7537,9 @@ def run_from_checkpoint(
         或存档来自 ``simulate_ticks=True`` 的回测时报 ``ValueError``
     :param pre_trade_checks: 下单前检查，与 ``run_backtest`` 同义。存档里不保存：
         续跑时需重新传入，不传则续跑段没有检查
-    :param board_rules: 申报数量与交易状态规则，与 ``run_backtest`` 同义。存档不保存
-        规则对象本身(自定义 ``state_provider`` 不可序列化)，续跑时需重新传入，
-        续跑段的动态交易状态校验才生效
+    :param board_rules: 已删除，传非 ``None`` 抛 ``TypeError``；完整续跑规则见
+        Task 8（改用 ``market_rules=MarketRulesConfig(state_provider=...,
+        rule_tables=[CNStockRules()])``）
     :param stop_flag: 可编程停止标志，与 ``run_backtest`` 同义
     """
     import os
@@ -7544,6 +7550,11 @@ def run_from_checkpoint(
         raise ValueError(
             "run_from_checkpoint 不接受 simulate_ticks: 模拟 tick 不支持存档续跑"
             "(只用于 run_backtest)"
+        )
+    if board_rules is not None:
+        raise TypeError(
+            "run_from_checkpoint.board_rules 已删除："
+            + _REMOVED_RUN_ARGS["board_rules"]
         )
     frozen_run_info = freeze_run_info(run_info)
     checked_pre_trade_checks = validate_pre_trade_checks(pre_trade_checks)
