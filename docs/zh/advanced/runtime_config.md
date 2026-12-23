@@ -222,7 +222,7 @@ result = run_backtest(
 
 > **按交易日的交易状态**：停牌、风险警示等随交易日变化的状态由数据侧提供。传入 `CNStockBoardRules(state_provider=fn)`，其中 `fn(symbol, timestamp) -> TradeState`（`timestamp` 为下单时的行情时间，无则 `None`），返回 `TradeState(tradeable=False, reason=...)` 时该日新申报在预检阶段被拒单并归类为 `Trade State`；返回 `None` 时非严格模式放行，`strict=True` 视为不可交易。框架不内置历史 ST 名录或停复牌时间表。`run_backtest`、`run_live` 与续跑 `run_from_checkpoint(board_rules=...)` 均按同一协议校验。
 
-> **与涨跌停拦截联动**：同时开启 `ChinaStockConfig(enforce_price_limit=True)` 且行情（DataFrame 或 `{symbol: DataFrame}` 输入）缺少 `limit_up` / `limit_down` 列时，`run_backtest` 会按前收盘价与当日 `TradeState.price_limit_pct` 推导涨跌停价（`round(prev_close × (1 ± pct))`，按 `tick_size` 四舍五入）并只填补缺失单元格，已有值不覆盖；当日未给出 `price_limit_pct` 时保持缺失、撮合放行。也可以自行预先算好上下限列传入。缺列推导只在回测侧对 DataFrame 或 `{symbol: DataFrame}` 输入生效：`run_live` 不推导涨跌停列，`List[Bar]` 输入也不在推导范围内。
+> **与涨跌停拦截联动**：开启 `ChinaStockConfig(enforce_price_limit=True)` 且行情（DataFrame 或 `{symbol: DataFrame}` 输入）缺少 `limit_up` / `limit_down` 列时，`run_backtest` 会推导涨跌停价（`round(prev_close × (1 ± pct))`，按 `tick_size` 四舍五入）并只填补缺失单元格，已有值不覆盖，不要求 `board_rules` 作为前置条件。前收盘价优先级：行情 `prev_close` / `pre_close` 列 > 上一交易日最后一根 bar 收盘价 > 日线上一行收盘价（某行 `prev_close` 缺失时逐行回落）。比例优先级：显式 `InstrumentConfig.price_limit_pct` > 当日 `TradeState.price_limit_pct` > 按生效日期查板块规则表（板块缺省时按代码前缀推断）；显式 `price_limit_pct=0` 关闭该品种涨跌停，各来源都未给出比例时保持缺失、撮合放行。也可以自行预先算好上下限列传入。缺列推导只在回测侧对 DataFrame 或 `{symbol: DataFrame}` 输入生效：`run_live` 不推导涨跌停列，`List[Bar]` 输入也不在推导范围内。
 
 快速示例：
 

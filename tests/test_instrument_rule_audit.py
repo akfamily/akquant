@@ -35,6 +35,49 @@ def _frame(symbol: str) -> pd.DataFrame:
     )
 
 
+def test_default_rule_table_audit_for_main_board() -> None:
+    """未显式设 price_limit_pct 的主板股票按首个交易日查规则表并审计."""
+    config = BacktestConfig(
+        strategy_config=StrategyConfig(initial_cash=100000.0),
+        instruments_config=[InstrumentConfig(symbol="600000.SH", market="CN")],
+        china_stock=ChinaStockConfig(enforce_price_limit=True),
+    )
+    result = run_backtest(
+        data={"600000.SH": _frame("600000.SH")},
+        strategy=_Noop,
+        config=config,
+        show_progress=False,
+    )
+    assert result.resolved_config is not None
+    main = result.resolved_config["instrument_rules"]["instruments"]["600000.SH"]
+    assert main["identity"]["board"] == "main"
+    assert main["trading"]["price_limit_pct"] == 0.10
+    assert main["sources"]["price_limit_pct"] == "rule_table"
+    assert main["rule_ids"]["price_limit_pct"] == "cn_stock:main:price_limit:1996-12-16"
+    assert main["trading"]["validation"]["price_limit"] is True
+
+
+def test_start_time_decides_trading_date_for_rule_table() -> None:
+    """显式 ``start_time`` 决定查规则表的交易日（创业板注册制前后）."""
+    config = BacktestConfig(
+        strategy_config=StrategyConfig(initial_cash=100000.0),
+        instruments_config=[InstrumentConfig(symbol="300750.SZ", market="CN")],
+    )
+    result = run_backtest(
+        data={"300750.SZ": _frame("300750.SZ")},
+        strategy=_Noop,
+        config=config,
+        start_time="2020-08-23",
+        show_progress=False,
+    )
+    assert result.resolved_config is not None
+    rule = result.resolved_config["instrument_rules"]["instruments"]["300750.SZ"]
+    assert rule["trading"]["price_limit_pct"] == 0.10
+    assert (
+        rule["rule_ids"]["price_limit_pct"] == "cn_stock:chinext:price_limit:2009-10-30"
+    )
+
+
 def test_resolved_config_contains_full_instrument_spec() -> None:
     """resolved_config 的 instrument_rules 包含完整品种规格与来源."""
     config = BacktestConfig(

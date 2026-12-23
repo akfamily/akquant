@@ -121,3 +121,77 @@ def test_contract_defaults_and_sources() -> None:
     assert spec.contract.multiplier == 1.0
     assert spec.trading.margin_ratio == 1.0
     assert spec.sources["tick_size"] == "framework_default"
+
+
+def test_instrument_rule_resolver_uses_default_table() -> None:
+    """``InstrumentRuleResolver`` 持有并默认使用规则表."""
+    from akquant.rules import InstrumentRuleResolver
+
+    resolver = InstrumentRuleResolver(price_limit_table=CNStockPriceLimitTable())
+    spec = resolver.resolve(
+        "688981.SH", "STOCK", market="CN", trading_date=date(2025, 1, 2)
+    )
+    assert spec.identity.board == "star"
+    assert spec.trading.price_limit_pct == 0.20
+    assert spec.sources["price_limit_pct"] == "rule_table"
+    assert spec.rule_ids["price_limit_pct"].startswith("cn_stock:star:")
+
+
+def test_instrument_rule_resolver_kwargs_override_defaults() -> None:
+    """``resolve`` 的显式 kwargs 覆盖实例默认值."""
+    from akquant.rules import InstrumentRuleResolver
+
+    resolver = InstrumentRuleResolver(
+        price_limit_table=CNStockPriceLimitTable(),
+        default_sellable_after_days=0,
+        timezone="Asia/Shanghai",
+    )
+    defaulted = resolver.resolve(
+        "600000.SH", "STOCK", market="CN", trading_date=date(2025, 1, 2)
+    )
+    assert defaulted.trading.sellable_after_days == 0
+    assert defaulted.sources["sellable_after_days"] == "explicit_default"
+    assert defaulted.trading.price_limit_pct == 0.10
+
+    overridden = resolver.resolve(
+        "600000.SH",
+        "STOCK",
+        market="CN",
+        trading_date=date(2025, 1, 2),
+        price_limit_pct=0.05,
+        sellable_after_days=1,
+        timezone="UTC",
+    )
+    assert overridden.trading.price_limit_pct == 0.05
+    assert overridden.sources["price_limit_pct"] == "instrument_config"
+    assert overridden.trading.sellable_after_days == 1
+    assert overridden.identity.timezone == "UTC"
+
+
+def test_rules_package_exports_core_symbols() -> None:
+    """``akquant.rules`` 导出核心规则符号."""
+    from akquant.rules import (
+        CNStockPriceLimitTable as ExportedTable,
+    )
+    from akquant.rules import (
+        InstrumentRuleResolver as ExportedResolver,
+    )
+    from akquant.rules import (
+        InstrumentSpec as ExportedSpec,
+    )
+    from akquant.rules import (
+        TradeState as ExportedState,
+    )
+    from akquant.rules import (
+        resolve_instrument_spec as exported_resolve,
+    )
+    from akquant.rules import (
+        resolve_trade_state as exported_state,
+    )
+
+    assert ExportedSpec is not None
+    assert ExportedState is not None
+    assert ExportedResolver is not None
+    assert exported_resolve is not None
+    assert exported_state is not None
+    assert ExportedTable is not None

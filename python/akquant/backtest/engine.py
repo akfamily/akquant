@@ -73,6 +73,7 @@ from ..order_rules import derive_price_limits, resolve_board_rules
 from ..params import unknown_param_message
 from ..pre_trade import PreTradeCheck, validate_pre_trade_checks
 from ..risk import apply_risk_config
+from ..rules.market import resolve_board, resolve_market
 from ..rules.models import UNSET, InstrumentSpec, RuleSource
 from ..rules.resolver import resolve_instrument_spec, validate_price_limit_pct
 from ..rules.tables.cn_stock import CNStockPriceLimitTable
@@ -2565,6 +2566,7 @@ def _derive_frame_price_limits(
     tick_size: float,
     *,
     static_price_limit_pct: Optional[float] = None,
+    explicit_price_limit_pct: Optional[float] = None,
     board: Optional[str] = None,
     price_limit_table: Optional[Any] = None,
     timezone: Optional[str] = None,
@@ -2572,7 +2574,10 @@ def _derive_frame_price_limits(
     """按单标的行情帧的收盘价推导逐行涨跌停价; 缺收盘价或时间列返回 ``None``.
 
     带时区的时间戳先换算到 ``timezone``(交易所时区), 再按交易日推导前收盘;
-    naive 时间戳视为交易所本地时间, 原样使用。
+    naive 时间戳视为交易所本地时间, 原样使用。``explicit_price_limit_pct``
+    为品种显式比例（含 ``0``），优先于当日状态；``static_price_limit_pct``
+    保留旧的静态比例入口，两者都缺省时按板块与交易日查 ``price_limit_table``。
+    板块未显式给出时按代码前缀推断。
     """
     cols = resolve_columns(frame)
     close_col = cols.get("close")
@@ -2589,10 +2594,14 @@ def _derive_frame_price_limits(
         normalized: List[Any] = []
         for ts in timestamps:
             stamp = pd.Timestamp(ts)
-            if stamp.tzinfo is not None:
+            if stamp is not pd.NaT and stamp.tzinfo is not None:
                 stamp = stamp.tz_convert(timezone)
             normalized.append(stamp)
         timestamps = normalized
+    resolved_board = board
+    if resolved_board is None:
+        resolved_market, _ = resolve_market(None, symbol, timezone)
+        resolved_board, _ = resolve_board(None, symbol, resolved_market)
     closes = [
         float(v) if pd.notna(v) else None
         for v in pd.to_numeric(frame[close_col], errors="coerce").tolist()
@@ -2611,10 +2620,10 @@ def _derive_frame_price_limits(
     def _static_pct(ts: Any) -> Optional[float]:
         if static_price_limit_pct is not None:
             return static_price_limit_pct
-        if board is None or price_limit_table is None:
+        if resolved_board is None or price_limit_table is None:
             return None
         day = pd.Timestamp(ts).date()
-        entry = price_limit_table.lookup(board, day)
+        entry = price_limit_table.lookup(resolved_board, day)
         return entry.pct if entry is not None else None
 
     # 撮合用时间升序: 先排序计算前收盘, 再映射回原行序
@@ -2630,6 +2639,7 @@ def _derive_frame_price_limits(
         prev_closes=(
             [prev_closes[i] for i in order] if prev_closes is not None else None
         ),
+        explicit_price_limit_pct=explicit_price_limit_pct,
         static_price_limit_pct=_static_pct,
     )
     up: List[Optional[float]] = [None] * len(timestamps)
@@ -2685,6 +2695,7 @@ def _maybe_derive_price_limit_columns(
     config: Any,
     *,
     static_price_limit_by_symbol: Optional[Mapping[str, Optional[float]]] = None,
+    explicit_price_limit_by_symbol: Optional[Mapping[str, Optional[float]]] = None,
     price_limit_table: Optional[Any] = None,
     board_by_symbol: Optional[Mapping[str, Optional[str]]] = None,
 ) -> Any:
@@ -2692,7 +2703,10 @@ def _maybe_derive_price_limit_columns(
 
     仅在 ``ChinaStockConfig.enforce_price_limit=True`` 且输入是 DataFrame 或
     ``{symbol: DataFrame}`` 时生效; 已有且非 NaN 的涨跌停单元格保持原值不变;
-    当日状态与静态比例都未给出 ``price_limit_pct`` 的行保持缺失(撮合层放行).
+    当日状态与静态比例都未给出 ``price_limit_pct`` 的行保持缺失(撮合层放行)。
+    ``explicit_price_limit_by_symbol`` 对应品种显式 ``InstrumentConfig.price_limit_pct``
+    （含 ``0``，优先于当日状态）；板块缺省时按代码前缀推断，tick 缺省按资产类型
+    取（基金/债券 0.001，其余 0.01）。
     """
     if stock_config is None:
         return data
@@ -2702,6 +2716,32 @@ def _maybe_derive_price_limit_columns(
     down_key = stock_config.limit_down_key
     tick_map = _tick_size_map_from_config(config)
     timezone = getattr(config, "timezone", None)
+    asset_types: Dict[str, Any] = {}
+    inst_items = getattr(config, "instruments_config", None) or []
+    if isinstance(inst_items, dict):
+        for inst_symbol, inst_conf in inst_items.items():
+            asset_types[str(inst_symbol)] = getattr(inst_conf, "asset_type", None)
+    else:
+        for inst_conf in inst_items:
+            inst_symbol = getattr(inst_conf, "symbol", None)
+            if inst_symbol is not None:
+                asset_types[str(inst_symbol)] = getattr(inst_conf, "asset_type", None)
+
+    def _tick_for(sym: str) -> float:
+        if sym in tick_map:
+            return tick_map[sym]
+        asset_type = asset_types.get(sym)
+        if asset_type is None:
+            resolved_market, _ = resolve_market(None, sym, timezone)
+            inferred_board, _ = resolve_board(None, sym, resolved_market)
+            asset_type = "FUND" if inferred_board in {"fund", "bond"} else "STOCK"
+        return _default_tick_size_for_asset_type(asset_type)
+
+    def _explicit_pct(sym: str) -> Optional[float]:
+        if explicit_price_limit_by_symbol is None:
+            return None
+        return explicit_price_limit_by_symbol.get(sym)
+
     fallback_symbol = symbols if isinstance(symbols, str) else None
     if isinstance(data, pd.DataFrame):
         cols = resolve_columns(data)
@@ -2725,8 +2765,9 @@ def _maybe_derive_price_limit_columns(
                     group,
                     sym_str,
                     resolver,
-                    tick_map.get(sym_str, 0.01),
+                    _tick_for(sym_str),
                     static_price_limit_pct=static_pct,
+                    explicit_price_limit_pct=_explicit_pct(sym_str),
                     board=board,
                     price_limit_table=price_limit_table,
                     timezone=timezone,
@@ -2760,8 +2801,9 @@ def _maybe_derive_price_limit_columns(
             data,
             fallback_symbol,
             resolver,
-            tick_map.get(fallback_symbol, 0.01),
+            _tick_for(fallback_symbol),
             static_price_limit_pct=static_pct,
+            explicit_price_limit_pct=_explicit_pct(fallback_symbol),
             board=board,
             price_limit_table=price_limit_table,
             timezone=timezone,
@@ -2790,8 +2832,9 @@ def _maybe_derive_price_limit_columns(
                     item,
                     sym_str,
                     resolver,
-                    tick_map.get(sym_str, 0.01),
+                    _tick_for(sym_str),
                     static_price_limit_pct=static_pct,
+                    explicit_price_limit_pct=_explicit_pct(sym_str),
                     board=board,
                     price_limit_table=price_limit_table,
                     timezone=timezone,
@@ -3998,6 +4041,53 @@ def _to_active_start_time_ns(
     return _boundary_timestamp_to_utc_ns(start_time, timezone)
 
 
+def _resolve_first_trading_date(
+    start_time: Optional[Union[str, Any]],
+    timezone: Optional[str],
+    data_map: Optional[Mapping[str, Any]] = None,
+    fallback: Optional[dt_module.date] = None,
+) -> Optional[dt_module.date]:
+    """确定本次运行的首个交易日, 供规则表按生效日期查询.
+
+    优先级: 显式 ``start_time``（按配置时区解释）> 已加载数据中最早的时间戳
+    （换算到配置时区）> ``fallback``（续跑时存档的交易日）。数据为空且无
+    ``start_time`` 时返回 ``fallback``（默认 ``None``）。
+    """
+    tz = timezone or DEFAULT_TIMEZONE
+    if start_time is not None:
+        try:
+            return _parse_runtime_boundary_timestamp(start_time, tz).date()
+        except (TypeError, ValueError):
+            pass
+    earliest: Optional[pd.Timestamp] = None
+    if data_map:
+        for frame in data_map.values():
+            if not isinstance(frame, pd.DataFrame) or frame.empty:
+                continue
+            stamp: Any = None
+            if isinstance(frame.index, pd.DatetimeIndex) and len(frame.index):
+                stamp = frame.index.min()
+            else:
+                for col in ("timestamp", "date", "datetime"):
+                    if col in frame.columns:
+                        parsed = pd.to_datetime(frame[col], errors="coerce").dropna()
+                        if len(parsed):
+                            stamp = parsed.min()
+                        break
+            if stamp is None:
+                continue
+            ts = pd.Timestamp(stamp)
+            if ts is pd.NaT or pd.isna(ts):
+                continue
+            if ts.tzinfo is not None:
+                ts = ts.tz_convert(tz)
+            if earliest is None or ts < earliest:
+                earliest = ts
+    if earliest is not None:
+        return earliest.date()
+    return fallback
+
+
 def _coerce_analyzer_plugins(
     analyzer_plugins: Optional[Sequence[AnalyzerPlugin]],
 ) -> List[AnalyzerPlugin]:
@@ -4501,17 +4591,19 @@ def run_backtest(
         and config.china_stock is not None
         and config.china_stock.enforce_price_limit
     ):
-        static_pct_by_symbol: Dict[str, Optional[float]] = {}
+        explicit_pct_by_symbol: Dict[str, Optional[float]] = {}
         board_by_symbol: Dict[str, Optional[str]] = {}
         if config.instruments_config:
-            inst_items = config.instruments_config
-            if isinstance(inst_items, dict):
-                inst_items = list(inst_items.values())
-            for inst_conf in inst_items:
-                conf_symbol = getattr(inst_conf, "symbol", None)
+            inst_pairs: List[Tuple[Any, Any]] = []
+            if isinstance(config.instruments_config, dict):
+                inst_pairs = list(config.instruments_config.items())
+            else:
+                for inst_conf in config.instruments_config:
+                    inst_pairs.append((getattr(inst_conf, "symbol", None), inst_conf))
+            for conf_symbol, inst_conf in inst_pairs:
                 if conf_symbol is None:
                     continue
-                static_pct_by_symbol[str(conf_symbol)] = getattr(
+                explicit_pct_by_symbol[str(conf_symbol)] = getattr(
                     inst_conf, "price_limit_pct", None
                 )
                 board_by_symbol[str(conf_symbol)] = getattr(inst_conf, "board", None)
@@ -4521,7 +4613,7 @@ def run_backtest(
             config.china_stock,
             symbols,
             config,
-            static_price_limit_by_symbol=static_pct_by_symbol,
+            explicit_price_limit_by_symbol=explicit_pct_by_symbol,
             price_limit_table=CNStockPriceLimitTable(),
             board_by_symbol=board_by_symbol,
         )
@@ -6707,6 +6799,10 @@ def run_backtest(
     instrument_snapshots: Dict[str, InstrumentSnapshot] = {}
     instrument_specs: Dict[str, InstrumentSpec] = {}
     price_limit_table = CNStockPriceLimitTable()
+    # 规则表按首个交易日查生效规则: 优先显式 start_time, 否则已加载数据最早时间戳
+    run_trading_date = _resolve_first_trading_date(
+        start_time, timezone, data_map_for_indicators
+    )
 
     for sym in symbols:
         # Priority: Pre-built Instrument > Config > Default
@@ -6730,6 +6826,7 @@ def run_backtest(
                 price_limit_pct=getattr(prebuilt, "price_limit_pct", None),
                 default_sellable_after_days=default_override,
                 timezone=timezone,
+                trading_date=run_trading_date,
                 price_limit_table=price_limit_table,
                 contract_source=RuleSource.INSTRUMENT_OBJECT.value,
                 explicit_sellable_source=SOURCE_INSTRUMENT_OBJECT,
@@ -6873,6 +6970,7 @@ def run_backtest(
                 price_limit_pct=getattr(i_conf, "price_limit_pct", None),
                 default_sellable_after_days=default_override,
                 timezone=timezone,
+                trading_date=run_trading_date,
                 price_limit_table=price_limit_table,
                 contract_source=RuleSource.INSTRUMENT_CONFIG.value,
                 explicit_sellable_source=SOURCE_INSTRUMENT_CONFIG,
@@ -6942,6 +7040,7 @@ def run_backtest(
                 quantity_step=p_quantity_step,
                 default_sellable_after_days=default_override,
                 timezone=timezone,
+                trading_date=run_trading_date,
                 price_limit_table=price_limit_table,
                 contract_source=RuleSource.FRAMEWORK_DEFAULT.value,
             )
@@ -8537,6 +8636,25 @@ def run_from_checkpoint(
     warm_start_instrument_snapshots: Dict[str, InstrumentSnapshot] = {}
     instrument_specs: Dict[str, InstrumentSpec] = {}
     price_limit_table = CNStockPriceLimitTable()
+    # 续跑段的规则表查询日: 本次 start_time > 本段数据最早时间戳 > 存档交易日
+    # （存档最后已结算/当前交易日；规则表按生效区间查询，相邻交易日结论一致）
+    checkpoint_day: Optional[dt_module.date] = None
+    for attr_name in ("last_settled_trading_day", "current_trading_day"):
+        try:
+            saved_day = getattr(engine, attr_name, None)
+        except Exception:
+            saved_day = None
+        if isinstance(saved_day, dt_module.datetime):
+            saved_day = saved_day.date()
+        if isinstance(saved_day, dt_module.date):
+            checkpoint_day = saved_day
+            break
+    run_trading_date = _resolve_first_trading_date(
+        kwargs.get("start_time"),
+        timezone_name,
+        data_map_for_indicators,
+        fallback=checkpoint_day,
+    )
     for sym in sorted(symbols_to_add):
         if sym in prebuilt_instruments:
             prebuilt = prebuilt_instruments[sym]
@@ -8558,6 +8676,7 @@ def run_from_checkpoint(
                 price_limit_pct=getattr(prebuilt, "price_limit_pct", None),
                 default_sellable_after_days=default_override,
                 timezone=timezone_name,
+                trading_date=run_trading_date,
                 price_limit_table=price_limit_table,
                 contract_source=RuleSource.INSTRUMENT_OBJECT.value,
                 explicit_sellable_source=SOURCE_INSTRUMENT_OBJECT,
@@ -8731,6 +8850,7 @@ def run_from_checkpoint(
                 price_limit_pct=getattr(conf, "price_limit_pct", None),
                 default_sellable_after_days=default_override,
                 timezone=timezone_name,
+                trading_date=run_trading_date,
                 price_limit_table=price_limit_table,
                 contract_source=RuleSource.INSTRUMENT_CONFIG.value,
                 explicit_sellable_source=SOURCE_INSTRUMENT_CONFIG,
@@ -8747,6 +8867,7 @@ def run_from_checkpoint(
                 quantity_step=p_quantity_step,
                 default_sellable_after_days=default_override,
                 timezone=timezone_name,
+                trading_date=run_trading_date,
                 price_limit_table=price_limit_table,
                 contract_source=RuleSource.FRAMEWORK_DEFAULT.value,
             )

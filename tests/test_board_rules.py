@@ -651,6 +651,7 @@ def _limit_feed(
     bars: List[tuple[float, float, float, float]],
     *,
     limits: Optional[tuple[float, float]] = None,
+    symbol: str = "600008.SH",
 ) -> pd.DataFrame:
     """构造带 symbol 列的日线 DataFrame; ``limits`` 给定则附 limit_up/down 列."""
     frame = pd.DataFrame(
@@ -663,7 +664,7 @@ def _limit_feed(
             "low": [b[2] for b in bars],
             "close": [b[3] for b in bars],
             "volume": 1_000_000.0,
-            "symbol": "600008.SH",
+            "symbol": symbol,
         }
     )
     if limits is not None:
@@ -684,6 +685,7 @@ def _run_limit_backtest(
     *,
     enforce: bool,
     pct: Optional[float] = 0.10,
+    symbol: str = "600008.SH",
 ) -> Any:
     """第一根 bar 买 100 股; 可选择开启涨跌停拦截并注入状态提供者."""
     rules = CNStockBoardRules(
@@ -694,14 +696,14 @@ def _run_limit_backtest(
     config = BacktestConfig(
         strategy_config=StrategyConfig(initial_cash=100_000.0, commission_rate=0.0),
         instruments_config=[
-            InstrumentConfig(symbol="600008.SH", asset_type="STOCK", tick_size=0.01)
+            InstrumentConfig(symbol=symbol, asset_type="STOCK", tick_size=0.01)
         ],
         china_stock=ChinaStockConfig(enforce_price_limit=enforce),
     )
     return run_backtest(
         data=frame,
         strategy=_FirstBarOrder(100),
-        symbols="600008.SH",
+        symbols=symbol,
         broker_profile="cn_stock_standard",
         board_rules=rules,
         config=config,
@@ -736,9 +738,9 @@ def test_derived_price_limit_keeps_existing_columns() -> None:
 
 
 def test_derived_price_limit_missing_pct_passes() -> None:
-    """状态未给出 price_limit_pct 时不推导, 撮合放行."""
-    frame = _limit_feed(_LIMIT_UP_BARS)
-    result = _run_limit_backtest(frame, enforce=True, pct=None)
+    """状态与规则表都未给出比例时不推导, 撮合放行(基金无内置涨跌停比例)."""
+    frame = _limit_feed(_LIMIT_UP_BARS, symbol="510300.SH")
+    result = _run_limit_backtest(frame, enforce=True, pct=None, symbol="510300.SH")
     assert len(result.executions_df) == 1
 
 

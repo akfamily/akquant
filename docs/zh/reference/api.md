@@ -608,6 +608,8 @@ class InstrumentConfig:
     settlement_price: Optional[float] = None  # 期权: 到期日标的结算价
     sellable_after_days: Optional[int] = None
     market: Optional[str] = None
+    board: Optional[str] = None
+    price_limit_pct: Optional[float] = None
     static_attrs: Dict[str, Union[str, int, float, bool]] = field(default_factory=dict)
 
     # 以下由 __post_init__ 填写, 不可传入
@@ -615,7 +617,7 @@ class InstrumentConfig:
     defaulted_fields: FrozenSet[str]   # 由缺省值填充的字段名
 ```
 
-`sellable_after_days` 按品种声明买入后需等待的交易日数：`0` 为 T+0（当日可卖），`1` 为 T+1（下一交易日可卖），只允许这两个值；`FUTURES` / `OPTION` 设 `1` 会在构造 `InstrumentConfig` 时报 `ValueError`（设 `0` 允许），`STOCK` / `FUND` 支持 T+1。不设置（`None`）时沿用运行级默认（`run_backtest(default_sellable_after_days=...)` > 市场/资产类别默认：CN 市场（显式 `market="CN"`、`.SH`/`.SZ`/`.BJ` 后缀，或中国时区兜底） STOCK/FUND 为 T+1，HK/US/OTHER 与期货/期权为 T+0）。`market` 为可选市场归属（`"CN"` / `"HK"` / `"US"` / `"OTHER"`），优先级：显式 `market` > 代码后缀 > 时区兜底；它决定默认交易制度，不等同于交易所。`run_backtest` / `run_from_checkpoint` 解析后的规则写入 `resolved_config["instrument_rules"]`（按品种记录完整规格：`identity` / `contract` / `trading` / `cost` / `execution` / `sources` / `rule_ids` / `rule_version`，见 [Runtime Config 指南](../advanced/runtime_config.md)），续跑默认沿用；策略侧可通过 `self.get_instrument(symbol).sellable_after_days` 读取。`SimpleMarket` 与 `ChinaMarket` 共用同一套冻结/解冻结算。
+`sellable_after_days` 按品种声明买入后需等待的交易日数：`0` 为 T+0（当日可卖），`1` 为 T+1（下一交易日可卖），只允许这两个值；`FUTURES` / `OPTION` 设 `1` 会在构造 `InstrumentConfig` 时报 `ValueError`（设 `0` 允许），`STOCK` / `FUND` 支持 T+1。不设置（`None`）时沿用运行级默认（`run_backtest(default_sellable_after_days=...)` > 市场/资产类别默认：CN 市场（显式 `market="CN"`、`.SH`/`.SZ`/`.BJ` 后缀，或中国时区兜底） STOCK/FUND 为 T+1，HK/US/OTHER 与期货/期权为 T+0）。`market` 为可选市场归属（`"CN"` / `"HK"` / `"US"` / `"OTHER"`），优先级：显式 `market` > 代码后缀 > 时区兜底；它决定默认交易制度，不等同于交易所。`board` 为可选板块覆盖，取值 `"main"` / `"star"` / `"chinext"` / `"bse"` / `"fund"` / `"bond"` / `"other"`；不传时按 A 股代码前缀推断（如 `688`/`689` 为 `star`、`300`/`301` 为 `chinext`、`920` 与 4/8 开头 6 位代码为 `bse`、`600`/`601`/`603`/`605`/`000`/`001`/`002`/`003` 为 `main`）。`price_limit_pct` 为涨跌幅限制比例覆盖，取值 `[0, 1)`（如主板 `0.10`、科创板/创业板注册制后 `0.20`）；显式 `0` 表示关闭该品种涨跌停，不传时按首个交易日与板块查规则表；优先级为显式 `price_limit_pct` > 当日 `TradeState.price_limit_pct` > 生效日期板块规则表。`run_backtest` / `run_from_checkpoint` 解析后的规则写入 `resolved_config["instrument_rules"]`（按品种记录完整规格：`identity` / `contract` / `trading` / `cost` / `execution` / `sources` / `rule_ids` / `rule_version`，见 [Runtime Config 指南](../advanced/runtime_config.md)），续跑默认沿用；策略侧可通过 `self.get_instrument(symbol).sellable_after_days` 读取。`SimpleMarket` 与 `ChinaMarket` 共用同一套冻结/解冻结算。
 
 `commission_rate` / `min_commission` / `stamp_tax_rate` / `transfer_fee_rate` 在 `run_backtest` 与 `run_from_checkpoint` 中按标的覆盖市场费率（ChinaMarket 下股票/基金四项全部生效、期货只认 `commission_rate`；SimpleMarket 下四项对所有资产生效）。ChinaMarket 下期权按张计费不受这些字段影响；但显式 `use_china_market=False` 走 SimpleMarket 时，覆盖同样作用于期权。`slippage` 字段已接入撮合，优先级：订单级 `slippage=` > 品种级 `InstrumentConfig.slippage` > 策略级 `strategy_slippage` > 全局 `StrategyConfig.slippage`；`run_from_checkpoint` 续跑同样按此优先级生效。`run_from_checkpoint` 续跑段现在会补齐期权市场规则（`china_options` 配置下发、行权结算费）与按品种费用 / 滑点覆盖；已知限制：若第二阶段调用完全不传 `instruments`，第一阶段仅由数据键重新登记的期权会被判定为 STOCK；期货市场规则（`ChinaFuturesConfig`、期货前缀费率规则）续跑时仍不会重新下发（交易时段 `sessions` / `trading_calendar` 随存档保存，续跑不传时沿用）；续跑会沿用存档 `instrument_rules["instruments"]` 中每个品种的 `sellable_after_days`；存档无此字段时按市场/资产类别默认解析，旧 `t_plus_one` 字段不再读取。
 

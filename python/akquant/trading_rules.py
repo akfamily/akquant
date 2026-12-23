@@ -1,4 +1,13 @@
-"""品种级交易规则兼容出口; 新代码请使用 ``akquant.rules``."""
+"""品种级交易规则兼容出口; 新代码请使用 ``akquant.rules``.
+
+本模块保留旧的扁平导入路径（``InstrumentTradingRule`` /
+``ResolvedInstrumentRules`` / ``resolve_instrument_rule`` 等），旧代码无需改动
+即可继续导入使用；新代码请直接从 ``akquant.rules`` 导入 ``InstrumentSpec``、
+``InstrumentRuleResolver``、``resolve_instrument_spec``、``resolve_trade_state``、
+``CNStockPriceLimitTable`` 等核心符号。``resolve_instrument_rule`` 是
+``resolve_instrument_spec`` 的薄封装：委托其解析 T+N 规则，再把结果映射回
+旧的 ``InstrumentTradingRule`` 结构。
+"""
 
 from __future__ import annotations
 

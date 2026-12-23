@@ -186,3 +186,39 @@ def resolve_instrument_spec(
         ),
     )
     return spec
+
+
+class InstrumentRuleResolver:
+    """按字段类别合并覆盖、状态、规则表与默认值的解析器封装.
+
+    实例上持有可选的默认规则表、运行级 T+1 默认值与市场时区；
+    :meth:`resolve` 的显式关键字参数覆盖实例默认值后委托
+    :func:`resolve_instrument_spec`。
+    """
+
+    def __init__(
+        self,
+        *,
+        price_limit_table: Optional[CNStockPriceLimitTable] = None,
+        default_sellable_after_days: Optional[int] = None,
+        timezone: Optional[str] = None,
+    ) -> None:
+        """保存默认规则表、运行级默认 T+N 与市场时区."""
+        self.price_limit_table = price_limit_table
+        self.default_sellable_after_days = default_sellable_after_days
+        self.timezone = timezone
+
+    def resolve(
+        self,
+        symbol: str,
+        asset_type: Any = UNSET,
+        **kwargs: Any,
+    ) -> InstrumentSpec:
+        """解析单个品种的规则规格, 显式 kwargs 覆盖实例默认值."""
+        options: Dict[str, Any] = {
+            "default_sellable_after_days": self.default_sellable_after_days,
+            "timezone": self.timezone,
+            "price_limit_table": self.price_limit_table,
+        }
+        options.update(kwargs)
+        return resolve_instrument_spec(symbol, asset_type, **options)
