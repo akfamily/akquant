@@ -6,7 +6,6 @@ from typing import (
     Any,
     Callable,
     Dict,
-    FrozenSet,
     List,
     Literal,
     Optional,
@@ -16,7 +15,9 @@ from typing import (
     cast,
 )
 
-from .rules.market import normalize_board
+from .rules.market import normalize_board, validate_default_sellable_after_days
+from .rules.models import UNSET
+from .rules.presets import resolve_product_preset
 from .rules.resolver import validate_price_limit_pct
 from .trading_rules import normalize_market, validate_sellable_after_days
 
@@ -147,65 +148,6 @@ InstrumentSettlementTypeInput = Union[
     InstrumentSettlementType, InstrumentSettlementTypeEnum
 ]
 
-# 品种预设: asset_type 写预设名时, 展开成底层资产类型并补上该品种的缺省规则。
-# 用户显式传入的字段一律优先。Rust 侧只认底层类型。
-_PRODUCT_PRESETS: Dict[str, Dict[str, Any]] = {
-    # 沪深 ETF 期权: 合约单位 10000, 最小变动 0.0001, T+0, 中国单腿保证金
-    "ETF_OPTION": {
-        "asset_type": "OPTION",
-        "multiplier": 10000.0,
-        "tick_size": 0.0001,
-        "lot_size": 1,
-        "sellable_after_days": 0,
-        "option_margin_model": "CHINA_SINGLE_LEG",
-    },
-    # 沪深可转债: 价格按每张(面值 100)计, 1 手 = 10 张, 最小变动 0.001, T+0
-    "CONVERTIBLE_BOND": {
-        "asset_type": "FUND",
-        "multiplier": 1.0,
-        "tick_size": 0.001,
-        "lot_size": 10,
-        "sellable_after_days": 0,
-    },
-    # 股票型 ETF / LOF: 1 手 = 100 份, 最小变动 0.001, T+1
-    "STOCK_ETF": {
-        "asset_type": "FUND",
-        "multiplier": 1.0,
-        "tick_size": 0.001,
-        "lot_size": 100,
-        "sellable_after_days": 1,
-    },
-    # 债券 ETF / 黄金 ETF / 跨境 ETF / 货币 ETF: 1 手 = 100 份, 最小变动 0.001, T+0
-    "BOND_ETF": {
-        "asset_type": "FUND",
-        "multiplier": 1.0,
-        "tick_size": 0.001,
-        "lot_size": 100,
-        "sellable_after_days": 0,
-    },
-    "GOLD_ETF": {
-        "asset_type": "FUND",
-        "multiplier": 1.0,
-        "tick_size": 0.001,
-        "lot_size": 100,
-        "sellable_after_days": 0,
-    },
-    "CROSS_BORDER_ETF": {
-        "asset_type": "FUND",
-        "multiplier": 1.0,
-        "tick_size": 0.001,
-        "lot_size": 100,
-        "sellable_after_days": 0,
-    },
-    "MONEY_ETF": {
-        "asset_type": "FUND",
-        "multiplier": 1.0,
-        "tick_size": 0.001,
-        "lot_size": 100,
-        "sellable_after_days": 0,
-    },
-}
-
 
 @dataclass
 class InstrumentConfig:
@@ -223,16 +165,14 @@ class InstrumentConfig:
     :param asset_type: Asset type ("STOCK", "FUTURES", "FUND", "OPTION"),
                        or a product preset ("ETF_OPTION", "CONVERTIBLE_BOND")
                        that expands to OPTION / FUND with market defaults.
-                       Default "STOCK".
-    :param multiplier: Contract multiplier.
-                       Default None → 1.0 (or preset value).
+                       不传时由解析器按板块/市场推断，推断失败抛 ValueError。
+    :param multiplier: Contract multiplier. 不传时解析期取预设值或 1.0。
     :param margin_ratio: Margin ratio (e.g., 0.1 for 10% margin).
                          主要用于期货/线性资产；期权仅在 `RATIO` 模式下使用。
-                         Default None → 1.0 (or preset value).
-    :param tick_size: Minimum price movement. Default is asset-type-dependent:
-                      0.01 for stocks/others, 0.001 for funds/ETFs
-                      (including convertible bonds).
-    :param lot_size: Minimum trading unit (round lot). Default None.
+                         不传时解析期取预设值或 1.0。
+    :param tick_size: Minimum price movement. 不传时解析期按资产类型取
+                      0.01（股票/其他）或 0.001（基金/ETF/可转债）。
+    :param lot_size: Minimum trading unit (round lot). 不传时解析期取 1。
 
     **Cost & Execution Overrides:**
     These fields override the global settings in `StrategyConfig` for
@@ -274,23 +214,21 @@ class InstrumentConfig:
     """
 
     symbol: str
-    asset_type: InstrumentAssetTypeInput = InstrumentAssetTypeEnum.STOCK
-    # None 表示"没传": __post_init__ 按预设或 1.0 填充, 并记入 defaulted_fields。
-    # 注解保持 float——__post_init__ 之后恒非 None, 下游不必处理 Optional。
-    multiplier: float = None  # type: ignore[assignment]
-    margin_ratio: float = None  # type: ignore[assignment]
-    tick_size: Optional[float] = None
-    lot_size: Optional[int] = None
+    asset_type: Any = UNSET
+    multiplier: Any = UNSET
+    margin_ratio: Any = UNSET
+    tick_size: Any = UNSET
+    lot_size: Any = UNSET
     # 申报数量规则: 最低买入量与递增单位分离(未设置时回落到 lot_size)。
-    min_quantity: Optional[float] = None
-    quantity_step: Optional[float] = None
+    min_quantity: Any = UNSET
+    quantity_step: Any = UNSET
 
     # Costs & Execution (Asset Specific)
-    commission_rate: Optional[float] = None
-    min_commission: Optional[float] = None
-    stamp_tax_rate: Optional[float] = None
-    transfer_fee_rate: Optional[float] = None
-    slippage: Optional[Dict[str, Any]] = None
+    commission_rate: Any = UNSET
+    min_commission: Any = UNSET
+    stamp_tax_rate: Any = UNSET
+    transfer_fee_rate: Any = UNSET
+    slippage: Any = UNSET
 
     # Option specific
     option_type: Optional[InstrumentOptionTypeInput] = None
@@ -302,47 +240,36 @@ class InstrumentConfig:
     reference_volatility: Optional[float] = None
     settlement_type: Optional[InstrumentSettlementTypeInput] = None
     settlement_price: Optional[float] = None
-    sellable_after_days: Optional[int] = None
-    market: Optional[str] = None
-    board: Optional[str] = None
-    price_limit_pct: Optional[float] = None
+    sellable_after_days: Any = UNSET
+    market: Any = UNSET
+    board: Any = UNSET
+    price_limit_pct: Any = UNSET
+    enforce_tick_size: Any = UNSET
+    enforce_lot_size: Any = UNSET
+    enforce_price_limit: Any = UNSET
+    session_template: Any = UNSET
     static_attrs: Dict[str, Union[str, int, float, bool]] = field(default_factory=dict)
-    # 展开前的品种预设名(ETF_OPTION / CONVERTIBLE_BOND), 没用预设时为 None
+    # 构造期识别到的品种预设名(ETF_OPTION / CONVERTIBLE_BOND), 没用预设时为 None
     product_preset: Optional[str] = field(default=None, init=False)
-    # 由缺省值填充(而非用户显式传入)的字段名, 供期货模板等判断"用户没传"
-    defaulted_fields: FrozenSet[str] = field(
-        default=frozenset(), init=False, repr=False, compare=False
-    )
 
     def __post_init__(self) -> None:
-        """Validate and normalize instrument config."""
-        asset_raw = (
-            self.asset_type.value
-            if isinstance(self.asset_type, Enum)
-            else self.asset_type
-        )
-        asset_name = str(asset_raw).strip().upper()
-        preset = _PRODUCT_PRESETS.get(asset_name)
-        if preset is not None:
-            self.product_preset = asset_name
-            asset_name = str(preset["asset_type"])
-            for key, value in preset.items():
-                if key != "asset_type" and getattr(self, key) is None:
-                    setattr(self, key, value)
-        self.asset_type = cast(InstrumentAssetType, asset_name)
-        if self.asset_type not in {"STOCK", "FUTURES", "FUND", "OPTION"}:
-            raise ValueError(f"Unsupported asset_type: {self.asset_type}")
-        defaulted: set[str] = set()
-        if self.multiplier is None:
-            self.multiplier = 1.0
-            defaulted.add("multiplier")
-        if self.margin_ratio is None:
-            self.margin_ratio = 1.0
-            defaulted.add("margin_ratio")
-        if self.tick_size is None:
-            self.tick_size = 0.001 if self.asset_type == "FUND" else 0.01
-            defaulted.add("tick_size")
-        self.defaulted_fields = frozenset(defaulted)
+        """仅校验显式设置的值；预设与默认值留到解析期展开."""
+        preset_name = resolve_product_preset(self.asset_type)
+        if preset_name is not None:
+            self.product_preset = preset_name
+            self.asset_type = UNSET
+        elif self.asset_type is None:
+            self.asset_type = UNSET
+        elif self.asset_type is not UNSET:
+            asset_raw = (
+                self.asset_type.value
+                if isinstance(self.asset_type, Enum)
+                else self.asset_type
+            )
+            asset_name = str(asset_raw).strip().upper()
+            if asset_name not in {"STOCK", "FUTURES", "FUND", "OPTION"}:
+                raise ValueError(f"Unsupported asset_type: {self.asset_type}")
+            self.asset_type = asset_name
         if self.option_type is not None:
             option_raw = (
                 self.option_type.value
@@ -383,24 +310,60 @@ class InstrumentConfig:
             )
             if self.settlement_type not in {"cash", "settlement_price", "force_close"}:
                 raise ValueError(f"Unsupported settlement_type: {self.settlement_type}")
-        if self.lot_size is not None and self.lot_size <= 0:
+        if (
+            self.lot_size is not None
+            and self.lot_size is not UNSET
+            and self.lot_size <= 0
+        ):
             raise ValueError("lot_size must be > 0")
-        if self.min_quantity is not None and self.min_quantity <= 0:
+        if (
+            self.min_quantity is not None
+            and self.min_quantity is not UNSET
+            and self.min_quantity <= 0
+        ):
             raise ValueError("min_quantity must be > 0")
-        if self.quantity_step is not None and self.quantity_step <= 0:
+        if (
+            self.quantity_step is not None
+            and self.quantity_step is not UNSET
+            and self.quantity_step <= 0
+        ):
             raise ValueError("quantity_step must be > 0")
         if self.reference_volatility is not None and self.reference_volatility <= 0:
             raise ValueError("reference_volatility must be > 0")
-        self.market = normalize_market(self.market)
-        if self.sellable_after_days is not None:
-            self.sellable_after_days = validate_sellable_after_days(
-                self.asset_type, self.sellable_after_days, symbol=self.symbol
-            )
-        self.board = normalize_board(self.board)
-        if self.price_limit_pct is not None:
+        if self.market is not UNSET:
+            self.market = normalize_market(self.market)
+        if self.board is not UNSET:
+            self.board = normalize_board(self.board)
+        if self.price_limit_pct is not UNSET and self.price_limit_pct is not None:
             self.price_limit_pct = validate_price_limit_pct(
                 self.price_limit_pct, symbol=self.symbol
             )
+        if (
+            self.sellable_after_days is not UNSET
+            and self.sellable_after_days is not None
+        ):
+            if self.asset_type is UNSET or self.asset_type is None:
+                self.sellable_after_days = validate_default_sellable_after_days(
+                    self.sellable_after_days
+                )
+            else:
+                self.sellable_after_days = validate_sellable_after_days(
+                    self.asset_type, self.sellable_after_days, symbol=self.symbol
+                )
+        for flag_name in (
+            "enforce_tick_size",
+            "enforce_lot_size",
+            "enforce_price_limit",
+        ):
+            flag = getattr(self, flag_name)
+            if flag is not UNSET and flag is not None and not isinstance(flag, bool):
+                raise ValueError(f"{flag_name} must be bool or UNSET, got {flag!r}")
+        if self.session_template is not UNSET and self.session_template is not None:
+            if (
+                not isinstance(self.session_template, str)
+                or not self.session_template.strip()
+            ):
+                raise ValueError("session_template must be a non-empty string or UNSET")
 
 
 @dataclass

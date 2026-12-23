@@ -28,9 +28,11 @@ from .models import (
     TradingRuleSpec,
     ValidationFlags,
 )
+from .presets import PRODUCT_PRESETS
 from .price_limits import derive_price_limits
 from .resolver import (
     InstrumentRuleResolver,
+    resolve_instrument_config,
     resolve_instrument_spec,
     validate_price_limit_pct,
 )
@@ -52,6 +54,7 @@ __all__ = [
     "InstrumentRuleResolver",
     "InstrumentSpec",
     "MarketRulesConfig",
+    "PRODUCT_PRESETS",
     "PriceLimitRule",
     "RuleEntry",
     "RuleScope",
@@ -62,6 +65,7 @@ __all__ = [
     "derive_price_limits",
     "find_rule_table",
     "resolve_broker_profile",
+    "resolve_instrument_config",
     "resolve_instrument_spec",
     "resolve_trade_state",
     "trade_state_reject_reason",

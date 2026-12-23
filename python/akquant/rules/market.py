@@ -135,6 +135,21 @@ def resolve_board(
     return None, BOARD_SOURCE_NONE
 
 
+def infer_asset_type(symbol: str, market: str, board: Optional[str]) -> Optional[str]:
+    """按板块/市场推断资产类型；无法判断返回 None.
+
+    ``market="OTHER"`` 可能是时区兜底结果（代码没有可识别的交易所后缀），
+    无法据此确定资产类型，因此只有明确的 HK/US 市场才推断为 STOCK。
+    """
+    if board in {"fund", "bond"}:
+        return "FUND"
+    if board in {"main", "star", "chinext", "bse"}:
+        return "STOCK"
+    if normalize_market(market) in {"HK", "US"}:
+        return "STOCK"
+    return None
+
+
 def infer_exchange(symbol: str, market: str) -> Optional[str]:
     """按代码后缀或市场推断交易所."""
     text = str(symbol or "").strip().upper()

@@ -4,10 +4,13 @@ import akquant
 import pandas as pd
 import pytest
 from akquant import Bar, InstrumentConfig, Strategy
+from akquant.rules import UNSET
 
 
-def test_etf_option_preset_expands() -> None:
-    """ETF_OPTION 展开为 OPTION 并补齐 ETF 期权缺省规则."""
+def test_etf_option_preset_expands_at_resolution() -> None:
+    """ETF_OPTION 构造期只记录预设名，解析期展开为 OPTION 及缺省规则."""
+    from akquant.rules import resolve_instrument_config
+
     conf = InstrumentConfig(
         symbol="10007000.SH",
         asset_type="ETF_OPTION",
@@ -16,28 +19,35 @@ def test_etf_option_preset_expands() -> None:
         expiry_date=20991231,
         underlying_symbol="510050.SH",
     )
-    assert conf.asset_type == "OPTION"
     assert conf.product_preset == "ETF_OPTION"
-    assert conf.multiplier == 10000.0
-    assert conf.tick_size == 0.0001
-    assert conf.lot_size == 1
-    assert conf.sellable_after_days == 0
-    assert conf.option_margin_model == "CHINA_SINGLE_LEG"
+    spec = resolve_instrument_config(conf)
+    assert spec.identity.asset_type == "OPTION"
+    assert spec.contract.multiplier == 10000.0
+    assert spec.contract.tick_size == 0.0001
+    assert spec.contract.lot_size == 1.0
+    assert spec.trading.sellable_after_days == 0
+    assert spec.contract.option is not None
+    assert spec.contract.option["option_margin_model"] == "CHINA_SINGLE_LEG"
 
 
-def test_convertible_bond_preset_expands() -> None:
-    """CONVERTIBLE_BOND 展开为 FUND 并补齐可转债缺省规则."""
+def test_convertible_bond_preset_expands_at_resolution() -> None:
+    """CONVERTIBLE_BOND 在解析期展开为 FUND 及可转债缺省规则."""
+    from akquant.rules import resolve_instrument_config
+
     conf = InstrumentConfig(symbol="113050.SH", asset_type="CONVERTIBLE_BOND")
-    assert conf.asset_type == "FUND"
     assert conf.product_preset == "CONVERTIBLE_BOND"
-    assert conf.multiplier == 1.0
-    assert conf.tick_size == 0.001
-    assert conf.lot_size == 10
-    assert conf.sellable_after_days == 0
+    spec = resolve_instrument_config(conf)
+    assert spec.identity.asset_type == "FUND"
+    assert spec.contract.multiplier == 1.0
+    assert spec.contract.tick_size == 0.001
+    assert spec.contract.lot_size == 10.0
+    assert spec.trading.sellable_after_days == 0
 
 
 def test_explicit_fields_override_preset() -> None:
     """显式传入的字段优先于预设值; 预设名大小写不敏感."""
+    from akquant.rules import resolve_instrument_config
+
     conf = InstrumentConfig(
         symbol="113050.SH",
         asset_type="convertible_bond",  # type: ignore[arg-type]
@@ -45,16 +55,18 @@ def test_explicit_fields_override_preset() -> None:
         sellable_after_days=1,
         tick_size=0.01,
     )
-    assert (conf.lot_size, conf.sellable_after_days, conf.tick_size) == (1, 1, 0.01)
+    spec = resolve_instrument_config(conf)
+    assert spec.contract.lot_size == 1.0
+    assert spec.trading.sellable_after_days == 1
+    assert spec.contract.tick_size == 0.01
 
 
 def test_defaulted_fields_distinguish_explicit_one() -> None:
-    """defaulted_fields 能区分缺省的 1.0 与显式传入的 1.0."""
+    """UNSET 能区分未设置与显式传入的 1.0."""
     defaulted = InstrumentConfig(symbol="RB2401", asset_type="FUTURES")
     explicit = InstrumentConfig(symbol="RB2401", asset_type="FUTURES", multiplier=1.0)
-    assert "multiplier" in defaulted.defaulted_fields
-    assert "multiplier" not in explicit.defaulted_fields
-    assert defaulted.multiplier == explicit.multiplier == 1.0
+    assert defaulted.multiplier is UNSET
+    assert explicit.multiplier == 1.0
 
 
 def _bars(symbol: str, n: int, price: float) -> pd.DataFrame:
