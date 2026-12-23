@@ -1176,7 +1176,6 @@ class Engine:
         r"""启用 ChinaMarket (支持 T+1/T+0, 印花税, 过户费, 交易时段等)."""
         ...
 
-    def set_t_plus_one(self, enabled: bool) -> None:
         r"""
         启用/禁用 T+1 交易规则 (仅针对 ChinaMarket).
 
@@ -1628,7 +1627,9 @@ class Instrument:
     option_margin_model: typing.Optional[akquant.OptionMarginModel]
     implied_volatility: typing.Optional[float]
     reference_volatility: typing.Optional[float]
-    sellable_after_days: int
+    sellable_after_days: typing.Optional[int]
+    sellable_after_days_explicit: bool
+    market: typing.Optional[str]
     underlying_symbol: typing.Optional[str]
     option_type: typing.Optional[OptionType]
     strike_price: typing.Optional[float]
@@ -1653,7 +1654,9 @@ class Instrument:
         sellable_after_days: typing.Optional[int] = ...,
         min_quantity: typing.Optional[float] = ...,
         quantity_step: typing.Optional[float] = ...,
+        market: typing.Optional[str] = ...,
     ) -> "Instrument": ...
+    def with_sellable_after_days(self, sellable_after_days: int) -> "Instrument": ...
 
 class LiveTradeStats:
     r"""

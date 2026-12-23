@@ -151,6 +151,7 @@ mod tests {
     fn make_futures_instrument(symbol: &str) -> Instrument {
         Instrument {
             asset_type: AssetType::Futures,
+            market: None,
             inner: InstrumentEnum::Futures(FuturesInstrument {
                 symbol: symbol.to_string(),
                 multiplier: Decimal::from(10),

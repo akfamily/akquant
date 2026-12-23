@@ -1431,17 +1431,36 @@ class TrailingHelperStrategy(Strategy):
 在 A 股市场回测中，**T+1 交易规则**是一个非常重要的限制：**当天买入的股票，第二个交易日才能卖出**。
 
 #### 启用 T+1
-默认情况下，AKQuant 使用 T+0 规则（便于美股或期货回测）。如需启用 T+1，请在 `run_backtest` 中设置：
+CN 市场（显式 `market="CN"`、`.SH`/`.SZ`/`.BJ` 代码后缀，或中国时区兜底）的股票/基金默认按 T+1 执行，不需要额外开关；期货/期权，以及 HK/US/OTHER 市场的股票/基金默认 T+0。需要覆盖整次运行的默认值时，用 `run_backtest(default_sellable_after_days=...)`：
 
 ```python
-# 启用 T+1 规则 (适用于 A 股)
+# CN 市场股票默认已是 T+1；如需强制整次运行 T+0：
 akquant.run_backtest(
     ...,
-    t_plus_one=True,
-    commission_rate=0.0003,
-    stamp_tax_rate=0.001  # 配合印花税设置
+    default_sellable_after_days=0,
 )
 ```
+
+多品种回测可以用 `InstrumentConfig.sellable_after_days` 按品种覆盖（`0`=T+0，`1`=T+1，仅 STOCK/FUND 可设 `1`），优先级：显式品种配置 > `run_backtest(default_sellable_after_days=...)` > 市场/资产类别默认（CN 市场（显式 `market="CN"`、`.SH`/`.SZ`/`.BJ` 后缀，或中国时区兜底） STOCK/FUND 为 T+1，其余 T+0）。同一次回测可以混合 T+0 与 T+1 品种：
+
+```python
+from akquant import BacktestConfig, InstrumentConfig, StrategyConfig
+
+result = akquant.run_backtest(
+    data=data,
+    strategy=MyStrategy,
+    config=BacktestConfig(
+        strategy_config=StrategyConfig(initial_cash=1_000_000),
+        instruments_config=[
+            InstrumentConfig(symbol="600000.SH", market="CN", sellable_after_days=1),  # T+1
+            InstrumentConfig(symbol="113050.SH", asset_type="CONVERTIBLE_BOND"),  # 预设已含 T+0
+        ],
+    ),
+    default_sellable_after_days=0,
+)
+```
+
+`broker_profile` 只负责费率与执行成本，不再包含 T+1；`default_sellable_after_days` 只决定默认规则，不改变市场模型：股票/基金/期货/期权默认走 ChinaMarket，Crypto/Forex 走 SimpleMarket；两种市场模型共用同一套可用持仓冻结/解冻结算。解析结果见 `result.resolved_config["instrument_rules"]`（含 `market` 与 `market_source`），策略里可读 `self.get_instrument(symbol).sellable_after_days`。市场归属优先取显式 `market`，其次代码后缀（`.SH`/`.SZ`/`.BJ` -> CN，`.HK` -> HK），最后才按时区兜底；基金子类可用 `STOCK_ETF` / `BOND_ETF` / `GOLD_ETF` / `CROSS_BORDER_ETF` / `MONEY_ETF` / `CONVERTIBLE_BOND` 预设。
 
 #### 对策略逻辑的影响
 启用 T+1 后，你需要区分**总持仓**和**可用持仓**：
@@ -1475,7 +1494,7 @@ def on_bar(self, bar: Bar):
         pnl_pct = (bar.close - pos.entry_price) / pos.entry_price
 ```
 
-> **注意**：如果你在 T+1 模式下尝试卖出超过 `available` 的数量，订单会被风控模块（Risk Manager）**拒绝 (Rejected)**，并提示 "Insufficient available position"。
+> **注意**：如果你在 T+1 模式下尝试卖出超过 `available` 的数量，订单会被风控模块（Risk Manager）**拒绝 (Rejected)**，并提示 "Insufficient available position"；T+1 品种的拒单原因还会附带 T+1 提示。
 
 ### 6.4 账户与持仓查询
 

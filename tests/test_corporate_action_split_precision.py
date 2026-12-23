@@ -78,7 +78,7 @@ def _run(strategy: Any, ratio: float, **kwargs: Any) -> Any:
         symbols=SYMBOL,
         freq="1d",
         fill_policy=aq.NextOpen(),
-        t_plus_one=True,
+        default_sellable_after_days=1,
         analyzer_plugins=[_RegisterActions([_split(ratio)])],
         show_progress=False,
         **kwargs,

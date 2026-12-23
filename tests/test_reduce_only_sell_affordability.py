@@ -93,7 +93,7 @@ def _run(
             ),
             show_progress=False,
         ),
-        t_plus_one=True,
+        default_sellable_after_days=1,
         fill_policy=NextOpen(),
         lot_size=100,
         # 夹具是打 15:00 戳的日线：声明 freq="1d"，否则按 15:00 前 1ns 判为收盘竞价

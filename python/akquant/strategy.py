@@ -275,6 +275,7 @@ class InstrumentSnapshot:
     lot_size: float
     min_quantity: Optional[float] = None
     quantity_step: Optional[float] = None
+    sellable_after_days: int = 0
     option_margin_model: Optional[InstrumentOptionMarginModelName] = None
     option_type: Optional[InstrumentOptionTypeName] = None
     strike_price: Optional[float] = None

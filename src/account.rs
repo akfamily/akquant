@@ -314,6 +314,7 @@ mod tests {
     fn stock(symbol: &str) -> Instrument {
         Instrument {
             asset_type: AssetType::Stock,
+            market: None,
             inner: InstrumentEnum::Stock(StockInstrument {
                 symbol: symbol.to_string(),
                 lot_size: Decimal::ONE,
@@ -321,7 +322,7 @@ mod tests {
                 quantity_step: None,
                 tick_size: Decimal::new(1, 2),
                 expiry_date: None,
-                sellable_after_days: 0,
+                sellable_after_days: Some(0),
             }),
         }
     }
@@ -355,6 +356,7 @@ mod tests {
         use crate::model::instrument::FuturesInstrument;
         Instrument {
             asset_type: AssetType::Futures,
+            market: None,
             inner: InstrumentEnum::Futures(FuturesInstrument {
                 symbol: symbol.to_string(),
                 multiplier: Decimal::from(10),
@@ -480,6 +482,7 @@ mod tests {
         let _guard = ModelOverride::install(&UNDERLYING_FUTURES);
         let option = Instrument {
             asset_type: AssetType::Option,
+            market: None,
             inner: InstrumentEnum::Option(OptionInstrument {
                 symbol: "OPT".to_string(),
                 multiplier: Decimal::from(100),

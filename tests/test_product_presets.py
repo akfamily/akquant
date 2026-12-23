@@ -129,7 +129,7 @@ def test_convertible_bond_round_trip_same_day_and_lot() -> None:
         data={"113050.SH": _bars("113050.SH", 4, 120.0)},
         strategy=_Trader,
         config=config,
-        t_plus_one=True,
+        default_sellable_after_days=1,
         show_progress=False,
     )
     statuses = [(str(o.side), float(o.quantity), str(o.status)) for o in result.orders]

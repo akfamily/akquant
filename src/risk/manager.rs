@@ -429,6 +429,7 @@ mod tests {
         let symbol = "AAPL".to_string();
         let instrument = Instrument {
             asset_type: AssetType::Stock,
+            market: None,
             inner: InstrumentEnum::Stock(StockInstrument {
                 symbol: symbol.clone(),
                 lot_size: Decimal::from(100),
@@ -436,7 +437,7 @@ mod tests {
                 quantity_step: None,
                 tick_size: Decimal::new(1, 2),
                 expiry_date: None,
-                sellable_after_days: 1,
+                sellable_after_days: Some(1),
             }),
         };
         let instruments = HashMap::from([(symbol.clone(), instrument)]);

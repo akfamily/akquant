@@ -1469,10 +1469,6 @@ impl Engine {
     ///
     /// :param enabled: 是否启用 T+1
     /// :type enabled: bool
-    fn set_t_plus_one(&mut self, enabled: bool) {
-        self.market_manager.set_t_plus_one(enabled);
-    }
-
     /// 各交易日生命周期事件是否派发给策略（框架在 run 开始时按是否有策略重写了
     /// 对应钩子设置，缺省全为 True）。
     ///

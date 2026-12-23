@@ -115,6 +115,7 @@ mod tests {
             "STK_EXP".to_string(),
             Instrument {
                 asset_type: AssetType::Stock,
+                market: None,
                 inner: InstrumentEnum::Stock(StockInstrument {
                     symbol: "STK_EXP".to_string(),
                     lot_size: dec!(1),
@@ -122,7 +123,7 @@ mod tests {
                     quantity_step: None,
                     tick_size: dec!(0.01),
                     expiry_date: Some(20260131),
-                    sellable_after_days: 1,
+                    sellable_after_days: Some(1),
                 }),
             },
         );
@@ -153,6 +154,7 @@ mod tests {
             "FUT_EXP".to_string(),
             Instrument {
                 asset_type: AssetType::Futures,
+                market: None,
                 inner: InstrumentEnum::Futures(FuturesInstrument {
                     symbol: "FUT_EXP".to_string(),
                     multiplier: dec!(10),
@@ -191,6 +193,7 @@ mod tests {
             "FUT_SETTLE".to_string(),
             Instrument {
                 asset_type: AssetType::Futures,
+                market: None,
                 inner: InstrumentEnum::Futures(FuturesInstrument {
                     symbol: "FUT_SETTLE".to_string(),
                     multiplier: dec!(10),
@@ -229,6 +232,7 @@ mod tests {
             "FUT_EXP".to_string(),
             Instrument {
                 asset_type: AssetType::Futures,
+                market: None,
                 inner: InstrumentEnum::Futures(FuturesInstrument {
                     symbol: "FUT_EXP".to_string(),
                     multiplier: dec!(10),

@@ -37,7 +37,7 @@ def run_backtest(
     timezone: Optional[str] = None,
     sessions: Optional[SessionsArg] = None,
     trading_calendar: Optional[Iterable[Any]] = None,
-    t_plus_one: Optional[bool] = None,
+    default_sellable_after_days: Optional[int] = None,
     initialize: Optional[Callable[[Any], None]] = None,
     on_start: Optional[Callable[[Any], None]] = None,
     on_resume: Optional[Callable[[Any], None]] = None,
@@ -254,7 +254,7 @@ def run_from_checkpoint(
     *   `{"type": "fixed", "value": 3.0}`: 每次成交固定收取 3 元。
     *   `{"type": "per_unit", "value": 0.01}`: 按成交数量线性收费，即 `fill_quantity * 0.01`。
     *   若显式提供，优先级高于 `commission_rate`；`commission_rate` 仍保留为兼容入口。
-*   **费率作用范围**：`commission_policy` / `commission_rate` / `transfer_fee_rate` / `min_commission` 同时作用于股票与基金（ETF）；`t_plus_one=True`、含期货或期权、或有标的设置了 `sellable_after_days`（走中国市场规则）时，`stamp_tax_rate` 只在股票卖出时收取，基金不收印花税；其余情况所有资产共用一份费率。期货、期权的费率另有配置（`china_futures` / `china_options`）。按品种不同费率用 `InstrumentConfig.commission_rate` 等字段覆盖。
+*   **费率作用范围**：`commission_policy` / `commission_rate` / `transfer_fee_rate` / `min_commission` 同时作用于股票与基金（ETF）；股票、基金、期货、期权默认走 ChinaMarket，此时 `stamp_tax_rate` 只在股票卖出时收取，基金不收印花税；只有 Crypto/Forex 走 SimpleMarket 时所有资产共用一份费率。期货、期权的费率另有配置（`china_futures` / `china_options`）。按品种不同费率用 `InstrumentConfig.commission_rate` 等字段覆盖。
 *   `stamp_tax_schedule`: 印花税时间表 `[(生效日, 税率), ...]`，默认 `None`。按每笔成交的成交日（回测时区下的日期）取生效日不晚于它的最后一项，早于第一项的取第一项；生效日可写 `"YYYY-MM-DD"`、`date` 或 `pd.Timestamp`，顺序不限。A 股用 `aq.CN_STOCK_STAMP_TAX_SCHEDULE`（2008-09-19 起 0.1%、2023-08-28 起 0.05%，卖出单边），三个 A 股 `broker_profile` 模板默认带它。优先级：显式时间表 > 显式 `stamp_tax_rate`（全程固定、不查表）> 模板的时间表；`stamp_tax_rate` 与 `stamp_tax_schedule` 同时传会报错。使用时间表时策略读到的 `self.stamp_tax_rate` 是最新一档。`InstrumentConfig.stamp_tax_rate` 按品种覆盖的仍是固定税率。`run_from_checkpoint` 续跑沿用存档里的时间表，也可以重新传。
 *   legacy 价格基准参数：已移除。
 *   legacy 时序参数：已移除。
@@ -274,7 +274,7 @@ def run_from_checkpoint(
 *   `freq`: 数据周期，默认 `None`。`data` 为含 `Tick` 的列表时是 tick 聚合周期（只支持整数分钟，如 `"1min"`），把 tick 合成 bar 并同时触发 `on_bar`；bar 数据（DataFrame、`List[Bar]`、catalog）也可传，用来声明 bar 周期并填 bar 的区间起点（`interval_start = 时间戳 − 周期`），写法为“正整数 + 单位”，单位 `min` / `h` / `d`（或 `day`），如 `"1min"`、`"5min"`、`"1h"`、`"1d"`。周、月、季、年线写成 `"1w"`、`"1mon"`、`"1q"`、`"1y"`（单位 `w` / `mon` / `q` / `y`，也接受全称 `week` / `month` / `quarter` / `year`，大小写不敏感，可带倍数如 `"2w"`；月不能写成 `m` / `M`，以免与分钟混淆）：这些周期长度不固定，每根 bar 的区间是“同一品种上一根 bar 的时间戳到本根时间戳”，该品种第一根取名义长度（周 7 天、月 31 天、季 92 天、年 366 天）；整周停牌等缺根时区间相应变长。打在 15:00 的周、月线传了这些写法后按连续竞价撮合（市价单按下一根开盘价成交、挂单按最高最低价比对、`is_market_open()` 为真、`simulate_ticks` 每根生成四个模拟 tick）；不传时引擎同样识别并补“时间戳−24h”的区间（时段连续竞价、撮合与显式传周期一致），并告警一次。基础数据是周、月、季、年线时不支持再用 `subscribe_bars` / `I(freq=...)` 声明窗口周期（报错）。`run_from_checkpoint` 续跑时，续接数据带上存档前最后一根 bar 才能按它取区间，否则续接段每个品种的第一根退回名义长度。只有日期（本地 0 点）的日线不需要传，会自动改写到交易日收盘时刻；打在 15:00 等非 0 点时刻的日线不传 `freq` 时，引擎识别后按“时间戳−24h”补区间，撮合与 `freq="1d"` 一致并告警一次；识别不了的数据（单根、混有本地 0 点或盘中时刻的行等）仍按“时间戳前 1ns”判时段（15:00 即 14:59:59.999…，收盘集合竞价），订单排到下一根 bar。策略的 `self.freq` 即该值。
 *   `sessions`: 代码前缀 → 时段模板名或自定义时段表（`"default"` 为全局默认），默认 `None`。不传时中国时区按资产类型取默认（股票/基金 `CN_STOCK`、期货 `CN_FUTURES_DAY`、期权 `CN_OPTION`，其他资产 `ALWAYS_OPEN`），其他时区全天连续（`ALWAYS_OPEN`）。可选模板见 `aq.SessionResolver.templates()`；自定义时段表写法见下文 `BacktestConfig.china_futures` 一节的时段说明。
 *   `trading_calendar`: 交易日列表（`date` / 字符串 / `Timestamp`），默认 `None`。不传时：中国时区用内置的交易所日历（沪深及期货交易所的休市安排，随版本更新，覆盖范围见 `SessionResolver.builtin_calendar_range()`），节假日不算交易日；回测还会把数据里出现过行情的日期并入交易日。超出内置日历范围的日期、以及非中国时区的自定义时段表，回测以数据为准（所有标的都没有行情的工作日不算交易日），实盘按工作日推算并告警一次。`ALWAYS_OPEN` 每天都算。传了日历时以它为准，数据时刻超出所传日历覆盖范围时报 `ValueError`。
-*   `t_plus_one`: 是否启用 T+1 交易规则。不传时取 `broker_profile` 模板的设置（三个内置 A 股模板都开），没有模板时为 False。如果启用，将强制使用中国市场模型。
+*   `default_sellable_after_days`: 运行级默认 T+N 规则（0=T+0，1=T+1），仅作用于未在 `InstrumentConfig.sellable_after_days` 上显式配置的 STOCK/FUND；不传时按市场解析：CN 市场（显式 `market="CN"`、`.SH`/`.SZ`/`.BJ` 后缀，或中国时区兜底） STOCK/FUND 默认 T+1，HK/US/OTHER 与期货/期权默认 T+0。它只是默认值，不会改变市场模型（股票/基金/期货/期权默认 ChinaMarket，Crypto/Forex 走 SimpleMarket）。
 *   `slippage`: 全局滑点 (默认 `None`，即不加滑点)。必须写成策略字典，例如 `{"type": "percent", "value": 0.0001}` 代表 1bp (0.01%) 的百分比滑点，`{"type": "fixed", "value": 0.2}` 代表固定价差，`{"type": "ticks", "value": 1}` 代表 1 个最小变动价位（按每个成交标的自己的 `tick_size` 换算，股票与 ETF 混合的组合里各按各的价位，不要求 `tick_size` 相同）。滑点单边生效：买入加价、卖出减价，一买一卖的成本是两倍。滑点后的成交价不按 `tick_size` 取整；卖出价不低于 1 个 `tick_size`（成交基准价本身更低时不低于基准价），避免滑点大于价格时出现 0 或负的成交价。不再接受裸数字（含 `0`），传入会抛 `TypeError`。要关掉滑点（包括覆盖 `broker_profile` 模板里的滑点）传 `{"type": "zero"}`；不传或传 `None` 表示不覆盖，设了 `broker_profile` 时沿用模板的滑点，否则不加滑点。
 *   `volume_limit_pct`: 成交量限制比例，默认 `None`（不限制，等同 0）。设为 0.25 时单根 bar 最多成交该 bar 成交量的 25%，**这个上限由同一根 bar 上该品种的全部委托共用**（不分买卖方向、不分策略槽位）：按撮合顺序（先卖后买，同方向按提交先后）依次扣减，先撮合的委托用掉多少，后面的委托只能用剩下的，用完后其余委托留到后续 bar。截断量按手数向下取整，不足一手则本根不成交、订单继续挂着。订单剩余量不超过当根剩余上限时仍一次成交（可能是零股，比如卖出最后剩下的 50 股）。`FOK` 委托当根成交不完就一股不成交、整笔撤销；`IOC` 委托成交当根能成交的部分，剩余量随即撤销（订单终态为 `Cancelled`，`filled_quantity` 为已成交量）。**bar 的成交量必须与下单数量同单位**：AKShare 的东方财富接口 `stock_zh_a_hist_em` 成交量单位是“手”，需先乘以 100 再开启量限；新浪接口 `stock_zh_a_hist_sina` 的单位已是“股”，无需换算。量限只作用于 bar 撮合，tick 驱动的撮合不受量限约束。数量可为小数的品种（加密货币、外汇）需设置 `lot_size`（默认 1），否则截断后的数量会向下取整为整数。
 *   `warmup_period`: 策略预热期（Bar 数量）。历史缓冲深度取它与 `history_depth` 的较大值；每个标的攒够这么多根 Bar 之前不调 `on_bar` / `on_bars`，只更新指标。预热门槛只挡这两个回调：`on_after_trading`、`on_before_trading`、`on_timer`、`on_tick` 等照常触发，在这些回调里下单的策略需自己判断指标是否就绪。
@@ -309,7 +309,7 @@ def run_from_checkpoint(
     2) 策略映射级（`strategy_*`，按 `strategy_id/slot`）；
     3) 运行级（`run_backtest` 参数）；
     4) 市场默认（market model 内建默认规则）。
-*   T+1 范围说明：当前 `t_plus_one` 仍是运行级/市场级开关，不支持按 `strategy_id` 分层配置。
+*   T+1 范围说明：`default_sellable_after_days` 是运行级全局默认值；按品种的规则用 `InstrumentConfig.sellable_after_days`（0=T+0，1=T+1）覆盖，优先级：显式品种配置 > `run_backtest(default_sellable_after_days=...)` > 市场/资产类别默认（CN 市场（显式 `market="CN"`、`.SH`/`.SZ`/`.BJ` 后缀，或中国时区兜底） STOCK/FUND 为 T+1，其余 T+0）。仍不支持按 `strategy_id` 分层配置。`run_backtest` 的结果在 `resolved_config["instrument_rules"]` 中给出每个品种解析后的规则与来源。
 *   `analyzer_plugins`: 可选 Analyzer 插件列表。插件接收 `on_start/on_bar/on_trade/on_finish` 生命周期回调，结果汇总到 `result.analyzer_outputs`。
 *   `on_event`: 可选事件回调。不传时内部使用 no-op 回调并保持阻塞返回语义；传入时可实时消费事件。
 *   `broker_profile`: 可选 broker 参数模板，用于快速注入费率/滑点/最小手数/T+1 等默认值，显式参数优先（滑点同理：要覆盖模板里的滑点须显式传 `slippage={"type": "zero"}` 或其他策略字典，不传或传 `None` 时模板滑点生效）。内置模板：`cn_stock_standard`、`cn_stock_t1_low_fee`、`cn_stock_sim_high_slippage`。
@@ -607,6 +607,7 @@ class InstrumentConfig:
     ] = None
     settlement_price: Optional[float] = None  # 期权: 到期日标的结算价
     sellable_after_days: Optional[int] = None
+    market: Optional[str] = None
     static_attrs: Dict[str, Union[str, int, float, bool]] = field(default_factory=dict)
 
     # 以下由 __post_init__ 填写, 不可传入
@@ -614,7 +615,9 @@ class InstrumentConfig:
     defaulted_fields: FrozenSet[str]   # 由缺省值填充的字段名
 ```
 
-`commission_rate` / `min_commission` / `stamp_tax_rate` / `transfer_fee_rate` 在 `run_backtest` 与 `run_from_checkpoint` 中按标的覆盖市场费率（ChinaMarket 下股票/基金四项全部生效、期货只认 `commission_rate`；SimpleMarket 下四项对所有资产生效）。ChinaMarket 下期权按张计费不受这些字段影响；但显式 `use_china_market=False` 走 SimpleMarket 时，覆盖同样作用于期权。`slippage` 字段已接入撮合，优先级：订单级 `slippage=` > 品种级 `InstrumentConfig.slippage` > 策略级 `strategy_slippage` > 全局 `StrategyConfig.slippage`；`run_from_checkpoint` 续跑同样按此优先级生效。`run_from_checkpoint` 续跑段现在会补齐期权市场规则（`china_options` 配置下发、行权结算费）与按品种费用 / 滑点覆盖；已知限制：若第二阶段调用完全不传 `instruments`，第一阶段仅由数据键重新登记的期权会被判定为 STOCK；期货市场规则（`ChinaFuturesConfig`、期货前缀费率规则）续跑时仍不会重新下发（交易时段 `sessions` / `trading_calendar` 随存档保存，续跑不传时沿用）；识别出第一阶段的期权可能使续跑切换到 ChinaMarket。
+`sellable_after_days` 按品种声明买入后需等待的交易日数：`0` 为 T+0（当日可卖），`1` 为 T+1（下一交易日可卖），只允许这两个值；`FUTURES` / `OPTION` 设 `1` 会在构造 `InstrumentConfig` 时报 `ValueError`（设 `0` 允许），`STOCK` / `FUND` 支持 T+1。不设置（`None`）时沿用运行级默认（`run_backtest(default_sellable_after_days=...)` > 市场/资产类别默认：CN 市场（显式 `market="CN"`、`.SH`/`.SZ`/`.BJ` 后缀，或中国时区兜底） STOCK/FUND 为 T+1，HK/US/OTHER 与期货/期权为 T+0）。`market` 为可选市场归属（`"CN"` / `"HK"` / `"US"` / `"OTHER"`），优先级：显式 `market` > 代码后缀 > 时区兜底；它决定默认交易制度，不等同于交易所。`run_backtest` / `run_from_checkpoint` 解析后的规则写入 `resolved_config["instrument_rules"]`（含 `sellable_after_days`、`market`、`market_source` 与 `source`），续跑默认沿用；策略侧可通过 `self.get_instrument(symbol).sellable_after_days` 读取。`SimpleMarket` 与 `ChinaMarket` 共用同一套冻结/解冻结算。
+
+`commission_rate` / `min_commission` / `stamp_tax_rate` / `transfer_fee_rate` 在 `run_backtest` 与 `run_from_checkpoint` 中按标的覆盖市场费率（ChinaMarket 下股票/基金四项全部生效、期货只认 `commission_rate`；SimpleMarket 下四项对所有资产生效）。ChinaMarket 下期权按张计费不受这些字段影响；但显式 `use_china_market=False` 走 SimpleMarket 时，覆盖同样作用于期权。`slippage` 字段已接入撮合，优先级：订单级 `slippage=` > 品种级 `InstrumentConfig.slippage` > 策略级 `strategy_slippage` > 全局 `StrategyConfig.slippage`；`run_from_checkpoint` 续跑同样按此优先级生效。`run_from_checkpoint` 续跑段现在会补齐期权市场规则（`china_options` 配置下发、行权结算费）与按品种费用 / 滑点覆盖；已知限制：若第二阶段调用完全不传 `instruments`，第一阶段仅由数据键重新登记的期权会被判定为 STOCK；期货市场规则（`ChinaFuturesConfig`、期货前缀费率规则）续跑时仍不会重新下发（交易时段 `sessions` / `trading_calendar` 随存档保存，续跑不传时沿用）；续跑会沿用存档 `instrument_rules` 中每个品种的 `sellable_after_days`；存档无此字段时按市场/资产类别默认解析，旧 `t_plus_one` 字段不再读取。
 
 常用枚举（均可在 `akquant` 顶层直接访问）：
 
@@ -787,7 +790,7 @@ df["limit_down"] = close * 0.90
 
 以上缺省值只适用于沪深 ETF 期权；商品期货期权 / 股指期权（如 RB、MO、IO 等）费率与减免规则不同，请用 `fee_by_symbol_prefix` 显式设置费率与 `sell_open_exempt`。
 
-只要回测里有期权合约，**默认就使用 ChinaMarket**（不再需要配置 `china_options` 或 `t_plus_one=True`）。副作用：同一回测里的 ETF 等基金改按 ChinaMarket 的 FUND 费率计费；同一回测里的期货沿用用户设置的百分比佣金率，非百分比佣金策略无法应用到 ChinaMarket 期货（回退为期货缺省费率并打一条 warning）。
+只要回测里有期权合约，**默认就使用 ChinaMarket**（不再需要配置 `china_options`）。副作用：同一回测里的 ETF 等基金改按 ChinaMarket 的 FUND 费率计费；同一回测里的期货沿用用户设置的百分比佣金率，非百分比佣金策略无法应用到 ChinaMarket 期货（回退为期货缺省费率并打一条 warning）。
 
 卖单按"成交前持仓"拆成两段计费：先平掉多头的部分照收全部费用，超出多头的部分视为卖出开仓，`sell_open_exempt=True` 时只收佣金。`position_effect="auto"` 下，一笔穿越零持仓的卖单会被拆成一笔平仓单和一笔开仓单。行权结算费计入到期事件 `ExpiryEvent.fee` 并从到期现金流中扣除（`cash_flow` 为毛额，账户实收 `cash_flow - fee`），**计入** `trade_metrics.total_commission`。
 
@@ -811,6 +814,16 @@ df["limit_down"] = close * 0.90
 | sellable_after_days | 0 | 0 |
 | option_margin_model | CHINA_SINGLE_LEG | — |
 | 费用 | 上述全局期权规则 | 全局 FUND 规则；可用 `InstrumentConfig.commission_rate` 等字段按品种覆盖 |
+
+基金子类预设（均展开为 `FUND`，`tick_size=0.001`、`lot_size=100`，可转债 `lot_size=10`）：
+
+| 预设 | 适用品种 | `sellable_after_days` |
+|---|---|---|
+| `STOCK_ETF` | 股票型 ETF / LOF | 1 |
+| `BOND_ETF` / `GOLD_ETF` / `CROSS_BORDER_ETF` / `MONEY_ETF` | 债券 / 黄金 / 跨境 / 货币 ETF | 0 |
+| `CONVERTIBLE_BOND` | 沪深可转债 | 0 |
+
+通用 `FUND` 默认按股票型 ETF 处理（CN 市场 T+1）；债券、黄金、跨境、货币 ETF 请使用对应预设或显式 `sellable_after_days=0`。
 
 ```python
 from akquant import InstrumentConfig
@@ -846,8 +859,8 @@ cb = InstrumentConfig(symbol="113050.SH", asset_type="CONVERTIBLE_BOND")
 |---|---|---|---|
 | 股票费率（佣金/印花税/过户费/最低佣金） | `InstrumentConfig` 单标的费率字段 | `StrategyConfig` 全局费率字段（含 `commission_policy` / `commission_rate`） | `run_backtest` 内置默认值 |
 | 交易单位（`lot_size`） | `InstrumentConfig.lot_size`（显式设置） | `run_backtest(lot_size=...)` 全局设置 | `1` |
-| 市场制度（T+1） | `run_backtest(t_plus_one=...)` 显式参数 | `broker_profile` 模板（内置 A 股模板为 `True`） | `False` |
-| 市场模型 | `use_china_market()` | `use_simple_market()` | 引擎默认市场配置 |
+| 市场制度（T+1） | `InstrumentConfig.sellable_after_days`（单品种） | `run_backtest(default_sellable_after_days=...)` 显式参数 | 市场/资产类别默认：CN 市场（显式 `market="CN"`、`.SH`/`.SZ`/`.BJ` 后缀，或中国时区兜底） STOCK/FUND 为 T+1，其余 T+0 |
+| 市场模型 | `use_china_market()` | `use_simple_market()` | 股票/基金/期货/期权默认 ChinaMarket；Crypto/Forex 走 SimpleMarket |
 
 股票侧说明：
 

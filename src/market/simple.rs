@@ -120,51 +120,72 @@ impl MarketModel for SimpleMarket {
         quantity: Decimal,
         side: OrderSide,
     ) {
-        let symbol = instrument.symbol();
-        match side {
-            OrderSide::Buy => {
-                available_positions
-                    .entry(symbol.to_string())
-                    .or_insert(Decimal::ZERO);
-                if let Some(pos) = available_positions.get_mut(symbol) {
-                    *pos += quantity;
-                }
-            }
-            OrderSide::Sell => {
-                if let Some(pos) = available_positions.get_mut(symbol) {
-                    *pos -= quantity;
-                }
-            }
-        }
+        super::core::update_available_position_by_rule(
+            available_positions,
+            instrument,
+            quantity,
+            side,
+        );
     }
 
-    /// SimpleMarket 本身按 T+0 维护可用持仓, 这里只解冻已冻结的多头持仓
-    /// (可用 < 持仓): 例如 T+1 下存档、以 T+0 续跑时存档前当日买入的部分。
-    /// 冻结状态不依赖当前 T+1 开关, 否则这部分持仓永不可卖。
     fn on_day_close(
         &self,
         positions: &HashMap<String, Decimal>,
         available_positions: &mut HashMap<String, Decimal>,
-        _instruments: &HashMap<String, Instrument>,
+        instruments: &HashMap<String, Instrument>,
     ) {
-        for (symbol, quantity) in positions {
-            if *quantity <= Decimal::ZERO {
-                continue;
-            }
-            let available = available_positions
-                .get(symbol)
-                .copied()
-                .unwrap_or(Decimal::ZERO);
-            if available < *quantity {
-                available_positions.insert(symbol.clone(), *quantity);
-            }
-        }
+        super::core::release_locked_positions_on_day_close(
+            positions,
+            available_positions,
+            instruments,
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stock_instrument(symbol: &str, sellable_after_days: u32) -> Instrument {
+        use crate::model::instrument::{InstrumentEnum, StockInstrument};
+        Instrument {
+            asset_type: crate::model::AssetType::Stock,
+            market: None,
+            inner: InstrumentEnum::Stock(StockInstrument {
+                symbol: symbol.to_string(),
+                lot_size: Decimal::from(100),
+                min_quantity: None,
+                quantity_step: None,
+                tick_size: Decimal::from_str("0.01").unwrap(),
+                expiry_date: None,
+                sellable_after_days: Some(sellable_after_days),
+            }),
+        }
+    }
+
+    #[test]
+    fn simple_market_honors_per_instrument_sellable_after_days() {
+        let market = SimpleMarket::from_config(SimpleMarketConfig::default());
+        let mut available = HashMap::new();
+        let t0 = stock_instrument("T0", 0);
+        let t1 = stock_instrument("T1", 1);
+        market.update_available_position(&mut available, &t0, Decimal::from(100), OrderSide::Buy);
+        market.update_available_position(&mut available, &t1, Decimal::from(100), OrderSide::Buy);
+        assert_eq!(available.get("T0"), Some(&Decimal::from(100)));
+        assert_eq!(available.get("T1"), Some(&Decimal::from(0)));
+
+        let positions = HashMap::from([
+            ("T0".to_string(), Decimal::from(100)),
+            ("T1".to_string(), Decimal::from(100)),
+        ]);
+        let instruments = HashMap::from([
+            ("T0".to_string(), t0),
+            ("T1".to_string(), t1),
+        ]);
+        market.on_day_close(&positions, &mut available, &instruments);
+        assert_eq!(available.get("T1"), Some(&Decimal::from(100)));
+        assert_eq!(available.get("T0"), Some(&Decimal::from(100)));
+    }
 
     #[test]
     fn day_close_releases_frozen_long_positions_only() {

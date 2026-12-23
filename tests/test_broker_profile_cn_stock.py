@@ -1,4 +1,4 @@
-"""A 股 broker_profile 模板: 现行印花税率与 T+1."""
+"""A 股 broker_profile 模板: 现行印花税率; 交易制度由资产类别默认提供."""
 
 from typing import Any
 
@@ -56,27 +56,41 @@ def _run(**kwargs: Any) -> Any:
     )
 
 
-@pytest.mark.parametrize("profile", PROFILES)
-def test_cn_stock_profiles_enable_t_plus_one(profile: str) -> None:
-    """三个 A 股模板都开 T+1: 当日买入当日不可卖."""
-    result = _run(broker_profile=profile)
+def test_cn_stock_defaults_to_t_plus_one() -> None:
+    """中国时区 A 股默认 T+1: 不传模板也当日买入当日不可卖."""
+    result = _run()
     statuses = result.orders_df["status"].tolist()
     assert statuses == ["filled", "rejected"]
-    assert (
-        "Insufficient available position" in result.orders_df.iloc[1]["reject_reason"]
-    )
+    reject_reason = result.orders_df.iloc[1]["reject_reason"]
+    assert "Insufficient available position" in reject_reason
+    assert "T+1" in reject_reason
+    rules = result.resolved_config["instrument_rules"]
+    assert rules["default_source"] == "market_default"
+    assert rules["instruments"][SYMBOL]["sellable_after_days"] == 1
 
 
-def test_explicit_t_plus_one_false_overrides_profile() -> None:
-    """显式 t_plus_one=False 优先于模板."""
-    result = _run(broker_profile="cn_stock_t1_low_fee", t_plus_one=False)
+@pytest.mark.parametrize("profile", PROFILES)
+def test_broker_profile_does_not_change_trading_rule(profile: str) -> None:
+    """券商模板只管成本; 交易制度仍由资产类别默认决定."""
+    from akquant.backtest.engine import _resolve_broker_profile
+
+    assert "t_plus_one" not in _resolve_broker_profile(profile)
+    result = _run(broker_profile=profile)
+    assert result.orders_df["status"].tolist() == ["filled", "rejected"]
+
+
+def test_explicit_default_sellable_after_days_overrides_asset_default() -> None:
+    """显式 default_sellable_after_days=0 覆盖 A 股默认 T+1."""
+    result = _run(broker_profile="cn_stock_t1_low_fee", default_sellable_after_days=0)
     assert result.orders_df["status"].tolist() == ["filled", "filled"]
+    rules = result.resolved_config["instrument_rules"]
+    assert rules["default_source"] == "explicit_default"
 
 
-def test_no_profile_keeps_t_plus_zero() -> None:
-    """不传模板也不传 t_plus_one: 仍为 T+0(默认值不变)."""
-    result = _run()
-    assert result.orders_df["status"].tolist() == ["filled", "filled"]
+def test_legacy_t_plus_one_argument_is_rejected() -> None:
+    """破坏性收敛: t_plus_one 已移除, 报错要给出迁移入口."""
+    with pytest.raises(TypeError, match="default_sellable_after_days"):
+        _run(t_plus_one=False)
 
 
 class _SellNextDay(_BuyThenSellSameDay):
@@ -113,7 +127,7 @@ def test_cn_stock_profiles_use_current_stamp_tax(profile: str) -> None:
 
 def test_metrics_attribute_matches_metrics_df() -> None:
     """result.metrics.<名称> 能取到 metrics_df 里的交易类字段, 取值一致."""
-    result = _run(broker_profile="cn_stock_t1_low_fee", t_plus_one=False)
+    result = _run(broker_profile="cn_stock_t1_low_fee", default_sellable_after_days=0)
     frame = result.metrics_df
     assert result.metrics.total_commission == pytest.approx(
         float(frame.at["total_commission", "value"])

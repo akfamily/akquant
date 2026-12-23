@@ -149,6 +149,7 @@ mod tests {
     fn linear_margin_caps_on_overflow() {
         let instrument = Instrument {
             asset_type: AssetType::Futures,
+            market: None,
             inner: InstrumentEnum::Futures(FuturesInstrument {
                 symbol: "FUT".to_string(),
                 multiplier: Decimal::MAX,
@@ -169,6 +170,7 @@ mod tests {
     fn option_margin_caps_on_overflow() {
         let instrument = Instrument {
             asset_type: AssetType::Option,
+            market: None,
             inner: InstrumentEnum::Option(OptionInstrument {
                 symbol: "OPT".to_string(),
                 multiplier: Decimal::MAX,
@@ -200,6 +202,7 @@ mod tests {
     fn option_margin_uses_china_single_leg_formula() {
         let instrument = Instrument {
             asset_type: AssetType::Option,
+            market: None,
             inner: InstrumentEnum::Option(OptionInstrument {
                 symbol: "OPT".to_string(),
                 multiplier: dec!(100),
@@ -226,6 +229,7 @@ mod tests {
     fn option_margin_uses_china_single_leg_put_floor() {
         let instrument = Instrument {
             asset_type: AssetType::Option,
+            market: None,
             inner: InstrumentEnum::Option(OptionInstrument {
                 symbol: "OPT".to_string(),
                 multiplier: dec!(100),
@@ -252,6 +256,7 @@ mod tests {
     fn option_margin_uses_us_broker_vol_adjusted_formula() {
         let instrument = Instrument {
             asset_type: AssetType::Option,
+            market: None,
             inner: InstrumentEnum::Option(OptionInstrument {
                 symbol: "OPT".to_string(),
                 multiplier: dec!(100),
@@ -293,10 +298,12 @@ mod tests {
         };
         let low_vol_instrument = Instrument {
             asset_type: AssetType::Option,
+            market: None,
             inner: InstrumentEnum::Option(base_option.clone()),
         };
         let high_vol_instrument = Instrument {
             asset_type: AssetType::Option,
+            market: None,
             inner: InstrumentEnum::Option(OptionInstrument {
                 implied_volatility: Some(dec!(0.4)),
                 ..base_option
@@ -324,6 +331,7 @@ mod tests {
         ] {
             let instrument = Instrument {
                 asset_type: AssetType::Option,
+                market: None,
                 inner: InstrumentEnum::Option(OptionInstrument {
                     symbol: "OPT".to_string(),
                     multiplier: dec!(10000),

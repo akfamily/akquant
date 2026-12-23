@@ -1219,7 +1219,7 @@ def _run_split_script(script: Any) -> Any:
         symbols=symbol,
         freq="1d",
         fill_policy=aq.NextOpen(),
-        t_plus_one=True,
+        default_sellable_after_days=1,
         board_rules="cn_stock",
         analyzer_plugins=[_RegisterAction(action)],
         initial_cash=500_000.0,

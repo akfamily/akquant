@@ -2,7 +2,6 @@ use crate::market::stock::CommissionMode;
 use crate::model::{Instrument, OrderSide};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::*;
-use std::collections::HashMap;
 
 #[derive(Clone, Debug)]
 pub struct FundConfig {
@@ -11,7 +10,6 @@ pub struct FundConfig {
     pub commission_rate: Decimal,
     pub transfer_fee: Decimal,
     pub min_commission: Decimal,
-    pub t_plus_one: bool,
     /// 印花税率(仅卖出收取), 场内基金/可转债现行为 0, 留作按品种覆盖
     pub stamp_tax: Decimal,
 }
@@ -23,7 +21,6 @@ impl Default for FundConfig {
             commission_rate: Decimal::from_str("0.0003").unwrap(),
             transfer_fee: Decimal::from_str("0.00001").unwrap(),
             min_commission: Decimal::from(5),
-            t_plus_one: true,
             stamp_tax: Decimal::ZERO,
         }
     }
@@ -73,34 +70,6 @@ pub fn calculate_commission(
     commission
 }
 
-/// 更新基金可用持仓 (按 per-instrument sellable_after_days 处理 T+0/T+1)
-pub fn update_available_position(
-    sellable_after_days: u32,
-    available_positions: &mut HashMap<String, Decimal>,
-    symbol: &str,
-    quantity: Decimal,
-    side: OrderSide,
-) {
-    match side {
-        OrderSide::Buy => {
-            available_positions
-                .entry(symbol.to_string())
-                .or_insert(Decimal::ZERO);
-
-            if sellable_after_days == 0
-                && let Some(pos) = available_positions.get_mut(symbol)
-            {
-                *pos += quantity;
-            }
-        }
-        OrderSide::Sell => {
-            if let Some(pos) = available_positions.get_mut(symbol) {
-                *pos -= quantity;
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,13 +79,14 @@ mod tests {
     fn fund_instrument() -> Instrument {
         Instrument {
             asset_type: AssetType::Fund,
+            market: None,
             inner: InstrumentEnum::Fund(FundInstrument {
                 symbol: "510300".to_string(),
                 lot_size: Decimal::from(100),
                 min_quantity: None,
                 quantity_step: None,
                 tick_size: Decimal::from_str("0.001").unwrap(),
-                sellable_after_days: 1,
+                sellable_after_days: Some(1),
             }),
         }
     }

@@ -1210,11 +1210,16 @@ impl SimulatedExecutionClient {
                                     // 触及止损后持仓就只剩止盈一侧。
                                     hold_until_sellable = true;
                                 } else if available < trade.quantity {
+                                    let t1_hint = if instrument.sellable_after_days() >= 1 {
+                                        " (T+1: shares bought today become sellable on the next trading day)"
+                                    } else {
+                                        ""
+                                    };
                                     let rejected_order = Self::execution_time_rejection(
                                         &order_snapshot,
                                         format!(
-                                            "Risk: Insufficient available position for {} at execution. Available: {}, Required: {}",
-                                            trade.symbol, available, trade.quantity
+                                            "Risk: Insufficient available position for {} at execution. Available: {}, Required: {}{}",
+                                            trade.symbol, available, trade.quantity, t1_hint
                                         ),
                                         ctx.current_time,
                                     );
@@ -1666,6 +1671,7 @@ mod tests {
         let mut map = HashMap::new();
         let aapl = Instrument {
             asset_type: AssetType::Stock,
+            market: None,
             inner: InstrumentEnum::Stock(StockInstrument {
                 symbol: "AAPL".to_string(),
                 lot_size: Decimal::from(100),
@@ -1673,7 +1679,7 @@ mod tests {
                 quantity_step: None,
                 tick_size: Decimal::new(1, 2),
                 expiry_date: None,
-                sellable_after_days: 1,
+                sellable_after_days: Some(1),
             }),
         };
         map.insert("AAPL".to_string(), aapl);
@@ -1686,6 +1692,7 @@ mod tests {
         let mut map = create_test_instruments();
         let msft = Instrument {
             asset_type: AssetType::Stock,
+            market: None,
             inner: InstrumentEnum::Stock(StockInstrument {
                 symbol: "MSFT".to_string(),
                 lot_size: Decimal::from(100),
@@ -1693,7 +1700,7 @@ mod tests {
                 quantity_step: None,
                 tick_size: Decimal::new(1, 2),
                 expiry_date: None,
-                sellable_after_days: 1,
+                sellable_after_days: Some(1),
             }),
         };
         map.insert("MSFT".to_string(), msft);
@@ -2148,6 +2155,7 @@ mod tests {
             "OPT_P".to_string(),
             Instrument {
                 asset_type: AssetType::Option,
+                market: None,
                 inner: InstrumentEnum::Option(OptionInstrument {
                     symbol: "OPT_P".to_string(),
                     multiplier: dec!(100),
@@ -2169,6 +2177,7 @@ mod tests {
             "UL".to_string(),
             Instrument {
                 asset_type: AssetType::Stock,
+                market: None,
                 inner: InstrumentEnum::Stock(StockInstrument {
                     symbol: "UL".to_string(),
                     lot_size: Decimal::from(100),
@@ -2176,7 +2185,7 @@ mod tests {
                     quantity_step: None,
                     tick_size: Decimal::new(1, 2),
                     expiry_date: None,
-                    sellable_after_days: 1,
+                    sellable_after_days: Some(1),
                 }),
             },
         );
@@ -2265,6 +2274,7 @@ mod tests {
             "OPT_P".to_string(),
             Instrument {
                 asset_type: AssetType::Option,
+                market: None,
                 inner: InstrumentEnum::Option(OptionInstrument {
                     symbol: "OPT_P".to_string(),
                     multiplier: dec!(100),
@@ -2286,6 +2296,7 @@ mod tests {
             "UL".to_string(),
             Instrument {
                 asset_type: AssetType::Stock,
+                market: None,
                 inner: InstrumentEnum::Stock(StockInstrument {
                     symbol: "UL".to_string(),
                     lot_size: Decimal::from(100),
@@ -2293,7 +2304,7 @@ mod tests {
                     quantity_step: None,
                     tick_size: Decimal::new(1, 2),
                     expiry_date: None,
-                    sellable_after_days: 1,
+                    sellable_after_days: Some(1),
                 }),
             },
         );
@@ -2391,6 +2402,7 @@ mod tests {
             "OPT_P".to_string(),
             Instrument {
                 asset_type: AssetType::Option,
+                market: None,
                 inner: InstrumentEnum::Option(OptionInstrument {
                     symbol: "OPT_P".to_string(),
                     multiplier: dec!(100),
@@ -2412,6 +2424,7 @@ mod tests {
             "UL".to_string(),
             Instrument {
                 asset_type: AssetType::Stock,
+                market: None,
                 inner: InstrumentEnum::Stock(StockInstrument {
                     symbol: "UL".to_string(),
                     lot_size: Decimal::from(100),
@@ -2419,7 +2432,7 @@ mod tests {
                     quantity_step: None,
                     tick_size: Decimal::new(1, 2),
                     expiry_date: None,
-                    sellable_after_days: 1,
+                    sellable_after_days: Some(1),
                 }),
             },
         );

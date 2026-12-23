@@ -16,6 +16,8 @@ from typing import (
     cast,
 )
 
+from .trading_rules import normalize_market, validate_sellable_after_days
+
 """
 AKQuant Configuration System.
 
@@ -163,6 +165,43 @@ _PRODUCT_PRESETS: Dict[str, Dict[str, Any]] = {
         "lot_size": 10,
         "sellable_after_days": 0,
     },
+    # 股票型 ETF / LOF: 1 手 = 100 份, 最小变动 0.001, T+1
+    "STOCK_ETF": {
+        "asset_type": "FUND",
+        "multiplier": 1.0,
+        "tick_size": 0.001,
+        "lot_size": 100,
+        "sellable_after_days": 1,
+    },
+    # 债券 ETF / 黄金 ETF / 跨境 ETF / 货币 ETF: 1 手 = 100 份, 最小变动 0.001, T+0
+    "BOND_ETF": {
+        "asset_type": "FUND",
+        "multiplier": 1.0,
+        "tick_size": 0.001,
+        "lot_size": 100,
+        "sellable_after_days": 0,
+    },
+    "GOLD_ETF": {
+        "asset_type": "FUND",
+        "multiplier": 1.0,
+        "tick_size": 0.001,
+        "lot_size": 100,
+        "sellable_after_days": 0,
+    },
+    "CROSS_BORDER_ETF": {
+        "asset_type": "FUND",
+        "multiplier": 1.0,
+        "tick_size": 0.001,
+        "lot_size": 100,
+        "sellable_after_days": 0,
+    },
+    "MONEY_ETF": {
+        "asset_type": "FUND",
+        "multiplier": 1.0,
+        "tick_size": 0.001,
+        "lot_size": 100,
+        "sellable_after_days": 0,
+    },
 }
 
 
@@ -218,6 +257,14 @@ class InstrumentConfig:
     :param reference_volatility: 参考波动率，用于波动率调整模式。
     :param settlement_type: Settlement mode for expiry handling.
     :param settlement_price: Settlement price for expiry settlement mode.
+    :param sellable_after_days: 买入后需等待的交易日数：0 表示 T+0（当日可卖），
+        1 表示 T+1（次日可卖）；只有 STOCK/FUND 支持，期货/期权恒为 T+0。
+        不传时沿用运行级默认（`run_backtest(default_sellable_after_days=...)`）；
+        未传运行级默认时按市场与资产类别推导：CN 市场的 STOCK/FUND 默认 T+1，
+        HK/US/OTHER 及期货/期权默认 T+0。
+    :param market: 市场归属（"CN" / "HK" / "US" / "OTHER"）。决定默认交易制度，
+        不等同于交易所；不传时按代码后缀（.SH/.SZ/.BJ -> CN，.HK -> HK）推断，
+        仍无法判断时再按时区兜底。
     """
 
     symbol: str
@@ -250,6 +297,7 @@ class InstrumentConfig:
     settlement_type: Optional[InstrumentSettlementTypeInput] = None
     settlement_price: Optional[float] = None
     sellable_after_days: Optional[int] = None
+    market: Optional[str] = None
     static_attrs: Dict[str, Union[str, int, float, bool]] = field(default_factory=dict)
     # 展开前的品种预设名(ETF_OPTION / CONVERTIBLE_BOND), 没用预设时为 None
     product_preset: Optional[str] = field(default=None, init=False)
@@ -335,13 +383,10 @@ class InstrumentConfig:
             raise ValueError("quantity_step must be > 0")
         if self.reference_volatility is not None and self.reference_volatility <= 0:
             raise ValueError("reference_volatility must be > 0")
-        if self.sellable_after_days is not None and self.sellable_after_days not in (
-            0,
-            1,
-        ):
-            raise ValueError(
-                "InstrumentConfig.sellable_after_days must be 0 (T+0) or 1 (T+1); "
-                f"got {self.sellable_after_days} (T+2+ not yet supported)"
+        self.market = normalize_market(self.market)
+        if self.sellable_after_days is not None:
+            self.sellable_after_days = validate_sellable_after_days(
+                self.asset_type, self.sellable_after_days, symbol=self.symbol
             )
 
 

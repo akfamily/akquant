@@ -128,6 +128,8 @@ def _run(data: Any, strategy: Any = _Probe, **kwargs: Any) -> Any:
     kwargs.setdefault("stamp_tax_rate", 0.0)
     kwargs.setdefault("transfer_fee_rate", 0.0)
     kwargs.setdefault("min_commission", 0.0)
+    # 日历周期用例与 T+1 无关: 固定 T+0, 避免同日平仓被 A 股默认 T+1 拦截
+    kwargs.setdefault("default_sellable_after_days", 0)
     return run_backtest(data=data, strategy=strategy, show_progress=False, **kwargs)
 
 

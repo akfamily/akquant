@@ -100,3 +100,58 @@ pub trait MarketModel: Send + Sync {
         instruments: &HashMap<String, Instrument>,
     );
 }
+
+/// 按标的自身的 `sellable_after_days` 更新可用持仓(所有市场模型共用).
+///
+/// 买入: T+0(`sellable_after_days == 0`)立即计入可用; T+1 及以上先冻结,
+/// 等 [`release_locked_positions_on_day_close`] 在日终解冻。卖出立即扣减可用。
+/// 期货/期权/加密货币等 `sellable_after_days()` 恒为 0, 即 T+0。
+pub fn update_available_position_by_rule(
+    available_positions: &mut HashMap<String, Decimal>,
+    instrument: &Instrument,
+    quantity: Decimal,
+    side: OrderSide,
+) {
+    let symbol = instrument.symbol();
+    match side {
+        OrderSide::Buy => {
+            available_positions
+                .entry(symbol.to_string())
+                .or_insert(Decimal::ZERO);
+            if instrument.sellable_after_days() == 0
+                && let Some(pos) = available_positions.get_mut(symbol)
+            {
+                *pos += quantity;
+            }
+        }
+        OrderSide::Sell => {
+            if let Some(pos) = available_positions.get_mut(symbol) {
+                *pos -= quantity;
+            }
+        }
+    }
+}
+
+/// 日终解冻: 多头持仓进入新交易日后全量可卖(T+1 解冻).
+///
+/// 只把可用量补到持仓量, 不依赖当前规则开关: T+1 下当日买入的冻结持仓在日终
+/// 解冻; 若续跑时规则被改成 T+0(或旧存档里状态已冻结), 同样在这里解冻, 避免
+/// 已冻结持仓永远不可卖。T+0 标的的可卖量在成交时已即时维护, 此处条件不成立。
+pub fn release_locked_positions_on_day_close(
+    positions: &HashMap<String, Decimal>,
+    available_positions: &mut HashMap<String, Decimal>,
+    _instruments: &HashMap<String, Instrument>,
+) {
+    for (symbol, quantity) in positions {
+        if *quantity <= Decimal::ZERO {
+            continue;
+        }
+        let available = available_positions
+            .get(symbol)
+            .copied()
+            .unwrap_or(Decimal::ZERO);
+        if available < *quantity {
+            available_positions.insert(symbol.clone(), *quantity);
+        }
+    }
+}

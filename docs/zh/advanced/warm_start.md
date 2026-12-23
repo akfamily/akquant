@@ -58,7 +58,7 @@ result2 = aq.run_from_checkpoint(
     stamp_tax_rate=0.001,
     transfer_fee_rate=0.00001,
     config=config,
-    t_plus_one=True  # 如果是 A 股
+    default_sellable_after_days=0,  # 非 A 股或强制 T+0；A 股默认 T+1 可省略
 )
 ```
 
@@ -133,7 +133,7 @@ AKQuant 内置的指标（如 `SMA`, `EMA`）已经支持 Pickle 序列化。如
 ## 4. 注意事项
 
 1.  **Instrument 需重新注册**：`run_from_checkpoint` 会尝试自动为新数据中的 Symbol 注册默认 Instrument。如果你的策略依赖特定的 `lot_size` 或 `multiplier`，建议在 `on_start` 中手动检查并调用 `self.ctx.engine.add_instrument(...)`。**注意**：若传了 `symbols` 白名单，白名单外的标的连数据都不会被加载，自然也就不会触发默认 Instrument 注册——`symbols` 表示「只跑这些标的」，不在其中的 Symbol 在本次恢复运行里完全不存在。
-2.  **MarketModel 重置**：费用设置（佣金、印花税）和交易规则（T+1）不会保存在快照中。务必在 `run_from_checkpoint` 参数中重新传入正确配置（可通过显式参数或 `config.strategy_config`），包括 `commission_policy` / `commission_rate`、`stamp_tax_rate`、`transfer_fee_rate`（`stamp_tax`、`transfer_fee` 仍兼容）。
+2.  **MarketModel 重置**：费用设置（佣金、印花税）不会保存在快照中。务必在 `run_from_checkpoint` 参数中重新传入正确配置（可通过显式参数或 `config.strategy_config`），包括 `commission_policy` / `commission_rate`、`stamp_tax_rate`、`transfer_fee_rate`（`stamp_tax`、`transfer_fee` 仍兼容）。品种级 T+1 规则（`sellable_after_days`）会随存档的 `resolved_config["instrument_rules"]` 保留并在续跑时沿用；显式传入的 `InstrumentConfig.sellable_after_days` 或预构建 `Instrument.sellable_after_days` 优先于存档，未显式设置时沿用存档规则；存档缺少规则时按市场/资产类别默认解析，旧 `t_plus_one` 字段不再读取。
 3.  **初始资金显示**：`result2.metrics.initial_cash` 会自动调整为恢复时的资金，确保收益率计算是基于第二阶段的实际起始资金，而不是账户的历史初始资金。
 4.  **数据连续性**：确保 Phase 1 的结束时间与 Phase 2 的开始时间是连续的。如果中间有长时间中断，指标计算可能会出现跳跃。
 5.  **`get_history()` 连续性**：新版本快照会一并保存并恢复历史缓冲，因此 `run_from_checkpoint` 恢复后，`get_history()`、`get_history_map()` 等接口会延续 Phase 1 的历史窗口；正常续跑时不再需要额外手工拼接 lookback 数据。

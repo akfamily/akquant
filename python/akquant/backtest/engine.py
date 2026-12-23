@@ -115,6 +115,21 @@ from ..strategy_window import (
     configure_engine_window_subscriptions,
     freeze_window_subscriptions,
 )
+from ..trading_rules import (
+    SOURCE_CHECKPOINT,
+    SOURCE_EXPLICIT_DEFAULT,
+    SOURCE_INSTRUMENT_CONFIG,
+    SOURCE_INSTRUMENT_OBJECT,
+    SOURCE_MARKET_DEFAULT,
+    InstrumentTradingRule,
+    build_resolved_rules,
+    normalize_asset_type,
+    normalize_market,
+    resolve_instrument_rule,
+    resolve_market,
+    validate_default_sellable_after_days,
+    validate_sellable_after_days,
+)
 from ..utils.inspector import infer_warmup_period
 from ..window_preload import apply_window_preload
 from .fill_mode import FillMode
@@ -1812,8 +1827,8 @@ BacktestDataInput = Union[
 
 # A 股模板: 印花税按成交日查时间表(CN_STOCK_STAMP_TAX_SCHEDULE: 2023-08-28 前
 # 0.1%, 之后 0.05%, 卖出单边); stamp_tax_rate 是时间表里最新一档, 即策略读到的
-# self.stamp_tax_rate。显式传 stamp_tax_rate 时全程用该固定税率、不查表。三个模板
-# 都按 A 股制度开 T+1。
+# self.stamp_tax_rate。显式传 stamp_tax_rate 时全程用该固定税率、不查表。
+# 模板只负责费率与执行成本; A 股 T+1 由资产类别默认规则提供(中国时区 STOCK/FUND)。
 _BROKER_PROFILE_TEMPLATES: Dict[str, Dict[str, Any]] = {
     "cn_stock_standard": {
         "commission_rate": 0.0003,
@@ -1824,7 +1839,6 @@ _BROKER_PROFILE_TEMPLATES: Dict[str, Dict[str, Any]] = {
         "slippage": {"type": "percent", "value": 0.0002},
         "volume_limit_pct": 0.2,
         "lot_size": 100,
-        "t_plus_one": True,
     },
     "cn_stock_t1_low_fee": {
         "commission_rate": 0.0002,
@@ -1835,7 +1849,6 @@ _BROKER_PROFILE_TEMPLATES: Dict[str, Dict[str, Any]] = {
         "slippage": {"type": "percent", "value": 0.0001},
         "volume_limit_pct": 0.25,
         "lot_size": 100,
-        "t_plus_one": True,
     },
     "cn_stock_sim_high_slippage": {
         "commission_rate": 0.0003,
@@ -1846,7 +1859,6 @@ _BROKER_PROFILE_TEMPLATES: Dict[str, Dict[str, Any]] = {
         "slippage": {"type": "percent", "value": 0.001},
         "volume_limit_pct": 0.1,
         "lot_size": 100,
-        "t_plus_one": True,
     },
 }
 
@@ -2169,7 +2181,7 @@ def _build_resolved_backtest_config(
     stamp_tax_rate: float,
     transfer_fee_rate: float,
     min_commission: float,
-    t_plus_one: bool,
+    default_sellable_after_days: Optional[int],
     timezone: str,
     history_depth: int,
     resolved_policy: Optional[ResolvedExecutionPolicy],
@@ -2177,6 +2189,7 @@ def _build_resolved_backtest_config(
     stamp_tax_schedule: Sequence[Tuple[dt_module.date, float]] = (),
     china_stock: Optional[ChinaStockConfig] = None,
     zero_volume_orders: str = "reject",
+    instrument_rules: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Snapshot-friendly resolved runtime config (issue #282).
 
@@ -2194,13 +2207,19 @@ def _build_resolved_backtest_config(
         ],
         "transfer_fee_rate": float(transfer_fee_rate),
         "min_commission": float(min_commission),
-        "t_plus_one": bool(t_plus_one),
+        "default_sellable_after_days": (
+            int(default_sellable_after_days)
+            if default_sellable_after_days is not None
+            else None
+        ),
         "timezone": str(timezone),
         "history_depth": int(history_depth),
         "risk_config": _risk_config_snapshot(risk_config),
         "china_stock": asdict(china_stock) if china_stock is not None else None,
         "zero_volume_orders": str(zero_volume_orders),
     }
+    if instrument_rules is not None:
+        resolved["instrument_rules"] = dict(instrument_rules)
     if resolved_policy is not None:
         resolved["fill_policy"] = {
             "price_basis": resolved_policy.price_basis,
@@ -3223,8 +3242,8 @@ def _apply_option_market_rules(
     has_futures_instruments: bool,
     commission_policy: CommissionPolicy,
     logger: logging.Logger,
-) -> None:
-    """含期权标的(且未走期货市场)时的市场选择; 不含 set_t_plus_one.
+) -> bool:
+    """含期权标的(且未走期货市场)时的市场选择; 返回是否选了 ChinaMarket.
 
     run_backtest 与 run_from_checkpoint 共用, 保证冷热启动口径一致。
     """
@@ -3238,29 +3257,43 @@ def _apply_option_market_rules(
     # 百分比收期权费用, 口径完全不对。只有显式 use_china_market=False 才走 Simple。
     if china_options_config is None or china_options_config.use_china_market:
         engine.use_china_market()
-        if has_futures_instruments:
-            # 没有期权时期货走 SimpleMarket, 按用户的 commission_rate 收费; 这里被
-            # 期权带进 ChinaMarket 后若不下发, 期货会静默回落到 FuturesConfig
-            # 缺省费率 0.000023。ChinaMarket 的期货费率只支持按成交额百分比。
-            if commission_policy["type"] == "percent":
-                engine.set_futures_fee_rules(float(commission_policy["value"]))
-            else:
-                logger.warning(
-                    "Option instruments switch the backtest to ChinaMarket, "
-                    "whose futures fees only support a percent rate; "
-                    "commission_policy type %r cannot be applied to futures, "
-                    "which fall back to the default futures rate. Configure "
-                    "ChinaFuturesConfig.fee_by_symbol_prefix or "
-                    "InstrumentConfig.commission_rate for futures explicitly.",
-                    commission_policy["type"],
-                )
+        return True
+    if hasattr(engine, "use_simple_market_policy"):
+        cast(Any, engine).use_simple_market_policy(
+            commission_policy["type"], float(commission_policy["value"])
+        )
     else:
-        if hasattr(engine, "use_simple_market_policy"):
-            cast(Any, engine).use_simple_market_policy(
-                commission_policy["type"], float(commission_policy["value"])
-            )
-        else:
-            engine.use_simple_market(commission_rate)
+        engine.use_simple_market(commission_rate)
+    return False
+
+
+def _apply_futures_global_fee_policy(
+    engine: Any,
+    *,
+    china_futures_config: Optional[ChinaFuturesConfig],
+    has_futures_instruments: bool,
+    commission_policy: CommissionPolicy,
+    logger: logging.Logger,
+) -> None:
+    """ChinaMarket 下未配置 ``china_futures`` 时, 把全局费率下发到期货.
+
+    市场模型与 T+1 解耦后, 期货默认也走 ChinaMarket(与股票/基金同一市场配置)。
+    ChinaMarket 的期货费率只支持按成交额百分比; 没有 ``ChinaFuturesConfig`` 时
+    用全局 ``commission_policy`` 的百分比费率, 否则沿用 ``FuturesConfig`` 缺省。
+    """
+    if not has_futures_instruments or china_futures_config is not None:
+        return
+    if commission_policy["type"] == "percent":
+        engine.set_futures_fee_rules(float(commission_policy["value"]))
+    else:
+        logger.warning(
+            "ChinaMarket futures fees only support a percent rate; "
+            "commission_policy type %r cannot be applied to futures, "
+            "which fall back to the default futures rate. Configure "
+            "ChinaFuturesConfig.fee_by_symbol_prefix or "
+            "InstrumentConfig.commission_rate for futures explicitly.",
+            commission_policy["type"],
+        )
 
 
 def _apply_option_fee_rules(
@@ -4052,7 +4085,7 @@ def run_backtest(
     sessions: Optional[SessionsArg] = None,
     stamp_tax_schedule: Optional[Sequence[Tuple[Any, float]]] = None,
     trading_calendar: Optional[Iterable[Any]] = None,
-    t_plus_one: Optional[bool] = None,
+    default_sellable_after_days: Optional[int] = None,
     initialize: Optional[Callable[[Any], None]] = None,
     on_start: Optional[Callable[[Any], None]] = None,
     on_resume: Optional[Callable[[Any], None]] = None,
@@ -4246,8 +4279,10 @@ def run_backtest(
                              超出内置日历范围或非中国时区的自定义时段表，
                              所有标的都没有行情的工作日不算交易日；
                              ALWAYS_OPEN 每天都算
-    :param t_plus_one: 是否启用 T+1 交易规则; 不传时取 broker_profile 模板的设置,
-                       没有模板时为 False
+    :param default_sellable_after_days: 运行级默认 T+N 规则（0=T+0，1=T+1），
+                       仅作用于未在 InstrumentConfig.sellable_after_days 上显式配置的
+                       STOCK/FUND；不传时中国时区（Asia/Shanghai）STOCK/FUND 默认
+                       T+1，其余市场与资产类别默认 T+0。它只是默认值，不会改变市场模型。
     :param initialize: 初始化回调函数 (仅当 strategy 为函数时使用)
     :param on_start: 启动回调函数 (仅当 strategy 为函数时使用)
     :param on_stop: 停止回调函数 (仅当 strategy 为函数时使用)
@@ -4347,6 +4382,12 @@ def run_backtest(
     """
     if "_engine_mode" in kwargs:
         raise TypeError("_engine_mode is no longer supported")
+    if "t_plus_one" in kwargs:
+        raise TypeError(
+            "run_backtest() 已移除 t_plus_one；请改用 "
+            "default_sellable_after_days=0/1，或在 InstrumentConfig 上设置 "
+            "sellable_after_days"
+        )
     _raise_if_legacy_execution_policy_used(
         legacy_mode_used="execution_mode" in kwargs,
         legacy_timer_used="timer_execution_policy" in kwargs,
@@ -4442,9 +4483,6 @@ def run_backtest(
             min_commission = cast(
                 Optional[float], broker_profile_values.get("min_commission")
             )
-        if t_plus_one is None:
-            t_plus_one = cast(Optional[bool], broker_profile_values.get("t_plus_one"))
-    t_plus_one = bool(t_plus_one)
     # 指标脚本是"只画图不交易"的 slot: 复用多策略拓扑, 在风控校验之前并入 slot 表,
     # 让后续所有按 slot key 的校验/归属/窗口订阅合并对它一视同仁。
     # 先解析策略(含 strategy_source 加载), 让类定义行的 id 参与 strategy_id 对账:
@@ -4567,6 +4605,18 @@ def run_backtest(
             timezone = config.timezone
         else:
             timezone = DEFAULT_TIMEZONE
+
+    # 运行级默认覆盖 (Optional): 未传时各品种按 market + 资产类别默认解析.
+    default_override = (
+        validate_default_sellable_after_days(default_sellable_after_days)
+        if default_sellable_after_days is not None
+        else None
+    )
+    default_days_source = (
+        SOURCE_EXPLICIT_DEFAULT
+        if default_override is not None
+        else SOURCE_MARKET_DEFAULT
+    )
 
     # 交易时段表与交易日历：在这里构造解析器即完成参数校验(未知模板名/空日历报错)
     calendar_days = _normalize_trading_calendar(trading_calendar)
@@ -4887,11 +4937,21 @@ def run_backtest(
     for sym in preliminary_symbols:
         if sym in preliminary_prebuilt_instruments:
             prebuilt = preliminary_prebuilt_instruments[sym]
+            prebuilt_asset = _asset_type_to_upper_name(
+                getattr(prebuilt, "asset_type", "")
+            )
             preliminary_snapshots[sym] = InstrumentSnapshot(
                 symbol=sym,
-                asset_type=_asset_type_to_upper_name(
-                    getattr(prebuilt, "asset_type", "")
-                ),
+                asset_type=prebuilt_asset,
+                sellable_after_days=resolve_instrument_rule(
+                    sym,
+                    prebuilt_asset,
+                    explicit=getattr(prebuilt, "sellable_after_days", None),
+                    market=getattr(prebuilt, "market", None),
+                    default_override=default_override,
+                    timezone=timezone,
+                    explicit_source=SOURCE_INSTRUMENT_OBJECT,
+                ).sellable_after_days,
                 multiplier=float(getattr(prebuilt, "multiplier", 1.0)),
                 margin_ratio=float(getattr(prebuilt, "margin_ratio", 1.0)),
                 option_margin_model=_option_margin_model_to_upper_name(
@@ -4936,9 +4996,20 @@ def run_backtest(
             if raw_lot is not None:
                 symbol_lot_size = float(raw_lot)
         if conf is None:
+            preliminary_asset = _asset_type_to_upper_name(
+                preliminary_default_asset_type
+            )
             preliminary_snapshots[sym] = InstrumentSnapshot(
                 symbol=sym,
-                asset_type=_asset_type_to_upper_name(preliminary_default_asset_type),
+                asset_type=preliminary_asset,
+                sellable_after_days=resolve_instrument_rule(
+                    sym,
+                    preliminary_asset,
+                    explicit=None,
+                    market=None,
+                    default_override=default_override,
+                    timezone=timezone,
+                ).sellable_after_days,
                 multiplier=float(preliminary_default_multiplier),
                 margin_ratio=float(preliminary_default_margin_ratio),
                 option_margin_model=_option_margin_model_to_upper_name(
@@ -4985,9 +5056,18 @@ def run_backtest(
             if conf.lot_size is not None
             else float(symbol_lot_size or 1.0)
         )
+        preliminary_asset = _asset_type_to_upper_name(conf.asset_type)
         preliminary_snapshots[sym] = InstrumentSnapshot(
             symbol=sym,
-            asset_type=_asset_type_to_upper_name(conf.asset_type),
+            asset_type=preliminary_asset,
+            sellable_after_days=resolve_instrument_rule(
+                sym,
+                preliminary_asset,
+                explicit=conf.sellable_after_days,
+                market=getattr(conf, "market", None),
+                default_override=default_override,
+                timezone=timezone,
+            ).sellable_after_days,
             multiplier=float(conf.multiplier),
             margin_ratio=float(conf.margin_ratio),
             option_margin_model=cast(
@@ -6136,16 +6216,35 @@ def run_backtest(
     ):
         has_futures_instruments = True
 
-    # Any explicit per-instrument T+1 (sellable_after_days>=1) needs ChinaMarket so
-    # on_day_close releases the lock; otherwise a T+1 instrument under t_plus_one=False
-    # (SimpleMarket) would silently never become sellable.
-    any_t_plus_one_instrument = any(
-        getattr(ic, "sellable_after_days", None) is not None
-        and getattr(ic, "sellable_after_days", 0) >= 1
-        for ic in (kwargs.get("instruments") or [])
+    # 市场模型只按资产类别/显式配置选择, 与 T+1 解耦: STOCK/FUND/FUTURES/OPTION
+    # 走 ChinaMarket(费率口径与品种规则), 只有 Crypto/Forex 走 SimpleMarket。
+    # T+1 规则由各 Instrument 的 sellable_after_days 在撮合/日终结算中执行,
+    # 两个市场模型共用同一套冻结/解冻逻辑。
+    routing_instruments = kwargs.get("instruments") or []
+    if isinstance(routing_instruments, dict):
+        routing_instruments = list(routing_instruments.values())
+    has_simple_only_instruments = any(
+        str(
+            getattr(
+                getattr(ic, "asset_type", None),
+                "value",
+                getattr(ic, "asset_type", ""),
+            )
+        )
+        .strip()
+        .upper()
+        in {"CRYPTO", "FOREX"}
+        for ic in routing_instruments
     )
-
-    if china_futures_config and has_futures_instruments:
+    market_model_is_china = False
+    if has_simple_only_instruments:
+        if hasattr(engine, "use_simple_market_policy"):
+            cast(Any, engine).use_simple_market_policy(
+                commission_policy["type"], float(commission_policy["value"])
+            )
+        else:
+            engine.use_simple_market(commission_rate)
+    elif china_futures_config and has_futures_instruments:
         if (
             not china_futures_config.use_china_futures_market
             or has_non_futures_instruments
@@ -6153,29 +6252,18 @@ def run_backtest(
             engine.use_china_market()
         else:
             engine.use_china_futures_market()
-        if t_plus_one:
-            engine.set_t_plus_one(True)
+        market_model_is_china = True
     elif has_options_instruments:
-        _apply_option_market_rules(
+        market_model_is_china = _apply_option_market_rules(
             engine,
             china_options_config=china_options_config,
             has_futures_instruments=has_futures_instruments,
             commission_policy=commission_policy,
             logger=logger,
         )
-        if t_plus_one:
-            engine.set_t_plus_one(True)
-    elif t_plus_one or any_t_plus_one_instrument:
-        engine.use_china_market()
-        if t_plus_one:
-            engine.set_t_plus_one(True)
     else:
-        if hasattr(engine, "use_simple_market_policy"):
-            cast(Any, engine).use_simple_market_policy(
-                commission_policy["type"], float(commission_policy["value"])
-            )
-        else:
-            engine.use_simple_market(commission_rate)
+        engine.use_china_market()
+        market_model_is_china = True
 
     # 回测与实盘都按各品种真实交易时段撮合，时段表由 sessions= 决定。
     # 无论使用 SimpleMarket 还是 ChinaMarket，都尝试使用统一佣金策略接口。
@@ -6226,6 +6314,14 @@ def run_backtest(
         min_commission=min_commission,
         kwargs=kwargs,
     )
+    if market_model_is_china:
+        _apply_futures_global_fee_policy(
+            engine,
+            china_futures_config=china_futures_config,
+            has_futures_instruments=has_futures_instruments,
+            commission_policy=commission_policy,
+            logger=logger,
+        )
 
     if has_options_instruments:
         # 全局期权费率 + 前缀规则(前缀规则原在下方 sessions 块内, 其间只有期货
@@ -6489,17 +6585,35 @@ def run_backtest(
         return best_template
 
     instrument_snapshots: Dict[str, InstrumentSnapshot] = {}
+    instrument_rules: Dict[str, InstrumentTradingRule] = {}
 
     for sym in symbols:
         # Priority: Pre-built Instrument > Config > Default
         if sym in prebuilt_instruments:
             prebuilt = prebuilt_instruments[sym]
-            engine.add_instrument(prebuilt)
+            prebuilt_asset = _asset_type_to_upper_name(
+                getattr(prebuilt, "asset_type", "")
+            )
+            prebuilt_rule = resolve_instrument_rule(
+                sym,
+                prebuilt_asset,
+                explicit=getattr(prebuilt, "sellable_after_days", None),
+                market=getattr(prebuilt, "market", None),
+                default_override=default_override,
+                timezone=timezone,
+                explicit_source=SOURCE_INSTRUMENT_OBJECT,
+            )
+            instrument_rules[sym] = prebuilt_rule
+            resolved_prebuilt = prebuilt
+            if hasattr(prebuilt, "with_sellable_after_days"):
+                resolved_prebuilt = prebuilt.with_sellable_after_days(
+                    prebuilt_rule.sellable_after_days
+                )
+            engine.add_instrument(resolved_prebuilt)
             instrument_snapshots[sym] = InstrumentSnapshot(
                 symbol=sym,
-                asset_type=_asset_type_to_upper_name(
-                    getattr(prebuilt, "asset_type", "")
-                ),
+                asset_type=prebuilt_asset,
+                sellable_after_days=prebuilt_rule.sellable_after_days,
                 multiplier=float(getattr(prebuilt, "multiplier", 1.0)),
                 margin_ratio=float(getattr(prebuilt, "margin_ratio", 1.0)),
                 option_margin_model=_option_margin_model_to_upper_name(
@@ -6598,11 +6712,16 @@ def run_backtest(
                 i_conf.settlement_type
             )
             p_settlement_price = i_conf.settlement_price
-            p_sellable_after_days = (
-                i_conf.sellable_after_days
-                if i_conf.sellable_after_days is not None
-                else (1 if t_plus_one else 0)
+            rule = resolve_instrument_rule(
+                sym,
+                p_asset_type,
+                explicit=i_conf.sellable_after_days,
+                market=getattr(i_conf, "market", None),
+                default_override=default_override,
+                timezone=timezone,
             )
+            instrument_rules[sym] = rule
+            p_sellable_after_days = rule.sellable_after_days
             static_attrs = getattr(i_conf, "static_attrs", {})
             if static_attrs is None:
                 static_attrs = {}
@@ -6655,7 +6774,16 @@ def run_backtest(
                 default_settlement_type
             )
             p_settlement_price = default_settlement_price
-            p_sellable_after_days = 1 if t_plus_one else 0
+            rule = resolve_instrument_rule(
+                sym,
+                p_asset_type,
+                explicit=None,
+                market=None,
+                default_override=default_override,
+                timezone=timezone,
+            )
+            instrument_rules[sym] = rule
+            p_sellable_after_days = rule.sellable_after_days
             static_attrs = {}
 
         if p_asset_type != AssetType.Futures:
@@ -6724,6 +6852,7 @@ def run_backtest(
         instrument_snapshots[sym] = InstrumentSnapshot(
             symbol=sym,
             asset_type=_asset_type_to_upper_name(p_asset_type),
+            sellable_after_days=p_sellable_after_days,
             multiplier=float(p_multiplier),
             margin_ratio=float(p_margin),
             option_margin_model=_option_margin_model_to_upper_name(
@@ -6996,11 +7125,16 @@ def run_backtest(
         zero_volume_orders=zero_volume_orders,
         transfer_fee_rate=transfer_fee_rate,
         min_commission=min_commission,
-        t_plus_one=t_plus_one,
+        default_sellable_after_days=default_override,
         timezone=timezone,
         history_depth=history_depth,
         resolved_policy=resolved_policy,
         risk_config=current_risk_config,
+        instrument_rules=build_resolved_rules(
+            instrument_rules.values(),
+            default_sellable_after_days=default_override,
+            default_source=default_days_source,
+        ).to_config_dict(),
     )
     analyzer_outputs: Dict[str, Dict[str, Any]] = {}
     if analyzer_manager.plugins:
@@ -7018,19 +7152,6 @@ def run_backtest(
         )
     result.analyzer_outputs = analyzer_outputs
     return result
-
-
-def _snapshot_has_t_plus_one_frozen_positions(engine: Any) -> bool:
-    """存档恢复后的组合里是否有 T+1 冻结持仓（多头持仓大于可用持仓）."""
-    portfolio = getattr(engine, "portfolio", None)
-    if portfolio is None:
-        return False
-    positions = dict(getattr(portfolio, "positions", {}) or {})
-    available = dict(getattr(portfolio, "available_positions", {}) or {})
-    return any(
-        float(qty) > 0 and float(available.get(sym, 0.0)) < float(qty)
-        for sym, qty in positions.items()
-    )
 
 
 def run_from_checkpoint(
@@ -7090,13 +7211,15 @@ def run_from_checkpoint(
         不传时沿用存档，规则同 ``sessions``
     :param run_info: 同 :func:`run_backtest` 的 ``run_info``。存档里不保存它，续跑
         以本次传入的为准，不传则策略读到空映射（不沿用存档前那次运行的值）
-    :param kwargs: 其他引擎配置参数 (如 commission_rate, stamp_tax_rate, t_plus_one)。
+    :param kwargs: 其他引擎配置参数 (如 commission_rate, stamp_tax_rate,
+        default_sellable_after_days)。
         ``timezone`` 与 ``risk_config`` 不传时沿用存档（需存档时传了
         ``config=result``），传入且与存档不一致时以传入为准并告警。``risk_config``
         传 ``RiskConfig`` 对象时整体替换存档，传 dict 时按键叠加在存档上。返回结果的
         ``resolved_config`` 为本段实际生效的配置，可再存档后链式续跑。
-        ``t_plus_one`` 不传时沿用存档的已解析配置；存档未带配置时，快照中有
-        T+1 冻结持仓即视为开启。已冻结的持仓无论本段开关如何都在日终解冻。
+        ``default_sellable_after_days`` 不传时沿用存档的已解析配置；存档未带配置时，
+        按资产类别/市场默认，快照中有 T+1 冻结持仓时视为 T+1。已冻结的持仓无论本段
+        默认值如何都在日终解冻。
         不接受 ``simulate_ticks``：模拟 tick 不支持存档续跑，传入（无论真假）
         或存档来自 ``simulate_ticks=True`` 的回测时报 ``ValueError``
     :param pre_trade_checks: 下单前检查，与 ``run_backtest`` 同义。存档里不保存：
@@ -7201,6 +7324,12 @@ def run_from_checkpoint(
     legacy_mode_override = "execution_mode" in kwargs
     legacy_timer_override = "timer_execution_policy" in kwargs
     has_fill_policy_override = "fill_policy" in kwargs
+    if "t_plus_one" in kwargs:
+        raise TypeError(
+            "run_from_checkpoint() 已移除 t_plus_one；请改用 "
+            "default_sellable_after_days=0/1，或在 InstrumentConfig 上设置 "
+            "sellable_after_days"
+        )
     _raise_if_legacy_execution_policy_used(
         legacy_mode_used=legacy_mode_override,
         legacy_timer_used=legacy_timer_override,
@@ -8007,6 +8136,93 @@ def run_from_checkpoint(
     # 引擎快照通常不包含静态配置 (Instrument)，因此需要为热启动阶段
     # 重新注入相关 instrument。这里尽量与 run_backtest 保持相同解析规则，
     # 以保证 instruments_config / instruments / 默认参数在冷热启动下语义一致。
+    broker_profile_values = _resolve_broker_profile(
+        cast(Optional[str], kwargs.get("broker_profile"))
+    )
+    persisted_rules_payload = restored_backtest_config.get("instrument_rules")
+    persisted_rule_map: Dict[str, Dict[str, Any]] = {}
+    persisted_default_days: Optional[int] = None
+    if isinstance(persisted_rules_payload, dict):
+        raw_persisted_rules = persisted_rules_payload.get("instruments")
+        if isinstance(raw_persisted_rules, dict):
+            persisted_rule_map = {
+                str(sym): dict(rule)
+                for sym, rule in raw_persisted_rules.items()
+                if isinstance(rule, dict)
+            }
+        raw_persisted_default = persisted_rules_payload.get(
+            "default_sellable_after_days"
+        )
+        if isinstance(raw_persisted_default, int) and not isinstance(
+            raw_persisted_default, bool
+        ):
+            persisted_default_days = raw_persisted_default
+
+    # 默认规则优先级：显式入参 > 存档已解析配置 > 市场/资产类别默认。
+    # 品种级规则优先于这里
+    # (见 persisted_rule_map 与 InstrumentConfig.sellable_after_days)。
+    default_override: Optional[int] = None
+    default_days_source = SOURCE_MARKET_DEFAULT
+    if "default_sellable_after_days" in kwargs:
+        default_override = validate_default_sellable_after_days(
+            kwargs.get("default_sellable_after_days")
+        )
+        default_days_source = SOURCE_EXPLICIT_DEFAULT
+    elif restored_backtest_config.get("default_sellable_after_days") is not None:
+        default_override = validate_default_sellable_after_days(
+            restored_backtest_config.get("default_sellable_after_days")
+        )
+        default_days_source = SOURCE_CHECKPOINT
+    elif persisted_default_days is not None:
+        default_override = persisted_default_days
+        default_days_source = SOURCE_CHECKPOINT
+
+    def _resolve_resume_rule(
+        sym: str,
+        asset_type: Any,
+        *,
+        explicit: Optional[int],
+        market: Optional[str] = None,
+        explicit_source: str = SOURCE_INSTRUMENT_CONFIG,
+    ) -> InstrumentTradingRule:
+        asset = normalize_asset_type(asset_type)
+        if explicit is not None:
+            return resolve_instrument_rule(
+                sym,
+                asset,
+                explicit=explicit,
+                market=market,
+                default_override=default_override,
+                timezone=timezone_name,
+                explicit_source=explicit_source,
+            )
+        persisted = persisted_rule_map.get(sym)
+        if persisted is not None:
+            persisted_days = persisted.get("sellable_after_days")
+            if persisted_days is not None:
+                persisted_market: Optional[str] = None
+                try:
+                    persisted_market = normalize_market(persisted.get("market"))
+                except ValueError:
+                    persisted_market = None
+                return resolve_instrument_rule(
+                    sym,
+                    asset,
+                    explicit=persisted_days,
+                    market=persisted_market or market,
+                    default_override=default_override,
+                    timezone=timezone_name,
+                    explicit_source=str(persisted.get("source") or SOURCE_CHECKPOINT),
+                )
+        return resolve_instrument_rule(
+            sym,
+            asset,
+            explicit=None,
+            market=market,
+            default_override=default_override,
+            timezone=timezone_name,
+        )
+
     symbols_to_add: set[str] = set()
     if data_map_for_indicators:
         symbols_to_add.update(data_map_for_indicators.keys())
@@ -8166,15 +8382,31 @@ def run_from_checkpoint(
         getattr(strategy_instance, "_instrument_snapshots", {})
     )
     warm_start_instrument_snapshots: Dict[str, InstrumentSnapshot] = {}
+    instrument_rules: Dict[str, InstrumentTradingRule] = {}
     for sym in sorted(symbols_to_add):
         if sym in prebuilt_instruments:
             prebuilt = prebuilt_instruments[sym]
-            engine.add_instrument(prebuilt)
+            prebuilt_asset = _asset_type_to_upper_name(
+                getattr(prebuilt, "asset_type", "")
+            )
+            prebuilt_rule = _resolve_resume_rule(
+                sym,
+                prebuilt_asset,
+                explicit=getattr(prebuilt, "sellable_after_days", None),
+                market=getattr(prebuilt, "market", None),
+                explicit_source=SOURCE_INSTRUMENT_OBJECT,
+            )
+            instrument_rules[sym] = prebuilt_rule
+            resolved_prebuilt = prebuilt
+            if hasattr(prebuilt, "with_sellable_after_days"):
+                resolved_prebuilt = prebuilt.with_sellable_after_days(
+                    prebuilt_rule.sellable_after_days
+                )
+            engine.add_instrument(resolved_prebuilt)
             warm_start_instrument_snapshots[sym] = InstrumentSnapshot(
                 symbol=sym,
-                asset_type=_asset_type_to_upper_name(
-                    getattr(prebuilt, "asset_type", "")
-                ),
+                asset_type=prebuilt_asset,
+                sellable_after_days=prebuilt_rule.sellable_after_days,
                 multiplier=float(getattr(prebuilt, "multiplier", 1.0)),
                 margin_ratio=float(getattr(prebuilt, "margin_ratio", 1.0)),
                 option_margin_model=_option_margin_model_to_upper_name(
@@ -8305,11 +8537,14 @@ def run_from_checkpoint(
             p_implied_volatility = None
             p_reference_volatility = None
 
-        p_sellable_after_days = (
-            conf.sellable_after_days
-            if conf is not None and conf.sellable_after_days is not None
-            else None
+        rule = _resolve_resume_rule(
+            sym,
+            p_asset_type,
+            explicit=conf.sellable_after_days if conf is not None else None,
+            market=getattr(conf, "market", None) if conf is not None else None,
         )
+        instrument_rules[sym] = rule
+        p_sellable_after_days = rule.sellable_after_days
         p_min_quantity = (
             getattr(conf, "min_quantity", None) if conf is not None else None
         )
@@ -8335,11 +8570,13 @@ def run_from_checkpoint(
             sellable_after_days=p_sellable_after_days,
             min_quantity=p_min_quantity,
             quantity_step=p_quantity_step,
+            market=rule.market,
         )
         engine.add_instrument(instr)
         warm_start_instrument_snapshots[sym] = InstrumentSnapshot(
             symbol=sym,
             asset_type=_asset_type_to_upper_name(p_asset_type),
+            sellable_after_days=p_sellable_after_days,
             multiplier=float(p_multiplier),
             margin_ratio=float(p_margin_ratio),
             option_margin_model=_option_margin_model_to_upper_name(
@@ -8378,6 +8615,42 @@ def run_from_checkpoint(
         )
         logger.info(f"Re-registered configured instrument for checkpoint resume: {sym}")
 
+    merged_rule_map: Dict[str, InstrumentTradingRule] = {}
+    for sym, payload in persisted_rule_map.items():
+        if sym in instrument_rules:
+            continue
+        persisted_days = payload.get("sellable_after_days")
+        if persisted_days is None:
+            continue
+        try:
+            persisted_asset = normalize_asset_type(payload.get("asset_type"))
+            persisted_validated = validate_sellable_after_days(
+                persisted_asset, persisted_days, symbol=sym
+            )
+        except ValueError:
+            continue
+        persisted_market = payload.get("market")
+        try:
+            normalized_persisted_market = normalize_market(persisted_market)
+        except ValueError:
+            normalized_persisted_market = None
+        resolved_persisted_market, persisted_market_source = resolve_market(
+            normalized_persisted_market, sym, timezone_name
+        )
+        merged_rule_map[sym] = InstrumentTradingRule(
+            symbol=sym,
+            asset_type=persisted_asset,
+            market=resolved_persisted_market,
+            market_source=persisted_market_source,
+            sellable_after_days=persisted_validated,
+            source=str(payload.get("source") or SOURCE_CHECKPOINT),
+        )
+    merged_rule_map.update(instrument_rules)
+    resolved_instrument_rules = build_resolved_rules(
+        merged_rule_map.values(),
+        default_sellable_after_days=default_override,
+        default_source=default_days_source,
+    )
     merged_instrument_snapshots = dict(existing_instrument_snapshots)
     merged_instrument_snapshots.update(warm_start_instrument_snapshots)
     for current_strategy in all_strategy_instances:
@@ -8387,9 +8660,6 @@ def run_from_checkpoint(
     # 2.6 Re-configure Market Model
     # Engine restoration might lose market model config if not in State.
     # Default to SimpleMarket (T+0) or ChinaMarket (T+1) based on kwargs.
-    broker_profile_values = _resolve_broker_profile(
-        cast(Optional[str], kwargs.get("broker_profile"))
-    )
     if commission_policy is None:
         commission_policy = cast(
             Optional[CommissionPolicy], kwargs.get("commission_policy")
@@ -8455,21 +8725,6 @@ def run_from_checkpoint(
     )
     if resolved_stamp_tax_schedule:
         stamp_tax = resolved_stamp_tax_schedule[-1][1]
-    # T+1 优先级：显式入参 > 存档已解析配置 > broker_profile 模板 > 按快照推断。
-    # 存档没带 config= 时不含已解析配置，若快照中有 T+1 冻结持仓（多头持仓大于
-    # 可用持仓）即视为原来开着 T+1；否则续跑会退回 SimpleMarket，次日也不再
-    # 按 T+1 冻结新买入。
-    t_plus_one = kwargs.get("t_plus_one", False)
-    if "t_plus_one" not in kwargs:
-        if "t_plus_one" in restored_backtest_config:
-            t_plus_one = bool(restored_backtest_config.get("t_plus_one"))
-        elif "t_plus_one" in broker_profile_values:
-            t_plus_one = bool(broker_profile_values["t_plus_one"])
-        elif _snapshot_has_t_plus_one_frozen_positions(engine):
-            t_plus_one = True
-            logger.info(
-                "存档中有 T+1 冻结持仓，续跑沿用 T+1；如需关闭请传 t_plus_one=False"
-            )
 
     # 市场选择与 run_backtest 对齐期权口径: 含期权(且未走期货市场)时由
     # _apply_option_market_rules 选 China/Simple。必须在 set_stock_fee_policy 之前,
@@ -8494,21 +8749,11 @@ def run_from_checkpoint(
         _parse_asset_type_name(c.asset_type) == "futures"
         for c in inst_conf_map.values()
     )
-    if has_options_instruments and not (
-        china_futures_config and has_futures_instruments
-    ):
-        _apply_option_market_rules(
-            engine,
-            china_options_config=china_options_config,
-            has_futures_instruments=has_futures_instruments,
-            commission_policy=resolved_commission_policy,
-            logger=logger,
-        )
-    elif t_plus_one:
-        # ChinaMarket implies T+1 and specific fee rules
-        engine.use_china_market()
-    else:
-        # SimpleMarket implies T+0
+    has_simple_only_instruments = any(
+        asset in {"CRYPTO", "FOREX"} for asset in snapshot_asset_types
+    )
+    market_model_is_china = False
+    if has_simple_only_instruments:
         if hasattr(engine, "use_simple_market_policy"):
             cast(Any, engine).use_simple_market_policy(
                 resolved_commission_policy["type"],
@@ -8521,8 +8766,21 @@ def run_from_checkpoint(
                 else 0.0
             )
             engine.use_simple_market(commission)
-    if t_plus_one:
-        engine.set_t_plus_one(True)
+    elif has_options_instruments and not (
+        china_futures_config and has_futures_instruments
+    ):
+        market_model_is_china = _apply_option_market_rules(
+            engine,
+            china_options_config=china_options_config,
+            has_futures_instruments=has_futures_instruments,
+            commission_policy=resolved_commission_policy,
+            logger=logger,
+        )
+    else:
+        # 与 run_backtest 对齐: 股票/基金/期货/期权默认走 ChinaMarket,
+        # 与 T+1 解耦(品种规则由 Instrument.sellable_after_days 执行)。
+        engine.use_china_market()
+        market_model_is_china = True
 
     # Apply fee rules if engine supports it
     # (and if not ChinaMarket which has fixed rules?)
@@ -8581,6 +8839,14 @@ def run_from_checkpoint(
         min_commission=min_commission,
         kwargs=kwargs,
     )
+    if market_model_is_china:
+        _apply_futures_global_fee_policy(
+            engine,
+            china_futures_config=china_futures_config,
+            has_futures_instruments=has_futures_instruments,
+            commission_policy=resolved_commission_policy,
+            logger=logger,
+        )
 
     if has_options_instruments:
         _apply_option_fee_rules(engine, china_options_config, logger)
@@ -8942,7 +9208,7 @@ def run_from_checkpoint(
         zero_volume_orders=resume_zero_volume_orders,
         transfer_fee_rate=transfer_fee,
         min_commission=min_commission,
-        t_plus_one=bool(t_plus_one),
+        default_sellable_after_days=default_override,
         timezone=timezone_name,
         history_depth=int(
             restored_backtest_config.get(
@@ -8952,8 +9218,11 @@ def run_from_checkpoint(
         ),
         resolved_policy=resolved_policy_warm_start,
         risk_config=resume_risk_config,
+        instrument_rules=resolved_instrument_rules.to_config_dict(),
     )
     if resume_risk_config is None:
         segment_resolved.pop("risk_config", None)
     result.resolved_config = {**restored_backtest_config, **segment_resolved}
+    # 旧存档的已移除字段不进入新结果，避免再次存档时写回旧结构。
+    result.resolved_config.pop("t_plus_one", None)
     return result

@@ -61,7 +61,9 @@ class _Bracket(Strategy):
             )
 
 
-def _run(data: pd.DataFrame, fill_policy: Any, *, t_plus_one: bool, freq: str) -> Any:
+def _run(
+    data: pd.DataFrame, fill_policy: Any, *, default_sellable_after_days: int, freq: str
+) -> Any:
     return aq.run_backtest(
         data={_SYMBOL: data},
         strategy=_Bracket,
@@ -69,7 +71,7 @@ def _run(data: pd.DataFrame, fill_policy: Any, *, t_plus_one: bool, freq: str) -
         initial_cash=100000.0,
         freq=freq,
         fill_policy=fill_policy,
-        t_plus_one=t_plus_one,
+        default_sellable_after_days=default_sellable_after_days,
         commission_rate=0.0,
         stamp_tax_rate=0.0,
         transfer_fee_rate=0.0,
@@ -123,7 +125,9 @@ _POLICIES: List[Callable[[], Any]] = [aq.NextOpen, aq.CurrentClose]
 
 def test_current_close_bracket_exits_are_accepted_after_entry_fill() -> None:
     """CurrentClose: 进场当根成交后两张子单被接受并挂着."""
-    result = _run(_daily(_FLAT), aq.CurrentClose(), t_plus_one=False, freq="1d")
+    result = _run(
+        _daily(_FLAT), aq.CurrentClose(), default_sellable_after_days=0, freq="1d"
+    )
 
     assert _orders(result) == [
         ("buy", "market", "filled", 100.0),
@@ -137,7 +141,9 @@ def test_current_close_bracket_exits_are_accepted_after_entry_fill() -> None:
 
 def test_current_close_bracket_stop_fills_and_cancels_take_profit() -> None:
     """CurrentClose: 次日触及止损, 止损成交、止盈被撤、持仓归零."""
-    result = _run(_daily(_STOP), aq.CurrentClose(), t_plus_one=False, freq="1d")
+    result = _run(
+        _daily(_STOP), aq.CurrentClose(), default_sellable_after_days=0, freq="1d"
+    )
 
     assert _orders(result) == [
         ("buy", "market", "filled", 100.0),
@@ -150,7 +156,9 @@ def test_current_close_bracket_stop_fills_and_cancels_take_profit() -> None:
 
 def test_current_close_bracket_take_profit_fills_and_cancels_stop() -> None:
     """CurrentClose: 次日触及止盈, 止盈成交、止损被撤、持仓归零."""
-    result = _run(_daily(_TAKE), aq.CurrentClose(), t_plus_one=False, freq="1d")
+    result = _run(
+        _daily(_TAKE), aq.CurrentClose(), default_sellable_after_days=0, freq="1d"
+    )
 
     assert _orders(result) == [
         ("buy", "market", "filled", 100.0),
@@ -178,7 +186,7 @@ def test_current_close_bracket_exits_ignore_the_entry_bar_range() -> None:
         },
         index=idx,
     )
-    result = _run(data, aq.CurrentClose(), t_plus_one=False, freq="1d")
+    result = _run(data, aq.CurrentClose(), default_sellable_after_days=0, freq="1d")
 
     assert _orders(result) == [
         ("buy", "market", "filled", 100.0),
@@ -193,14 +201,21 @@ def test_current_close_bracket_exits_ignore_the_entry_bar_range() -> None:
     assert str(fills[1]["timestamp"]) == "2024-01-04 15:00:00+08:00"
 
 
-@pytest.mark.parametrize("t_plus_one", [False, True])
+@pytest.mark.parametrize("default_days", [0, 1])
 @pytest.mark.parametrize("prices", [_FLAT, _STOP, _TAKE], ids=["flat", "stop", "take"])
 def test_bracket_exit_statuses_match_between_next_open_and_current_close(
-    prices: List[float], t_plus_one: bool
+    prices: List[float], default_days: int
 ) -> None:
     """同一策略在 NextOpen 与 CurrentClose 下子单的最终状态一致(日线)."""
     by_policy = [
-        _orders(_run(_daily(prices), policy(), t_plus_one=t_plus_one, freq="1d"))
+        _orders(
+            _run(
+                _daily(prices),
+                policy(),
+                default_sellable_after_days=default_days,
+                freq="1d",
+            )
+        )
         for policy in _POLICIES
     ]
 
@@ -210,7 +225,9 @@ def test_bracket_exit_statuses_match_between_next_open_and_current_close(
 
 def test_current_close_t1_bracket_exits_wait_for_next_day() -> None:
     """T+1 日线: 当日买入的持仓当日不可卖, 子单仍被接受, 次日触及止损成交."""
-    result = _run(_daily(_STOP), aq.CurrentClose(), t_plus_one=True, freq="1d")
+    result = _run(
+        _daily(_STOP), aq.CurrentClose(), default_sellable_after_days=1, freq="1d"
+    )
 
     assert _orders(result) == [
         ("buy", "market", "filled", 100.0),
@@ -240,7 +257,10 @@ def test_t1_bracket_stop_hit_same_day_stays_working(policy: Any) -> None:
     此前止损在成交时以“可用持仓不足”被拒且不补挂, 持仓只剩止盈一侧。
     """
     result = _run(
-        _minutes([10.0, 10.0, 8.5, 8.0, 8.0]), policy(), t_plus_one=True, freq="1min"
+        _minutes([10.0, 10.0, 8.5, 8.0, 8.0]),
+        policy(),
+        default_sellable_after_days=1,
+        freq="1min",
     )
 
     assert _orders(result) == [
@@ -258,7 +278,7 @@ def test_t1_bracket_stop_fills_next_day_when_still_triggered(policy: Any) -> Non
     result = _run(
         _two_days([10.0, 10.0, 8.5, 8.0, 8.0], [8.2, 8.2, 8.2]),
         policy(),
-        t_plus_one=True,
+        default_sellable_after_days=1,
         freq="1min",
     )
 
@@ -279,7 +299,7 @@ def test_t1_bracket_stop_not_refired_when_price_recovers_next_day(policy: Any) -
     result = _run(
         _two_days([10.0, 10.0, 8.5, 8.0, 8.0], [10.0, 10.0, 10.0]),
         policy(),
-        t_plus_one=True,
+        default_sellable_after_days=1,
         freq="1min",
     )
 
@@ -321,7 +341,7 @@ def test_t1_close_position_on_entry_day_keeps_bracket_exits(policy: Any) -> None
         initial_cash=100000.0,
         freq="1min",
         fill_policy=policy(),
-        t_plus_one=True,
+        default_sellable_after_days=1,
         commission_rate=0.0,
         stamp_tax_rate=0.0,
         transfer_fee_rate=0.0,
@@ -345,7 +365,10 @@ def test_t1_close_position_on_entry_day_keeps_bracket_exits(policy: Any) -> None
 def test_t0_bracket_stop_hit_same_day_fills(policy: Any) -> None:
     """T+0 分钟线: 两种成交模式下止损都在当日触发成交、止盈被撤."""
     result = _run(
-        _minutes([10.0, 10.0, 8.5, 8.0, 8.0]), policy(), t_plus_one=False, freq="1min"
+        _minutes([10.0, 10.0, 8.5, 8.0, 8.0]),
+        policy(),
+        default_sellable_after_days=0,
+        freq="1min",
     )
 
     assert _orders(result) == [
@@ -388,7 +411,7 @@ def test_bracket_exits_see_the_entry_fill_in_submission_risk_checks(
         initial_cash=100000.0,
         freq="1d",
         fill_policy=policy(),
-        t_plus_one=False,
+        default_sellable_after_days=0,
         commission_rate=0.0,
         risk_config={"max_position_pct": 0.45},
         show_progress=False,
@@ -433,7 +456,7 @@ def test_current_close_sell_then_buy_without_bracket_is_unchanged() -> None:
         initial_cash=100000.0,
         freq="1d",
         fill_policy=aq.CurrentClose(),
-        t_plus_one=False,
+        default_sellable_after_days=0,
         commission_rate=0.0003,
         show_progress=False,
     )
@@ -529,7 +552,7 @@ def _run_script(
         initial_cash=100000.0,
         freq="1d",
         fill_policy=policy,
-        t_plus_one=False,
+        default_sellable_after_days=0,
         commission_rate=0.0,
         stamp_tax_rate=0.0,
         transfer_fee_rate=0.0,
@@ -817,7 +840,7 @@ def _run_slots(
         initial_cash=100000.0,
         freq="1d",
         fill_policy=policy,
-        t_plus_one=False,
+        default_sellable_after_days=0,
         commission_rate=0.0,
         stamp_tax_rate=0.0,
         transfer_fee_rate=0.0,
@@ -886,7 +909,7 @@ def test_single_strategy_oco_graph_id_is_unchanged() -> None:
         initial_cash=100000.0,
         freq="1d",
         fill_policy=aq.NextOpen(),
-        t_plus_one=False,
+        default_sellable_after_days=0,
         commission_rate=0.0,
         show_progress=False,
     )

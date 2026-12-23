@@ -54,14 +54,14 @@ result = run_backtest(
     strategy=MyStrategy,  # Input strategy
     initial_cash=100000.0,  # Initial cash
     symbols="sh600000",  # Trading symbol
-    broker_profile="cn_stock_t1_low_fee",  # China A-share fees, T+1, 100-share lots
+    broker_profile="cn_stock_t1_low_fee",  # China A-share fees, 100-share lots (China-time stocks default to T+1)
 )
 
 # 4. View Results
 print(result)  # Equivalent to print(result.metrics_df)
 ```
 
-> **Note: by default `run_backtest` charges no costs and does not enforce T+1.** Without `broker_profile` or explicit fee arguments, commission, stamp tax and transfer fee are all 0, same-day round trips are allowed and the lot size is 1 share — an idealised result that flatters high-turnover strategies. For China A-share backtests pass a `broker_profile` as above, or set `commission_rate`, `stamp_tax_rate`, `transfer_fee_rate`, `min_commission`, `t_plus_one=True` and `lot_size=100` explicitly. The templates use the stamp tax rate in force since 2023-08-28 (0.05%); for earlier data pass `stamp_tax_rate=0.001`.
+> **Note: `run_backtest` charges no costs by default; STOCK/FUND in the CN market (explicit `market="CN"`, `.SH`/`.SZ`/`.BJ` suffix, or China-timezone fallback) default to T+1, while HK/US/OTHER and futures/options default to T+0.** Without `broker_profile` or explicit fee arguments, commission, stamp tax and transfer fee are all 0 and the lot size is 1 share — an idealised result that flatters high-turnover strategies. For China A-share backtests pass a `broker_profile` as above, or set `commission_rate`, `stamp_tax_rate`, `transfer_fee_rate`, `min_commission` and `lot_size=100` explicitly; to simulate T+0 pass `default_sellable_after_days=0` or set `sellable_after_days=0` per instrument. The templates use the stamp tax rate in force since 2023-08-28 (0.05%); for earlier data pass `stamp_tax_rate=0.001`.
 
 ## Benchmark Quick View
 

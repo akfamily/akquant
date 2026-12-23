@@ -1,9 +1,9 @@
 """回测的全局费率参数必须同样作用于基金(ETF)标的.
 
-此前走 ChinaMarket(``t_plus_one=True``、含期货或期权)时, ``commission_rate`` /
-``commission_policy`` / ``transfer_fee_rate`` / ``min_commission`` 只写进股票配置,
-基金一直按 Rust 默认(万三 + 十万分之一过户费 + 最低 5 元)收费; 走 SimpleMarket
-(``t_plus_one=False``)时才生效。印花税不作用于基金(场内基金不收)。
+此前走 ChinaMarket 时, ``commission_rate`` / ``commission_policy`` /
+``transfer_fee_rate`` / ``min_commission`` 只写进股票配置, 基金一直按 Rust 默认
+(万三 + 十万分之一过户费 + 最低 5 元)收费。现在基金同样走 ChinaMarket 的 FUND
+费率口径, 显式费率与按品种覆盖均生效。印花税不作用于基金(场内基金不收)。
 """
 
 from pathlib import Path
@@ -76,22 +76,25 @@ _EXPLICIT: Dict[str, Any] = {
 }
 
 
-@pytest.mark.parametrize("t_plus_one", [False, True])
-def test_fund_uses_explicit_commission_rate(t_plus_one: bool) -> None:
-    """基金按显式佣金率收费, 与是否 T+1 无关(1e6 成交额 × 万一 = 100)."""
-    assert _fees(t_plus_one=t_plus_one, **_EXPLICIT) == pytest.approx([100.0, 100.0])
+@pytest.mark.parametrize("default_days", [0, 1])
+def test_fund_uses_explicit_commission_rate(default_days: int) -> None:
+    """基金按显式佣金率收费, 与默认 T+0/T+1 无关(1e6 成交额 × 万一 = 100)."""
+    fees = _fees(default_sellable_after_days=default_days, **_EXPLICIT)
+    assert fees == pytest.approx([100.0, 100.0])
 
 
 @pytest.mark.parametrize("asset_type", ["STOCK", "FUND"])
 def test_stock_and_fund_agree_on_buy_side(asset_type: _AssetType) -> None:
     """同一组费率下, 股票与基金的买入手续费相同(买入不收印花税)."""
-    fees = _fees(asset_type, t_plus_one=True, stamp_tax_rate=0.001, **_EXPLICIT)
+    fees = _fees(
+        asset_type, default_sellable_after_days=1, stamp_tax_rate=0.001, **_EXPLICIT
+    )
     assert fees[0] == pytest.approx(100.0)
 
 
 def test_fund_sell_has_no_stamp_tax() -> None:
     """印花税只作用于股票, 基金卖出不收."""
-    fees = _fees(t_plus_one=True, stamp_tax_rate=0.001, **_EXPLICIT)
+    fees = _fees(default_sellable_after_days=1, stamp_tax_rate=0.001, **_EXPLICIT)
     assert fees == pytest.approx([100.0, 100.0])
 
 
@@ -99,7 +102,7 @@ def test_fund_transfer_fee_and_min_commission() -> None:
     """过户费与最低佣金同样作用于基金."""
     fees = _fees(
         qty=1,
-        t_plus_one=True,
+        default_sellable_after_days=1,
         commission_rate=0.0001,
         transfer_fee_rate=0.001,
         min_commission=2.0,
@@ -119,7 +122,7 @@ def test_fund_transfer_fee_and_min_commission() -> None:
 def test_fund_honors_commission_policy(policy: Any, expected: float) -> None:
     """commission_policy 的三种口径(固定/按股/按成交额)都作用于基金."""
     fees = _fees(
-        t_plus_one=True,
+        default_sellable_after_days=1,
         commission_policy=policy,
         transfer_fee_rate=0.0,
         min_commission=0.0,
@@ -129,13 +132,13 @@ def test_fund_honors_commission_policy(policy: Any, expected: float) -> None:
 
 def test_fund_default_fees_match_stock() -> None:
     """不传任何费率时, 基金与股票一样不收费(此前基金按默认万三收)."""
-    assert _fees("FUND", t_plus_one=True) == pytest.approx([0.0, 0.0])
-    assert _fees("STOCK", t_plus_one=True) == pytest.approx([0.0, 0.0])
+    assert _fees("FUND", default_sellable_after_days=1) == pytest.approx([0.0, 0.0])
+    assert _fees("STOCK", default_sellable_after_days=1) == pytest.approx([0.0, 0.0])
 
 
 def test_fund_commission_kwarg_still_overrides() -> None:
     """单独给基金设费率的 fund_commission 仍优先于全局费率."""
-    fees = _fees(t_plus_one=True, fund_commission=0.0005, **_EXPLICIT)
+    fees = _fees(default_sellable_after_days=1, fund_commission=0.0005, **_EXPLICIT)
     assert fees[0] == pytest.approx(500.0)
 
 
@@ -146,7 +149,7 @@ def test_resumed_fund_uses_explicit_commission_rate(tmp_path: Path) -> None:
         strategy=_BuyThenSell(),
         config=_config("FUND"),
         show_progress=False,
-        t_plus_one=True,
+        default_sellable_after_days=1,
         **_EXPLICIT,
     )
     ckpt = tmp_path / "fund.pkl"
@@ -156,7 +159,7 @@ def test_resumed_fund_uses_explicit_commission_rate(tmp_path: Path) -> None:
         data=_bars("2026-02-16"),
         config=_config("FUND"),
         show_progress=False,
-        t_plus_one=True,
+        default_sellable_after_days=1,
         **_EXPLICIT,
     )
     fees = [float(e.commission) for e in resumed.executions]

@@ -121,7 +121,7 @@ def test_stock_t_plus_one_stats_equal_metrics() -> None:
         strategy=strat,
         initial_cash=100_000,
         commission_rate=0.0003,
-        t_plus_one=True,
+        default_sellable_after_days=1,
         show_progress=False,
     )
     _assert_parity(strat, result)

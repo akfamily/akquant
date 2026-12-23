@@ -43,7 +43,7 @@ ALLOWED_CONFIG = frozenset(
         "slippage",
         "volume_limit_pct",
         # 市场规则与时段
-        "t_plus_one",
+        "default_sellable_after_days",
         "lot_size",
         "timezone",
         "sessions",

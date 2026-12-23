@@ -54,14 +54,14 @@ result = run_backtest(
     strategy=MyStrategy,  # 输入策略
     initial_cash=100000.0,  # 初始资金
     symbols="sh600000",  # 交易的股票代码
-    broker_profile="cn_stock_t1_low_fee",  # A 股佣金/印花税/过户费、T+1、一手 100 股
+    broker_profile="cn_stock_t1_low_fee",  # A 股佣金/印花税/过户费、一手 100 股（CN 市场股票默认 T+1）
 )
 
 # 4. 查看结果
 print(result)  # 跟 print(result.metrics_df) 等效
 ```
 
-> **注意：`run_backtest` 默认不计交易成本、不开 T+1。** 不传 `broker_profile` 也不传费率时，佣金、印花税、过户费都是 0，可以当日买卖，最小交易单位是 1 股——这样得到的是理想化的结果，换手越高越偏乐观。A 股回测请像上面这样传 `broker_profile`，或者显式传 `commission_rate`、`stamp_tax_rate`、`transfer_fee_rate`、`min_commission`、`t_plus_one=True`、`lot_size=100`。模板的印花税按 2023-08-28 起的现行税率 0.05% 计，回测此前的行情请显式传 `stamp_tax_rate=0.001`。
+> **注意：`run_backtest` 默认不计交易成本；CN 市场（显式 `market="CN"`、`.SH`/`.SZ`/`.BJ` 后缀，或中国时区兜底）的股票/基金默认 T+1，HK/US/OTHER 与期货/期权默认 T+0。** 不传 `broker_profile` 也不传费率时，佣金、印花税、过户费都是 0，最小交易单位是 1 股——这样得到的是理想化的结果，换手越高越偏乐观。A 股回测请像上面这样传 `broker_profile`，或者显式传 `commission_rate`、`stamp_tax_rate`、`transfer_fee_rate`、`min_commission`、`lot_size=100`；如需模拟 T+0，传 `default_sellable_after_days=0` 或按品种设 `sellable_after_days=0`。模板的印花税按 2023-08-28 起的现行税率 0.05% 计，回测此前的行情请显式传 `stamp_tax_rate=0.001`。
 
 ## 基准对比快览
 

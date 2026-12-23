@@ -134,8 +134,9 @@ def build_server(cfg: ServiceConfig) -> MCPServer:
 
         config 常用字段: 资金与费用(initial_cash, commission_rate,
         commission_policy, stamp_tax_rate, transfer_fee_rate, min_commission)、
-        撮合(slippage, volume_limit_pct)、市场规则与时段(t_plus_one, lot_size,
-        timezone, sessions, trading_calendar)、数据窗口(symbols, start_time,
+        撮合(slippage, volume_limit_pct)、市场规则与时段(
+        default_sellable_after_days, lot_size, timezone, sessions,
+        trading_calendar)、数据窗口(symbols, start_time,
         end_time, history_depth, warmup_period, catalog_path, broker_profile)、
         风险与策略运行时(risk_config, strategy_runtime_config,
         runtime_config_override, strategy_id, strategy_max_order_value,

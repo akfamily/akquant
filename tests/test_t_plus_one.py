@@ -108,7 +108,6 @@ def test_t_plus_one_mechanics() -> None:
     # 2. Setup Engine
     engine = Engine()
     engine.use_china_market()  # Sets T+1, simple fees
-    # engine.set_t_plus_one(True) # Already set by use_china_market
     engine.set_cash(1_000_000.0)
 
     # Ensure execution policy allows filling on the same day (close + bar_offset=0)
@@ -125,6 +124,7 @@ def test_t_plus_one_mechanics() -> None:
         margin_ratio=1.0,
         tick_size=0.01,
         lot_size=100.0,
+        sellable_after_days=1,
     )
     engine.add_instrument(instr)
 
@@ -216,7 +216,7 @@ def test_next_open_t_plus_one_rebalance_checks_position_at_fill_time() -> None:
         min_commission=0.0,
         lot_size=100,
         history_depth=2,
-        t_plus_one=True,
+        default_sellable_after_days=1,
         show_progress=False,
     )
 
@@ -274,7 +274,7 @@ def test_next_open_cumulative_sells_cannot_oversell_available_position() -> None
         min_commission=0.0,
         lot_size=100,
         history_depth=2,
-        t_plus_one=True,
+        default_sellable_after_days=1,
         show_progress=False,
     )
 
@@ -320,7 +320,7 @@ def test_next_open_sell_without_position_is_still_rejected() -> None:
         initial_cash=1_000_000.0,
         lot_size=100,
         history_depth=2,
-        t_plus_one=True,
+        default_sellable_after_days=1,
         show_progress=False,
     )
 
@@ -375,7 +375,7 @@ def test_same_cycle_sell_of_locked_position_is_rejected_at_submission() -> None:
         symbols=["000001"],
         initial_cash=1_000_000.0,
         lot_size=100,
-        t_plus_one=True,
+        default_sellable_after_days=1,
         fill_policy=CurrentClose(),
         show_progress=False,
     )

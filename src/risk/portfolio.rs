@@ -143,6 +143,7 @@ mod tests {
         };
         let instrument = Instrument {
             asset_type: AssetType::Stock,
+            market: None,
             inner: InstrumentEnum::Stock(StockInstrument {
                 symbol: "LONG".to_string(),
                 lot_size: Decimal::ONE,
@@ -150,7 +151,7 @@ mod tests {
                 quantity_step: None,
                 tick_size: Decimal::new(1, 2),
                 expiry_date: None,
-                sellable_after_days: 0,
+                sellable_after_days: Some(0),
             }),
         };
         let instruments = HashMap::new();
@@ -198,6 +199,7 @@ mod tests {
         let mut instruments = HashMap::new();
         let instr = Instrument {
             asset_type: AssetType::Stock,
+            market: None,
             inner: InstrumentEnum::Stock(StockInstrument {
                 symbol: "AAPL".to_string(),
                 lot_size: Decimal::from(100),
@@ -205,7 +207,7 @@ mod tests {
                 quantity_step: None,
                 tick_size: Decimal::new(1, 2),
                 expiry_date: None,
-                sellable_after_days: 1,
+                sellable_after_days: Some(1),
             }),
         };
         instruments.insert("AAPL".to_string(), instr.clone());
@@ -253,6 +255,7 @@ mod tests {
     fn max_leverage_counts_an_oco_group_once() {
         let stock = |symbol: &str| Instrument {
             asset_type: AssetType::Stock,
+            market: None,
             inner: InstrumentEnum::Stock(StockInstrument {
                 symbol: symbol.to_string(),
                 lot_size: Decimal::ONE,
@@ -260,7 +263,7 @@ mod tests {
                 quantity_step: None,
                 tick_size: Decimal::new(1, 2),
                 expiry_date: None,
-                sellable_after_days: 0,
+                sellable_after_days: Some(0),
             }),
         };
         let instrument = stock("A");

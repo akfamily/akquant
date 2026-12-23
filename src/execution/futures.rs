@@ -111,6 +111,7 @@ mod tests {
     fn create_futures_instrument() -> Instrument {
         Instrument {
             asset_type: AssetType::Futures,
+            market: None,
             inner: InstrumentEnum::Futures(FuturesInstrument {
                 symbol: "RB2310".to_string(),
                 multiplier: dec!(10),

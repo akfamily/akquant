@@ -36,6 +36,7 @@ mod tests {
         use crate::model::instrument::{FuturesInstrument, InstrumentEnum};
         let instr = Instrument {
             asset_type: AssetType::Futures,
+            market: None,
             inner: InstrumentEnum::Futures(FuturesInstrument {
                 symbol: "IF2206".to_string(),
                 multiplier: Decimal::from(300),
@@ -74,6 +75,7 @@ mod tests {
         use crate::model::instrument::{FuturesInstrument, InstrumentEnum};
         let instr = Instrument {
             asset_type: AssetType::Futures,
+            market: None,
             inner: InstrumentEnum::Futures(FuturesInstrument {
                 symbol: "RB2310".to_string(),
                 multiplier: Decimal::from(10),
@@ -113,6 +115,7 @@ mod tests {
         use crate::model::instrument::{InstrumentEnum, OptionInstrument};
         let instr = Instrument {
             asset_type: AssetType::Option,
+            market: None,
             inner: InstrumentEnum::Option(OptionInstrument {
                 symbol: "OPT_510050_C_202601".to_string(),
                 multiplier: Decimal::from(1),

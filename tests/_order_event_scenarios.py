@@ -224,6 +224,8 @@ class RandomTrader(TracingStrategy):
 
 
 def _run(strategy: type, data: pd.DataFrame, symbols: List[str], **kwargs: Any) -> Any:
+    # 轨迹基线在默认 T+0 时代生成; 这些场景与 T+1 无关, 显式固定 T+0
+    kwargs.setdefault("default_sellable_after_days", 0)
     return aq.run_backtest(
         data=data, strategy=strategy, symbols=symbols, show_progress=False, **kwargs
     )
@@ -259,6 +261,7 @@ def _scenario_multi_slot() -> object:
         strategies_by_slot={"beta": SlotBeta},
         symbols=["X", "Y"],
         initial_cash=200_000.0,
+        default_sellable_after_days=0,
         show_progress=False,
     )
     # run_backtest 把槽位策略实例挂在主策略的 _slot_strategies 上(backtest/engine.py)
@@ -286,6 +289,7 @@ def _scenario_random_checkpoint() -> object:
             data=data.iloc[split:],
             symbols=["X", "Y"],
             volume_limit_pct=0.2,
+            default_sellable_after_days=0,
             show_progress=False,
         )
     final: Any = resumed.strategy

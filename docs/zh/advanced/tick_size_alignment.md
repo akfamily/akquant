@@ -162,7 +162,7 @@ config = BacktestConfig(
 `AssetType.Fund`，并带上可转债的缺省规则：
 
 - `tick_size=0.001`——沪深口径一致（见第 3 节）
-- `sellable_after_days=0`——可转债 T+0，当天买入当天可卖（全局 `t_plus_one=True` 时也成立）
+- `sellable_after_days=0`——可转债 T+0，当天买入当天可卖（显式品种规则优先于运行级默认）
 - `lot_size=10`——面值 100 元，1 手 = 10 张，下单数量按"张"计，不足 10 张的委托会被拒
 - `multiplier=1`——价格按每张计
 - 免印花税——`AssetType::Fund` 缺省不收印花税

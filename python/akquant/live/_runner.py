@@ -344,12 +344,14 @@ def _apply_board_rules_to_instrument(inst: Instrument, board_rules: Any) -> Inst
         sellable_after_days=getattr(inst, "sellable_after_days", None),
         min_quantity=min_quantity,
         quantity_step=quantity_step,
+        market=getattr(inst, "market", None),
     )
 
 
 def _instruments_to_snapshots(
     instruments: List[Instrument],
     board_rules: Any = None,
+    timezone: Optional[str] = None,
 ) -> Dict[str, InstrumentSnapshot]:
     """把 live 的 ``Instrument`` 列表转成策略侧可读的标的快照.
 
@@ -370,10 +372,19 @@ def _instruments_to_snapshots(
         _option_margin_model_to_upper_name,
         _option_type_to_upper_name,
     )
+    from ..trading_rules import resolve_instrument_rule
 
     snapshots: Dict[str, InstrumentSnapshot] = {}
     for inst in instruments or []:
         symbol = str(inst.symbol)
+        asset_type_name = _asset_type_to_upper_name(inst.asset_type)
+        trading_rule = resolve_instrument_rule(
+            symbol,
+            asset_type_name,
+            explicit=getattr(inst, "sellable_after_days", None),
+            market=getattr(inst, "market", None),
+            timezone=timezone,
+        )
         min_quantity = getattr(inst, "min_quantity", None)
         quantity_step = getattr(inst, "quantity_step", None)
         sell_odd_lot_exempt = True
@@ -389,7 +400,8 @@ def _instruments_to_snapshots(
                         quantity_step = rule.quantity_step
         snapshots[symbol] = InstrumentSnapshot(
             symbol=symbol,
-            asset_type=_asset_type_to_upper_name(inst.asset_type),
+            asset_type=asset_type_name,
+            sellable_after_days=trading_rule.sellable_after_days,
             multiplier=float(inst.multiplier),
             margin_ratio=float(inst.margin_ratio),
             tick_size=float(inst.tick_size),
@@ -881,10 +893,23 @@ class LiveRunner:
         self.engine.add_data(self.feed)
         self.engine.set_cash(cash)
 
+        from ..trading_rules import resolve_instrument_rule
+
         board_rules = getattr(self, "_board_rules", None)
         for instrument in self.instruments:
             if board_rules is not None:
                 instrument = _apply_board_rules_to_instrument(instrument, board_rules)
+            rule = resolve_instrument_rule(
+                str(instrument.symbol),
+                getattr(instrument, "asset_type", "STOCK"),
+                explicit=getattr(instrument, "sellable_after_days", None),
+                market=getattr(instrument, "market", None),
+                timezone=self._session_timezone(),
+            )
+            if hasattr(instrument, "with_sellable_after_days"):
+                instrument = instrument.with_sellable_after_days(
+                    rule.sellable_after_days
+                )
             self.engine.add_instrument(instrument)
 
         if self.trading_mode == "broker_live":
@@ -1871,6 +1896,7 @@ class LiveRunner:
         instrument_snapshots = _instruments_to_snapshots(
             getattr(self, "instruments", None) or [],
             getattr(self, "_board_rules", None),
+            self._session_timezone(),
         )
         board_rules = getattr(self, "_board_rules", None)
         for target in strategy_targets:

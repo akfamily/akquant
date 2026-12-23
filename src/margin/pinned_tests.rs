@@ -128,6 +128,7 @@ const ROWS: &[Row] = &[
 fn option_instrument(row: &Row, model: OptionMarginModel) -> Instrument {
     Instrument {
         asset_type: AssetType::Option,
+        market: None,
         inner: InstrumentEnum::Option(OptionInstrument {
             symbol: "OPT".to_string(),
             multiplier: d(row.multiplier),
@@ -176,6 +177,7 @@ fn option_margin_matches_pinned_values_for_every_model() {
 fn option_margin_without_option_type_matches_pinned_values() {
     let futures = Instrument {
         asset_type: AssetType::Futures,
+        market: None,
         inner: InstrumentEnum::Futures(FuturesInstrument {
             symbol: "FUT".to_string(),
             multiplier: d("10"),
@@ -188,6 +190,7 @@ fn option_margin_without_option_type_matches_pinned_values() {
     };
     let stock = Instrument {
         asset_type: AssetType::Stock,
+        market: None,
         inner: InstrumentEnum::Stock(StockInstrument {
             symbol: "STK".to_string(),
             lot_size: Decimal::ONE,
@@ -195,7 +198,7 @@ fn option_margin_without_option_type_matches_pinned_values() {
             quantity_step: None,
             tick_size: Decimal::new(1, 2),
             expiry_date: None,
-            sellable_after_days: 1,
+            sellable_after_days: Some(1),
         }),
     };
     // (名称, 合约, 数量, 价格, 标的价格, 期望)

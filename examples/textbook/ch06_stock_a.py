@@ -89,15 +89,11 @@ if __name__ == "__main__":
 
     print("开始运行第 6 章示例策略...")
 
-    # 启用 ChinaMarket 模式 (关键！)
-    # 这会自动开启 T+1、印花税等规则
-    # aq.set_context(market="cn_stock")
-
+    # 中国时区股票默认按 T+1 执行；如需显式关闭可传 default_sellable_after_days=0
     result = aq.run_backtest(
         strategy=TPlusOneStrategy,
         data=df,
         initial_cash=100_000,
         commission_rate=0.0003,
         stamp_tax_rate=0.001,  # 印花税 (仅卖出收取)
-        t_plus_one=True,  # 显式开启 T+1
     )

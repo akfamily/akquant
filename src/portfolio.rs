@@ -64,6 +64,7 @@ fn test_portfolio_calculate_margin() {
     // Margin = 10 * 3000 * 10 * 0.1 = 30,000
     let fut_instr = Instrument {
         asset_type: AssetType::Futures,
+        market: None,
         inner: InstrumentEnum::Futures(FuturesInstrument {
             symbol: "FUT".to_string(),
             multiplier: Decimal::from(10),
@@ -79,6 +80,7 @@ fn test_portfolio_calculate_margin() {
     // Option Long: full premium
     let opt_long = Instrument {
         asset_type: AssetType::Option,
+        market: None,
         inner: InstrumentEnum::Option(OptionInstrument {
             symbol: "OPT_LONG".to_string(),
             multiplier: Decimal::from(100),
@@ -100,6 +102,7 @@ fn test_portfolio_calculate_margin() {
     // Short call: (50 + max(100 * 0.12, 100 * 0.07)) * 100 * 2 = 12,400
     let opt_short = Instrument {
         asset_type: AssetType::Option,
+        market: None,
         inner: InstrumentEnum::Option(OptionInstrument {
             symbol: "OPT_SHORT".to_string(),
             multiplier: Decimal::from(100),
@@ -371,6 +374,7 @@ mod tests {
         let mut instruments = HashMap::new();
         let instr = Instrument {
             asset_type: AssetType::Stock,
+            market: None,
             inner: InstrumentEnum::Stock(StockInstrument {
                 symbol: "AAPL".to_string(),
                 lot_size: Decimal::from(100),
@@ -378,7 +382,7 @@ mod tests {
                 quantity_step: None,
                 tick_size: Decimal::new(1, 2),
                 expiry_date: None,
-                sellable_after_days: 1,
+                sellable_after_days: Some(1),
             }),
         };
         instruments.insert("AAPL".to_string(), instr);
@@ -410,6 +414,7 @@ mod tests {
         let mut instruments = HashMap::new();
         let instr = Instrument {
             asset_type: AssetType::Futures,
+            market: None,
             inner: InstrumentEnum::Futures(FuturesInstrument {
                 symbol: "FUT".to_string(),
                 multiplier: Decimal::from(10),

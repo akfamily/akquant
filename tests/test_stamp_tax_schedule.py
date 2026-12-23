@@ -134,16 +134,18 @@ def test_explicit_rate_overrides_profile_schedule() -> None:
 
 def test_without_profile_or_schedule_rate_stays_fixed() -> None:
     """不传模板也不传时间表: 行为不变, 固定税率."""
-    result = _run(stamp_tax_rate=0.001, t_plus_one=True, **_NO_OTHER_FEES)
+    result = _run(stamp_tax_rate=0.001, default_sellable_after_days=1, **_NO_OTHER_FEES)
     assert _stamp_rates(result) == [("2023-08-25", 0.001), ("2023-08-29", 0.001)]
 
 
-@pytest.mark.parametrize("t_plus_one", [True, False])
-def test_explicit_schedule_applies_in_both_market_models(t_plus_one: bool) -> None:
-    """显式时间表: ChinaMarket(T+1)与 SimpleMarket(T+0)都按成交日查表."""
+@pytest.mark.parametrize("default_days", [0, 1])
+def test_explicit_schedule_applies_with_either_default_rule(
+    default_days: int,
+) -> None:
+    """显式时间表: 默认 T+0 或 T+1 都按成交日查表."""
     result = _run(
         stamp_tax_schedule=[("2023-08-28", 0.0005), ("2008-09-19", 0.001)],
-        t_plus_one=t_plus_one,
+        default_sellable_after_days=default_days,
         **_NO_OTHER_FEES,
     )
     assert _stamp_rates(result) == [("2023-08-25", 0.001), ("2023-08-29", 0.0005)]
@@ -154,7 +156,7 @@ def test_trade_before_first_entry_uses_first_entry() -> None:
     """成交日早于时间表第一项: 取第一项的税率."""
     result = _run(
         stamp_tax_schedule=[("2023-08-28", 0.002), ("2023-08-29", 0.003)],
-        t_plus_one=True,
+        default_sellable_after_days=1,
         **_NO_OTHER_FEES,
     )
     assert _stamp_rates(result) == [("2023-08-25", 0.002), ("2023-08-29", 0.003)]
@@ -167,7 +169,7 @@ def test_schedule_accepts_date_objects() -> None:
             (pd.Timestamp("2008-09-19").date(), 0.001),
             (pd.Timestamp("2023-08-28"), 0.0005),
         ],
-        t_plus_one=True,
+        default_sellable_after_days=1,
         **_NO_OTHER_FEES,
     )
     assert _stamp_rates(result) == [("2023-08-25", 0.001), ("2023-08-29", 0.0005)]
@@ -182,7 +184,7 @@ def test_instrument_stamp_tax_override_stays_fixed() -> None:
     result = _run(
         config=config,
         stamp_tax_schedule=aq.CN_STOCK_STAMP_TAX_SCHEDULE,
-        t_plus_one=True,
+        default_sellable_after_days=1,
         **_NO_OTHER_FEES,
     )
     assert _stamp_rates(result) == [("2023-08-25", 0.002), ("2023-08-29", 0.002)]
