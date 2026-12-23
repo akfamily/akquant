@@ -2,7 +2,8 @@ use crate::event::Event;
 use crate::execution::matcher::{MatchContext, PriceLimitMode};
 use crate::log_context::{execution_order_context_from_event, render_log_message};
 use crate::model::{
-    Order, OrderSide, OrderStatus, OrderType, PriceBasis, TimeInForce, Timer, Trade,
+    Order, OrderSide, OrderStatus, OrderType, PositionEffect, PriceBasis, TimeInForce, Timer,
+    Trade,
 };
 use rust_decimal::Decimal;
 use uuid::Uuid;
@@ -208,10 +209,14 @@ impl CommonMatcher {
         let volume_limit_pct = ctx.volume_limit_pct;
         let bar_index = ctx.bar_index;
 
-        // 0. 检查数量规则: 买入须 >= 最低买入量, 且 (数量 - 最低买入量) 为递增单位的
-        // 整数倍。未设置 min_quantity / quantity_step 时两者均回落到 lot_size,
-        // 退化为旧的"lot_size 整除"校验并保留原拒单文案。
-        if check_lot_size && order.side == OrderSide::Buy {
+        // 0. 检查数量规则: 买入与显式开仓卖单须 >= 最低买入量, 且 (数量 - 最低买入量)
+        // 为递增单位的整数倍; 减仓卖出(含零股清仓)不在此校验。
+        // 未设置 min_quantity / quantity_step 时两者均回落到 lot_size, 退化为旧的
+        // "lot_size 整除"校验并保留原拒单文案。
+        let is_opening_order = order.side == OrderSide::Buy
+            || (order.side == OrderSide::Sell
+                && order.position_effect == PositionEffect::Open);
+        if check_lot_size && is_opening_order {
             let min_qty = instrument.min_quantity();
             let step = instrument.quantity_step();
             let lot_size = instrument.lot_size();

@@ -376,14 +376,17 @@ def _instruments_to_snapshots(
         symbol = str(inst.symbol)
         min_quantity = getattr(inst, "min_quantity", None)
         quantity_step = getattr(inst, "quantity_step", None)
-        if board_rules is not None and (min_quantity is None or quantity_step is None):
-            # 规则只补 Instrument 上未显式设置的字段, 不改写 Instrument 本身
+        sell_odd_lot_exempt = True
+        if board_rules is not None:
             rule = board_rules.resolve_rule(symbol, None)
             if rule is not None:
-                if min_quantity is None:
-                    min_quantity = rule.min_quantity
-                if quantity_step is None:
-                    quantity_step = rule.quantity_step
+                sell_odd_lot_exempt = bool(getattr(rule, "sell_odd_lot_exempt", True))
+                if min_quantity is None or quantity_step is None:
+                    # 规则只补 Instrument 上未显式设置的字段, 不改写 Instrument 本身
+                    if min_quantity is None:
+                        min_quantity = rule.min_quantity
+                    if quantity_step is None:
+                        quantity_step = rule.quantity_step
         snapshots[symbol] = InstrumentSnapshot(
             symbol=symbol,
             asset_type=_asset_type_to_upper_name(inst.asset_type),
@@ -412,6 +415,7 @@ def _instruments_to_snapshots(
                 if inst.reference_volatility is not None
                 else None
             ),
+            sell_odd_lot_exempt=sell_odd_lot_exempt,
         )
     return snapshots
 

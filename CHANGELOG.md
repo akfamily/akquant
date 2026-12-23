@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A 股主板/创业板零股卖出（#542）**：启用 `CNStockBoardRules` 后，减仓卖出可一次卖出全部零股余额（剩余持仓为 0 或整手，如持仓 179 股可卖 79 / 100 / 179 股），`sell()`、`close_position()` 与 `order_target*` 走同一判定；买入与显式开仓卖单仍严格校验最低量与步长。实盘预检同时修复了 `Sell` 方向大小写未归一而被当作买入校验的问题。
+
+### Changed
+
+- **卖出数量规则口径调整（破坏性）**：`quantity_rule_violation()` 参数改为 `closable_quantity`（可平持仓，`None` 表示未知并交给柜台裁决）与 `position_effect`；未知 `side` 抛 `ValueError` 而不再默认按买入处理。显式开仓卖单（`position_effect="open"` / `short`）改为按买入侧最低量与步长严格校验，引擎撮合侧同步校验开仓卖单数量。未启用 `board_rules` 但显式配置 `min_quantity` / `quantity_step` 的标的同样适用零股卖出豁免。内部取整函数 `round_quantity_to_rule` 更名为 `resolve_legal_quantity`。
+
 ## [0.4.33] - 2026-12-22
 
 ### Changed

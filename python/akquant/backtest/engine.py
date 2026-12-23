@@ -4022,6 +4022,16 @@ def _clear_pre_trade_checks(strategies: Iterable[Any]) -> None:
         current_strategy._framework_pre_trade_checks = ()
 
 
+def _sell_odd_lot_exempt_for(resolver: Any, symbol: str) -> bool:
+    """解析标的的卖出零股豁免标记; 未配置规则时默认豁免."""
+    if resolver is None:
+        return True
+    rule = resolver.resolve_rule(symbol, None)
+    if rule is None:
+        return True
+    return bool(getattr(rule, "sell_odd_lot_exempt", True))
+
+
 def run_backtest(
     data: Optional[BacktestDataInput] = None,
     freq: Optional[str] = None,
@@ -4914,6 +4924,7 @@ def run_backtest(
                     if getattr(prebuilt, "settlement_price", None) is not None
                     else None
                 ),
+                sell_odd_lot_exempt=_sell_odd_lot_exempt_for(board_rule_resolver, sym),
             )
             continue
         conf = preliminary_inst_conf_map.get(sym)
@@ -4961,6 +4972,7 @@ def run_backtest(
                     if preliminary_default_settlement_price is not None
                     else None
                 ),
+                sell_odd_lot_exempt=_sell_odd_lot_exempt_for(board_rule_resolver, sym),
             )
             continue
         conf_static_attrs = getattr(conf, "static_attrs", {})
@@ -5013,6 +5025,7 @@ def run_backtest(
                 else None
             ),
             static_attrs=dict(conf_static_attrs),
+            sell_odd_lot_exempt=_sell_odd_lot_exempt_for(board_rule_resolver, sym),
         )
     for current_strategy in all_strategy_instances:
         current_strategy._set_instrument_snapshots(preliminary_snapshots)
@@ -6519,6 +6532,7 @@ def run_backtest(
                     if getattr(prebuilt, "settlement_price", None) is not None
                     else None
                 ),
+                sell_odd_lot_exempt=_sell_odd_lot_exempt_for(board_rule_resolver, sym),
             )
             continue
 
@@ -6738,6 +6752,7 @@ def run_backtest(
                 float(p_settlement_price) if p_settlement_price is not None else None
             ),
             static_attrs=dict(static_attrs),
+            sell_odd_lot_exempt=_sell_odd_lot_exempt_for(board_rule_resolver, sym),
         )
 
     _apply_instrument_overrides(engine, all_strategy_instances, inst_conf_map, logger)
@@ -8206,6 +8221,9 @@ def run_from_checkpoint(
                     if getattr(prebuilt, "settlement_price", None) is not None
                     else None
                 ),
+                sell_odd_lot_exempt=_sell_odd_lot_exempt_for(
+                    resume_board_rule_resolver, sym
+                ),
             )
             logger.info(
                 f"Re-registered configured instrument for checkpoint resume: {sym}"
@@ -8354,6 +8372,9 @@ def run_from_checkpoint(
                 float(p_settlement_price) if p_settlement_price is not None else None
             ),
             static_attrs=dict(static_attrs),
+            sell_odd_lot_exempt=_sell_odd_lot_exempt_for(
+                resume_board_rule_resolver, sym
+            ),
         )
         logger.info(f"Re-registered configured instrument for checkpoint resume: {sym}")
 

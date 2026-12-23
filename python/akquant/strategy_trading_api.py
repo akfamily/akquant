@@ -1,5 +1,6 @@
 import functools
 import inspect
+import math
 from collections import deque
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple, Union, cast
 
@@ -21,10 +22,12 @@ from .execution.receipt import OrderLeg, OrderReceipt
 from .log import get_logger
 from .order_rules import (
     InstrumentRule,
+    normalize_order_side,
+    normalize_position_effect,
     quantity_rule_from_snapshot,
     quantity_rule_violation,
+    resolve_legal_quantity,
     resolve_trade_state,
-    round_quantity_to_rule,
     trade_state_reject_reason,
 )
 from .pre_trade import (
@@ -810,7 +813,9 @@ def _sim_pre_trade_reject_reason(
     state_reason = _trade_state_reject_reason(strategy, symbol)
     if state_reason is not None:
         return state_reason
-    rule_reason = quantity_rule_reject_reason(strategy, side, symbol, quantity)
+    rule_reason = quantity_rule_reject_reason(
+        strategy, side, symbol, quantity, position_effect=position_effect
+    )
     if rule_reason is not None:
         return rule_reason
     checks = getattr(strategy, "_framework_pre_trade_checks", None)
@@ -1314,20 +1319,72 @@ def resolve_quantity_rule(strategy: Any, symbol: str) -> Optional[Tuple[float, f
     )
 
 
+def _snapshot_lot_size(strategy: Any, symbol: str) -> float:
+    """读取标的快照的最小交易单位; 无快照时回落 1."""
+    snapshot = (getattr(strategy, "_instrument_snapshots", None) or {}).get(symbol)
+    return float(getattr(snapshot, "lot_size", 1.0) or 1.0)
+
+
+def _instrument_rule_for_snapshot(
+    strategy: Any, symbol: str, rule: Tuple[float, float]
+) -> InstrumentRule:
+    """把快照里的数量规则(含零股豁免标记)组成 :class:`InstrumentRule`."""
+    snapshot = (getattr(strategy, "_instrument_snapshots", None) or {}).get(symbol)
+    return InstrumentRule(
+        min_quantity=rule[0],
+        quantity_step=rule[1],
+        sell_odd_lot_exempt=bool(getattr(snapshot, "sell_odd_lot_exempt", True)),
+    )
+
+
+def _closable_position_for_rule(strategy: Any, symbol: str) -> Optional[float]:
+    """读取可平持仓; 缺少可平口径时退回 ``get_position``, 都拿不到返回 ``None``."""
+    execution = getattr(strategy, "execution", None)
+    getter = getattr(execution, "get_closable_position", None)
+    if not callable(getter):
+        getter = getattr(execution, "get_position", None)
+    if not callable(getter):
+        return None
+    try:
+        value = float(getter(symbol))
+    except Exception:  # noqa: BLE001 — 未知持仓交给柜台裁决, 不在此拦截
+        logger.warning(
+            "读取可平持仓失败, 零股卖出按未知持仓处理",
+            exc_info=True,
+        )
+        return None
+    return value if math.isfinite(value) else None
+
+
 def quantity_rule_reject_reason(
-    strategy: Any, side: str, symbol: str, quantity: float
+    strategy: Any,
+    side: str,
+    symbol: str,
+    quantity: float,
+    *,
+    position_effect: str = "auto",
 ) -> Optional[str]:
     """下单前按标的分板块数量规则检查; 未设置规则或合法时返回 ``None``."""
+    normalized_side = normalize_order_side(side)
+    effect = normalize_position_effect(position_effect)
     rule = resolve_quantity_rule(strategy, symbol)
     if rule is None:
         return None
-    snapshot = (getattr(strategy, "_instrument_snapshots", None) or {}).get(symbol)
-    lot = float(getattr(snapshot, "lot_size", 1.0) or 1.0)
+    instrument_rule = _instrument_rule_for_snapshot(strategy, symbol, rule)
+    closable: Optional[float] = None
+    if (
+        normalized_side == "sell"
+        and effect != "open"
+        and instrument_rule.sell_odd_lot_exempt
+    ):
+        closable = _closable_position_for_rule(strategy, symbol)
     return quantity_rule_violation(
-        InstrumentRule(min_quantity=rule[0], quantity_step=rule[1]),
-        side,
+        instrument_rule,
+        normalized_side,
         quantity,
-        lot_size=lot,
+        lot_size=_snapshot_lot_size(strategy, symbol),
+        closable_quantity=closable,
+        position_effect=effect,
     )
 
 
@@ -1367,7 +1424,12 @@ def round_sizer_quantity(strategy: Any, symbol: str, quantity: float) -> float:
         return quantity
     rule = resolve_quantity_rule(strategy, symbol)
     if rule is not None:
-        return round_quantity_to_rule(quantity, rule[0], rule[1], side="buy")
+        return resolve_legal_quantity(
+            _instrument_rule_for_snapshot(strategy, symbol, rule),
+            "buy",
+            quantity,
+            lot_size=_snapshot_lot_size(strategy, symbol),
+        )
     lot_size = _resolve_lot_size(strategy, symbol)
     if lot_size <= 1:
         return quantity
@@ -1547,7 +1609,12 @@ def calculate_max_buy_qty(
 
     rule = resolve_quantity_rule(strategy, symbol)
     if rule is not None:
-        return round_quantity_to_rule(est_qty, rule[0], rule[1], side="buy")
+        return resolve_legal_quantity(
+            _instrument_rule_for_snapshot(strategy, symbol, rule),
+            "buy",
+            est_qty,
+            lot_size=_snapshot_lot_size(strategy, symbol),
+        )
     current_lot_size = _resolve_lot_size(strategy, symbol)
 
     if current_lot_size > 0:
@@ -1642,23 +1709,37 @@ def _bracket_exits_before_flatten(strategy: Any, symbol: str) -> List[Any]:
 
 
 def _round_target_delta(
-    strategy: Any, symbol: str, target_qty: float, delta_qty: float, round_to_lot: bool
+    strategy: Any,
+    symbol: str,
+    target_qty: float,
+    delta_qty: float,
+    round_to_lot: bool,
+    *,
+    position_effect: str = "auto",
+    closable_quantity: Optional[float] = None,
 ) -> float:
     """目标持仓的差额按手数取整(``round_to_lot`` 为假时原样返回)."""
     if round_to_lot:
         rule = resolve_quantity_rule(strategy, symbol)
         if rule is not None:
+            instrument_rule = _instrument_rule_for_snapshot(strategy, symbol, rule)
+            lot = _snapshot_lot_size(strategy, symbol)
             if delta_qty > 0:
-                delta_qty = round_quantity_to_rule(
-                    delta_qty, rule[0], rule[1], side="buy"
+                return resolve_legal_quantity(
+                    instrument_rule, "buy", delta_qty, lot_size=lot
                 )
-            elif delta_qty < 0:
+            if delta_qty < 0:
                 if target_qty == 0:
-                    delta_qty = -abs(delta_qty)
-                else:
-                    delta_qty = -round_quantity_to_rule(
-                        abs(delta_qty), rule[0], rule[1], side="sell"
-                    )
+                    return -abs(delta_qty)
+                legal = resolve_legal_quantity(
+                    instrument_rule,
+                    "sell",
+                    abs(delta_qty),
+                    lot_size=lot,
+                    closable_quantity=closable_quantity,
+                    position_effect=position_effect,
+                )
+                return -legal if legal > 0 else 0.0
             return delta_qty
         current_lot_size = _resolve_lot_size(strategy, symbol)
         if current_lot_size > 0:
@@ -1799,8 +1880,18 @@ def _target_to_orders(
             "broker_live"
         ):
             current_qty = float(base_getter(symbol))
+    target_effect = _normalize_position_effect(kwargs.get("position_effect"), "auto")
+    target_closable = (
+        _closable_position_for_rule(strategy, symbol) if target_qty != 0 else None
+    )
     delta_qty = _round_target_delta(
-        strategy, symbol, target_qty, target_qty - current_qty, round_to_lot
+        strategy,
+        symbol,
+        target_qty,
+        target_qty - current_qty,
+        round_to_lot,
+        position_effect=target_effect,
+        closable_quantity=target_closable,
     )
     if checked is None:
         return _submit_target_delta(

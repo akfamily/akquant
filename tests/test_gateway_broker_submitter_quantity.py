@@ -229,3 +229,99 @@ def test_explicit_buy_quantity_not_rounded() -> None:
         symbol="600000.SH", side="Buy", price=10.0, quantity=1050
     )
     assert [r.quantity for r in captured] == [1050.0]
+
+
+class _OddLotSnapshot:
+    """主板快照: min=step=100, 默认允许卖出零股豁免."""
+
+    def __init__(self, sell_odd_lot_exempt: bool = True) -> None:
+        self.min_quantity = 100
+        self.quantity_step = 100
+        self.lot_size = 100
+        self.sell_odd_lot_exempt = sell_odd_lot_exempt
+
+
+class _ClosableExecution(_Execution):
+    """提供可平持仓口径的执行后端桩."""
+
+    def __init__(self, closable: float) -> None:
+        super().__init__(available=closable)
+        self._closable = closable
+
+    def get_closable_position(self, symbol: str | None = None) -> float:
+        _ = symbol
+        return self._closable
+
+
+def _odd_lot_capability() -> BrokerCapability:
+    return BrokerCapability(
+        broker_name="test",
+        position_effect=True,
+        supports_short_sell=True,
+        supported_position_effects=("auto", "open", "close"),
+    )
+
+
+@pytest.mark.parametrize(
+    "closable,quantity,effect,allowed",
+    [
+        (79, 79, "auto", True),
+        (179, 79, "auto", True),
+        (79, 79, "close", True),
+        (200, 79, "auto", False),
+        (79, 39, "auto", False),
+        (0, 79, "auto", False),
+        (79, 79, "open", False),
+    ],
+)
+def test_board_rule_odd_lot_sell_before_broker_submission(
+    closable: float, quantity: float, effect: str, allowed: bool
+) -> None:
+    """仅合法零股卖出可到达假柜台; 显式开仓卖单不豁免."""
+    symbol = "600000.SH"
+    captured: list[UnifiedOrderRequest] = []
+    strategy = _Strategy(execution=_ClosableExecution(closable))
+    strategy._instrument_snapshots = {symbol: _OddLotSnapshot()}
+    _submitter(strategy, captured, _odd_lot_capability()).submit_order(
+        symbol=symbol, side="Sell", quantity=quantity, position_effect=effect
+    )
+    assert [req.quantity for req in captured] == ([quantity] if allowed else [])
+
+
+def test_board_rule_odd_lot_sell_unknown_closable_defers_to_venue() -> None:
+    """执行后端不提供可平持仓或读取失败时, 不做零股拦截."""
+    symbol = "600000.SH"
+    captured: list[UnifiedOrderRequest] = []
+    strategy = _Strategy(execution=_Execution(available=79.0))
+    strategy._instrument_snapshots = {symbol: _OddLotSnapshot()}
+    _submitter(strategy, captured, _odd_lot_capability()).submit_order(
+        symbol=symbol, side="Sell", quantity=79, position_effect="auto"
+    )
+    assert [req.quantity for req in captured] == [79.0]
+
+    captured.clear()
+
+    class _FailingExecution(_Execution):
+        def get_closable_position(self, symbol: str | None = None) -> float:
+            _ = symbol
+            raise RuntimeError("position cache unavailable")
+
+    strategy.execution = _FailingExecution(available=79.0)
+    _submitter(strategy, captured, _odd_lot_capability()).submit_order(
+        symbol=symbol, side="Sell", quantity=79, position_effect="auto"
+    )
+    assert [req.quantity for req in captured] == [79.0]
+
+
+def test_board_rule_odd_lot_exempt_disabled_rejects_sell() -> None:
+    """快照关闭零股豁免时按最低量与步长严格校验."""
+    symbol = "600000.SH"
+    captured: list[UnifiedOrderRequest] = []
+    strategy = _Strategy(execution=_ClosableExecution(79.0))
+    strategy._instrument_snapshots = {
+        symbol: _OddLotSnapshot(sell_odd_lot_exempt=False)
+    }
+    _submitter(strategy, captured, _odd_lot_capability()).submit_order(
+        symbol=symbol, side="Sell", quantity=79, position_effect="auto"
+    )
+    assert captured == []
