@@ -6,7 +6,6 @@
 未启用 ``board_rules`` 且未设置两个字段时保持旧的 ``lot_size`` 整除行为。
 """
 
-from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, List, Optional
 
@@ -447,10 +446,11 @@ def test_checkpoint_resume_keeps_explicit_quantity_rule(tmp_path: Any) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_trade_state_rejects_non_positive_price_limit_pct() -> None:
-    """price_limit_pct 必须为正数."""
+def test_trade_state_allows_zero_and_rejects_negative_price_limit_pct() -> None:
+    """price_limit_pct 允许为 0 (无涨跌停), 负数报错."""
+    assert TradeState(price_limit_pct=0.0).price_limit_pct == 0.0
     with pytest.raises(ValueError, match="price_limit_pct"):
-        TradeState(price_limit_pct=0.0)
+        TradeState(price_limit_pct=-0.1)
 
 
 def test_state_provider_attaches_trade_state_and_receives_timestamp() -> None:
@@ -634,7 +634,7 @@ def test_derive_price_limits_formula_and_rounding() -> None:
 
     up, down = derive_price_limits(
         [10.05, 10.05, 10.0],
-        ["d1", "d2", "d3"],
+        ["2025-01-02", "2025-01-03", "2025-01-06"],
         CNStockBoardRules(state_provider=provider),
         "600000.SH",
     )
@@ -792,10 +792,10 @@ def test_strategy_board_rules_public_property() -> None:
     assert isinstance(probe.seen[0], CNStockBoardRules)
 
 
-def test_trade_state_accepts_decimal_price_limit_pct() -> None:
-    """``TradeState.price_limit_pct`` 也接受 Decimal 并正常推导涨跌停价."""
+def test_trade_state_accepts_float_price_limit_pct() -> None:
+    """``TradeState.price_limit_pct`` 接受 float 并正常推导涨跌停价."""
     rules = CNStockBoardRules(
-        state_provider=lambda symbol, ts: TradeState(price_limit_pct=Decimal("0.1"))
+        state_provider=lambda symbol, ts: TradeState(price_limit_pct=0.1)
     )
     stamps = [pd.Timestamp("2025-01-02"), pd.Timestamp("2025-01-03")]
     up, down = derive_price_limits([10.0, 10.0], stamps, rules, "600000.SH")

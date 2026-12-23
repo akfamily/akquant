@@ -10,8 +10,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal, InvalidOperation
-from typing import Any, Callable, Mapping, Optional, Sequence, Tuple, Union, cast
+from decimal import ROUND_FLOOR, Decimal, InvalidOperation
+from typing import Any, Callable, Mapping, Optional, Tuple, Union
+
+from .rules.market import infer_board
+from .rules.models import TradeState
+from .rules.price_limits import derive_price_limits
+from .rules.state import resolve_trade_state, trade_state_reject_reason
 
 __all__ = [
     "InstrumentRule",
@@ -30,31 +35,6 @@ __all__ = [
 
 _VALID_ORDER_SIDES = ("buy", "sell")
 _VALID_POSITION_EFFECTS = ("auto", "open", "close", "close_today", "close_yesterday")
-
-
-@dataclass(frozen=True)
-class TradeState:
-    """标的在某个交易日的交易状态(由数据侧按日提供).
-
-    :param tradeable: ``False`` 表示当日停牌, 不可新申报.
-    :param price_limit_mode: 涨跌幅规则标记(如 ``"main"`` / ``"st"`` / ``"star"``),
-        仅作记录, 框架不据此拦截.
-    :param price_limit_pct: 当日涨跌幅限制比例(小数, 如 ``0.10``; 也接受
-        ``Decimal``), 仅作记录.
-    :param board: 板块标记(如 ``"main"`` / ``"star"`` / ``"bse"``).
-    :param reason: 不可交易时的说明(写入拒单原因).
-    """
-
-    tradeable: bool = True
-    price_limit_mode: Optional[str] = None
-    price_limit_pct: Optional[Union[float, Decimal]] = None
-    board: Optional[str] = None
-    reason: Optional[str] = None
-
-    def __post_init__(self) -> None:
-        """校验涨跌幅比例必须为正数."""
-        if self.price_limit_pct is not None and float(self.price_limit_pct) <= 0:
-            raise ValueError(f"price_limit_pct must be > 0, got {self.price_limit_pct}")
 
 
 @dataclass(frozen=True)
@@ -284,12 +264,10 @@ class CNStockBoardRules:
         if override is not None:
             base = override
         else:
-            code = str(symbol).split(".")[0].strip()
-            if code.startswith(("688", "689")):
+            board = infer_board(symbol, "CN")
+            if board == "star":
                 base = InstrumentRule(min_quantity=200, quantity_step=1)
-            elif code.startswith("920") or (
-                len(code) == 6 and code[0] in ("4", "8") and code.isdigit()
-            ):
+            elif board == "bse":
                 base = InstrumentRule(min_quantity=100, quantity_step=1)
             else:
                 base = InstrumentRule(min_quantity=100, quantity_step=100)
@@ -311,31 +289,6 @@ class CNStockBoardRules:
 _BUILTIN_BOARD_RULES = {
     "cn_stock": CNStockBoardRules,
 }
-
-
-def resolve_trade_state(
-    resolver: Any, symbol: str, timestamp: Any = None
-) -> Optional[TradeState]:
-    """从规则对象解析某标的在 ``timestamp`` 的交易状态; 无规则或无约束返回 ``None``.
-
-    优先调用 ``resolve_trade_state``; 只实现 ``resolve_rule`` 的自定义规则对象
-    则读取返回值的 ``trade_state`` 属性.
-    """
-    if resolver is None:
-        return None
-    state_fn = getattr(resolver, "resolve_trade_state", None)
-    if callable(state_fn):
-        return cast(Optional[TradeState], state_fn(symbol, timestamp))
-    rule = resolver.resolve_rule(symbol, timestamp)
-    return cast(Optional[TradeState], getattr(rule, "trade_state", None))
-
-
-def trade_state_reject_reason(state: Optional[TradeState]) -> Optional[str]:
-    """交易状态不可交易时返回拒单原因(含 ``trade state``), 否则返回 ``None``."""
-    if state is None or state.tradeable:
-        return None
-    detail = f": {state.reason}" if state.reason else ""
-    return f"Order rejected by trade state: trading halted{detail}"
 
 
 def resolve_board_rules(board_rules: Any) -> Any:
@@ -400,57 +353,3 @@ def resolve_legal_quantity(
     if steps <= 0:
         return float(base) if base > 0 and qty >= base else 0.0
     return float(base + steps * step)
-
-
-def _round_to_tick(value: Decimal, tick_size: Decimal) -> Decimal:
-    """按最小变动价位四舍五入(ROUND_HALF_UP, 与交易所涨跌停价取整口径一致)."""
-    return (value / tick_size).quantize(
-        Decimal("1"), rounding=ROUND_HALF_UP
-    ) * tick_size
-
-
-def derive_price_limits(
-    closes: Sequence[Optional[float]],
-    timestamps: Sequence[Any],
-    resolver: Any,
-    symbol: str,
-    *,
-    tick_size: float = 0.01,
-) -> Tuple[list[Optional[float]], list[Optional[float]]]:
-    """按前收盘价与当日 ``TradeState.price_limit_pct`` 推导每行涨跌停价.
-
-    口径: ``limit_up = round(prev_close * (1 + pct))``,
-    ``limit_down = round(prev_close * (1 - pct))``, 按 ``tick_size`` 四舍五入.
-    第 0 行没有前收盘价, 或当日状态缺失 / 未给出 ``price_limit_pct``, 或前收盘价
-    无效时, 对应涨跌停价为 ``None``(撮合层对缺失的一侧放行).
-
-    :param closes: 与 ``timestamps`` 等长的收盘价序列(按时间升序).
-    :param timestamps: 每行的行情时间, 原样传给 ``resolve_trade_state``.
-    :param resolver: 规则对象(``resolve_trade_state`` 或 ``resolve_rule`` 协议).
-    :param symbol: 标的代码.
-    :param tick_size: 最小变动价位, 必须为正数.
-    :return: ``(limit_up, limit_down)`` 两个与输入等长的列表.
-    """
-    tick = _to_decimal(tick_size)
-    if tick is None or tick <= 0:
-        raise ValueError(f"tick_size must be > 0, got {tick_size}")
-    count = len(closes)
-    limit_up: list[Optional[float]] = [None] * count
-    limit_down: list[Optional[float]] = [None] * count
-    for index in range(1, count):
-        prev_raw = closes[index - 1]
-        if prev_raw is None:
-            continue
-        prev_close = _to_decimal(prev_raw)
-        if prev_close is None or prev_close <= 0:
-            continue
-        state = resolve_trade_state(resolver, symbol, timestamps[index])
-        if state is None or state.price_limit_pct is None:
-            continue
-        pct = _to_decimal(state.price_limit_pct)
-        if pct is None or pct <= 0:
-            continue
-        one = Decimal(1)
-        limit_up[index] = float(_round_to_tick(prev_close * (one + pct), tick))
-        limit_down[index] = float(_round_to_tick(prev_close * (one - pct), tick))
-    return limit_up, limit_down
