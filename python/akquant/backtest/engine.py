@@ -2622,7 +2622,10 @@ def _derive_frame_price_limits(
             return static_price_limit_pct
         if resolved_board is None or price_limit_table is None:
             return None
-        day = pd.Timestamp(ts).date()
+        stamp = pd.Timestamp(ts)
+        if pd.isna(stamp):
+            return None
+        day = stamp.date()
         entry = price_limit_table.lookup(resolved_board, day)
         return entry.pct if entry is not None else None
 
@@ -8637,7 +8640,8 @@ def run_from_checkpoint(
     instrument_specs: Dict[str, InstrumentSpec] = {}
     price_limit_table = CNStockPriceLimitTable()
     # 续跑段的规则表查询日: 本次 start_time > 本段数据最早时间戳 > 存档交易日
-    # （存档最后已结算/当前交易日；规则表按生效区间查询，相邻交易日结论一致）
+    # （存档最后已结算/当前交易日）。存档交易日只是 DataFeed 无时间戳时的兜底；
+    # 若它恰好落在规则生效日边界另一侧，查询结果可能与续跑首日不同。
     checkpoint_day: Optional[dt_module.date] = None
     for attr_name in ("last_settled_trading_day", "current_trading_day"):
         try:
