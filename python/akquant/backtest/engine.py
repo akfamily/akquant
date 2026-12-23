@@ -9249,6 +9249,17 @@ def run_from_checkpoint(
     )
     # 续跑结果同样挂已解析配置，供再次存档后链式续跑：以存档为底，覆盖本段
     # 实际生效的值；本段没有生效值的项（无风控、未设成交策略）保留存档原值
+    audit_instrument_rules: Dict[str, Any] = {}
+    for sym, payload in persisted_rule_map.items():
+        if sym in instrument_specs:
+            continue
+        # 只沿用新结构存档；旧扁平结构没有完整规格，跳过
+        if isinstance(payload.get("identity"), dict) and isinstance(
+            payload.get("trading"), dict
+        ):
+            audit_instrument_rules[sym] = payload
+    for sym, spec in instrument_specs.items():
+        audit_instrument_rules[sym] = spec.to_dict()
     segment_resolved = _build_resolved_backtest_config(
         slippage_policy=normalized_global_slippage,
         volume_limit_pct=warm_start_volume_limit,
@@ -9272,9 +9283,7 @@ def run_from_checkpoint(
         instrument_rules={
             "default_sellable_after_days": default_override,
             "default_source": default_days_source,
-            "instruments": {
-                sym: spec.to_dict() for sym, spec in instrument_specs.items()
-            },
+            "instruments": audit_instrument_rules,
         },
     )
     if resume_risk_config is None:
