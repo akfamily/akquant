@@ -5,11 +5,11 @@ from akquant import (
     BacktestConfig,
     Bar,
     InstrumentConfig,
+    MarketRulesConfig,
     Strategy,
     StrategyConfig,
     run_backtest,
 )
-from akquant.config import ChinaStockConfig
 
 
 class _Noop(Strategy):
@@ -40,7 +40,7 @@ def test_default_rule_table_audit_for_main_board() -> None:
     config = BacktestConfig(
         strategy_config=StrategyConfig(initial_cash=100000.0),
         instruments_config=[InstrumentConfig(symbol="600000.SH", market="CN")],
-        china_stock=ChinaStockConfig(enforce_price_limit=True),
+        market_rules=MarketRulesConfig(enforce_price_limit=True),
     )
     result = run_backtest(
         data={"600000.SH": _frame("600000.SH")},
@@ -95,7 +95,7 @@ def test_resolved_config_contains_full_instrument_spec() -> None:
                 price_limit_pct=0.10,
             ),
         ],
-        china_stock=ChinaStockConfig(enforce_price_limit=True),
+        market_rules=MarketRulesConfig(enforce_price_limit=True),
     )
     result = run_backtest(
         data={

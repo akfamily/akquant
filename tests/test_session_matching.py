@@ -8,7 +8,7 @@ from typing import Any, List, Tuple
 import akquant as aq
 import pandas as pd
 import pytest
-from akquant import Bar, Strategy, run_backtest
+from akquant import Bar, MarketRulesConfig, Strategy, run_backtest
 from akquant.backtest.engine import _parse_bar_period
 from akquant.data import ParquetDataCatalog
 
@@ -1327,6 +1327,8 @@ def test_daily_cross_section_session_matches_slice() -> None:
         data=df,
         symbols=["600000.SH"],
         initial_cash=1e5,
+        # 10→11 触及默认推导的涨停价, 关闭涨跌停拦截以聚焦截面时段
+        market_rules=MarketRulesConfig(enforce_price_limit=False),
         show_progress=False,
     )
     probe = _cross_probe(r)

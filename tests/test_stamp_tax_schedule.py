@@ -114,14 +114,12 @@ def test_cn_stock_profile_uses_schedule_by_trade_date() -> None:
     ]
 
 
-@pytest.mark.parametrize(
-    "profile", sorted(aq.backtest.engine._BROKER_PROFILE_TEMPLATES)
-)
+@pytest.mark.parametrize("profile", sorted(aq.rules.BUILTIN_BROKER_PROFILES))
 def test_every_cn_stock_profile_carries_the_schedule(profile: str) -> None:
     """三个 A 股模板都带时间表."""
-    template = aq.backtest.engine._BROKER_PROFILE_TEMPLATES[profile]
-    assert template["stamp_tax_schedule"] == aq.CN_STOCK_STAMP_TAX_SCHEDULE
-    assert template["stamp_tax_rate"] == aq.CN_STOCK_STAMP_TAX_SCHEDULE[-1][1]
+    template = aq.rules.BUILTIN_BROKER_PROFILES[profile]
+    assert template.stamp_tax_schedule == aq.CN_STOCK_STAMP_TAX_SCHEDULE
+    assert template.stamp_tax_rate == aq.CN_STOCK_STAMP_TAX_SCHEDULE[-1][1]
 
 
 def test_explicit_rate_overrides_profile_schedule() -> None:

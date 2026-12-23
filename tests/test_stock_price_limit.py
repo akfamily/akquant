@@ -2,7 +2,7 @@
 
 涨跌停价来自行情 DataFrame 里的数值列(默认 ``limit_up`` / ``limit_down``),
 经 ``dataframe_to_arrays`` 的 extra 通道进入 ``Bar.extra``; 撮合层按
-``ChinaStockConfig.enforce_price_limit`` 开关与 ``price_limit_mode`` 拦截。
+``MarketRulesConfig.enforce_price_limit`` 开关与 ``price_limit_mode`` 拦截。
 """
 
 from __future__ import annotations
@@ -11,10 +11,9 @@ from typing import Any, Optional
 
 import pandas as pd
 import pytest
-from akquant import Strategy, run_backtest
+from akquant import MarketRulesConfig, Strategy, run_backtest
 from akquant.config import (
     BacktestConfig,
-    ChinaStockConfig,
     InstrumentConfig,
     StrategyConfig,
 )
@@ -71,13 +70,13 @@ def _feed(
     return frame
 
 
-def _config(stock: ChinaStockConfig) -> BacktestConfig:
+def _config(stock: MarketRulesConfig) -> BacktestConfig:
     return BacktestConfig(
         strategy_config=StrategyConfig(initial_cash=100_000.0, commission_rate=0.0),
         instruments_config=[
             InstrumentConfig(symbol=SYMBOL, asset_type="STOCK", tick_size=0.01)
         ],
-        china_stock=stock,
+        market_rules=stock,
     )
 
 
@@ -94,7 +93,7 @@ def test_buy_blocked_when_next_bar_opens_at_limit_up() -> None:
         data=_feed(_ONE_WORD_LIMIT_UP, limits=(11.0, 9.0)),
         strategy=_BuyOnce,
         show_progress=False,
-        config=_config(ChinaStockConfig(enforce_price_limit=True)),
+        config=_config(MarketRulesConfig(enforce_price_limit=True)),
     )
     assert result.executions_df.empty
 
@@ -105,7 +104,7 @@ def test_buy_fills_when_price_limit_disabled() -> None:
         data=_feed(_ONE_WORD_LIMIT_UP, limits=(11.0, 9.0)),
         strategy=_BuyOnce,
         show_progress=False,
-        config=_config(ChinaStockConfig()),
+        config=_config(MarketRulesConfig(enforce_price_limit=False)),
     )
     prices = [float(price) for price in result.executions_df["price"]]
     assert prices == [11.0]
@@ -121,7 +120,7 @@ def test_buy_fills_when_bar_opens_below_limit_up() -> None:
         data=data,
         strategy=_BuyOnce,
         show_progress=False,
-        config=_config(ChinaStockConfig(enforce_price_limit=True)),
+        config=_config(MarketRulesConfig(enforce_price_limit=True)),
     )
     prices = [float(price) for price in result.executions_df["price"]]
     assert prices == [10.5]
@@ -137,7 +136,7 @@ def test_price_limit_mode_switches_between_strict_and_one_word() -> None:
         data=data,
         strategy=_BuyOnce,
         show_progress=False,
-        config=_config(ChinaStockConfig(enforce_price_limit=True)),
+        config=_config(MarketRulesConfig(enforce_price_limit=True)),
     )
     assert strict.executions_df.empty
 
@@ -146,7 +145,7 @@ def test_price_limit_mode_switches_between_strict_and_one_word() -> None:
         strategy=_BuyOnce,
         show_progress=False,
         config=_config(
-            ChinaStockConfig(enforce_price_limit=True, price_limit_mode="one_word")
+            MarketRulesConfig(enforce_price_limit=True, price_limit_mode="one_word")
         ),
     )
     prices = [float(price) for price in one_word.executions_df["price"]]
@@ -168,7 +167,7 @@ def test_sell_blocked_at_limit_down() -> None:
         data=data,
         strategy=_BuyThenSell,
         show_progress=False,
-        config=_config(ChinaStockConfig(enforce_price_limit=True)),
+        config=_config(MarketRulesConfig(enforce_price_limit=True)),
     )
     fills = result.executions_df.to_dict("records")
     assert len(fills) == 1
@@ -182,7 +181,7 @@ def test_missing_limit_columns_pass_through() -> None:
         data=data,
         strategy=_BuyOnce,
         show_progress=False,
-        config=_config(ChinaStockConfig(enforce_price_limit=True)),
+        config=_config(MarketRulesConfig(enforce_price_limit=True)),
     )
     assert not result.executions_df.empty
 
@@ -195,7 +194,7 @@ def test_custom_limit_column_names() -> None:
         strategy=_BuyOnce,
         show_progress=False,
         config=_config(
-            ChinaStockConfig(
+            MarketRulesConfig(
                 enforce_price_limit=True,
                 limit_up_key="upper",
                 limit_down_key="lower",
@@ -208,7 +207,7 @@ def test_custom_limit_column_names() -> None:
         data=data,
         strategy=_BuyOnce,
         show_progress=False,
-        config=_config(ChinaStockConfig(enforce_price_limit=True)),
+        config=_config(MarketRulesConfig(enforce_price_limit=True)),
     )
     assert not default_keys.executions_df.empty
 
@@ -216,17 +215,17 @@ def test_custom_limit_column_names() -> None:
 def test_invalid_price_limit_mode_raises() -> None:
     """未知模式直接报错, 不静默落到某个口径."""
     with pytest.raises(ValueError):
-        ChinaStockConfig(price_limit_mode="touch")  # type: ignore[arg-type]
+        MarketRulesConfig(price_limit_mode="touch")
 
 
 def test_blank_limit_key_raises() -> None:
     """空列名报错, 避免静默读不到涨跌停价."""
     with pytest.raises(ValueError):
-        ChinaStockConfig(limit_up_key="  ")
+        MarketRulesConfig(limit_up_key="  ")
 
 
 def test_price_limit_only_applies_to_stock_and_fund() -> None:
-    """ChinaStockConfig 的拦截只作用于股票/基金: 期货行情带同名列也不拦."""
+    """MarketRulesConfig 的拦截只作用于股票/基金: 期货行情带同名列也不拦."""
     config = BacktestConfig(
         strategy_config=StrategyConfig(initial_cash=1_000_000.0, commission_rate=0.0),
         instruments_config=[
@@ -238,7 +237,7 @@ def test_price_limit_only_applies_to_stock_and_fund() -> None:
                 margin_ratio=1.0,
             )
         ],
-        china_stock=ChinaStockConfig(enforce_price_limit=True),
+        market_rules=MarketRulesConfig(enforce_price_limit=True),
     )
     result = run_backtest(
         data=_feed(_ONE_WORD_LIMIT_UP, limits=(11.0, 9.0)),

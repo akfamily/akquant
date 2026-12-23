@@ -20,6 +20,7 @@ from .models import (
     CostSpec,
     ExecutionPolicy,
     InstrumentIdentity,
+    InstrumentRule,
     InstrumentSpec,
     RuleEntry,
     RuleScope,
@@ -39,6 +40,7 @@ from .resolver import (
 from .state import resolve_trade_state, trade_state_reject_reason
 from .tables.cn_stock import (
     CNStockPriceLimitTable,
+    CNStockRules,
     PriceLimitRule,
 )
 
@@ -47,10 +49,12 @@ __all__ = [
     "BUILTIN_BROKER_PROFILES",
     "BrokerProfile",
     "CNStockPriceLimitTable",
+    "CNStockRules",
     "ContractSpec",
     "CostSpec",
     "ExecutionPolicy",
     "InstrumentIdentity",
+    "InstrumentRule",
     "InstrumentRuleResolver",
     "InstrumentSpec",
     "MarketRulesConfig",

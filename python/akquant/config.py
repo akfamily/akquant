@@ -861,6 +861,15 @@ class StrategyConfig:
     portfolio_risk_budget: Optional[float] = None
 
 
+@_reject_removed_fields(
+    {
+        "china_stock": lambda _v: (
+            "请改用 market_rules=MarketRulesConfig(enforce_tick_size=..., "
+            "enforce_price_limit=..., price_limit_mode=..., limit_up_key=..., "
+            "limit_down_key=..., slippage_price_bounds=...)"
+        ),
+    }
+)
 @dataclass
 class BacktestConfig:
     """
@@ -914,7 +923,8 @@ class BacktestConfig:
     ] = None  # Detailed props (Overrides defaults)
     china_futures: Optional[ChinaFuturesConfig] = None
     china_options: Optional[ChinaOptionsConfig] = None
-    china_stock: Optional[ChinaStockConfig] = None
+    market_rules: Optional[Any] = None  # MarketRulesConfig, 避免循环导入用 Any
+    broker_profile: Optional[Union[str, Any]] = None  # str | BrokerProfile
 
     benchmark: Optional[str] = None
     timezone: str = "Asia/Shanghai"

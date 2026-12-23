@@ -530,10 +530,13 @@ def test_fund_presets_default_trading_rules() -> None:
         "MONEY_ETF": 0,
         "CONVERTIBLE_BOND": 0,
     }
+    from akquant.rules import resolve_instrument_config
+
     for preset, expected in cases.items():
         conf = InstrumentConfig(symbol="X", asset_type=preset)  # type: ignore[arg-type]
-        assert conf.asset_type == "FUND"
-        assert conf.sellable_after_days == expected
+        spec = resolve_instrument_config(conf)
+        assert spec.identity.asset_type == "FUND"
+        assert spec.trading.sellable_after_days == expected
 
 
 def test_direct_engine_unset_instrument_defaults_t0() -> None:

@@ -115,6 +115,8 @@ def _run(
         instruments_config=(
             instruments if instruments is not None else _option_instruments()
         ),
+        # 合成行情含超过 ±10% 的价格(10→11→12), 关闭默认涨跌停拦截
+        market_rules=aq.MarketRulesConfig(enforce_price_limit=False),
     )
     result = aq.run_backtest(
         data={target: _daily(prices)},

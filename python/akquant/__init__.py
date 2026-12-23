@@ -79,6 +79,7 @@ from .normalize import (
     write_canonical_parquet,
 )
 from .optimize import OptimizationResult, run_grid_search, run_walk_forward
+from .order_rules import MarketRulesResolver
 from .params import (
     BoolParam,
     ChoiceParam,
@@ -103,6 +104,10 @@ from .precomputed import PrecomputedIndicator
 from .rules import (
     BUILTIN_BROKER_PROFILES,
     BrokerProfile,
+    CNStockPriceLimitTable,
+    CNStockRules,
+    InstrumentRule,
+    InstrumentRuleResolver,
     MarketRulesConfig,
     resolve_broker_profile,
 )
@@ -192,7 +197,12 @@ if hasattr(_akquant, "__all__"):  # noqa: F405
         "CN_STOCK_STAMP_TAX_SCHEDULE",
         "BUILTIN_BROKER_PROFILES",
         "BrokerProfile",
+        "CNStockPriceLimitTable",
+        "CNStockRules",
+        "InstrumentRule",
+        "InstrumentRuleResolver",
         "MarketRulesConfig",
+        "MarketRulesResolver",
         "resolve_broker_profile",
         "PrecomputedIndicator",
         "IndicatorBinding",
@@ -315,7 +325,12 @@ else:
         "CN_STOCK_STAMP_TAX_SCHEDULE",
         "BUILTIN_BROKER_PROFILES",
         "BrokerProfile",
+        "CNStockPriceLimitTable",
+        "CNStockRules",
+        "InstrumentRule",
+        "InstrumentRuleResolver",
         "MarketRulesConfig",
+        "MarketRulesResolver",
         "resolve_broker_profile",
         "PrecomputedIndicator",
         "IndicatorBinding",

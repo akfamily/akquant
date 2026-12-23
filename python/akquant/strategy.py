@@ -482,7 +482,11 @@ class Strategy:
     _framework_in_backtest: bool
     # 本次运行的申报规则对象(run_backtest / run_live / run_from_checkpoint 的
     # board_rules): 预检时按行情时间解析当日交易状态(停牌等). 不入存档.
+    # 已废弃: 保留到 Task 9 实盘迁移完成.
     _board_rules_resolver: Any = None
+    # 本次运行生效的 MarketRulesResolver / MarketRulesConfig (不入存档).
+    _market_rules_resolver: Any = None
+    _market_rules_config: Any = None
     _framework_emit_previous_portfolio_snapshot: bool
     _framework_current_callback: Optional[str]
     _framework_current_order: Optional[Any]
@@ -1561,11 +1565,22 @@ class Strategy:
 
     @property
     def board_rules(self) -> Any:
-        """本次运行生效的申报数量 / 交易状态规则对象.
+        """本次运行生效的申报数量 / 交易状态规则对象（已废弃别名）.
 
-        即 ``run_backtest`` / ``run_live`` / ``run_from_checkpoint`` 的
-        ``board_rules`` 参数解析后的对象; 未配置时为 ``None``.
+        已废弃：改用 :attr:`market_rules_resolver`；保留到 Task 9 迁移完成.
         """
+        return self._board_rules_resolver
+
+    @property
+    def market_rules(self) -> Any:
+        """本次运行生效的运行级市场规则配置 (``MarketRulesConfig``)."""
+        return self._market_rules_config
+
+    @property
+    def market_rules_resolver(self) -> Any:
+        """本次运行生效的每日状态与数量规则解析器."""
+        if self._market_rules_resolver is not None:
+            return self._market_rules_resolver
         return self._board_rules_resolver
 
     @property

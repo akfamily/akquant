@@ -5,7 +5,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import akquant as aq
 import pandas as pd
 import pytest
-from akquant import Bar, Strategy
+from akquant import Bar, MarketRulesConfig, Strategy
 
 _SYMBOL = "000001.SZ"
 _TZ = "Asia/Shanghai"
@@ -76,6 +76,9 @@ def _run(
         stamp_tax_rate=0.0,
         transfer_fee_rate=0.0,
         min_commission=0.0,
+        # 合成行情含超出 ±10% 的价格(止损 8.5 / 止盈 13.5), 关闭默认涨跌停拦截,
+        # 聚焦测试 bracket 子单的提交与触发行为。
+        market_rules=MarketRulesConfig(enforce_price_limit=False),
         show_progress=False,
     )
 
@@ -346,6 +349,9 @@ def test_t1_close_position_on_entry_day_keeps_bracket_exits(policy: Any) -> None
         stamp_tax_rate=0.0,
         transfer_fee_rate=0.0,
         min_commission=0.0,
+        # 合成行情含超出 ±10% 的价格(止损 8.5 / 止盈 13.5), 关闭默认涨跌停拦截,
+        # 聚焦测试 bracket 子单的提交与触发行为。
+        market_rules=MarketRulesConfig(enforce_price_limit=False),
         show_progress=False,
     )
 
@@ -458,6 +464,9 @@ def test_current_close_sell_then_buy_without_bracket_is_unchanged() -> None:
         fill_policy=aq.CurrentClose(),
         default_sellable_after_days=0,
         commission_rate=0.0003,
+        # 合成行情 600000.SH 第二根 +10% 恰好触及默认推导的涨停价, 关闭涨跌停
+        # 拦截以保持"先卖后买"的基准成交逐笔不变。
+        market_rules=MarketRulesConfig(enforce_price_limit=False),
         show_progress=False,
     )
 
@@ -557,6 +566,9 @@ def _run_script(
         stamp_tax_rate=0.0,
         transfer_fee_rate=0.0,
         min_commission=0.0,
+        # 合成行情含超出 ±10% 的价格(止损 8.5 / 止盈 13.5), 关闭默认涨跌停拦截,
+        # 聚焦测试 bracket 子单的提交与触发行为。
+        market_rules=MarketRulesConfig(enforce_price_limit=False),
         show_progress=False,
     )
 
@@ -845,6 +857,9 @@ def _run_slots(
         stamp_tax_rate=0.0,
         transfer_fee_rate=0.0,
         min_commission=0.0,
+        # 合成行情含超出 ±10% 的价格(止损 8.5 / 止盈 13.5), 关闭默认涨跌停拦截,
+        # 聚焦测试 bracket 子单的提交与触发行为。
+        market_rules=MarketRulesConfig(enforce_price_limit=False),
         show_progress=False,
     )
 

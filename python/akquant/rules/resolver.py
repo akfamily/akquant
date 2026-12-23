@@ -523,9 +523,13 @@ def resolve_instrument_spec(
         sources=sources,
         field="slippage",
     )
-    resolved_slippage: Optional[Dict[str, Any]] = (
-        dict(resolved_slippage_value) if resolved_slippage_value is not None else None
-    )
+    if resolved_slippage_value is None:
+        resolved_slippage: Optional[Dict[str, Any]] = None
+    elif isinstance(resolved_slippage_value, Mapping):
+        resolved_slippage = dict(resolved_slippage_value)
+    else:
+        # 保留非法形态（如裸数字），由回测/引擎层按既有口径报迁移错误。
+        resolved_slippage = resolved_slippage_value
     resolved_volume_limit = _resolve_layered_value(
         volume_limit_pct,
         explicit_source=contract_source,

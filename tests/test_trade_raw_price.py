@@ -8,10 +8,16 @@ from typing import Any, List, Optional, Tuple
 
 import pandas as pd
 import pytest
-from akquant import AssetType, OrderSide, Strategy, Trade, run_backtest
+from akquant import (
+    AssetType,
+    MarketRulesConfig,
+    OrderSide,
+    Strategy,
+    Trade,
+    run_backtest,
+)
 from akquant.config import (
     BacktestConfig,
-    ChinaStockConfig,
     InstrumentConfig,
     StrategyConfig,
 )
@@ -70,7 +76,7 @@ def _frame(bars: List[Tuple[float, float, float, float, float]]) -> pd.DataFrame
 
 
 def _run(
-    stock: Optional[ChinaStockConfig] = None,
+    stock: Optional[MarketRulesConfig] = None,
     *,
     strategy: Any = _BuyThenSell,
     bars: List[Tuple[float, float, float, float, float]] = _NARROW,
@@ -81,7 +87,7 @@ def _run(
         instruments_config=[
             InstrumentConfig(symbol=SYMBOL, asset_type="STOCK", tick_size=0.001)
         ],
-        china_stock=stock,
+        market_rules=stock,
     )
     return run_backtest(
         data=_frame(bars),
@@ -108,7 +114,7 @@ def test_raw_price_is_the_price_before_slippage() -> None:
 
 def test_raw_price_unchanged_by_bar_clamp() -> None:
     """bar_hl 把成交价钳回当根范围, raw_price 仍是基准价."""
-    result = _run(ChinaStockConfig(slippage_price_bounds="bar_hl"))
+    result = _run(MarketRulesConfig(slippage_price_bounds="bar_hl"))
     assert _columns(result) == ([10.0, 9.9], [10.0, 9.9])
 
 

@@ -103,6 +103,8 @@ def _run(
         stamp_tax_rate=0.0,
         transfer_fee_rate=0.0,
         min_commission=0.0,
+        # 合成行情 10→11→12 触及默认推导的涨停价, 关闭涨跌停拦截以聚焦快照口径
+        market_rules=aq.MarketRulesConfig(enforce_price_limit=False),
         show_progress=False,
         **kwargs,
     )

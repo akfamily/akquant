@@ -1902,7 +1902,7 @@ class LiveRunner:
         for target in strategy_targets:
             target._set_instrument_snapshots(instrument_snapshots)
             # 当日交易状态(停牌等)按行情时间动态解析, 实盘预检读取该规则对象
-            target._board_rules_resolver = board_rules
+            target._market_rules_resolver = board_rules
         if self.context:
             for target in strategy_targets:
                 if hasattr(target, "_context"):

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
-from typing import Optional, Tuple
+from typing import Any, Mapping, Optional, Tuple
+
+from ..market import infer_board
+from ..models import InstrumentRule
 
 CN_STOCK_PRICE_LIMIT_TABLE_VERSION = "2026-12-24"
 
@@ -77,3 +80,30 @@ class CNStockPriceLimitTable:
                 continue
             return rule
         return None
+
+
+@dataclass(frozen=True)
+class CNStockRules:
+    """A 股分板块申报数量规则表（不含每日状态）."""
+
+    price_limit_table: CNStockPriceLimitTable = field(
+        default_factory=CNStockPriceLimitTable
+    )
+    overrides: Mapping[str, InstrumentRule] = field(default_factory=dict)
+    version: str = CN_STOCK_PRICE_LIMIT_TABLE_VERSION
+
+    def resolve_rule(
+        self, symbol: str, timestamp: Any = None
+    ) -> Optional[InstrumentRule]:
+        """按证券代码解析数量规则; 显式 overrides 优先, 无法归类返回 None."""
+        override = self.overrides.get(symbol)
+        if override is not None:
+            return override
+        board = infer_board(symbol, "CN")
+        if board is None:
+            return None
+        if board == "star":
+            return InstrumentRule(min_quantity=200, quantity_step=1)
+        if board == "bse":
+            return InstrumentRule(min_quantity=100, quantity_step=1)
+        return InstrumentRule(min_quantity=100, quantity_step=100)

@@ -203,8 +203,8 @@ def test_round_half_up_to_tick() -> None:
 def test_maybe_derive_price_limit_columns_uses_static_and_prev_close() -> None:
     """静态比例与按交易日推导的前收盘共同补齐涨跌停列."""
     import pandas as pd
+    from akquant import MarketRulesConfig
     from akquant.backtest.engine import _maybe_derive_price_limit_columns
-    from akquant.config import ChinaStockConfig
     from akquant.rules.tables.cn_stock import CNStockPriceLimitTable
 
     stamps = [
@@ -225,7 +225,7 @@ def test_maybe_derive_price_limit_columns_uses_static_and_prev_close() -> None:
     result = _maybe_derive_price_limit_columns(
         frame,
         None,
-        ChinaStockConfig(enforce_price_limit=True),
+        MarketRulesConfig(enforce_price_limit=True),
         "600000.SH",
         None,
         static_price_limit_by_symbol={"600000.SH": 0.10},
@@ -239,8 +239,8 @@ def test_maybe_derive_price_limit_columns_uses_static_and_prev_close() -> None:
 def test_maybe_derive_price_limit_columns_prefers_prev_close_column() -> None:
     """行情自带 prev_close 列时优先使用, 未给静态比例时回落到板块规则表."""
     import pandas as pd
+    from akquant import MarketRulesConfig
     from akquant.backtest.engine import _maybe_derive_price_limit_columns
-    from akquant.config import ChinaStockConfig
     from akquant.rules.tables.cn_stock import CNStockPriceLimitTable
 
     stamps = [
@@ -262,7 +262,7 @@ def test_maybe_derive_price_limit_columns_prefers_prev_close_column() -> None:
     result = _maybe_derive_price_limit_columns(
         frame,
         None,
-        ChinaStockConfig(enforce_price_limit=True),
+        MarketRulesConfig(enforce_price_limit=True),
         "600000.SH",
         None,
         price_limit_table=CNStockPriceLimitTable(),
@@ -311,8 +311,8 @@ def test_maybe_derive_price_limit_columns_passes_config_timezone() -> None:
     from types import SimpleNamespace
 
     import pandas as pd
+    from akquant import MarketRulesConfig
     from akquant.backtest.engine import _maybe_derive_price_limit_columns
-    from akquant.config import ChinaStockConfig
 
     frame = pd.DataFrame(
         {
@@ -331,7 +331,7 @@ def test_maybe_derive_price_limit_columns_passes_config_timezone() -> None:
     result = _maybe_derive_price_limit_columns(
         frame,
         None,
-        ChinaStockConfig(enforce_price_limit=True),
+        MarketRulesConfig(enforce_price_limit=True),
         "600000.SH",
         SimpleNamespace(timezone="Asia/Shanghai"),
         static_price_limit_by_symbol={"600000.SH": 0.10},
@@ -343,8 +343,8 @@ def test_maybe_derive_price_limit_columns_passes_config_timezone() -> None:
 def test_maybe_derive_price_limit_columns_treats_config_pct_as_explicit() -> None:
     """``InstrumentConfig.price_limit_pct`` 作为显式比例压过当日状态."""
     import pandas as pd
+    from akquant import MarketRulesConfig
     from akquant.backtest.engine import _maybe_derive_price_limit_columns
-    from akquant.config import ChinaStockConfig
     from akquant.rules.tables.cn_stock import CNStockPriceLimitTable
 
     stamps = [
@@ -366,7 +366,7 @@ def test_maybe_derive_price_limit_columns_treats_config_pct_as_explicit() -> Non
     result = _maybe_derive_price_limit_columns(
         frame,
         resolver,
-        ChinaStockConfig(enforce_price_limit=True),
+        MarketRulesConfig(enforce_price_limit=True),
         "600000.SH",
         None,
         explicit_price_limit_by_symbol={"600000.SH": 0.05},
@@ -379,7 +379,7 @@ def test_maybe_derive_price_limit_columns_treats_config_pct_as_explicit() -> Non
     disabled = _maybe_derive_price_limit_columns(
         frame,
         resolver,
-        ChinaStockConfig(enforce_price_limit=True),
+        MarketRulesConfig(enforce_price_limit=True),
         "600000.SH",
         None,
         explicit_price_limit_by_symbol={"600000.SH": 0},
@@ -392,8 +392,8 @@ def test_maybe_derive_price_limit_columns_treats_config_pct_as_explicit() -> Non
 def test_maybe_derive_price_limit_columns_infers_board_from_symbol() -> None:
     """板块缺省时按代码前缀推断, 科创板股票能查到规则表."""
     import pandas as pd
+    from akquant import MarketRulesConfig
     from akquant.backtest.engine import _maybe_derive_price_limit_columns
-    from akquant.config import ChinaStockConfig
     from akquant.rules.tables.cn_stock import CNStockPriceLimitTable
 
     stamps = [
@@ -414,7 +414,7 @@ def test_maybe_derive_price_limit_columns_infers_board_from_symbol() -> None:
     result = _maybe_derive_price_limit_columns(
         frame,
         None,
-        ChinaStockConfig(enforce_price_limit=True),
+        MarketRulesConfig(enforce_price_limit=True),
         "688981.SH",
         None,
         price_limit_table=CNStockPriceLimitTable(),
@@ -428,8 +428,8 @@ def test_maybe_derive_price_limit_columns_fund_tick_fallback() -> None:
     from types import SimpleNamespace
 
     import pandas as pd
+    from akquant import MarketRulesConfig
     from akquant.backtest.engine import _maybe_derive_price_limit_columns
-    from akquant.config import ChinaStockConfig
 
     stamps = [
         pd.Timestamp("2025-01-02 10:00", tz="Asia/Shanghai"),
@@ -450,7 +450,7 @@ def test_maybe_derive_price_limit_columns_fund_tick_fallback() -> None:
     result = _maybe_derive_price_limit_columns(
         frame,
         resolver,
-        ChinaStockConfig(enforce_price_limit=True),
+        MarketRulesConfig(enforce_price_limit=True),
         "510300.SH",
         SimpleNamespace(timezone="Asia/Shanghai", instruments_config=None),
     )
@@ -464,11 +464,11 @@ def test_run_backtest_derives_limits_from_instrument_config() -> None:
     from akquant import (
         BacktestConfig,
         InstrumentConfig,
+        MarketRulesConfig,
         Strategy,
         StrategyConfig,
         run_backtest,
     )
-    from akquant.config import ChinaStockConfig
 
     class _FirstBarOrder(Strategy):
         def __init__(self) -> None:
@@ -499,7 +499,7 @@ def test_run_backtest_derives_limits_from_instrument_config() -> None:
         config = BacktestConfig(
             strategy_config=StrategyConfig(initial_cash=100_000.0, commission_rate=0.0),
             instruments_config=[inst],
-            china_stock=ChinaStockConfig(enforce_price_limit=True),
+            market_rules=MarketRulesConfig(enforce_price_limit=True),
         )
         return run_backtest(
             data=frame,

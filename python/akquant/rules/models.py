@@ -144,6 +144,23 @@ class TradeState:
 
 
 @dataclass(frozen=True)
+class InstrumentRule:
+    """标的的数量规则."""
+
+    min_quantity: Optional[float] = None
+    quantity_step: Optional[float] = None
+    sell_odd_lot_exempt: bool = True
+    trade_state: Optional[TradeState] = None
+
+    def __post_init__(self) -> None:
+        """校验最低数量与步长为正数."""
+        for name in ("min_quantity", "quantity_step"):
+            value = getattr(self, name)
+            if value is not None and float(value) <= 0:
+                raise ValueError(f"{name} must be > 0, got {value}")
+
+
+@dataclass(frozen=True)
 class RuleEntry:
     """一条带生效区间的规则条目."""
 

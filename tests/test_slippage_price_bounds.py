@@ -1,4 +1,4 @@
-"""含滑点成交价的边界 ``ChinaStockConfig.slippage_price_bounds``(issue #530).
+"""含滑点成交价的边界 ``MarketRulesConfig.slippage_price_bounds``(issue #530).
 
 窄幅 bar(开盘价等于最高价或最低价)上滑点会把成交价推出当根 ``[最低价, 最高价]``。
 缺省 ``"limit_only"`` 保持这一行为; ``"bar_hl"`` 把成交价钳回当根范围内。
@@ -12,11 +12,10 @@ from typing import Any, List, Optional, Tuple
 import akquant as aq
 import pandas as pd
 import pytest
-from akquant import Strategy, run_backtest
+from akquant import MarketRulesConfig, Strategy, run_backtest
 from akquant.checkpoint import save_checkpoint
 from akquant.config import (
     BacktestConfig,
-    ChinaStockConfig,
     InstrumentConfig,
     StrategyConfig,
 )
@@ -69,7 +68,7 @@ def _feed(bars: List[Tuple[float, float, float, float]]) -> pd.DataFrame:
 
 def _prices(
     bars: List[Tuple[float, float, float, float]],
-    stock: ChinaStockConfig,
+    stock: MarketRulesConfig,
     *,
     asset_type: Any = "STOCK",
 ) -> List[float]:
@@ -78,7 +77,7 @@ def _prices(
         instruments_config=[
             InstrumentConfig(symbol=SYMBOL, asset_type=asset_type, tick_size=0.001)
         ],
-        china_stock=stock,
+        market_rules=stock,
     )
     result = run_backtest(
         data=_feed(bars),
@@ -92,31 +91,31 @@ def _prices(
 
 def test_default_lets_slippage_leave_bar_range() -> None:
     """缺省 limit_only: 成交价可以越过当根最高、最低价(行为不变)."""
-    assert _prices(_NARROW, ChinaStockConfig()) == [10.1, 9.801]
+    assert _prices(_NARROW, MarketRulesConfig()) == [10.1, 9.801]
 
 
 @pytest.mark.parametrize("asset_type", ["STOCK", "FUND"])
 def test_bar_hl_clamps_fill_price_into_bar_range(asset_type: Any) -> None:
     """bar_hl: 买入不高于当根最高价, 卖出不低于当根最低价; 股票与基金都生效."""
-    stock = ChinaStockConfig(slippage_price_bounds="bar_hl")
+    stock = MarketRulesConfig(slippage_price_bounds="bar_hl")
     assert _prices(_NARROW, stock, asset_type=asset_type) == [10.0, 9.9]
 
 
 def test_bar_hl_keeps_slippage_inside_bar_range() -> None:
     """bar_hl: 滑点后的价格本来就在当根范围内时不改."""
-    stock = ChinaStockConfig(slippage_price_bounds="bar_hl")
+    stock = MarketRulesConfig(slippage_price_bounds="bar_hl")
     assert _prices(_WIDE, stock) == [10.1, 9.9]
-    assert _prices(_WIDE, ChinaStockConfig()) == [10.1, 9.9]
+    assert _prices(_WIDE, MarketRulesConfig()) == [10.1, 9.9]
 
 
 def test_invalid_bounds_value_is_rejected() -> None:
     """非法取值在构造配置时报错."""
     with pytest.raises(ValueError, match="slippage_price_bounds"):
-        ChinaStockConfig(slippage_price_bounds="bar")  # type: ignore[arg-type]
+        MarketRulesConfig(slippage_price_bounds="bar")
 
 
 # --------------------------------------------------------------------------- #
-# 续跑: ChinaStockConfig 的撮合开关在续跑段同样生效
+# 续跑: MarketRulesConfig 的撮合开关在续跑段同样生效
 # --------------------------------------------------------------------------- #
 
 _FILLER = (10.0, 10.2, 9.9, 10.0)
@@ -151,14 +150,14 @@ def _dated(
     return frame
 
 
-def _checkpoint(tmp_path: Path, stock: Optional[ChinaStockConfig]) -> str:
+def _checkpoint(tmp_path: Path, stock: Optional[MarketRulesConfig]) -> str:
     """第一段两根 bar、不下单, 存档."""
     config = BacktestConfig(
         strategy_config=StrategyConfig(initial_cash=100_000.0, commission_rate=0.0),
         instruments_config=[
             InstrumentConfig(symbol=SYMBOL, asset_type="STOCK", tick_size=0.001)
         ],
-        china_stock=stock,
+        market_rules=stock,
     )
     first: Any = run_backtest(
         data=_dated([_FILLER, _FILLER], 5),
@@ -187,7 +186,9 @@ _RESUME_NARROW = [_FILLER, _NARROW[1], _NARROW[2]]
 
 def test_resume_keeps_bar_hl_from_checkpoint(tmp_path: Path) -> None:
     """第一段配了 bar_hl: 续跑不再传配置, 续跑段仍然钳价."""
-    checkpoint = _checkpoint(tmp_path, ChinaStockConfig(slippage_price_bounds="bar_hl"))
+    checkpoint = _checkpoint(
+        tmp_path, MarketRulesConfig(slippage_price_bounds="bar_hl")
+    )
     assert _resumed_prices(checkpoint, _dated(_RESUME_NARROW, 7)) == [10.0, 9.9]
 
 
@@ -198,22 +199,24 @@ def test_resume_without_stock_config_keeps_default(tmp_path: Path) -> None:
 
 
 def test_resume_config_overrides_checkpoint(tmp_path: Path) -> None:
-    """续跑时传入的 china_stock 优先于存档."""
+    """续跑时传入的 market_rules 优先于存档."""
     checkpoint = _checkpoint(tmp_path, None)
     config = BacktestConfig(
         strategy_config=StrategyConfig(initial_cash=100_000.0, commission_rate=0.0),
-        china_stock=ChinaStockConfig(slippage_price_bounds="bar_hl"),
+        market_rules=MarketRulesConfig(slippage_price_bounds="bar_hl"),
     )
     prices = _resumed_prices(checkpoint, _dated(_RESUME_NARROW, 7), config=config)
     assert prices == [10.0, 9.9]
 
 
 def test_resume_keeps_price_limit_from_checkpoint(tmp_path: Path) -> None:
-    """第一段开了涨跌停拦截: 续跑段的一字涨停板上买单不成交."""
+    """第一段开了涨跌停拦截: 续跑段的一字涨停板上买单不成交; 关闭则成交."""
     one_word = [_FILLER, (11.0, 11.0, 11.0, 11.0), (11.0, 11.0, 11.0, 11.0)]
     data = _dated(one_word, 7, limits=(11.0, 9.0))
-    blocked = _checkpoint(tmp_path, ChinaStockConfig(enforce_price_limit=True))
+    blocked = _checkpoint(tmp_path, MarketRulesConfig(enforce_price_limit=True))
     assert _resumed_prices(blocked, data) == []
     (tmp_path / "plain").mkdir()
-    plain = _checkpoint(tmp_path / "plain", None)
+    plain = _checkpoint(
+        tmp_path / "plain", MarketRulesConfig(enforce_price_limit=False)
+    )
     assert len(_resumed_prices(plain, data)) >= 1

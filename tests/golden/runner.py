@@ -18,6 +18,7 @@ from akquant import (
     BacktestConfig,
     BacktestStreamEvent,
     InstrumentConfig,
+    MarketRulesConfig,
     StrategyConfig,
     run_backtest,
 )
@@ -535,6 +536,8 @@ def run_test(
     bc_config = BacktestConfig(
         strategy_config=StrategyConfig(initial_cash=initial_cash),
         instruments_config=instr_configs,
+        # Golden 场景不覆盖涨跌停: 合成行情可能超出 ±10%, 关闭默认拦截以保持基线
+        market_rules=MarketRulesConfig(enforce_price_limit=False),
     )
 
     # 默认交易制度由资产类别/市场推导; 场景可显式覆盖 default_sellable_after_days.
@@ -600,6 +603,8 @@ def run_stream_consistency_test(
     bc_config = BacktestConfig(
         strategy_config=StrategyConfig(initial_cash=initial_cash),
         instruments_config=instr_configs,
+        # Golden 场景不覆盖涨跌停: 合成行情可能超出 ±10%, 关闭默认拦截以保持基线
+        market_rules=MarketRulesConfig(enforce_price_limit=False),
     )
     run_kwargs: Dict[str, Any] = {
         "data": df,
@@ -694,6 +699,7 @@ def run_simulated_tick_invariance_test(
             initial_cash=config.get("initial_cash", 100000.0)
         ),
         instruments_config=config.get("instruments_config", []),
+        market_rules=MarketRulesConfig(enforce_price_limit=False),
     )
     delivered = {"ticks": 0}
 
