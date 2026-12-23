@@ -417,3 +417,91 @@ def test_unknown_attribute_skips_shadowed_param(
     )
     out = check_strategy(cfg, write_file("s.py", src))
     assert _codes(out) == []
+
+
+def test_duplicate_indicator_name(cfg: ServiceConfig, write_file: WriteFile) -> None:
+    """显式重名与自动编号撞名都静态报 duplicate-indicator-name."""
+    src = _strategy(
+        "class S(Strategy):\n"
+        "    def on_start(self) -> None:\n"
+        '        self.a = self.I(SMA(5), name="e")\n'
+        '        self.b = self.I(SMA(10), name="e")\n'
+    )
+    out = check_strategy(cfg, write_file("s.py", src))
+    assert out["ok"] is False
+    assert _codes(out) == ["duplicate-indicator-name"]
+    diag = out["diagnostics"][0]
+    assert diag["line"] == 7
+    assert "第一次在第 6 行" in diag["message"]
+    assert "e" in diag["message"]
+
+    auto = _strategy(
+        "class S(Strategy):\n"
+        "    def on_start(self) -> None:\n"
+        "        self.a = self.I(SMA(5))\n"
+        '        self.b = self.I(SMA(10), name="sma")\n'
+    )
+    out = check_strategy(cfg, write_file("s2.py", auto))
+    assert _codes(out) == ["duplicate-indicator-name"]
+    assert "'sma'" in out["diagnostics"][0]["message"]
+
+
+def test_indicator_outputs_arity(cfg: ServiceConfig, write_file: WriteFile) -> None:
+    """outputs= 分量数与内置指标不符报错, 匹配时不报; factory= 同样识别."""
+    bad = _strategy(
+        "class S(Strategy):\n"
+        "    def on_start(self) -> None:\n"
+        "        import akquant as aq\n"
+        '        self.m = self.I(aq.MACD(12, 26, 9), name="m", '
+        'outputs=("dif", "dea"))\n'
+    )
+    out = check_strategy(cfg, write_file("s.py", bad))
+    assert out["ok"] is False
+    assert _codes(out) == ["indicator-outputs-arity"]
+    assert "3" in out["diagnostics"][0]["hint"]
+    assert "dif" in out["diagnostics"][0]["hint"]
+    assert "hist" in out["diagnostics"][0]["hint"]
+
+    good = _strategy(
+        "class S(Strategy):\n"
+        "    def on_start(self) -> None:\n"
+        "        import akquant as aq\n"
+        '        self.m = self.I(aq.MACD(12, 26, 9), name="m", '
+        'outputs=("dif", "dea", "hist"))\n'
+        "        self.b = self.I(factory=lambda: aq.BollingerBands(20, 2.0), "
+        'name="b", outputs=("upper", "middle", "lower"))\n'
+    )
+    assert check_strategy(cfg, write_file("s2.py", good))["diagnostics"] == []
+
+    bad_factory = _strategy(
+        "class S(Strategy):\n"
+        "    def on_start(self) -> None:\n"
+        "        import akquant as aq\n"
+        "        self.b = self.I(factory=lambda: aq.BollingerBands(20, 2.0), "
+        'name="b", outputs=("upper", "lower"))\n'
+    )
+    out = check_strategy(cfg, write_file("s3.py", bad_factory))
+    assert _codes(out) == ["indicator-outputs-arity"]
+
+
+def test_indicator_argument_checks(cfg: ServiceConfig, write_file: WriteFile) -> None:
+    """缺指标、indicator/factory 同传、常量或指标类当实例都报错."""
+    src = _strategy(
+        "class S(Strategy):\n"
+        "    def on_start(self) -> None:\n"
+        "        self.a = self.I()\n"
+        '        self.b = self.I(SMA(5), factory=lambda: SMA(5), name="b")\n'
+        '        self.c = self.I(20, name="c")\n'
+        '        self.d = self.I(SMA, name="d")\n'
+    )
+    out = check_strategy(cfg, write_file("s.py", src))
+    assert out["ok"] is False
+    assert _codes(out) == [
+        "indicator-missing",
+        "indicator-and-factory",
+        "indicator-not-object",
+        "indicator-not-object",
+    ]
+    hints = [d["hint"] for d in out["diagnostics"]]
+    assert all(hints)
+    assert "SMA(周期)" in hints[-1]

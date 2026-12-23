@@ -20,6 +20,7 @@ T = TypeVar("T")
 TOOLS = {
     "search_api",
     "get_api",
+    "list_indicators",
     "get_guide",
     "check_strategy",
     "prepare_data",
@@ -158,6 +159,23 @@ def test_guide_resource(cfg: ServiceConfig) -> None:
     uris = [t.uri_template for t in templates.resource_templates]
     assert "akquant://guide/{topic}" in uris
     assert content.contents[0].text.startswith("# ")
+
+
+def test_indicators_tool_and_resource(cfg: ServiceConfig) -> None:
+    """指标目录工具与全量 Markdown resource."""
+    out = _call(cfg, "list_indicators", {"query": "macd"})
+    assert out.is_error is False
+    items = out.structured_content["indicators"]
+    assert [item["name"] for item in items] == ["MACD"]
+    assert items[0]["outputs"] == 3
+
+    async def go() -> Any:
+        async with Client(build_server(cfg)) as client:
+            return await client.read_resource("akquant://indicators")
+
+    content = _run(go)
+    assert content.contents[0].text.startswith("# AKQuant 内置增量指标")
+    assert "| MACD |" in content.contents[0].text
 
 
 def test_stdio_smoke(tmp_path: Path) -> None:

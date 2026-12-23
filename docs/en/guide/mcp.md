@@ -208,9 +208,10 @@ Backtest results and suggestions are AI-generated, for learning and research onl
 
 | Tool | Purpose |
 |---|---|
-| `search_api` / `get_api` | Look up API signatures and docs (runtime introspection, matches the installed version), including class members such as `Bar.close` and `BarBatch.missing`, and submodule functions such as `option.black76_price` and `talib.SMA` |
+| `search_api` / `get_api` | Look up API signatures and docs (runtime introspection, matches the installed version), including class members such as `Bar.close` and `BarBatch.missing`, and submodule functions such as `option.black76_price` and `talib.SMA`; `search_api` accepts `kind` to filter by entry type |
+| `list_indicators` | List built-in incremental indicators with constructor signature, `update` inputs and output count; multi-output indicators include suggested `outputs=` names |
 | `get_guide` | Strategy-writing notes: skeleton, orders, indicators, data format, market rules, options and Greeks, risk limits, drawings, live state variables |
-| `check_strategy` | Static check of a strategy file, without executing it: misspelled method names, keyword names, argument counts, and attributes that do not exist on callback arguments such as `bar` and `batch` |
+| `check_strategy` | Static check of a strategy file, without executing it: misspelled method names, keyword names, argument counts, attributes that do not exist on callback arguments such as `bar` and `batch`, and `self.I` placement, duplicate names, `outputs=` arity and indicator arguments |
 | `prepare_data` | Prepare data: local CSV/Parquet (including files saved by AKTools), synthetic |
 | `list_datasets` | List cached datasets (source, rows, symbols, time range) to avoid preparing the same data twice |
 | `run_backtest` | Run a backtest in a subprocess; returns core metrics, the first trades and structured errors (the failing strategy line and a fix hint) |
@@ -218,7 +219,7 @@ Backtest results and suggestions are AI-generated, for learning and research onl
 | `get_run_details` | Page through trades, orders, daily equity and logs |
 | `compare_runs` | Compare the metrics of 2–10 backtests side by side, without re-running |
 
-The writing notes are also available as the resource `akquant://guide/{topic}`.
+The writing notes are also available as the resource `akquant://guide/{topic}`, and the full built-in indicator catalog as `akquant://indicators`.
 
 ## Limitations {: #limits }
 

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **MCP 指标目录与 `self.I` 静态检查**：新增 `list_indicators` 工具与 `akquant://indicators` resource，按已安装版本内省内置增量指标的构造签名、`update` 输入列、输出分量数与多输出指标的建议 `outputs=` 名称；`search_api` 新增 `kind` 过滤；`check_strategy` 新增 `indicator-missing`、`indicator-and-factory`、`indicator-not-object`、`indicator-outputs-arity`、`duplicate-indicator-name` 诊断，在回测前发现 `self.I(...)` 的常见声明错误。
+
 ## [0.4.33] - 2026-12-22
 
 ### Changed

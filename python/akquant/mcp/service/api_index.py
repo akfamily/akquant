@@ -202,15 +202,32 @@ def _index() -> Dict[str, ApiEntry]:
     return entries
 
 
-def search_api(query: str, limit: int = 20) -> Dict[str, Any]:
-    """按关键词搜索: 名称命中优先, 其次 docstring 首段命中."""
+def search_api(
+    query: str, limit: int = 20, kind: Optional[str] = None
+) -> Dict[str, Any]:
+    """按关键词搜索: 名称命中优先, 其次 docstring 首段命中.
+
+    ``kind`` 可限定条目类型(如 ``class``、``method``、``parameter``),
+    取值见 ``_index()`` 里实际出现的 ``kind``。
+    """
     q = query.strip().lower()
     if not q:
         raise ServiceError("query 不能为空")
     if not 1 <= limit <= 200:
         raise ServiceError("limit 取值范围 1~200")
+    index = _index()
+    kind_filter: Optional[str] = None
+    if kind is not None:
+        kind_filter = kind.strip()
+        if not kind_filter:
+            raise ServiceError("kind 不能为空")
+        kinds = sorted({entry.kind for entry in index.values()})
+        if kind_filter not in kinds:
+            raise ServiceError(f"未知的 kind: {kind}; 可选: {', '.join(kinds)}")
     hits: List[Tuple[int, int, str, ApiEntry]] = []
-    for entry in _index().values():
+    for entry in index.values():
+        if kind_filter is not None and entry.kind != kind_filter:
+            continue
         if q in entry.name.lower():
             rank = 0
         elif q in entry.doc.split("\n\n", 1)[0].lower():

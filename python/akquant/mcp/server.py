@@ -13,14 +13,14 @@ from typing import Any, Callable, Dict, Literal, Optional
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 
-from .service import ServiceError, api_index, check, data, guides, runs
+from .service import ServiceError, api_index, check, data, guides, indicators, runs
 from .service.paths import ServiceConfig
 
 INSTRUCTIONS = (
     "AKQuant 策略开发助手。推荐流程: get_guide() 看要点 -> search_api / "
-    "get_api 查接口 -> 写策略文件 -> check_strategy -> prepare_data -> "
-    "run_backtest -> 按 error.user_frames 与 hint 修改后重跑; 明细用 "
-    "get_run_details 分页读取, 已有的数据集与回测用 list_datasets / "
+    "get_api / list_indicators 查接口与内置指标 -> 写策略文件 -> check_strategy "
+    "-> prepare_data -> run_backtest -> 按 error.user_frames 与 hint 修改后重跑; "
+    "明细用 get_run_details 分页读取, 已有的数据集与回测用 list_datasets / "
     "list_runs 查看。只支持类式 Strategy 子类; 路径须在项目根"
     "目录内(数据文件另外允许 AKTools 的数据目录)。本服务不联网取数。真实行情: "
     "用 AKTools(AKShare 的 MCP)的 save_data 把数据存成 CSV, 再把返回的 path "
@@ -53,16 +53,19 @@ def build_server(cfg: ServiceConfig) -> MCPServer:
     )
 
     @srv.tool()
-    def search_api(query: str, limit: int = 20) -> dict[str, Any]:
+    def search_api(
+        query: str, limit: int = 20, kind: Optional[str] = None
+    ) -> dict[str, Any]:
         """按关键词搜索 AKQuant 公开 API.
 
         范围: akquant 顶层导出、Strategy 的方法与属性(含 state_variables)、
         run_backtest 的参数(名称形如 run_backtest.initial_cash)、其余导出类的
         成员(名称形如 Bar.close、BarBatch.missing)、子模块函数(名称形如
         option.black76_price、talib.SMA)。名称命中排在 docstring 命中之前。
-        返回名称、类型与一句摘要; 详情用 get_api。
+        kind 可限定类型(class、function、method、property、attribute、
+        constant、parameter)。返回名称、类型与一句摘要; 详情用 get_api。
         """
-        return _call(lambda: api_index.search_api(query, limit))
+        return _call(lambda: api_index.search_api(query, limit, kind))
 
     @srv.tool()
     def get_api(name: str) -> dict[str, Any]:
@@ -73,6 +76,16 @@ def build_server(cfg: ServiceConfig) -> MCPServer:
         错误信息里给出相近名称。
         """
         return _call(lambda: api_index.get_api(name))
+
+    @srv.tool()
+    def list_indicators(query: Optional[str] = None) -> dict[str, Any]:
+        """列出内置增量指标及其构造参数、update 输入列、输出分量数.
+
+        用于写 self.I(...) 声明前确认指标名、构造参数与多输出分量; query 按
+        名称子串过滤(不区分大小写)。多输出指标给出建议的 outputs= 分量名。
+        返回 name、signature、inputs、outputs、output_names、doc。
+        """
+        return _call(lambda: indicators.list_indicators(query))
 
     @srv.tool()
     def get_guide(topic: Optional[str] = None) -> dict[str, Any]:
@@ -195,6 +208,14 @@ def build_server(cfg: ServiceConfig) -> MCPServer:
         try:
             return str(guides.get_guide(topic)["content"])
         except ServiceError as exc:
+            raise ResourceError(str(exc)) from exc
+
+    @srv.resource("akquant://indicators", mime_type="text/markdown")
+    def indicators_resource() -> str:
+        """AKQuant 内置增量指标全量目录(Markdown)."""
+        try:
+            return indicators.indicators_markdown()
+        except Exception as exc:
             raise ResourceError(str(exc)) from exc
 
     return srv

@@ -211,9 +211,10 @@ AKQuant 读同一个环境变量 `AKTOOLS_DATA_DIR`，未设置时同样取 `~/.
 
 | 工具 | 作用 |
 |---|---|
-| `search_api` / `get_api` | 查 API 签名与文档（运行时内省，与本机版本一致），包括 `Bar.close`、`BarBatch.missing` 这类类成员与 `option.black76_price`、`talib.SMA` 这类子模块函数 |
+| `search_api` / `get_api` | 查 API 签名与文档（运行时内省，与本机版本一致），包括 `Bar.close`、`BarBatch.missing` 这类类成员与 `option.black76_price`、`talib.SMA` 这类子模块函数；`search_api` 可用 `kind` 限定类型 |
+| `list_indicators` | 列出内置增量指标及构造签名、`update` 输入列、输出分量数；多输出指标给出建议的 `outputs=` 分量名 |
 | `get_guide` | 写策略要点：骨架、下单、指标、数据格式、市场规则、期权与 Greeks、风险限额、绘图、实盘状态变量 |
-| `check_strategy` | 静态检查策略文件，不执行代码：拼错的方法名、参数名、实参个数，以及 `bar`、`batch` 等回调入参上不存在的属性 |
+| `check_strategy` | 静态检查策略文件，不执行代码：拼错的方法名、参数名、实参个数，`bar`、`batch` 等回调入参上不存在的属性，以及 `self.I` 的声明位置、重名、`outputs=` 分量数和指标参数 |
 | `prepare_data` | 准备数据：本地 CSV/Parquet（含 AKTools 存下的文件）、合成数据 |
 | `list_datasets` | 列出已缓存的数据集（来源、行数、标的、起止时间），避免重复准备 |
 | `run_backtest` | 在子进程中回测，返回核心指标、前几笔成交和结构化报错（出错的策略行号与修改提示） |
@@ -221,7 +222,7 @@ AKQuant 读同一个环境变量 `AKTOOLS_DATA_DIR`，未设置时同样取 `~/.
 | `get_run_details` | 分页读取成交、委托、日频权益和日志 |
 | `compare_runs` | 把 2~10 次回测的指标并排对比，不重跑 |
 
-写作要点同时以 resource `akquant://guide/{topic}` 的形式提供。
+写作要点同时以 resource `akquant://guide/{topic}` 的形式提供，内置指标全量目录以 `akquant://indicators` 提供。
 
 ## 限制 {: #limits }
 

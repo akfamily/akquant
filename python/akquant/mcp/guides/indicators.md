@@ -9,9 +9,10 @@
 - **取值**：`ind[0]` 是当前 bar 的值（`ind.value` 是它的别名），`ind[n]` 是前 n 根的值。预热期或越界时返回 `None`，不抛异常，所以判空统一写 `if value is None`。
 - **多标的**：`on_bar` / `on_tick` 里 `ind[0]` 取当前标的。在 `on_timer`、`on_cross_section`、`on_bars` 等不属于某个标的的回调里，必须写 `ind.of(symbol)[0]`（支持 `[n]` 与多值分量），不写标的会报错。
 - **多标的声明**：内置的增量指标（`EMA`、`MACD` 等）一个实例只能服务一个标的。回测或实盘的标的多于一个时，必须写成 `self.I(factory=lambda: EMA(20), name=...)`，让每个标的各建一个实例；直接传实例 `self.I(EMA(20), ...)` 会在第二个标的出现时报错。`PrecomputedIndicator` 天然多标的，直接传实例。完整写法见文末“多标的”一节。
-- **内置指标**：`EMA`、`SMA`、`RSI`、`MACD`、`ATR`、`BollingerBands` 等 100 多个，都是 Rust 实现的增量指标。用 `search_api("EMA")` 查构造参数。
+- **内置指标**：`EMA`、`SMA`、`RSI`、`MACD`、`ATR`、`BollingerBands` 等 100 多个，都是 Rust 实现的增量指标。写之前用 `list_indicators()` 查全量目录（可按名称子串过滤），返回构造签名、`update` 输入列、输出分量数与多输出指标的建议 `outputs=` 分量名；`search_api("EMA")` / `get_api("EMA")` 查完整文档。
 - **自定义向量化指标**：`self.I(PrecomputedIndicator("名", lambda df: ...), name="名")`，函数接收整段行情 DataFrame。
 - 回溯深度由 `lookback` 决定，默认 128。
+- **静态检查**：`check_strategy` 会检查 `self.I` 的声明位置、重复的 `name=`、`outputs=` 分量数与内置指标是否一致，以及是否误把常量或指标类（而不是实例）传给 `self.I`。
 
 ## 示例：双均线交叉
 

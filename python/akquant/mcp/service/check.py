@@ -11,6 +11,12 @@
 (位置参数过多、缺必填参数、同一参数传了两次)。``unknown-attribute``(error):
 回调入参(``on_bar`` 的 ``bar``、``on_bars`` 的 ``batch``、``on_tick`` 的
 ``tick``)上访问了该类型没有的属性; 入参在函数里被重新赋值时不检查。
+
+``self.I(...)`` 另做指标声明检查: 缺指标或同时传 indicator/factory
+(``indicator-missing`` / ``indicator-and-factory``)、第一参数是常量或指标类
+(``indicator-not-object``)、``outputs=`` 分量数与内置指标不符
+(``indicator-outputs-arity``)、``__init__``/``on_start`` 内指标重名
+(``duplicate-indicator-name``).
 """
 
 from __future__ import annotations
@@ -24,6 +30,7 @@ from typing import Any, Dict, FrozenSet, List, Optional, Set, cast
 
 from ...strategy_inspect import inspect_strategy
 from . import ServiceError
+from .indicators import indicator_meta, indicator_names
 from .members import member_names
 from .paths import PathArg, ServiceConfig, resolve_in_root
 
@@ -395,6 +402,185 @@ def _fully_resolvable(
     return True
 
 
+def _call_target_name(node: Optional[ast.expr]) -> Optional[str]:
+    """从 ``EMA(20)`` / ``aq.EMA(20)`` / ``lambda: EMA(20)`` 取指标类名."""
+    if isinstance(node, ast.Call):
+        func = node.func
+        if isinstance(func, ast.Name):
+            return func.id
+        if isinstance(func, ast.Attribute):
+            return func.attr
+    if isinstance(node, ast.Lambda):
+        return _call_target_name(node.body)
+    return None
+
+
+def _kwarg(call: ast.Call, name: str) -> Optional[ast.expr]:
+    return next((kw.value for kw in call.keywords if kw.arg == name), None)
+
+
+def _indicator_arg(call: ast.Call) -> Optional[ast.expr]:
+    if call.args:
+        return call.args[0]
+    return _kwarg(call, "indicator")
+
+
+def _indicator_call_name(call: ast.Call) -> Optional[str]:
+    """``self.I(...)`` 声明的指标类名(含 ``factory=`` 里的构造调用)."""
+    indicator = _indicator_arg(call)
+    if indicator is not None:
+        return _call_target_name(indicator)
+    return _call_target_name(_kwarg(call, "factory"))
+
+
+def _check_indicator_call(call: ast.Call) -> List[Dict[str, Any]]:
+    """``self.I(...)`` 的实参与指标元数据检查."""
+    out: List[Dict[str, Any]] = []
+    indicator = _indicator_arg(call)
+    factory = _kwarg(call, "factory")
+    has_star_args = any(isinstance(arg, ast.Starred) for arg in call.args)
+    has_star_kwargs = any(kw.arg is None for kw in call.keywords)
+    if isinstance(indicator, ast.Constant) and indicator.value is None:
+        indicator = None
+    if not has_star_args and not has_star_kwargs:
+        if indicator is None and factory is None:
+            out.append(
+                _diag(
+                    "error",
+                    "indicator-missing",
+                    call.lineno,
+                    call.col_offset,
+                    "self.I(...) 缺少指标: 需要指标实例或 factory=",
+                    '如 self.I(EMA(20), name="ema") 或 '
+                    'self.I(factory=lambda: EMA(20), name="ema")',
+                )
+            )
+        elif indicator is not None and factory is not None:
+            out.append(
+                _diag(
+                    "error",
+                    "indicator-and-factory",
+                    call.lineno,
+                    call.col_offset,
+                    "self.I(...) 的 indicator 与 factory 只能传一个",
+                    "单标的传指标实例; 多标的用 factory=lambda: ...",
+                )
+            )
+    if indicator is not None:
+        if isinstance(
+            indicator, (ast.Constant, ast.List, ast.Tuple, ast.Dict, ast.Set)
+        ):
+            out.append(
+                _diag(
+                    "error",
+                    "indicator-not-object",
+                    indicator.lineno,
+                    indicator.col_offset,
+                    "self.I(...) 的第一个参数应为指标实例, 不是常量或容器",
+                    '如 self.I(EMA(20), name="ema")',
+                )
+            )
+        elif isinstance(indicator, (ast.Name, ast.Attribute)):
+            ref = indicator.id if isinstance(indicator, ast.Name) else indicator.attr
+            if ref in indicator_names():
+                out.append(
+                    _diag(
+                        "error",
+                        "indicator-not-object",
+                        indicator.lineno,
+                        indicator.col_offset,
+                        f"self.I({ref}) 传的是指标类, 需要实例",
+                        f"写成 {ref}(周期) 创建实例, 如 self.I({ref}(20), name=...)",
+                    )
+                )
+    outputs = _kwarg(call, "outputs")
+    if isinstance(outputs, (ast.Tuple, ast.List)):
+        target = _indicator_call_name(call)
+        meta = indicator_meta(target) if target else None
+        if meta is not None and len(outputs.elts) != meta["outputs"]:
+            expected = meta["outputs"]
+            names = meta["output_names"]
+            hint = f"{target} 产出 {expected} 个分量"
+            if names:
+                hint += f", 建议 outputs={tuple(names)!r}"
+            out.append(
+                _diag(
+                    "error",
+                    "indicator-outputs-arity",
+                    outputs.lineno,
+                    outputs.col_offset,
+                    f"outputs 声明了 {len(outputs.elts)} 个分量, "
+                    f"但 {target} 产出 {expected} 个",
+                    hint,
+                )
+            )
+    return out
+
+
+def _auto_indicator_base(call: ast.Call) -> Optional[str]:
+    """复刻 ``Strategy._resolve_indicator_name`` 省略 name 时的自动命名基名."""
+    indicator = _indicator_arg(call)
+    if indicator is not None:
+        target = _call_target_name(indicator)
+        return target.lower() if target else None
+    factory = _kwarg(call, "factory")
+    if isinstance(factory, ast.Lambda):
+        return "indicator"
+    if isinstance(factory, ast.Name):
+        return factory.id.strip("_").lower() or "indicator"
+    return None
+
+
+def _check_indicator_names(node: ast.ClassDef) -> List[Dict[str, Any]]:
+    """类内 ``__init__`` / ``on_start`` 的指标声明重名检查."""
+    out: List[Dict[str, Any]] = []
+    calls: List[ast.Call] = []
+    for stmt in node.body:
+        if isinstance(stmt, _FuncDef) and stmt.name in _INIT_METHODS:
+            for sub in ast.walk(stmt):
+                if isinstance(sub, ast.Call) and _self_call_attr(sub) == "I":
+                    calls.append(sub)
+    calls.sort(key=lambda c: (c.lineno, c.col_offset))
+    counts: Dict[str, int] = {}
+    seen: Dict[str, int] = {}
+    for call in calls:
+        name_node = _kwarg(call, "name")
+        if name_node is not None and not (
+            isinstance(name_node, ast.Constant)
+            and (isinstance(name_node.value, str) or name_node.value is None)
+        ):
+            continue
+        explicit = (
+            name_node.value.strip()
+            if isinstance(name_node, ast.Constant) and isinstance(name_node.value, str)
+            else ""
+        )
+        if explicit:
+            resolved = explicit
+        else:
+            base = _auto_indicator_base(call)
+            if base is None:
+                continue
+            ordinal = counts.get(base, 0) + 1
+            counts[base] = ordinal
+            resolved = base if ordinal == 1 else f"{base}_{ordinal}"
+        if resolved in seen:
+            out.append(
+                _diag(
+                    "error",
+                    "duplicate-indicator-name",
+                    call.lineno,
+                    call.col_offset,
+                    f"指标名 {resolved!r} 重复声明: 第一次在第 {seen[resolved]} 行",
+                    "给其中一个换一个 name=; 省略 name 时按类名自动编号"
+                    "(ema、ema_2), 显式名字不能与自动编号撞名",
+                )
+            )
+        else:
+            seen[resolved] = call.lineno
+    return out
+
+
 def _check_class(
     node: ast.ClassDef, by_name: Dict[str, ast.ClassDef]
 ) -> List[Dict[str, Any]]:
@@ -408,9 +594,16 @@ def _check_class(
         for sub in ast.walk(stmt):
             attr = _self_call_attr(sub)
             if attr is not None and isinstance(sub, ast.Call):
-                diags.extend(
-                    _check_call(sub, attr, stmt.name, defined, node.name, resolvable)
+                call_diags = _check_call(
+                    sub, attr, stmt.name, defined, node.name, resolvable
                 )
+                diags.extend(call_diags)
+                # 签名本身已经报错(如位置参数多传)时不再叠加指标实参诊断
+                if attr == "I" and not any(
+                    d["code"] in ("bad-call-args", "unknown-kwarg") for d in call_diags
+                ):
+                    diags.extend(_check_indicator_call(sub))
+    diags.extend(_check_indicator_names(node))
     return diags
 
 
