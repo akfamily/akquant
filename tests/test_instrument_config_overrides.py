@@ -1,5 +1,8 @@
 """InstrumentConfig 纯覆盖语义与解析期预设展开."""
 
+import copy
+import pickle
+
 import pytest
 from akquant import InstrumentConfig
 from akquant.rules import UNSET, resolve_instrument_config, resolve_instrument_spec
@@ -146,3 +149,37 @@ def test_resolve_instrument_config_expands_preset() -> None:
     assert spec.contract.lot_size == 100.0
     assert spec.trading.sellable_after_days == 1
     assert spec.sources["lot_size"] == "preset"
+
+
+def test_unset_sentinel_survives_pickle_and_deepcopy() -> None:
+    """UNSET 经 pickle/deepcopy 后仍为同一单例."""
+    assert pickle.loads(pickle.dumps(UNSET)) is UNSET
+    assert copy.deepcopy(UNSET) is UNSET
+
+
+def test_instrument_config_pickle_round_trip_resolves() -> None:
+    """InstrumentConfig 经 pickle 往返后 UNSET 字段仍被正确识别."""
+    conf = InstrumentConfig(symbol="600000.SH")
+    restored = pickle.loads(pickle.dumps(conf))
+    assert restored.asset_type is UNSET
+    assert restored.market is UNSET
+    spec = resolve_instrument_config(restored)
+    assert spec.identity.asset_type == "STOCK"
+    assert spec.identity.board == "main"
+
+
+def test_resolve_spec_rejects_unknown_explicit_preset() -> None:
+    """显式传入未知预设名抛 ValueError 并列出可用预设."""
+    with pytest.raises(ValueError, match="Unknown product preset") as excinfo:
+        resolve_instrument_spec("600000.SH", "STOCK", preset="NOT_A_PRESET")
+    assert "ETF_OPTION" in str(excinfo.value)
+
+
+def test_resolve_instrument_config_rejects_missing_symbol() -> None:
+    """配置对象 symbol 为 None 时按缺失处理，而不是拼成字符串 'None'."""
+
+    class _Config:
+        symbol = None
+
+    with pytest.raises(ValueError, match="symbol is required"):
+        resolve_instrument_config(_Config())

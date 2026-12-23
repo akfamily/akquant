@@ -3,12 +3,21 @@ from __future__ import annotations
 from dataclasses import dataclass, fields, is_dataclass
 from datetime import date
 from enum import Enum
-from typing import Any, Dict, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 
 class _Unset:
     def __repr__(self) -> str:
         return "UNSET"
+
+    def __reduce__(self) -> Tuple[Callable[[], "_Unset"], Tuple[()]]:
+        """pickle/deepcopy 后恢复为模块级 UNSET 单例，保持 ``is UNSET`` 成立."""
+        return (_get_unset, ())
+
+
+def _get_unset() -> _Unset:
+    """返回模块级 UNSET 单例，供 pickle/deepcopy 重建时调用."""
+    return UNSET
 
 
 UNSET = _Unset()

@@ -27,7 +27,7 @@ from .models import (
     TradingRuleSpec,
     ValidationFlags,
 )
-from .presets import expand_product_preset, resolve_product_preset
+from .presets import PRODUCT_PRESETS, expand_product_preset, resolve_product_preset
 from .tables.cn_stock import CNStockPriceLimitTable
 
 _PRESET_SOURCE = "preset"
@@ -123,7 +123,12 @@ def resolve_instrument_spec(
     explicit_sellable_source: str = RuleSource.INSTRUMENT_CONFIG.value,
 ) -> InstrumentSpec:
     """按显式配置、当日状态、规则表与市场默认值解析品种级交易规则."""
-    preset_name = resolve_product_preset(preset) or resolve_product_preset(asset_type)
+    preset_name = resolve_product_preset(preset)
+    if preset is not UNSET and preset is not None and preset_name is None:
+        available = ", ".join(sorted(PRODUCT_PRESETS))
+        raise ValueError(f"Unknown product preset: {preset!r}; available: {available}")
+    if preset_name is None:
+        preset_name = resolve_product_preset(asset_type)
     preset_values: Dict[str, Any] = {}
     if preset_name is not None:
         preset_values = expand_product_preset(preset_name)
@@ -402,7 +407,7 @@ def resolve_instrument_config(
     **kwargs: Any,
 ) -> InstrumentSpec:
     """从 InstrumentConfig（鸭子类型）读取显式覆盖并解析品种规格."""
-    sym = symbol if symbol is not None else str(getattr(config, "symbol", ""))
+    sym = symbol if symbol is not None else str(getattr(config, "symbol", None) or "")
     if not sym:
         raise ValueError("symbol is required to resolve InstrumentConfig")
     options: Dict[str, Any] = {}
