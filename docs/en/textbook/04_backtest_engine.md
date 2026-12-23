@@ -6,7 +6,7 @@ This chapter is currently maintained in Chinese first.
 - Fill mode note: `fill_policy=<FillMode>` (one of `CurrentClose()`, `NextOpen()`, `NextClose()`, `NextAverage()`, `NextHighLowMid()`) is now the recommended public style.
 - Configuration layering note (highest to lowest): order-level > strategy-map level (`strategy_*`) > run-level > market defaults.
 - Commission layering note: `commission_policy` is now the recommended run-level entry for `percent`, `fixed`, and `per_unit`; legacy `commission_rate` remains as a percent-only shorthand.
-- T+1 scope note: `t_plus_one` currently remains a run/market-level switch, not a per-strategy layered setting.
+- T+1 scope note: `default_sellable_after_days` is the run-level global default, not a per-strategy layered setting; per-instrument rules use `InstrumentConfig.sellable_after_days` (0 = T+0, 1 = T+1). Priority: explicit instrument setting > `run_backtest(default_sellable_after_days=...)` > market/asset-class default (STOCK/FUND in the CN market (explicit `market="CN"`, `.SH`/`.SZ`/`.BJ` suffix, or China-timezone fallback) are T+1; everything else is T+0). One backtest can mix T+0 and T+1 instruments, and `SimpleMarket` and `ChinaMarket` share the same freeze/unfreeze settlement.
 - Time ordering note:
   - The event loop orders and advances time in UTC.
   - Structured fields such as `event_time_iso`, `bar.timestamp_iso`, and `trade.timestamp_iso` are intentionally UTC ISO 8601 strings.

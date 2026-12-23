@@ -39,6 +39,7 @@ mod tests {
     fn create_instrument(symbol: &str) -> Instrument {
         Instrument {
             asset_type: AssetType::Stock,
+            market: None,
             inner: InstrumentEnum::Stock(StockInstrument {
                 symbol: symbol.to_string(),
                 lot_size: dec!(100),
@@ -46,7 +47,7 @@ mod tests {
                 quantity_step: None,
                 tick_size: dec!(0.01),
                 expiry_date: None,
-                sellable_after_days: 1,
+                sellable_after_days: Some(1),
             }),
         }
     }
@@ -225,6 +226,7 @@ mod tests {
             "IF".to_string(),
             Instrument {
                 asset_type: AssetType::Futures,
+                market: None,
                 inner: InstrumentEnum::Futures(crate::model::instrument::FuturesInstrument {
                     symbol: "IF".to_string(),
                     multiplier: dec!(300),
@@ -278,6 +280,7 @@ mod tests {
             "IF".to_string(),
             Instrument {
                 asset_type: AssetType::Futures,
+                market: None,
                 inner: InstrumentEnum::Futures(crate::model::instrument::FuturesInstrument {
                     symbol: "IF".to_string(),
                     multiplier: dec!(300),

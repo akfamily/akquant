@@ -2,7 +2,6 @@ use crate::model::{Instrument, OrderSide};
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::*;
-use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommissionMode {
@@ -21,7 +20,6 @@ pub struct StockConfig {
     pub stamp_tax_schedule: Vec<(NaiveDate, Decimal)>,
     pub transfer_fee: Decimal,
     pub min_commission: Decimal,
-    pub t_plus_one: bool,
 }
 
 /// 成交日适用的印花税率: 时间表(按生效日升序)里生效日不晚于成交日的最后一项,
@@ -57,7 +55,6 @@ impl Default for StockConfig {
             stamp_tax_schedule: Vec::new(),
             transfer_fee: Decimal::from_str("0.00001").unwrap(),
             min_commission: Decimal::from(5),
-            t_plus_one: true,
         }
     }
 }
@@ -107,45 +104,17 @@ pub fn calculate_commission(
     commission
 }
 
-/// 更新股票可用持仓 (按 per-instrument sellable_after_days 处理 T+0/T+1)
-pub fn update_available_position(
-    sellable_after_days: u32,
-    available_positions: &mut HashMap<String, Decimal>,
-    symbol: &str,
-    quantity: Decimal,
-    side: OrderSide,
-) {
-    match side {
-        OrderSide::Buy => {
-            available_positions
-                .entry(symbol.to_string())
-                .or_insert(Decimal::ZERO);
-
-            // T+0(==0)买入立即可卖;T+N(>=1)不立即增加可用持仓,待 on_day_close 解锁
-            if sellable_after_days == 0
-                && let Some(pos) = available_positions.get_mut(symbol)
-            {
-                *pos += quantity;
-            }
-        }
-        OrderSide::Sell => {
-            // 卖出立即扣减可用持仓
-            if let Some(pos) = available_positions.get_mut(symbol) {
-                *pos -= quantity;
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
     use crate::model::{AssetType, Instrument};
 
     fn create_stock_instrument(symbol: &str) -> Instrument {
         use crate::model::instrument::{InstrumentEnum, StockInstrument};
         Instrument {
             asset_type: AssetType::Stock,
+            market: None,
             inner: InstrumentEnum::Stock(StockInstrument {
                 symbol: symbol.to_string(),
                 lot_size: Decimal::from(100),
@@ -153,7 +122,7 @@ mod tests {
                 quantity_step: None,
                 tick_size: Decimal::from_str("0.01").unwrap(),
                 expiry_date: None,
-                sellable_after_days: 1,
+                sellable_after_days: Some(1),
             }),
         }
     }
@@ -244,10 +213,9 @@ mod tests {
         let mut available = HashMap::new();
 
         // Buy 100 under T+1 (sellable_after_days=1): available shouldn't increase immediately.
-        update_available_position(
-            1,
+        super::super::core::update_available_position_by_rule(
             &mut available,
-            instr.symbol(),
+            &instr,
             Decimal::from(100),
             OrderSide::Buy,
         );

@@ -258,7 +258,7 @@ def test_stamp_tax_uses_natural_date_not_trading_day() -> None:
         # 夜盘 21:00～23:00 落到下一个交易日, 用来区分自然日与交易日
         sessions={"default": "CN_FUTURES_NIGHT_23"},
         fill_policy=CurrentClose(),
-        t_plus_one=False,
+        default_sellable_after_days=0,
         stamp_tax_schedule=night_schedule,
         commission_rate=0.0,
         min_commission=0.0,

@@ -11,6 +11,7 @@ from typing import Any, cast
 
 import akquant.live._runner as live_module
 import pytest
+from akquant import AssetType, Instrument
 from akquant.live._runner import LiveRunner
 from akquant.strategy import Strategy
 
@@ -26,6 +27,7 @@ class _FakeEngine:
     def __init__(self, exc: BaseException | None = None) -> None:
         self.exc = exc
         self.events: list[str] = []
+        self.instruments: list[Any] = []
 
     def add_data(self, *a: Any) -> None:
         pass
@@ -33,8 +35,8 @@ class _FakeEngine:
     def set_cash(self, *a: Any) -> None:
         pass
 
-    def add_instrument(self, *a: Any) -> None:
-        pass
+    def add_instrument(self, instrument: Any) -> None:
+        self.instruments.append(instrument)
 
     def use_simulated_execution(self) -> None:
         pass
@@ -453,3 +455,30 @@ def test_live_run_stop_dispatch_survives_failure_before_strategy_built(
         runner.run(cash=1000.0)
 
     runner._dispatch_strategy_stop()
+
+
+def test_live_run_resolves_unset_instrument_rules_by_market(
+    patched_live: None,
+) -> None:
+    """实盘注册前把未设置规则的 Instrument 按 market/时区解析并写回."""
+
+    class Main(Strategy):
+        def on_bar(self, bar: Any) -> None:
+            pass
+
+    instruments = [
+        Instrument("600000.SH", AssetType.Stock),
+        Instrument("AAPL", AssetType.Stock, market="US"),
+    ]
+    runner = LiveRunner(
+        strategy_cls=Main,
+        instruments=instruments,
+        broker="ctp",
+    )
+    fake = _FakeEngine()
+    runner.engine = cast(Any, fake)
+    runner.run(cash=1000.0)
+
+    by_symbol = {str(inst.symbol): inst for inst in fake.instruments}
+    assert by_symbol["600000.SH"].sellable_after_days == 1
+    assert by_symbol["AAPL"].sellable_after_days == 0

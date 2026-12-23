@@ -588,6 +588,7 @@ mod tests {
     fn create_stock_instrument(symbol: &str) -> Instrument {
         Instrument {
             asset_type: AssetType::Stock,
+            market: None,
             inner: InstrumentEnum::Stock(StockInstrument {
                 symbol: symbol.to_string(),
                 lot_size: dec!(100),
@@ -595,7 +596,7 @@ mod tests {
                 quantity_step: None,
                 tick_size: dec!(0.01),
                 expiry_date: None,
-                sellable_after_days: 1,
+                sellable_after_days: Some(1),
             }),
         }
     }
@@ -603,6 +604,7 @@ mod tests {
     fn create_china_short_put(symbol: &str, underlying_symbol: &str) -> Instrument {
         Instrument {
             asset_type: AssetType::Option,
+            market: None,
             inner: InstrumentEnum::Option(OptionInstrument {
                 symbol: symbol.to_string(),
                 multiplier: dec!(100),

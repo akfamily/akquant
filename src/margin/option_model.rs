@@ -335,6 +335,7 @@ mod tests {
     fn short_call(model: OptionMarginModel) -> Instrument {
         Instrument {
             asset_type: AssetType::Option,
+            market: None,
             inner: InstrumentEnum::Option(OptionInstrument {
                 symbol: "OPT".to_string(),
                 multiplier: dec!(100),
@@ -356,6 +357,7 @@ mod tests {
     fn underlying_futures() -> Instrument {
         Instrument {
             asset_type: AssetType::Futures,
+            market: None,
             inner: InstrumentEnum::Futures(FuturesInstrument {
                 symbol: "UL".to_string(),
                 multiplier: dec!(10),

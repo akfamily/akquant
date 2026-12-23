@@ -55,7 +55,7 @@ def _run(strategy: Any, data: Any, **kwargs: Any) -> Any:
     kwargs.setdefault("initial_cash", 1_000_000.0)
     kwargs.setdefault("show_progress", False)
     kwargs.setdefault("commission_rate", 0.0)
-    kwargs.setdefault("t_plus_one", False)
+    kwargs.setdefault("default_sellable_after_days", 0)
     kwargs.setdefault("lot_size", 100)
     return run_backtest(strategy=strategy, data=data, **kwargs)
 
@@ -632,7 +632,7 @@ def test_tick_order_is_risk_checked_with_its_own_fill_policy(fill_policy: Any) -
         _frame(8),
         fill_policy=fill_policy(),
         simulate_ticks=True,
-        t_plus_one=True,
+        default_sellable_after_days=1,
     )
 
     assert strategy.trigger is not None
@@ -1677,7 +1677,9 @@ def test_bracket_from_on_tick_under_t1_rejects_exits_at_submission() -> None:
     """T+1: 模拟 tick 上的子单照旧在提交时按可用持仓校验, 当日买入不可卖而被拒."""
     strategy = _BracketOnTick()
 
-    result = _run(strategy, _frame(4), simulate_ticks=True, t_plus_one=True)
+    result = _run(
+        strategy, _frame(4), simulate_ticks=True, default_sellable_after_days=1
+    )
 
     rows = _order_table(result)
     assert rows == [

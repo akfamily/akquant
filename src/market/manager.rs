@@ -126,21 +126,6 @@ impl MarketManager {
         self.model = self.config.create_model();
     }
 
-    /// 启用/禁用 T+1 交易规则 (仅针对 ChinaMarket)
-    ///
-    /// :param enabled: 是否启用 T+1
-    pub fn set_t_plus_one(&mut self, enabled: bool) {
-        if let MarketConfig::China(ref mut c) = self.config {
-            c.stock
-                .get_or_insert_with(stock::StockConfig::default)
-                .t_plus_one = enabled;
-            c.fund
-                .get_or_insert_with(fund::FundConfig::default)
-                .t_plus_one = enabled;
-            self.model = self.config.create_model();
-        }
-    }
-
     /// 启用中国期货市场默认配置
     /// - 切换到 ChinaMarket
     /// - 仅启用期货配置

@@ -121,6 +121,7 @@ mod tests {
     ) -> Instrument {
         Instrument {
             asset_type: AssetType::Option,
+            market: None,
             inner: InstrumentEnum::Option(OptionInstrument {
                 symbol: symbol.to_string(),
                 multiplier: dec!(100),

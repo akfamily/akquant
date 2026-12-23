@@ -92,9 +92,9 @@ pub struct StockInstrument {
     pub lot_size: Decimal,
     pub tick_size: Decimal,
     pub expiry_date: Option<u32>,
-    /// 买入份额需 N 个交易日后可卖(0=T+0,1=T+1)。
+    /// 买入份额需 N 个交易日后可卖(0=T+0,1=T+1); None 表示未设置, 按 T+0。
     #[serde(default)]
-    pub sellable_after_days: u32,
+    pub sellable_after_days: Option<u32>,
     // 以下字段必须保持在末尾: rmp_serde 按位置数组编码, 旧存档缺尾部字段时取默认值。
     /// 单笔委托最小数量; None 时回落到 lot_size。
     #[serde(default)]
@@ -109,9 +109,9 @@ pub struct FundInstrument {
     pub symbol: String,
     pub lot_size: Decimal,
     pub tick_size: Decimal,
-    /// 买入份额需 N 个交易日后可卖(0=T+0,1=T+1)。
+    /// 买入份额需 N 个交易日后可卖(0=T+0,1=T+1); None 表示未设置, 按 T+0。
     #[serde(default)]
-    pub sellable_after_days: u32,
+    pub sellable_after_days: Option<u32>,
     // 以下字段必须保持在末尾(同 StockInstrument, 兼容按位置编码的旧存档)。
     /// 单笔委托最小数量; None 时回落到 lot_size。
     #[serde(default)]
@@ -196,6 +196,9 @@ pub struct Instrument {
     #[pyo3(get)]
     pub asset_type: AssetType,
     pub inner: InstrumentEnum,
+    /// 市场归属: CN / HK / US / OTHER; None 表示未设置, 由 Python 解析层推断。
+    #[serde(default)]
+    pub market: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -253,9 +256,10 @@ impl Instrument {
     /// :param lot_size: 最小交易单位 (可选, 默认为1)
     /// :param underlying_symbol: 标的代码 (可选)
     /// :param settlement_type: 结算方式 (可选)
+    /// :param market: 市场归属 CN/HK/US/OTHER (可选)
     #[new]
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (symbol, asset_type, multiplier=None, margin_ratio=None, tick_size=None, option_type=None, strike_price=None, expiry_date=None, lot_size=None, underlying_symbol=None, settlement_type=None, settlement_price=None, option_margin_model=None, implied_volatility=None, reference_volatility=None, sellable_after_days=None, min_quantity=None, quantity_step=None))]
+    #[pyo3(signature = (symbol, asset_type, multiplier=None, margin_ratio=None, tick_size=None, option_type=None, strike_price=None, expiry_date=None, lot_size=None, underlying_symbol=None, settlement_type=None, settlement_price=None, option_margin_model=None, implied_volatility=None, reference_volatility=None, sellable_after_days=None, min_quantity=None, quantity_step=None, market=None))]
     pub fn new(
         symbol: String,
         asset_type: AssetType,
@@ -275,9 +279,24 @@ impl Instrument {
         sellable_after_days: Option<u32>,
         min_quantity: Option<&Bound<'_, PyAny>>,
         quantity_step: Option<&Bound<'_, PyAny>>,
+        market: Option<String>,
     ) -> PyResult<Self> {
         let clean_symbol = normalize_symbol_suffix(symbol.trim());
-        let sellable_after_days_val = sellable_after_days.unwrap_or(1);
+        let market_val = match market {
+            Some(raw) => {
+                let normalized = raw.trim().to_ascii_uppercase();
+                if normalized.is_empty() {
+                    None
+                } else if matches!(normalized.as_str(), "CN" | "HK" | "US" | "OTHER") {
+                    Some(normalized)
+                } else {
+                    return Err(validation_err(&format!(
+                        "unsupported market: {raw:?}; expected CN/HK/US/OTHER"
+                    )));
+                }
+            }
+            None => None,
+        };
         let multiplier_val = multiplier
             .map(extract_decimal)
             .transpose()?
@@ -333,7 +352,7 @@ impl Instrument {
                 lot_size: lot_val,
                 tick_size: tick_val,
                 expiry_date,
-                sellable_after_days: sellable_after_days_val,
+                sellable_after_days,
                 min_quantity: min_quantity_val,
                 quantity_step: quantity_step_val,
             }),
@@ -341,7 +360,7 @@ impl Instrument {
                 symbol: clean_symbol.clone(),
                 lot_size: lot_val,
                 tick_size: tick_val,
-                sellable_after_days: sellable_after_days_val,
+                sellable_after_days,
                 min_quantity: min_quantity_val,
                 quantity_step: quantity_step_val,
             }),
@@ -387,7 +406,11 @@ impl Instrument {
             }),
         };
 
-        Ok(Instrument { asset_type, inner })
+        Ok(Instrument {
+            asset_type,
+            inner,
+            market: market_val,
+        })
     }
 
     #[getter]
@@ -395,9 +418,45 @@ impl Instrument {
         self.symbol().to_string()
     }
 
+    /// 显式设置的 T+N 规则; 未设置时为 None(由 Python 解析层按 market/默认推导)。
     #[getter]
-    pub fn get_sellable_after_days(&self) -> u32 {
-        self.sellable_after_days()
+    pub fn get_sellable_after_days(&self) -> Option<u32> {
+        match &self.inner {
+            InstrumentEnum::Stock(s) => s.sellable_after_days,
+            InstrumentEnum::Fund(f) => f.sellable_after_days,
+            _ => Some(0),
+        }
+    }
+
+    /// 是否显式设置了 sellable_after_days。
+    #[getter]
+    pub fn get_sellable_after_days_explicit(&self) -> bool {
+        match &self.inner {
+            InstrumentEnum::Stock(s) => s.sellable_after_days.is_some(),
+            InstrumentEnum::Fund(f) => f.sellable_after_days.is_some(),
+            _ => true,
+        }
+    }
+
+    /// 市场归属 CN/HK/US/OTHER; 未设置时为 None。
+    #[getter]
+    pub fn get_market(&self) -> Option<String> {
+        self.market.clone()
+    }
+
+    /// 返回带已解析 sellable_after_days 的副本(不修改原对象)。
+    pub fn with_sellable_after_days(&self, sellable_after_days: u32) -> Instrument {
+        let mut cloned = self.clone();
+        match &mut cloned.inner {
+            InstrumentEnum::Stock(s) => {
+                s.sellable_after_days = Some(sellable_after_days);
+            }
+            InstrumentEnum::Fund(f) => {
+                f.sellable_after_days = Some(sellable_after_days);
+            }
+            _ => {}
+        }
+        cloned
     }
 
     #[getter]
@@ -627,11 +686,11 @@ impl Instrument {
         }
     }
 
-    /// 买入份额需 N 个交易日后可卖(0=T+0,1=T+1)。非股票/基金资产返回 0(T+0)。
+    /// 买入份额需 N 个交易日后可卖(0=T+0,1=T+1)。未设置或非股票/基金返回 0(T+0)。
     pub fn sellable_after_days(&self) -> u32 {
         match &self.inner {
-            InstrumentEnum::Stock(s) => s.sellable_after_days,
-            InstrumentEnum::Fund(f) => f.sellable_after_days,
+            InstrumentEnum::Stock(s) => s.sellable_after_days.unwrap_or(0),
+            InstrumentEnum::Fund(f) => f.sellable_after_days.unwrap_or(0),
             _ => 0,
         }
     }
@@ -658,16 +717,50 @@ mod tests {
     ) -> Instrument {
         Instrument {
             asset_type: AssetType::Stock,
+            market: None,
             inner: InstrumentEnum::Stock(StockInstrument {
                 symbol: "600000.SH".to_string(),
                 lot_size,
                 tick_size: Decimal::new(1, 2),
                 expiry_date: None,
-                sellable_after_days: 1,
+                sellable_after_days: Some(1),
                 min_quantity,
                 quantity_step,
             }),
         }
+    }
+
+    #[test]
+    fn test_unset_sellable_after_days_defaults_to_t0() {
+        let inst = Instrument::new(
+            "X".to_string(),
+            AssetType::Stock,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("instrument should build");
+        assert_eq!(inst.get_sellable_after_days(), None);
+        assert!(!inst.get_sellable_after_days_explicit());
+        assert_eq!(inst.sellable_after_days(), 0);
+
+        let resolved = inst.with_sellable_after_days(1);
+        assert_eq!(resolved.get_sellable_after_days(), Some(1));
+        assert_eq!(resolved.sellable_after_days(), 1);
     }
 
     #[test]
@@ -742,6 +835,7 @@ mod tests {
             Some(20260101),
             None,
             Some("".to_string()),
+            None,
             None,
             None,
             None,

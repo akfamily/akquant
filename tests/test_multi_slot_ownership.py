@@ -275,6 +275,7 @@ def test_bracket_child_callbacks_go_to_parent_slot_only() -> None:
         ),
         symbols=["600000.SH"],
         initial_cash=1e6,
+        default_sellable_after_days=0,
         show_progress=False,
     )
     assert logs["a"] == [] and trades["a"] == []

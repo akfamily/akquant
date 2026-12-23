@@ -52,9 +52,18 @@ impl RiskRule for StockAvailablePositionRule {
             .sum();
 
             if available - pending_sell < order.quantity {
+                let instrument = ctx
+                    .instruments
+                    .get(&order.symbol)
+                    .unwrap_or(ctx.instrument);
+                let t1_hint = if instrument.sellable_after_days() >= 1 {
+                    " (T+1: shares bought today become sellable on the next trading day)"
+                } else {
+                    ""
+                };
                 return Err(AkQuantError::OrderError(format!(
-                    "Risk: Insufficient available position for {}. Available: {}, Pending Sell: {}, Required: {}",
-                    order.symbol, available, pending_sell, order.quantity
+                    "Risk: Insufficient available position for {}. Available: {}, Pending Sell: {}, Required: {}{}",
+                    order.symbol, available, pending_sell, order.quantity, t1_hint
                 )));
             }
         }
@@ -137,6 +146,7 @@ mod tests {
 
         let instrument = Instrument {
             asset_type: AssetType::Stock,
+            market: None,
             inner: InstrumentEnum::Stock(StockInstrument {
                 symbol: symbol.clone(),
                 lot_size: Decimal::from(100),
@@ -144,7 +154,7 @@ mod tests {
                 quantity_step: None,
                 tick_size: Decimal::new(1, 2),
                 expiry_date: None,
-                sellable_after_days: 1,
+                sellable_after_days: Some(1),
             }),
         };
 
@@ -198,6 +208,7 @@ mod tests {
 
         let instrument = Instrument {
             asset_type: AssetType::Stock,
+            market: None,
             inner: InstrumentEnum::Stock(StockInstrument {
                 symbol: symbol.clone(),
                 lot_size: Decimal::from(100),
@@ -205,7 +216,7 @@ mod tests {
                 quantity_step: None,
                 tick_size: Decimal::new(1, 2),
                 expiry_date: None,
-                sellable_after_days: 1,
+                sellable_after_days: Some(1),
             }),
         };
 
@@ -256,6 +267,7 @@ mod tests {
 
         let instrument = Instrument {
             asset_type: AssetType::Stock,
+            market: None,
             inner: InstrumentEnum::Stock(StockInstrument {
                 symbol: symbol.clone(),
                 lot_size: Decimal::from(100),
@@ -263,7 +275,7 @@ mod tests {
                 quantity_step: None,
                 tick_size: Decimal::new(1, 2),
                 expiry_date: None,
-                sellable_after_days: 1,
+                sellable_after_days: Some(1),
             }),
         };
 

@@ -111,5 +111,4 @@ if __name__ == "__main__":
         initial_cash=100_000,
         commission_rate=0.0003,
         stamp_tax_rate=0.001,  # 印花税 (仅卖出收取)
-        t_plus_one=True,  # 显式开启 T+1
     )

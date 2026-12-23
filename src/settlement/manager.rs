@@ -655,6 +655,7 @@ mod tests {
     fn stock_instrument(symbol: &str) -> Instrument {
         Instrument {
             asset_type: AssetType::Stock,
+            market: None,
             inner: InstrumentEnum::Stock(StockInstrument {
                 symbol: symbol.to_string(),
                 lot_size: Decimal::ONE,
@@ -662,7 +663,7 @@ mod tests {
                 quantity_step: None,
                 tick_size: Decimal::new(1, 2),
                 expiry_date: None,
-                sellable_after_days: 1,
+                sellable_after_days: Some(1),
             }),
         }
     }
@@ -972,6 +973,7 @@ mod tests {
 
         let make = |symbol: &str, option_type: OptionType| Instrument {
             asset_type: AssetType::Option,
+            market: None,
             inner: InstrumentEnum::Option(OptionInstrument {
                 symbol: symbol.to_string(),
                 multiplier: dec!(100),
@@ -1040,6 +1042,7 @@ mod tests {
             "F".to_string(),
             Instrument {
                 asset_type: AssetType::Futures,
+                market: None,
                 inner: InstrumentEnum::Futures(FuturesInstrument {
                     symbol: "F".to_string(),
                     multiplier: dec!(10),
@@ -1105,6 +1108,7 @@ mod tests {
             "STK".to_string(),
             Instrument {
                 asset_type: AssetType::Stock,
+                market: None,
                 inner: InstrumentEnum::Stock(StockInstrument {
                     symbol: "STK".to_string(),
                     lot_size: Decimal::ONE,
@@ -1112,7 +1116,7 @@ mod tests {
                     quantity_step: None,
                     tick_size: dec!(0.01),
                     expiry_date: Some(20231201),
-                    sellable_after_days: 1,
+                    sellable_after_days: Some(1),
                 }),
             },
         );

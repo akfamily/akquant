@@ -585,7 +585,7 @@ def test_daily_timer_trading_day_alignment_uses_local_calendar_day() -> None:
         strategy=strategy,
         symbols=symbol,
         fill_policy=CurrentClose(),
-        t_plus_one=True,
+        default_sellable_after_days=1,
         initial_cash=100000.0,
         commission_rate=0.0,
         stamp_tax_rate=0.0,
@@ -633,7 +633,7 @@ def test_order_level_current_close_daily_timer_sell_fills_same_day() -> None:
         data=data,
         strategy=strategy,
         symbols=symbol,
-        t_plus_one=True,
+        default_sellable_after_days=1,
         initial_cash=100000.0,
         commission_rate=0.0,
         stamp_tax_rate=0.0,
@@ -1804,7 +1804,6 @@ def test_backtest_regression_baseline() -> None:
     cast(Any, engine).set_fill_mode(akquant.ExecutionMode.CurrentClose, "same_cycle")
     engine.set_cash(100000.0)
     engine.set_stock_fee_rules(0.0, 0.0, 0.0, 0.0)
-    engine.set_t_plus_one(False)
 
     instr = akquant.Instrument(
         symbol=symbol,
@@ -1864,7 +1863,6 @@ def test_metrics_df_exposes_display_friendly_trade_counts() -> None:
     cast(Any, engine).set_fill_mode(akquant.ExecutionMode.CurrentClose, "same_cycle")
     engine.set_cash(100000.0)
     engine.set_stock_fee_rules(0.0, 0.0, 0.0, 0.0)
-    engine.set_t_plus_one(False)
 
     instr = akquant.Instrument(
         symbol=symbol,
@@ -1953,7 +1951,6 @@ def test_position_helper_exposes_runtime_entry_price() -> None:
     cast(Any, engine).set_fill_mode(akquant.ExecutionMode.CurrentClose, "same_cycle")
     engine.set_cash(100000.0)
     engine.set_stock_fee_rules(0.0, 0.0, 0.0, 0.0)
-    engine.set_t_plus_one(False)
 
     instr = akquant.Instrument(
         symbol=symbol,
@@ -3185,7 +3182,7 @@ def _run_limit_blocks_closing_orders_bars(
         fill_policy=CurrentClose(),
         lot_size=1,
         show_progress=False,
-        t_plus_one=False,
+        default_sellable_after_days=0,
         **limit_kwargs,
     )
     rows = result.orders_df
@@ -5472,6 +5469,7 @@ def test_pure_tick_backtest_mae_mfe_drawdown_use_tick_history() -> None:
             margin_ratio=1.0,
             tick_size=0.01,
             lot_size=1.0,
+            sellable_after_days=0,
         )
     )
 
@@ -7447,7 +7445,7 @@ def test_run_backtest_same_bar_sell_funds_buy_next_open() -> None:
         symbols=["A", "B"],
         initial_cash=100_000.0,
         commission_rate=0.0,
-        t_plus_one=True,
+        default_sellable_after_days=1,
         lot_size=100,
         show_progress=False,
     )
@@ -7517,7 +7515,7 @@ def test_full_switch_sell_proceeds_fund_same_bar_buy_next_open() -> None:
             symbols=symbols,
             initial_cash=100_000.0,
             commission_rate=0.0,
-            t_plus_one=True,
+            default_sellable_after_days=1,
             lot_size=100,
             show_progress=False,
         )
@@ -7587,7 +7585,7 @@ def test_after_trading_next_open_order_fills_next_trading_day() -> None:
             initial_cash=1_000_000.0,
             commission_rate=0.0,
             lot_size=100,
-            t_plus_one=True,
+            default_sellable_after_days=1,
             show_progress=False,
         )
         return strat.bar_ts, strat.fill_ts
@@ -7725,7 +7723,7 @@ def test_strategy_buying_power_reflects_same_bar_pending_sell() -> None:
         symbols=["A", "B"],
         initial_cash=100_000.0,
         commission_rate=0.0,
-        t_plus_one=True,
+        default_sellable_after_days=1,
         lot_size=100,
         show_progress=False,
     )
@@ -7794,7 +7792,7 @@ def test_per_symbol_sellable_after_days_t0_vs_t1() -> None:
             symbols=["X"],
             initial_cash=100_000.0,
             commission_rate=0.0,
-            t_plus_one=True,
+            default_sellable_after_days=1,
             lot_size=100,
             show_progress=False,
             instruments=[
@@ -7892,7 +7890,7 @@ def test_rebalance_weights_same_cycle_cross_symbol_sell_funds_buy() -> None:
         stamp_tax_rate=0.0,
         transfer_fee_rate=0.0,
         min_commission=0.0,
-        t_plus_one=True,
+        default_sellable_after_days=1,
         lot_size=100,
         show_progress=False,
         fill_policy=CurrentClose(),

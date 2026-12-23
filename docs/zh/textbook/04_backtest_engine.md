@@ -596,7 +596,7 @@ $$ \text{Final Price} = \text{Execution Price} \times (1 \pm \text{Slippage Rate
 这意味着如果你在 T 日买入，尝试在 T 日卖出，订单会被拒绝，错误信息提示 "Insufficient available position"。
 
 当前范围说明：
-*   `t_plus_one` 是**运行级/市场级**开关，不是按 `strategy_id` 的分层参数。
+*   `default_sellable_after_days` 是**运行级全局默认值**，不是按 `strategy_id` 的分层参数；按品种的规则用 `InstrumentConfig.sellable_after_days`（`0`=T+0，`1`=T+1）覆盖，优先级：显式品种配置 > `run_backtest(default_sellable_after_days=...)` > 市场/资产类别默认（CN 市场（显式 `market="CN"`、`.SH`/`.SZ`/`.BJ` 后缀，或中国时区兜底） STOCK/FUND 为 T+1，其余 T+0）。同一次回测可以混合 T+0 与 T+1 品种，`SimpleMarket` 与 `ChinaMarket` 共用同一套冻结/解冻结算。
 *   即使启用了多策略槽位，不同策略仍共享同一市场制度与可用持仓结算口径。
 
 ## 4.12 [进阶选读] 多标的与时间流 (Time Flow & Multi-Asset)

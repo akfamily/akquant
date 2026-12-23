@@ -492,7 +492,7 @@ def test_t_plus_one_intraday_buy_not_sellable_on_same_day_close_bar() -> None:
         symbols=["600000.SH"],
         initial_cash=1e5,
         show_progress=False,
-        t_plus_one=True,
+        default_sellable_after_days=1,
     )
     strategy = result.strategy
     assert strategy is not None
@@ -548,7 +548,7 @@ def test_t_plus_one_buy_then_after_close_timer_is_next_trading_day() -> None:
         symbols=["600000.SH"],
         initial_cash=1e5,
         show_progress=False,
-        t_plus_one=True,
+        default_sellable_after_days=1,
     )
     strategy = result.strategy
     assert strategy is not None
@@ -968,7 +968,7 @@ def test_resume_same_day_does_not_reopen_or_resettle(tmp_path: Any) -> None:
         symbols=["600000.SH"],
         initial_cash=1e5,
         show_progress=False,
-        t_plus_one=True,
+        default_sellable_after_days=1,
     )
     assert part1.engine is not None
     # 盘中结束：当日未结算，期末快照记在末根 bar（与旧收尾逻辑一致）
@@ -1019,7 +1019,7 @@ class _BuyFirstSellAvailableRebuy(_BuyFirstThenSellAvailable):
             self.buy(bar.symbol, 100)
 
 
-def _frozen_t_plus_one_checkpoint(tmp_path: Any) -> Path:
+def _frozen_position_checkpoint(tmp_path: Any) -> Path:
     """T+1 下当日买入、数据盘中结束（当日未结算）时存档：100 股冻结."""
     part1 = run_backtest(
         data=_intraday_frame(
@@ -1029,7 +1029,7 @@ def _frozen_t_plus_one_checkpoint(tmp_path: Any) -> Path:
         symbols=["600000.SH"],
         initial_cash=1e5,
         show_progress=False,
-        t_plus_one=True,
+        default_sellable_after_days=1,
     )
     assert part1.engine is not None
     portfolio = part1.engine.portfolio
@@ -1040,14 +1040,11 @@ def _frozen_t_plus_one_checkpoint(tmp_path: Any) -> Path:
     return Path(ckpt)
 
 
-def test_resume_without_t_plus_one_unfreezes_next_day(tmp_path: Any) -> None:
-    """续跑不传 t_plus_one、存档未带 config=：存档前冻结的持仓次日可卖.
-
-    旧实现续跑时退回 SimpleMarket，其日终结算不解冻，冻结持仓永不可卖。
-    现在按快照中的冻结持仓推断 T+1 仍开启：当日仍不可卖，次日解冻；
-    续跑段次日 09:32 再买的 100 股当日（10:00）不可卖。
-    """
-    ckpt = _frozen_t_plus_one_checkpoint(tmp_path)
+def test_resume_without_config_uses_market_default_and_unfreezes_next_day(
+    tmp_path: Any,
+) -> None:
+    """续跑不传配置时按市场默认解析, 存档前冻结的持仓次日可卖."""
+    ckpt = _frozen_position_checkpoint(tmp_path)
     part2 = run_from_checkpoint(
         checkpoint_path=str(ckpt),
         data=_intraday_frame(
@@ -1074,15 +1071,15 @@ def test_resume_without_t_plus_one_unfreezes_next_day(tmp_path: Any) -> None:
     assert sides == ["buy", "sell", "buy"], part2.executions_df
 
 
-def test_resume_with_t_plus_one_false_still_unfreezes(tmp_path: Any) -> None:
-    """续跑显式 t_plus_one=False：已冻结持仓不依赖当前开关，次日照样解冻."""
-    ckpt = _frozen_t_plus_one_checkpoint(tmp_path)
+def test_resume_with_explicit_t0_still_unfreezes(tmp_path: Any) -> None:
+    """续跑显式 T+0：已冻结持仓不依赖当前默认值，次日照样解冻."""
+    ckpt = _frozen_position_checkpoint(tmp_path)
     part2 = run_from_checkpoint(
         checkpoint_path=str(ckpt),
         data=_intraday_frame(["2024-01-05 09:31", "2024-01-05 09:32"]),
         symbols=["600000.SH"],
         show_progress=False,
-        t_plus_one=False,
+        default_sellable_after_days=0,
     )
     strategy = part2.strategy
     assert strategy is not None

@@ -7,13 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **品种级 T+1/T+0 交易规则**：`InstrumentConfig.sellable_after_days` 成为公开的按品种规则（`0`=T+0，`1`=T+1，仅 `STOCK`/`FUND` 可设 `1`，`FUTURES`/`OPTION` 设 `1` 在构造时报 `ValueError`）。未显式配置时按“运行级默认 > 市场/资产类别默认”解析：`CN` 市场（显式 `market="CN"`、`.SH`/`.SZ`/`.BJ` 代码后缀，或中国时区兜底）的 `STOCK`/`FUND` 默认 T+1，`HK`/`US`/`OTHER` 与期货/期权默认 T+0；运行级可用 `run_backtest(default_sellable_after_days=0|1)` 覆盖。同一次回测可混合 T+0 与 T+1 品种。解析结果写入 `result.resolved_config["instrument_rules"]`（含 `market`、`market_source`、`sellable_after_days` 与 `source`），策略侧 `InstrumentSnapshot` / `self.get_instrument(symbol)` 新增只读字段 `sellable_after_days`（实盘快照同步）。`run_from_checkpoint` 默认沿用存档中的每品种规则（显式传入的 `InstrumentConfig.sellable_after_days` 或预构建 `Instrument.sellable_after_days` 优先；存档缺少规则时按市场/资产类别默认解析，旧 `t_plus_one` 字段不再读取）。T+1 拒单原因会附带 `(T+1: shares bought today become sellable on the next trading day)` 提示。
+- **品种 `market` 元数据与基金子类预设**：`InstrumentConfig` / `Instrument` 新增可选 `market`（`"CN"` / `"HK"` / `"US"` / `"OTHER"`），市场归属优先级：显式 `market` > 代码后缀（`.SH`/`.SZ`/`.BJ`/`.SS` -> CN，`.HK` -> HK，`.US` -> US）> 时区兜底（中国时区 -> CN，其余 -> OTHER）。新增基金子类预设 `STOCK_ETF`（T+1）、`BOND_ETF` / `GOLD_ETF` / `CROSS_BORDER_ETF` / `MONEY_ETF`（T+0），通用 `FUND` 仍按股票型 ETF 默认 T+1。预构建 `Instrument` 的 `sellable_after_days` 改为未设置时为 `None`（`sellable_after_days_explicit=False`，Rust 内部 `Option<u32>`，未设置按 T+0），回测/实盘解析层按 `market`/时区推导；新增 `Instrument.with_sellable_after_days(...)` 用于解析后生成副本。
+
+### Changed
+
+- **（破坏性）A 股股票/基金默认 T+1**：CN 市场的 `STOCK`/`FUND` 不再默认 T+0，不需要再传开关；非 CN 市场或需要模拟 T+0 时，传 `default_sellable_after_days=0` 或按品种设 `sellable_after_days=0`。`broker_profile` 模板只负责费率与执行成本，不再携带 `t_plus_one`。
+- **（破坏性）市场模型与 T+1 解耦**：`run_backtest` / `run_from_checkpoint` 按资产类别选择市场：`STOCK`/`FUND`/`FUTURES`/`OPTION` 默认走 ChinaMarket（与 T+1 无关），只有 `CRYPTO`/`FOREX` 走 SimpleMarket；期权仍可通过 `ChinaOptionsConfig(use_china_market=False)` 显式走 SimpleMarket。此前 `t_plus_one=False` 且无期权时股票/基金默认走 SimpleMarket（费率口径不同），现在默认走 ChinaMarket；需要旧口径请显式 `engine.use_simple_market(...)` 或使用 `Crypto`/`Forex` 标的。
+- **（破坏性）`SimpleMarket` 执行品种级 T+1**：可用持仓冻结/解冻下沉到 `src/market/core.rs` 的共享结算函数，`SimpleMarket` 与 `ChinaMarket` 均按 `Instrument.sellable_after_days` 执行（预构建 `Instrument` 未显式传时由 Python 解析层按 `market`/时区推导；直接使用底层 `Engine` 时未设置按 T+0，显式传 `sellable_after_days=1` 才执行 T+1）。此前 `SimpleMarket` 忽略该字段、买入立即可卖；直接使用 `Engine` + `SimpleMarket` 且依赖旧缺省 T+1 的调用方需显式传 `sellable_after_days=1`。日终解冻不再依赖当前开关，续跑修改规则或旧存档也能正确解冻冻结持仓。
+- **期货全局费率在 ChinaMarket 下按既有口径下发**：无 `china_futures` 配置时，`run_backtest` 将全局百分比佣金率下发给 ChinaMarket 期货（非百分比策略回退为期货缺省费率并打 warning），与期权场景保持一致。
+- **卖出数量规则口径调整（破坏性）**：`quantity_rule_violation()` 参数改为 `closable_quantity`（可平持仓，`None` 表示未知并交给柜台裁决）与 `position_effect`；未知 `side` 抛 `ValueError` 而不再默认按买入处理。显式开仓卖单（`position_effect="open"` / `short`）改为按买入侧最低量与步长严格校验，引擎撮合侧同步校验开仓卖单数量。未启用 `board_rules` 但显式配置 `min_quantity` / `quantity_step` 的标的同样适用零股卖出豁免。内部取整函数 `round_quantity_to_rule` 更名为 `resolve_legal_quantity`。
+
 ### Fixed
 
 - **A 股主板/创业板零股卖出（#542）**：启用 `CNStockBoardRules` 后，减仓卖出可一次卖出全部零股余额（剩余持仓为 0 或整手，如持仓 179 股可卖 79 / 100 / 179 股），`sell()`、`close_position()` 与 `order_target*` 走同一判定；买入与显式开仓卖单仍严格校验最低量与步长。实盘预检同时修复了 `Sell` 方向大小写未归一而被当作买入校验的问题。
 
-### Changed
+### Removed
 
-- **卖出数量规则口径调整（破坏性）**：`quantity_rule_violation()` 参数改为 `closable_quantity`（可平持仓，`None` 表示未知并交给柜台裁决）与 `position_effect`；未知 `side` 抛 `ValueError` 而不再默认按买入处理。显式开仓卖单（`position_effect="open"` / `short`）改为按买入侧最低量与步长严格校验，引擎撮合侧同步校验开仓卖单数量。未启用 `board_rules` 但显式配置 `min_quantity` / `quantity_step` 的标的同样适用零股卖出豁免。内部取整函数 `round_quantity_to_rule` 更名为 `resolve_legal_quantity`。
+- **（破坏性）移除 `t_plus_one` 入口与耦合字段**：`run_backtest(t_plus_one=...)` / `run_from_checkpoint(t_plus_one=...)` 已移除（传入会报 `TypeError` 并提示改用 `default_sellable_after_days` 或 `InstrumentConfig.sellable_after_days`）；`broker_profile` 模板的 `t_plus_one` 字段、`Engine.set_t_plus_one`（含 `akquant.pyi` 存根）、`StockConfig.t_plus_one`、`FundConfig.t_plus_one` 与 `MarketManager::set_t_plus_one` 均已删除。
 
 ## [0.4.33] - 2026-12-22
 

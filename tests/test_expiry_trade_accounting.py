@@ -258,7 +258,7 @@ def test_t_plus_one_stock_expiring_while_locked_leaves_no_negative_available() -
         data={"STK": _daily("STK", days, [10.0] * 5)},
         strategy=strategy,
         config=config,
-        t_plus_one=True,
+        default_sellable_after_days=1,
         show_progress=False,
     )
     assert len(result.trades_df) == 1  # 12/01 开盘买入, 12/04 进入时到期平仓

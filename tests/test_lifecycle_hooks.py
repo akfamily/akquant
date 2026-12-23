@@ -177,7 +177,7 @@ def test_after_trading_sees_settled_state_and_orders_belong_to_next_day() -> Non
         symbols=["600000.SH"],
         initial_cash=1e5,
         show_progress=False,
-        t_plus_one=True,
+        default_sellable_after_days=1,
     )
     assert r.strategy is not None
     assert r.strategy.avail[0] == 100.0  # 01-02 结算后已解冻
@@ -386,7 +386,7 @@ def test_resume_across_unsettled_day_matches_continuous_run(tmp_path: Any) -> No
         symbols=["600000.SH"],
         initial_cash=1e5,
         show_progress=False,
-        t_plus_one=True,
+        default_sellable_after_days=1,
     )
     assert full.strategy is not None
 
@@ -396,7 +396,7 @@ def test_resume_across_unsettled_day_matches_continuous_run(tmp_path: Any) -> No
         symbols=["600000.SH"],
         initial_cash=1e5,
         show_progress=False,
-        t_plus_one=True,
+        default_sellable_after_days=1,
     )
     assert r1.strategy is not None and r1.engine is not None
     path = str(tmp_path / "unsettled.ckpt")
@@ -406,7 +406,7 @@ def test_resume_across_unsettled_day_matches_continuous_run(tmp_path: Any) -> No
         data=_minute(part2),
         symbols=["600000.SH"],
         show_progress=False,
-        t_plus_one=True,
+        default_sellable_after_days=1,
     )
     assert r2.strategy is not None
     assert r2.strategy.records == full.strategy.records

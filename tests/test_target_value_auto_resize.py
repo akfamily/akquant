@@ -84,7 +84,7 @@ def _run(
         initial_cash=cash,
         freq="1d",
         fill_policy=policy,
-        t_plus_one=False,
+        default_sellable_after_days=0,
         lot_size=_LOT,
         stamp_tax_rate=0.0,
         transfer_fee_rate=0.0,

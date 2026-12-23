@@ -111,7 +111,7 @@ def run_backtest(
     slippage: Optional[Union[float, SlippagePolicyInput]] = ...,
     volume_limit_pct: Optional[float] = ...,
     timezone: Optional[str] = ...,
-    t_plus_one: Optional[bool] = ...,
+    default_sellable_after_days: Optional[int] = ...,
     initialize: Optional[Callable[[Any], None]] = ...,
     on_start: Optional[Callable[[Any], None]] = ...,
     on_resume: Optional[Callable[[Any], None]] = ...,
@@ -207,6 +207,7 @@ def run_from_checkpoint(
     config: Optional[BacktestConfig] = ...,
     run_info: Optional[Mapping[str, Any]] = ...,
     pre_trade_checks: Optional[Sequence[Callable[[Any, Any], Optional[str]]]] = ...,
+    default_sellable_after_days: Optional[int] = ...,
     **kwargs: Any,
 ) -> BacktestResult: ...
 

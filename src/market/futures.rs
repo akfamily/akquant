@@ -66,6 +66,7 @@ mod tests {
         use crate::model::instrument::{FuturesInstrument, InstrumentEnum};
         Instrument {
             asset_type: AssetType::Futures,
+            market: None,
             inner: InstrumentEnum::Futures(FuturesInstrument {
                 symbol: symbol.to_string(),
                 multiplier: Decimal::from(300),

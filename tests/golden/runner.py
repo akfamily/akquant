@@ -50,7 +50,6 @@ TOLERANCE = {
 
 # 规则 2.0.0 新增的两个分钟线时段场景(数据见 gen_data.py 同名函数)。
 STOCK_MINUTE_AUCTION_CONFIG: Dict[str, Any] = {
-    "t_plus_one": True,
     "lot_size": 100,
     "commission_rate": 0.0003,
     "min_commission": 5.0,
@@ -88,7 +87,6 @@ _SCENARIOS: List[Tuple[str, Any, str, Dict[str, Any]]] = [
         StockT1Strategy,
         "stock_t1.parquet",
         {
-            "t_plus_one": True,
             "lot_size": 100,
             "commission_rate": 0.0003,
             "min_commission": 5.0,
@@ -183,7 +181,6 @@ _SCENARIOS: List[Tuple[str, Any, str, Dict[str, Any]]] = [
         StockT1Strategy,
         "stock_daily_close_stamp.parquet",
         {
-            "t_plus_one": True,
             "lot_size": 100,
             "commission_rate": 0.0003,
             "min_commission": 5.0,
@@ -198,7 +195,7 @@ _SCENARIOS: List[Tuple[str, Any, str, Dict[str, Any]]] = [
         "stock_stamp_tax_schedule",
         StockT1Strategy,
         "stock_stamp_tax_schedule.parquet",
-        {"t_plus_one": True, "broker_profile": "cn_stock_standard"},
+        {"broker_profile": "cn_stock_standard"},
     ),
 ]
 
@@ -540,8 +537,8 @@ def run_test(
         instruments_config=instr_configs,
     )
 
-    # Handle T+1 via kwarg if supported by run_backtest, or via market config
-    t_plus_one = config.get("t_plus_one", False)
+    # 默认交易制度由资产类别/市场推导; 场景可显式覆盖 default_sellable_after_days.
+    default_days = config.get("default_sellable_after_days")
 
     # Run
     try:
@@ -549,7 +546,7 @@ def run_test(
             data=df,
             strategy=strategy_cls,
             config=bc_config,
-            t_plus_one=t_plus_one,
+            default_sellable_after_days=default_days,
             fill_policy=aq.NextOpen(),
             **_cost_kwargs(config),
             **config.get("run_kwargs", {}),
@@ -604,12 +601,11 @@ def run_stream_consistency_test(
         strategy_config=StrategyConfig(initial_cash=initial_cash),
         instruments_config=instr_configs,
     )
-    t_plus_one = config.get("t_plus_one", False)
     run_kwargs: Dict[str, Any] = {
         "data": df,
         "strategy": strategy_cls,
         "config": bc_config,
-        "t_plus_one": t_plus_one,
+        "default_sellable_after_days": config.get("default_sellable_after_days"),
         "fill_policy": aq.NextOpen(),
         **_cost_kwargs(config),
         "show_progress": False,
@@ -714,7 +710,7 @@ def run_simulated_tick_invariance_test(
         data=df,
         strategy=with_noop_on_tick,
         config=bc_config,
-        t_plus_one=config.get("t_plus_one", False),
+        default_sellable_after_days=config.get("default_sellable_after_days"),
         fill_policy=aq.NextOpen(),
         **_cost_kwargs(config),
         show_progress=False,

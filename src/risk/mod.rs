@@ -53,7 +53,7 @@ mod tests {
                 quantity_step: None,
                 tick_size: Decimal::from_str("0.01").unwrap(),
                 expiry_date: None,
-                sellable_after_days: 1,
+                sellable_after_days: Some(1),
             }),
             AssetType::Futures => InstrumentEnum::Futures(FuturesInstrument {
                 symbol: symbol.to_string(),
@@ -66,7 +66,11 @@ mod tests {
             }),
             _ => panic!("Unsupported asset type for test"),
         };
-        Instrument { asset_type, inner }
+        Instrument {
+            asset_type,
+            inner,
+            market: None,
+        }
     }
 
     #[test]

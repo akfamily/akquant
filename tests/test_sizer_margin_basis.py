@@ -351,7 +351,7 @@ def _run_stock(target: str, policy: Any, *, margin: bool) -> Tuple[Any, Any]:
         initial_cash=_CASH,
         freq="1d",
         fill_policy=policy,
-        t_plus_one=False,
+        default_sellable_after_days=0,
         commission_rate=0.0003,
         min_commission=5.0,
         stamp_tax_rate=0.0005,
