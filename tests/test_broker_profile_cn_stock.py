@@ -66,7 +66,7 @@ def test_cn_stock_defaults_to_t_plus_one() -> None:
     assert "T+1" in reject_reason
     rules = result.resolved_config["instrument_rules"]
     assert rules["default_source"] == "market_default"
-    assert rules["instruments"][SYMBOL]["sellable_after_days"] == 1
+    assert rules["instruments"][SYMBOL]["trading"]["sellable_after_days"] == 1
 
 
 @pytest.mark.parametrize("profile", PROFILES)

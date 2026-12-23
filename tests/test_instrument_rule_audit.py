@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pandas as pd
 from akquant import (
     BacktestConfig,
@@ -72,3 +74,39 @@ def test_resolved_config_contains_full_instrument_spec() -> None:
     assert main["identity"]["board"] == "main"
     assert main["trading"]["sellable_after_days"] == 1
     assert main["sources"]["sellable_after_days"] == "market_default"
+
+
+def test_resume_keeps_spec_and_full_audit(tmp_path: Path) -> None:
+    """续跑不重传配置时沿用存档规格并输出完整审计结构."""
+    from akquant import run_from_checkpoint, save_checkpoint
+
+    config = BacktestConfig(
+        strategy_config=StrategyConfig(initial_cash=100000.0),
+        instruments_config=[
+            InstrumentConfig(
+                symbol="600000.SH",
+                market="CN",
+                price_limit_pct=0.10,
+            )
+        ],
+    )
+    result = run_backtest(
+        data={"600000.SH": _frame("600000.SH")},
+        strategy=_Noop,
+        config=config,
+        show_progress=False,
+    )
+    ckpt = tmp_path / "state.ckpt"
+    assert result.engine is not None
+    save_checkpoint(result.engine, result.strategy, str(ckpt), config=result)
+    resumed = run_from_checkpoint(
+        str(ckpt),
+        data={"600000.SH": _frame("600000.SH")},
+        show_progress=False,
+    )
+    assert resumed.resolved_config is not None
+    payload = resumed.resolved_config["instrument_rules"]
+    main = payload["instruments"]["600000.SH"]
+    assert main["identity"]["board"] == "main"
+    assert main["trading"]["price_limit_pct"] == 0.10
+    assert main["sources"]["price_limit_pct"] == "checkpoint"

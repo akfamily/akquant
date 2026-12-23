@@ -5,7 +5,7 @@ import os
 import re
 import sys
 import warnings
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -74,7 +74,7 @@ from ..params import unknown_param_message
 from ..pre_trade import PreTradeCheck, validate_pre_trade_checks
 from ..risk import apply_risk_config
 from ..rules.models import UNSET, InstrumentSpec, RuleSource
-from ..rules.resolver import resolve_instrument_spec
+from ..rules.resolver import resolve_instrument_spec, validate_price_limit_pct
 from ..rules.tables.cn_stock import CNStockPriceLimitTable
 from ..schema import COLUMN_ALIASES
 from ..sessions_config import (
@@ -124,12 +124,7 @@ from ..trading_rules import (
     SOURCE_INSTRUMENT_CONFIG,
     SOURCE_INSTRUMENT_OBJECT,
     SOURCE_MARKET_DEFAULT,
-    InstrumentTradingRule,
-    build_resolved_rules,
-    normalize_asset_type,
-    normalize_market,
     resolve_instrument_rule,
-    resolve_market,
     validate_default_sellable_after_days,
     validate_sellable_after_days,
 )
@@ -8210,51 +8205,54 @@ def run_from_checkpoint(
         default_override = persisted_default_days
         default_days_source = SOURCE_CHECKPOINT
 
-    def _resolve_resume_rule(
+    def _persisted_trading_value(sym: str, field: str) -> Any:
+        payload = persisted_rule_map.get(sym)
+        if payload is None:
+            return None
+        trading = payload.get("trading")
+        if isinstance(trading, dict) and trading.get(field) is not None:
+            return trading.get(field)
+        # 兼容旧扁平结构: 旧存档把 sellable_after_days 放在顶层
+        if field == "sellable_after_days":
+            return payload.get(field)
+        return None
+
+    def _apply_persisted_trading_rules(
         sym: str,
-        asset_type: Any,
+        spec: InstrumentSpec,
         *,
-        explicit: Optional[int],
-        market: Optional[str] = None,
-        explicit_source: str = SOURCE_INSTRUMENT_CONFIG,
-    ) -> InstrumentTradingRule:
-        asset = normalize_asset_type(asset_type)
-        if explicit is not None:
-            return resolve_instrument_rule(
-                sym,
-                asset,
-                explicit=explicit,
-                market=market,
-                default_override=default_override,
-                timezone=timezone_name,
-                explicit_source=explicit_source,
-            )
-        persisted = persisted_rule_map.get(sym)
-        if persisted is not None:
-            persisted_days = persisted.get("sellable_after_days")
-            if persisted_days is not None:
-                persisted_market: Optional[str] = None
-                try:
-                    persisted_market = normalize_market(persisted.get("market"))
-                except ValueError:
-                    persisted_market = None
-                return resolve_instrument_rule(
-                    sym,
-                    asset,
-                    explicit=persisted_days,
-                    market=persisted_market or market,
-                    default_override=default_override,
-                    timezone=timezone_name,
-                    explicit_source=str(persisted.get("source") or SOURCE_CHECKPOINT),
+        explicit_sellable: Optional[int],
+        explicit_price_limit: Optional[float],
+    ) -> InstrumentSpec:
+        sources = dict(spec.sources)
+        trading = spec.trading
+        changed = False
+        if explicit_sellable is None:
+            persisted_sellable = _persisted_trading_value(sym, "sellable_after_days")
+            if persisted_sellable is not None:
+                validated_days = validate_sellable_after_days(
+                    spec.identity.asset_type, persisted_sellable, symbol=sym
                 )
-        return resolve_instrument_rule(
-            sym,
-            asset,
-            explicit=None,
-            market=market,
-            default_override=default_override,
-            timezone=timezone_name,
-        )
+                trading = replace(trading, sellable_after_days=validated_days)
+                sources["sellable_after_days"] = RuleSource.CHECKPOINT.value
+                changed = True
+        if explicit_price_limit is None:
+            persisted_price_limit = _persisted_trading_value(sym, "price_limit_pct")
+            if persisted_price_limit is not None:
+                pct = validate_price_limit_pct(persisted_price_limit, symbol=sym)
+                trading = replace(
+                    trading,
+                    price_limit_pct=pct,
+                    validation=replace(
+                        trading.validation,
+                        price_limit=pct is not None and pct > 0,
+                    ),
+                )
+                sources["price_limit_pct"] = RuleSource.CHECKPOINT.value
+                changed = True
+        if not changed:
+            return spec
+        return replace(spec, trading=trading, sources=sources)
 
     symbols_to_add: set[str] = set()
     if data_map_for_indicators:
@@ -8415,31 +8413,50 @@ def run_from_checkpoint(
         getattr(strategy_instance, "_instrument_snapshots", {})
     )
     warm_start_instrument_snapshots: Dict[str, InstrumentSnapshot] = {}
-    instrument_rules: Dict[str, InstrumentTradingRule] = {}
+    instrument_specs: Dict[str, InstrumentSpec] = {}
+    price_limit_table = CNStockPriceLimitTable()
     for sym in sorted(symbols_to_add):
         if sym in prebuilt_instruments:
             prebuilt = prebuilt_instruments[sym]
             prebuilt_asset = _asset_type_to_upper_name(
                 getattr(prebuilt, "asset_type", "")
             )
-            prebuilt_rule = _resolve_resume_rule(
+            prebuilt_spec = resolve_instrument_spec(
                 sym,
                 prebuilt_asset,
-                explicit=getattr(prebuilt, "sellable_after_days", None),
                 market=getattr(prebuilt, "market", None),
-                explicit_source=SOURCE_INSTRUMENT_OBJECT,
+                board=getattr(prebuilt, "board", None),
+                tick_size=getattr(prebuilt, "tick_size", UNSET),
+                lot_size=getattr(prebuilt, "lot_size", UNSET),
+                multiplier=getattr(prebuilt, "multiplier", UNSET),
+                margin_ratio=getattr(prebuilt, "margin_ratio", UNSET),
+                min_quantity=getattr(prebuilt, "min_quantity", UNSET),
+                quantity_step=getattr(prebuilt, "quantity_step", UNSET),
+                sellable_after_days=getattr(prebuilt, "sellable_after_days", None),
+                price_limit_pct=getattr(prebuilt, "price_limit_pct", None),
+                default_sellable_after_days=default_override,
+                timezone=timezone_name,
+                price_limit_table=price_limit_table,
+                contract_source=RuleSource.INSTRUMENT_OBJECT.value,
+                explicit_sellable_source=SOURCE_INSTRUMENT_OBJECT,
             )
-            instrument_rules[sym] = prebuilt_rule
+            prebuilt_spec = _apply_persisted_trading_rules(
+                sym,
+                prebuilt_spec,
+                explicit_sellable=getattr(prebuilt, "sellable_after_days", None),
+                explicit_price_limit=getattr(prebuilt, "price_limit_pct", None),
+            )
+            instrument_specs[sym] = prebuilt_spec
             resolved_prebuilt = prebuilt
             if hasattr(prebuilt, "with_sellable_after_days"):
                 resolved_prebuilt = prebuilt.with_sellable_after_days(
-                    prebuilt_rule.sellable_after_days
+                    prebuilt_spec.trading.sellable_after_days
                 )
             engine.add_instrument(resolved_prebuilt)
             warm_start_instrument_snapshots[sym] = InstrumentSnapshot(
                 symbol=sym,
                 asset_type=prebuilt_asset,
-                sellable_after_days=prebuilt_rule.sellable_after_days,
+                sellable_after_days=prebuilt_spec.trading.sellable_after_days,
                 multiplier=float(getattr(prebuilt, "multiplier", 1.0)),
                 margin_ratio=float(getattr(prebuilt, "margin_ratio", 1.0)),
                 option_margin_model=_option_margin_model_to_upper_name(
@@ -8570,20 +8587,57 @@ def run_from_checkpoint(
             p_implied_volatility = None
             p_reference_volatility = None
 
-        rule = _resolve_resume_rule(
-            sym,
-            p_asset_type,
-            explicit=conf.sellable_after_days if conf is not None else None,
-            market=getattr(conf, "market", None) if conf is not None else None,
-        )
-        instrument_rules[sym] = rule
-        p_sellable_after_days = rule.sellable_after_days
         p_min_quantity = (
             getattr(conf, "min_quantity", None) if conf is not None else None
         )
         p_quantity_step = (
             getattr(conf, "quantity_step", None) if conf is not None else None
         )
+        if conf is not None:
+            spec = resolve_instrument_spec(
+                sym,
+                p_asset_type,
+                market=getattr(conf, "market", None),
+                board=getattr(conf, "board", None),
+                tick_size=p_tick_size,
+                lot_size=p_lot_size,
+                multiplier=p_multiplier,
+                margin_ratio=p_margin_ratio,
+                min_quantity=p_min_quantity,
+                quantity_step=p_quantity_step,
+                sellable_after_days=conf.sellable_after_days,
+                price_limit_pct=getattr(conf, "price_limit_pct", None),
+                default_sellable_after_days=default_override,
+                timezone=timezone_name,
+                price_limit_table=price_limit_table,
+                contract_source=RuleSource.INSTRUMENT_CONFIG.value,
+                explicit_sellable_source=SOURCE_INSTRUMENT_CONFIG,
+            )
+        else:
+            spec = resolve_instrument_spec(
+                sym,
+                p_asset_type,
+                tick_size=p_tick_size,
+                lot_size=p_lot_size,
+                multiplier=p_multiplier,
+                margin_ratio=p_margin_ratio,
+                min_quantity=p_min_quantity,
+                quantity_step=p_quantity_step,
+                default_sellable_after_days=default_override,
+                timezone=timezone_name,
+                price_limit_table=price_limit_table,
+                contract_source=RuleSource.FRAMEWORK_DEFAULT.value,
+            )
+        spec = _apply_persisted_trading_rules(
+            sym,
+            spec,
+            explicit_sellable=conf.sellable_after_days if conf is not None else None,
+            explicit_price_limit=(
+                getattr(conf, "price_limit_pct", None) if conf is not None else None
+            ),
+        )
+        instrument_specs[sym] = spec
+        p_sellable_after_days = spec.trading.sellable_after_days
         instr = Instrument(
             symbol=sym,
             asset_type=p_asset_type,
@@ -8603,7 +8657,7 @@ def run_from_checkpoint(
             sellable_after_days=p_sellable_after_days,
             min_quantity=p_min_quantity,
             quantity_step=p_quantity_step,
-            market=rule.market,
+            market=spec.identity.market,
         )
         engine.add_instrument(instr)
         warm_start_instrument_snapshots[sym] = InstrumentSnapshot(
@@ -8648,42 +8702,6 @@ def run_from_checkpoint(
         )
         logger.info(f"Re-registered configured instrument for checkpoint resume: {sym}")
 
-    merged_rule_map: Dict[str, InstrumentTradingRule] = {}
-    for sym, payload in persisted_rule_map.items():
-        if sym in instrument_rules:
-            continue
-        persisted_days = payload.get("sellable_after_days")
-        if persisted_days is None:
-            continue
-        try:
-            persisted_asset = normalize_asset_type(payload.get("asset_type"))
-            persisted_validated = validate_sellable_after_days(
-                persisted_asset, persisted_days, symbol=sym
-            )
-        except ValueError:
-            continue
-        persisted_market = payload.get("market")
-        try:
-            normalized_persisted_market = normalize_market(persisted_market)
-        except ValueError:
-            normalized_persisted_market = None
-        resolved_persisted_market, persisted_market_source = resolve_market(
-            normalized_persisted_market, sym, timezone_name
-        )
-        merged_rule_map[sym] = InstrumentTradingRule(
-            symbol=sym,
-            asset_type=persisted_asset,
-            market=resolved_persisted_market,
-            market_source=persisted_market_source,
-            sellable_after_days=persisted_validated,
-            source=str(payload.get("source") or SOURCE_CHECKPOINT),
-        )
-    merged_rule_map.update(instrument_rules)
-    resolved_instrument_rules = build_resolved_rules(
-        merged_rule_map.values(),
-        default_sellable_after_days=default_override,
-        default_source=default_days_source,
-    )
     merged_instrument_snapshots = dict(existing_instrument_snapshots)
     merged_instrument_snapshots.update(warm_start_instrument_snapshots)
     for current_strategy in all_strategy_instances:
@@ -9251,7 +9269,13 @@ def run_from_checkpoint(
         ),
         resolved_policy=resolved_policy_warm_start,
         risk_config=resume_risk_config,
-        instrument_rules=resolved_instrument_rules.to_config_dict(),
+        instrument_rules={
+            "default_sellable_after_days": default_override,
+            "default_source": default_days_source,
+            "instruments": {
+                sym: spec.to_dict() for sym, spec in instrument_specs.items()
+            },
+        },
     )
     if resume_risk_config is None:
         segment_resolved.pop("risk_config", None)
