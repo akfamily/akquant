@@ -16,6 +16,8 @@ from typing import (
     cast,
 )
 
+from .rules.market import normalize_board
+from .rules.resolver import validate_price_limit_pct
 from .trading_rules import normalize_market, validate_sellable_after_days
 
 """
@@ -265,6 +267,10 @@ class InstrumentConfig:
     :param market: 市场归属（"CN" / "HK" / "US" / "OTHER"）。决定默认交易制度，
         不等同于交易所；不传时按代码后缀（.SH/.SZ/.BJ -> CN，.HK -> HK）推断，
         仍无法判断时再按时区兜底。
+    :param board: 板块覆盖（"main" / "star" / "chinext" / "bse" / "fund" /
+        "bond" / "other"）；不传时按代码前缀推断。
+    :param price_limit_pct: 涨跌幅限制比例覆盖，取值 ``[0, 1)``；``0`` 表示显式
+        关闭涨跌停约束，不传时按板块与交易日查规则表。
     """
 
     symbol: str
@@ -298,6 +304,8 @@ class InstrumentConfig:
     settlement_price: Optional[float] = None
     sellable_after_days: Optional[int] = None
     market: Optional[str] = None
+    board: Optional[str] = None
+    price_limit_pct: Optional[float] = None
     static_attrs: Dict[str, Union[str, int, float, bool]] = field(default_factory=dict)
     # 展开前的品种预设名(ETF_OPTION / CONVERTIBLE_BOND), 没用预设时为 None
     product_preset: Optional[str] = field(default=None, init=False)
@@ -387,6 +395,11 @@ class InstrumentConfig:
         if self.sellable_after_days is not None:
             self.sellable_after_days = validate_sellable_after_days(
                 self.asset_type, self.sellable_after_days, symbol=self.symbol
+            )
+        self.board = normalize_board(self.board)
+        if self.price_limit_pct is not None:
+            self.price_limit_pct = validate_price_limit_pct(
+                self.price_limit_pct, symbol=self.symbol
             )
 
 
