@@ -100,6 +100,12 @@ from .params_adapter import (
 from .plot import plot_indicators, plot_result
 from .pre_trade import PreTradeCheck, PreTradeOrder
 from .precomputed import PrecomputedIndicator
+from .rules import (
+    BUILTIN_BROKER_PROFILES,
+    BrokerProfile,
+    MarketRulesConfig,
+    resolve_broker_profile,
+)
 from .sizer import AllInSizer, FixedSize, PercentSizer, Sizer
 from .state_store import JsonFileStateStore, StateStore
 from .strategy import InstrumentSnapshot, Strategy, StrategyRuntimeConfig
@@ -184,6 +190,10 @@ if hasattr(_akquant, "__all__"):  # noqa: F405
         "ChinaOptionsFeeConfig",
         "ChinaStockConfig",
         "CN_STOCK_STAMP_TAX_SCHEDULE",
+        "BUILTIN_BROKER_PROFILES",
+        "BrokerProfile",
+        "MarketRulesConfig",
+        "resolve_broker_profile",
         "PrecomputedIndicator",
         "IndicatorBinding",
         "IndicatorDeclaration",
@@ -303,6 +313,10 @@ else:
         "ChinaOptionsFeeConfig",
         "ChinaStockConfig",
         "CN_STOCK_STAMP_TAX_SCHEDULE",
+        "BUILTIN_BROKER_PROFILES",
+        "BrokerProfile",
+        "MarketRulesConfig",
+        "resolve_broker_profile",
         "PrecomputedIndicator",
         "IndicatorBinding",
         "IndicatorDeclaration",

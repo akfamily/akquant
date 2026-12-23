@@ -7,6 +7,13 @@
 
 from __future__ import annotations
 
+from .config import (
+    BUILTIN_BROKER_PROFILES,
+    BrokerProfile,
+    MarketRulesConfig,
+    find_rule_table,
+    resolve_broker_profile,
+)
 from .models import (
     UNSET,
     ContractSpec,
@@ -35,6 +42,8 @@ from .tables.cn_stock import (
 
 __all__ = [
     "UNSET",
+    "BUILTIN_BROKER_PROFILES",
+    "BrokerProfile",
     "CNStockPriceLimitTable",
     "ContractSpec",
     "CostSpec",
@@ -42,6 +51,7 @@ __all__ = [
     "InstrumentIdentity",
     "InstrumentRuleResolver",
     "InstrumentSpec",
+    "MarketRulesConfig",
     "PriceLimitRule",
     "RuleEntry",
     "RuleScope",
@@ -50,6 +60,8 @@ __all__ = [
     "TradingRuleSpec",
     "ValidationFlags",
     "derive_price_limits",
+    "find_rule_table",
+    "resolve_broker_profile",
     "resolve_instrument_spec",
     "resolve_trade_state",
     "trade_state_reject_reason",
