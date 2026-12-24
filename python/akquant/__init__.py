@@ -37,13 +37,6 @@ from .checkpoint import load_checkpoint, save_checkpoint
 from .config import (
     CN_STOCK_STAMP_TAX_SCHEDULE,
     BacktestConfig,
-    ChinaFuturesConfig,
-    ChinaFuturesFeeConfig,
-    ChinaFuturesInstrumentTemplateConfig,
-    ChinaFuturesValidationConfig,
-    ChinaOptionsConfig,
-    ChinaOptionsFeeConfig,
-    ChinaStockConfig,
     InstrumentAssetTypeEnum,
     InstrumentConfig,
     InstrumentOptionMarginModelEnum,
@@ -193,13 +186,6 @@ if hasattr(_akquant, "__all__"):  # noqa: F405
         "register_logger",
         "set_log_level",
         "strategy_config",
-        "ChinaFuturesConfig",
-        "ChinaFuturesFeeConfig",
-        "ChinaFuturesInstrumentTemplateConfig",
-        "ChinaFuturesValidationConfig",
-        "ChinaOptionsConfig",
-        "ChinaOptionsFeeConfig",
-        "ChinaStockConfig",
         "CN_STOCK_STAMP_TAX_SCHEDULE",
         "BUILTIN_BROKER_PROFILES",
         "BrokerProfile",
@@ -331,9 +317,6 @@ else:
         "register_logger",
         "set_log_level",
         "strategy_config",
-        "ChinaOptionsConfig",
-        "ChinaOptionsFeeConfig",
-        "ChinaStockConfig",
         "CN_STOCK_STAMP_TAX_SCHEDULE",
         "BUILTIN_BROKER_PROFILES",
         "BrokerProfile",
@@ -435,9 +418,21 @@ _REMOVED_SESSION_CONFIG_CLASSES = {
     "ChinaOptionsSessionConfig": "ChinaOptionsConfig.sessions",
 }
 
+_REMOVED_CONFIG_CLASSES = {
+    "ChinaStockConfig": "请改用 market_rules=MarketRulesConfig(...)",
+    "ChinaFuturesConfig": "请改用 MarketRulesConfig(rule_tables=[CNFuturesRules(...)])",
+    "ChinaFuturesFeeConfig": "请改用 FuturesFeeRule",
+    "ChinaFuturesValidationConfig": "请改用 FuturesValidationRule",
+    "ChinaFuturesInstrumentTemplateConfig": "请改用 FuturesInstrumentTemplate",
+    "ChinaOptionsConfig": "请改用 MarketRulesConfig(rule_tables=[CNOptionsRules(...)])",
+    "ChinaOptionsFeeConfig": "请改用 OptionsFeeRule",
+}
+
 
 def __getattr__(name: str) -> object:
-    """已删除的时段配置类给出中文迁移提示，其余名字保持默认的属性错误."""
+    """已删除的配置类给出中文迁移提示，其余名字保持默认的属性错误."""
+    if name in _REMOVED_CONFIG_CLASSES:
+        raise TypeError(f"{name} 已删除：{_REMOVED_CONFIG_CLASSES[name]}")
     if name in _REMOVED_SESSION_CONFIG_CLASSES:
         raise ImportError(
             f"{name} 已删除（原用于 {_REMOVED_SESSION_CONFIG_CLASSES[name]}）："

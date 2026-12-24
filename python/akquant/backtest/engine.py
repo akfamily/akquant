@@ -45,7 +45,6 @@ from ..akquant import (
 from ..analyzer_plugin import AnalyzerManager, AnalyzerPlugin
 from ..config import (
     BacktestConfig,
-    ChinaStockConfig,
     RiskConfig,
     StrategyConfig,
     bare_slippage_error,
@@ -2958,17 +2957,6 @@ def _maybe_derive_price_limit_columns(
             out[sym_key] = padded
         return out
     return data
-
-
-def _restore_china_stock_config(saved: Any) -> Optional[ChinaStockConfig]:
-    """用存档快照重建 ``ChinaStockConfig``; 快照缺失或无法识别时为 None(旧存档)."""
-    if not isinstance(saved, dict):
-        return None
-    known = {f.name for f in fields(ChinaStockConfig)}
-    try:
-        return ChinaStockConfig(**{k: v for k, v in saved.items() if k in known})
-    except (TypeError, ValueError):
-        return None
 
 
 def _resolve_zero_volume_orders(value: Any, saved: Any = None) -> str:
@@ -7487,7 +7475,6 @@ def run_from_checkpoint(
     trading_calendar: Optional[Iterable[Any]] = None,
     run_info: Optional[Mapping[str, Any]] = None,
     pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
-    board_rules: Optional[Any] = None,
     stop_flag: Optional[StopFlag] = None,
     **kwargs: Any,
 ) -> BacktestResult:
@@ -7523,9 +7510,6 @@ def run_from_checkpoint(
         续跑时需重新传入，不传则续跑段没有检查
     :param market_rules: 运行级市场规则配置 ``MarketRulesConfig``；不传时沿用
         ``config.market_rules``，其次存档里的已解析配置
-    :param board_rules: 已删除，传非 ``None`` 抛 ``TypeError``；请改用
-        ``market_rules=MarketRulesConfig(state_provider=...,
-        rule_tables=[CNStockRules()])``
     :param stop_flag: 可编程停止标志，与 ``run_backtest`` 同义
     """
     import os
@@ -7536,11 +7520,6 @@ def run_from_checkpoint(
         raise ValueError(
             "run_from_checkpoint 不接受 simulate_ticks: 模拟 tick 不支持存档续跑"
             "(只用于 run_backtest)"
-        )
-    if board_rules is not None:
-        raise TypeError(
-            "run_from_checkpoint.board_rules 已删除："
-            + _REMOVED_RUN_ARGS["board_rules"]
         )
     _reject_removed_run_args(kwargs, "run_from_checkpoint")
     frozen_run_info = freeze_run_info(run_info)

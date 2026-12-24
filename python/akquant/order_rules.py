@@ -1,10 +1,11 @@
 """申报数量规则: 最低买入量与递增单位分离, 以及 A 股分板块预设.
 
 规则按 ``resolve_rule(symbol, timestamp)`` 协议解析, 返回 :class:`InstrumentRule`.
-``run_backtest(board_rules="cn_stock")`` 时按证券代码套用交易所竞价买入数量约束,
-并写入标的的 ``min_quantity`` / ``quantity_step`` (下单取整与撮合校验共用);
-也接受实现了 ``resolve_rule`` 的自定义规则对象。未启用时保持旧的 ``lot_size``
-整除行为。
+回测通过 ``market_rules=MarketRulesConfig(rule_tables=(CNStockRules(),))``
+按证券代码套用交易所竞价买入数量约束, 并写入标的的 ``min_quantity`` /
+``quantity_step`` (下单取整与撮合校验共用); 也接受实现了 ``resolve_rule`` 的
+自定义规则对象。未启用时保持旧的 ``lot_size`` 整除行为。
+``CNStockBoardRules`` / ``resolve_board_rules`` 仅保留给实盘旧路径，已废弃。
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from .rules.state import resolve_trade_state, trade_state_reject_reason
 __all__ = [
     "InstrumentRule",
     "TradeState",
+    # deprecated: 仅保留给实盘旧路径，Task 9 迁移完成后删除
     "CNStockBoardRules",
     "resolve_board_rules",
     "MarketRulesResolver",

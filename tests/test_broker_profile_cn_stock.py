@@ -75,9 +75,9 @@ def test_broker_profile_does_not_change_trading_rule(profile: str) -> None:
     from akquant import BrokerProfile
     from akquant.backtest.engine import _resolve_broker_profile
 
-    resolved_profile = _resolve_broker_profile(profile)
-    assert isinstance(resolved_profile, BrokerProfile)
-    assert not hasattr(resolved_profile, "t_plus_one")
+    profile_obj = _resolve_broker_profile(profile)
+    assert isinstance(profile_obj, BrokerProfile)
+    assert not hasattr(profile_obj, "t_plus_one")
     result = _run(broker_profile=profile)
     assert result.orders_df["status"].tolist() == ["filled", "rejected"]
 
