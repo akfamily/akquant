@@ -29,7 +29,6 @@ from akquant import (
     run_live,
 )
 from akquant.order_rules import (
-    CNStockBoardRules,
     InstrumentRule,
     TradeState,
     derive_price_limits,
@@ -82,13 +81,15 @@ class _FirstBarOrder(Strategy):
         self.orders[str(order.id)] = order
 
 
-def _market_rules_for(board_rules: Any) -> MarketRulesConfig:
+def _market_rules_for(rules: Any) -> MarketRulesConfig:
     """把旧测试参数映射成 ``MarketRulesConfig``."""
-    if board_rules is None:
+    if rules is None:
         return MarketRulesConfig()
-    if board_rules == "cn_stock":
+    if isinstance(rules, MarketRulesConfig):
+        return rules
+    if rules == "cn_stock":
         return MarketRulesConfig(rule_tables=(CNStockRules(),))
-    return MarketRulesConfig(rule_tables=(board_rules,))
+    return MarketRulesConfig(rule_tables=(rules,))
 
 
 def _run(
@@ -345,10 +346,16 @@ def _live_instrument(symbol: str, lot_size: float = 100.0) -> Instrument:
     )
 
 
-def _run_live(symbol: str, quantity: float, board_rules: Any = "cn_stock") -> Any:
+def _run_live(
+    symbol: str,
+    quantity: float,
+    market_rules: Optional[Any] = None,
+) -> Any:
     """用 replay paper 跑一笔 live 委托."""
     strategy = _FirstBarOrder(quantity)
     inst = _live_instrument(symbol)
+    if market_rules is None:
+        market_rules = MarketRulesConfig(rule_tables=(CNStockRules(),))
     run_live(
         strategy_cls=strategy,
         instruments=[inst],
@@ -358,7 +365,7 @@ def _run_live(symbol: str, quantity: float, board_rules: Any = "cn_stock") -> An
         cash=1_000_000.0,
         show_progress=False,
         duration="60s",
-        board_rules=board_rules,
+        market_rules=market_rules,
     )
     return strategy
 
@@ -385,20 +392,10 @@ def test_live_board_rules_allows_valid_odd_lot_and_keeps_instrument_untouched() 
     assert getattr(inst, "quantity_step", None) is None
 
 
-def test_live_board_rules_unknown_name_raises() -> None:
-    """未知预设名在构造 LiveRunner 时即报错."""
-    with pytest.raises(ValueError, match="cn_stock"):
-        run_live(
-            strategy_cls=_FirstBarOrder(100),
-            instruments=[_live_instrument("600000.SH")],
-            broker="replay",
-            trading_mode="paper",
-            gateway_options={"bars": _bars("600000.SH")},
-            cash=1_000_000.0,
-            show_progress=False,
-            duration="60s",
-            board_rules="no_such_board",
-        )
+def test_live_market_rules_invalid_type_raises() -> None:
+    """非法 market_rules 在构造 LiveRunner 时即报错."""
+    with pytest.raises(TypeError, match="MarketRulesConfig"):
+        _run_live("600000.SH", 100, market_rules="cn_stock")
 
 
 # ---------------------------------------------------------------------------
@@ -562,7 +559,7 @@ def test_halted_day_rejects_new_order_and_is_classified() -> None:
             return TradeState(tradeable=False, reason="临时停牌")
         return TradeState(tradeable=True)
 
-    result = _run_state_backtest(CNStockBoardRules(state_provider=provider), days=1)
+    result = _run_state_backtest(MarketRulesConfig(state_provider=provider), days=1)
     row = result.orders_df.iloc[0]
     assert str(row["status"]).lower() == "rejected"
     reason = str(row["reject_reason"] or "")
@@ -583,7 +580,7 @@ def test_trade_state_resolved_per_trading_day() -> None:
             return TradeState(tradeable=False, reason="停牌")
         return TradeState(tradeable=True)
 
-    result = _run_state_backtest(CNStockBoardRules(state_provider=provider), days=2)
+    result = _run_state_backtest(MarketRulesConfig(state_provider=provider), days=2)
     statuses = result.orders_df["status"].str.lower().tolist()
     assert statuses == ["rejected", "filled"], result.orders_df[
         ["status", "reject_reason"]
@@ -597,12 +594,12 @@ def test_strict_missing_state_rejects_but_non_strict_passes() -> None:
         return None
 
     strict_result = _run_state_backtest(
-        CNStockBoardRules(state_provider=provider, strict=True), days=1
+        MarketRulesConfig(state_provider=provider, state_provider_strict=True), days=1
     )
     assert str(strict_result.orders_df.iloc[0]["status"]).lower() == "rejected"
 
     relaxed_result = _run_state_backtest(
-        CNStockBoardRules(state_provider=provider), days=1
+        MarketRulesConfig(state_provider=provider), days=1
     )
     assert str(relaxed_result.orders_df.iloc[0]["status"]).lower() == "filled"
 
@@ -625,10 +622,8 @@ def test_custom_resolver_trade_state_is_honoured() -> None:
 
 def test_live_pre_trade_checks_trade_state() -> None:
     """实盘(paper)预检同样按交易状态拒单."""
-    rules = MarketRulesResolver(
-        MarketRulesConfig(
-            state_provider=lambda symbol, timestamp: TradeState(tradeable=False)
-        )
+    rules = MarketRulesConfig(
+        state_provider=lambda symbol, timestamp: TradeState(tradeable=False)
     )
     strategy = _FirstBarOrder(100)
     run_live(
@@ -640,7 +635,7 @@ def test_live_pre_trade_checks_trade_state() -> None:
         cash=1_000_000.0,
         show_progress=False,
         duration="60s",
-        board_rules=rules,
+        market_rules=rules,
     )
     assert strategy.orders, "未产生订单记录"
     order = next(iter(strategy.orders.values()))
@@ -715,19 +710,18 @@ def _run_limit_backtest(
     symbol: str = "600008.SH",
 ) -> Any:
     """第一根 bar 买 100 股; 可选择开启涨跌停拦截并注入状态提供者."""
-    rules = CNStockBoardRules(
+    rules = MarketRulesConfig(
+        enforce_price_limit=enforce,
         state_provider=lambda symbol, timestamp: (
             TradeState(tradeable=True, price_limit_pct=pct) if pct is not None else None
-        )
+        ),
     )
     config = BacktestConfig(
         strategy_config=StrategyConfig(initial_cash=100_000.0, commission_rate=0.0),
         instruments_config=[
             InstrumentConfig(symbol=symbol, asset_type="STOCK", tick_size=0.01)
         ],
-        market_rules=MarketRulesConfig(
-            enforce_price_limit=enforce, rule_tables=(rules,)
-        ),
+        market_rules=rules,
     )
     return run_backtest(
         data=frame,
@@ -792,7 +786,7 @@ def test_quantity_rule_from_snapshot_parses_and_falls_back() -> None:
     assert quantity_rule_from_snapshot(both, lot_size=100) == (200.0, 1.0)
 
 
-class _BoardRulesProbe(Strategy):
+class _MarketRulesProbe(Strategy):
     """第一根 K 线记录 ``self.market_rules_resolver``."""
 
     def __init__(self) -> None:
@@ -807,10 +801,10 @@ class _BoardRulesProbe(Strategy):
 
 def test_strategy_market_rules_public_property() -> None:
     """``market_rules`` / ``market_rules_resolver`` 是策略公开只读属性."""
-    standalone = _BoardRulesProbe()
+    standalone = _MarketRulesProbe()
     assert standalone.market_rules_resolver is None
     assert standalone.market_rules is None
-    probe = _BoardRulesProbe()
+    probe = _MarketRulesProbe()
     run_backtest(
         data=_bars("600000.SH"),
         strategy=probe,

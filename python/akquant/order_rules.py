@@ -1,21 +1,19 @@
-"""申报数量规则: 最低买入量与递增单位分离, 以及 A 股分板块预设.
+"""申报数量规则与数量计算工具; 规则表与解析器见 ``akquant.rules``.
 
 规则按 ``resolve_rule(symbol, timestamp)`` 协议解析, 返回 :class:`InstrumentRule`.
-回测通过 ``market_rules=MarketRulesConfig(rule_tables=(CNStockRules(),))``
+回测与实盘通过 ``market_rules=MarketRulesConfig(rule_tables=(CNStockRules(),))``
 按证券代码套用交易所竞价买入数量约束, 并写入标的的 ``min_quantity`` /
 ``quantity_step`` (下单取整与撮合校验共用); 也接受实现了 ``resolve_rule`` 的
 自定义规则对象。未启用时保持旧的 ``lot_size`` 整除行为。
-``CNStockBoardRules`` / ``resolve_board_rules`` 仅保留给实盘旧路径，已废弃。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from decimal import ROUND_FLOOR, Decimal, InvalidOperation
-from typing import Any, Callable, Mapping, Optional, Tuple, Union, cast
+from typing import Any, Optional, Tuple, Union, cast
 
 from .rules.config import MarketRulesConfig
-from .rules.market import infer_board
 from .rules.models import InstrumentRule, TradeState
 from .rules.price_limits import derive_price_limits
 from .rules.state import resolve_trade_state, trade_state_reject_reason
@@ -23,9 +21,6 @@ from .rules.state import resolve_trade_state, trade_state_reject_reason
 __all__ = [
     "InstrumentRule",
     "TradeState",
-    # deprecated: 仅保留给实盘旧路径，Task 9 迁移完成后删除
-    "CNStockBoardRules",
-    "resolve_board_rules",
     "MarketRulesResolver",
     "resolve_trade_state",
     "trade_state_reject_reason",
@@ -195,106 +190,6 @@ def quantity_rule_violation(
                 f"from minimum quantity {base:f}"
             )
     return None
-
-
-@dataclass(frozen=True)
-class CNStockBoardRules:
-    """A 股分板块竞价买入数量预设（已废弃，改用 ``CNStockRules``）.
-
-    沪深主板、创业板 100 股起、步长 100; 科创板(688/689) 200 股起、步长 1;
-    北交所(920 及旧 4/8 开头代码) 100 股起、步长 1. ``overrides`` 可按完整代码
-    覆盖单个标的.
-
-    ``state_provider`` 可选, 由下游按交易日注入交易状态表:
-    ``state_provider(symbol, timestamp) -> TradeState | None``(``timestamp`` 为
-    下单时的行情时间, 回测为当根 bar 时间, 无则 ``None``). 框架不内置历史 ST /
-    停复牌数据. 非严格模式(默认)下提供者返回 ``None`` 视为无约束; ``strict=True``
-    时提供者返回 ``None`` 视为不可交易.
-    """
-
-    overrides: Mapping[str, InstrumentRule] = field(default_factory=dict)
-    state_provider: Optional[Callable[[str, Any], Optional[TradeState]]] = None
-    strict: bool = False
-
-    def resolve_trade_state(
-        self, symbol: str, timestamp: Any = None
-    ) -> Optional[TradeState]:
-        """按交易日解析交易状态; 未配置提供者返回 ``None``."""
-        if self.state_provider is None:
-            if self.strict:
-                return TradeState(
-                    tradeable=False, reason="trade state provider is not configured"
-                )
-            return None
-        state = self.state_provider(symbol, timestamp)
-        if state is not None and not isinstance(state, TradeState):
-            raise TypeError(
-                "state_provider must return TradeState or None, got "
-                f"{type(state).__name__}"
-            )
-        if state is None and self.strict:
-            return TradeState(
-                tradeable=False, reason="trade state unavailable for this trading day"
-            )
-        return state
-
-    def resolve_rule(
-        self, symbol: str, timestamp: Any = None
-    ) -> Optional[InstrumentRule]:
-        """按证券代码与交易时间解析行情数量规则与当日交易状态."""
-        override = self.overrides.get(symbol)
-        if override is not None:
-            base = override
-        else:
-            board = infer_board(symbol, "CN")
-            if board is None:
-                return None
-            if board == "star":
-                base = InstrumentRule(min_quantity=200, quantity_step=1)
-            elif board == "bse":
-                base = InstrumentRule(min_quantity=100, quantity_step=1)
-            else:
-                base = InstrumentRule(min_quantity=100, quantity_step=100)
-        if base.trade_state is not None or (
-            self.state_provider is None and not self.strict
-        ):
-            return base
-        state = self.resolve_trade_state(symbol, timestamp)
-        if state is None:
-            return base
-        return replace(base, trade_state=state)
-
-
-# 已废弃：保留给实盘/续跑旧路径，Task 9 迁移完成后删除。
-_BUILTIN_BOARD_RULES = {
-    "cn_stock": CNStockBoardRules,
-}
-
-
-def resolve_board_rules(board_rules: Any) -> Any:
-    """把 ``board_rules`` 入参归一成规则对象, 未传返回 ``None``（已废弃）.
-
-    :param board_rules: ``None`` / 内置预设名字符串 / 实现了 ``resolve_rule`` 的对象.
-    :raises ValueError: 未知的预设名或不满足协议的对象.
-    """
-    if board_rules is None:
-        return None
-    if isinstance(board_rules, str):
-        key = board_rules.strip().lower()
-        factory = _BUILTIN_BOARD_RULES.get(key)
-        if factory is None:
-            available = ", ".join(sorted(_BUILTIN_BOARD_RULES))
-            raise ValueError(
-                f"Unsupported board_rules: {board_rules!r}; available: {available}"
-            )
-        return factory()
-    resolver = getattr(board_rules, "resolve_rule", None)
-    if not callable(resolver):
-        raise ValueError(
-            "board_rules must be a preset name or an object with resolve_rule(symbol, "
-            f"timestamp), got {type(board_rules).__name__}"
-        )
-    return board_rules
 
 
 class MarketRulesResolver:

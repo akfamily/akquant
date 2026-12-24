@@ -42,8 +42,18 @@ from ..gateway.symbol_match import normalize_symbol_for_match
 from ..gateway.trader_base import TraderGatewayBase
 from ..indicator_recording import IndicatorSink, declare_plotted_indicators
 from ..log import build_log_extra, get_logger
-from ..order_rules import resolve_board_rules
+from ..order_rules import MarketRulesResolver
 from ..pre_trade import PreTradeCheck, validate_pre_trade_checks
+from ..rules import (
+    UNSET,
+    BrokerProfile,
+    InstrumentRuleResolver,
+    InstrumentSpec,
+    MarketRulesConfig,
+    RuleSource,
+    resolve_broker_profile,
+)
+from ..rules.snapshot import instrument_snapshot_from_spec
 from ..schema import DEFAULT_INPUT_TIMEZONE
 from ..sessions_config import (
     SessionsArg,
@@ -308,8 +318,15 @@ def _resolve_recovery_intervals(options: dict[str, Any]) -> tuple[float, float, 
     return tick, account, sync
 
 
-def _apply_board_rules_to_instrument(inst: Instrument, board_rules: Any) -> Instrument:
-    """给引擎用的标的副本补上 board_rules 的数量规则(不改调用方传入的 Instrument).
+def _explicit_or_unset(value: Any) -> Any:
+    """``None`` 视为未设置(回落到规则表/默认)."""
+    return UNSET if value is None else value
+
+
+def _apply_market_rules_to_instrument(
+    inst: Instrument, resolver: MarketRulesResolver
+) -> Instrument:
+    """给引擎用的标的副本补上解析后的数量规则(不改调用方传入的 Instrument).
 
     replay/paper 的本地撮合由引擎按 Instrument 校验数量; 规则只补未显式设置的
     ``min_quantity`` / ``quantity_step``, 其余字段原样复制。
@@ -318,7 +335,7 @@ def _apply_board_rules_to_instrument(inst: Instrument, board_rules: Any) -> Inst
     quantity_step = getattr(inst, "quantity_step", None)
     if min_quantity is not None and quantity_step is not None:
         return inst
-    rule = board_rules.resolve_rule(str(inst.symbol), None)
+    rule = resolver.resolve_rule(str(inst.symbol), None)
     if rule is None:
         return inst
     if min_quantity is None:
@@ -348,86 +365,92 @@ def _apply_board_rules_to_instrument(inst: Instrument, board_rules: Any) -> Inst
     )
 
 
+def _resolve_live_instrument_specs(
+    instruments: Sequence[Instrument],
+    *,
+    market_rules: MarketRulesConfig,
+    broker_profile: Optional[BrokerProfile] = None,
+    timezone: Optional[str] = None,
+) -> Dict[str, InstrumentSpec]:
+    """按与回测相同的解析器解析实盘标的规格; 解析失败直接抛错."""
+    resolver = InstrumentRuleResolver(
+        market_rules=market_rules,
+        broker_profile=broker_profile,
+        price_limit_table=market_rules.price_limit_table,
+        timezone=timezone,
+    )
+    specs: Dict[str, InstrumentSpec] = {}
+    for inst in instruments or []:
+        symbol = str(inst.symbol)
+        specs[symbol] = resolver.resolve(
+            symbol,
+            getattr(inst, "asset_type", UNSET),
+            market=_explicit_or_unset(getattr(inst, "market", None)),
+            board=_explicit_or_unset(getattr(inst, "board", None)),
+            tick_size=_explicit_or_unset(getattr(inst, "tick_size", None)),
+            lot_size=_explicit_or_unset(getattr(inst, "lot_size", None)),
+            multiplier=_explicit_or_unset(getattr(inst, "multiplier", None)),
+            margin_ratio=_explicit_or_unset(getattr(inst, "margin_ratio", None)),
+            min_quantity=_explicit_or_unset(getattr(inst, "min_quantity", None)),
+            quantity_step=_explicit_or_unset(getattr(inst, "quantity_step", None)),
+            sellable_after_days=_explicit_or_unset(
+                getattr(inst, "sellable_after_days", None)
+            ),
+            price_limit_pct=_explicit_or_unset(getattr(inst, "price_limit_pct", None)),
+            option_margin_model=_explicit_or_unset(
+                getattr(inst, "option_margin_model", None)
+            ),
+            option_type=_explicit_or_unset(getattr(inst, "option_type", None)),
+            strike_price=_explicit_or_unset(getattr(inst, "strike_price", None)),
+            expiry_date=_explicit_or_unset(getattr(inst, "expiry_date", None)),
+            underlying_symbol=_explicit_or_unset(
+                getattr(inst, "underlying_symbol", None)
+            ),
+            implied_volatility=_explicit_or_unset(
+                getattr(inst, "implied_volatility", None)
+            ),
+            reference_volatility=_explicit_or_unset(
+                getattr(inst, "reference_volatility", None)
+            ),
+            settlement_type=_explicit_or_unset(getattr(inst, "settlement_type", None)),
+            settlement_price=_explicit_or_unset(
+                getattr(inst, "settlement_price", None)
+            ),
+            contract_source=RuleSource.INSTRUMENT_OBJECT.value,
+            explicit_sellable_source=RuleSource.INSTRUMENT_OBJECT.value,
+        )
+    return specs
+
+
 def _instruments_to_snapshots(
-    instruments: List[Instrument],
-    board_rules: Any = None,
+    instruments: Sequence[Instrument],
+    *,
+    market_rules: Optional[MarketRulesConfig] = None,
+    broker_profile: Optional[BrokerProfile] = None,
     timezone: Optional[str] = None,
 ) -> Dict[str, InstrumentSnapshot]:
     """把 live 的 ``Instrument`` 列表转成策略侧可读的标的快照.
 
-    回测在 ``run_backtest`` 里把 ``InstrumentConfig`` 灌进
-    ``Strategy._set_instrument_snapshots``；live 此前完全没有这一步，
-    ``_instrument_snapshots`` 恒为空 dict，导致 ``get_instrument()`` /
-    ``get_instrument_field()`` 在实盘对**任何** symbol 都抛 KeyError。
-
-    覆盖范围受 live 入口形态限制: ``run_live`` 只接 ``Instrument``(Rust 对象)，
-    快照取自它可回读的 symbol/asset_type/multiplier/margin_ratio/tick_size/
-    lot_size/option_margin_model/option_type/strike_price/expiry_date/
-    underlying_symbol/implied_volatility/reference_volatility。
-    settlement_type/settlement_price/static_attrs 在实盘快照里仍为 None(或空
-    dict)——期权策略若依赖这几项，仍需自行传入。
+    与回测共用 ``InstrumentRuleResolver`` + ``instrument_snapshot_from_spec``：
+    未显式配置的标的同样按市场/板块/规则表解析 ``sellable_after_days``、
+    数量规则与期权元数据。
     """
-    from ..backtest.engine import (
-        _asset_type_to_upper_name,
-        _option_margin_model_to_upper_name,
-        _option_type_to_upper_name,
+    rules = market_rules or MarketRulesConfig()
+    specs = _resolve_live_instrument_specs(
+        instruments,
+        market_rules=rules,
+        broker_profile=broker_profile,
+        timezone=timezone,
     )
-    from ..trading_rules import resolve_instrument_rule
-
+    resolver = MarketRulesResolver(rules)
     snapshots: Dict[str, InstrumentSnapshot] = {}
-    for inst in instruments or []:
-        symbol = str(inst.symbol)
-        asset_type_name = _asset_type_to_upper_name(inst.asset_type)
-        trading_rule = resolve_instrument_rule(
-            symbol,
-            asset_type_name,
-            explicit=getattr(inst, "sellable_after_days", None),
-            market=getattr(inst, "market", None),
-            timezone=timezone,
-        )
-        min_quantity = getattr(inst, "min_quantity", None)
-        quantity_step = getattr(inst, "quantity_step", None)
-        sell_odd_lot_exempt = True
-        if board_rules is not None:
-            rule = board_rules.resolve_rule(symbol, None)
-            if rule is not None:
-                sell_odd_lot_exempt = bool(getattr(rule, "sell_odd_lot_exempt", True))
-                if min_quantity is None or quantity_step is None:
-                    # 规则只补 Instrument 上未显式设置的字段, 不改写 Instrument 本身
-                    if min_quantity is None:
-                        min_quantity = rule.min_quantity
-                    if quantity_step is None:
-                        quantity_step = rule.quantity_step
-        snapshots[symbol] = InstrumentSnapshot(
-            symbol=symbol,
-            asset_type=asset_type_name,
-            sellable_after_days=trading_rule.sellable_after_days,
-            multiplier=float(inst.multiplier),
-            margin_ratio=float(inst.margin_ratio),
-            tick_size=float(inst.tick_size),
-            lot_size=float(inst.lot_size),
-            min_quantity=min_quantity,
-            quantity_step=quantity_step,
-            option_margin_model=_option_margin_model_to_upper_name(
-                inst.option_margin_model
+    for symbol, spec in specs.items():
+        rule = resolver.resolve_rule(symbol, None)
+        snapshots[symbol] = instrument_snapshot_from_spec(
+            spec,
+            sell_odd_lot_exempt=(
+                bool(rule.sell_odd_lot_exempt) if rule is not None else True
             ),
-            option_type=_option_type_to_upper_name(inst.option_type),
-            strike_price=(
-                float(inst.strike_price) if inst.strike_price is not None else None
-            ),
-            expiry_date=inst.expiry_date,
-            underlying_symbol=inst.underlying_symbol,
-            implied_volatility=(
-                float(inst.implied_volatility)
-                if inst.implied_volatility is not None
-                else None
-            ),
-            reference_volatility=(
-                float(inst.reference_volatility)
-                if inst.reference_volatility is not None
-                else None
-            ),
-            sell_odd_lot_exempt=sell_odd_lot_exempt,
         )
     return snapshots
 
@@ -602,6 +625,8 @@ class LiveRunner:
         history_refresh_timeout: float = DEFAULT_PROVIDER_TIMEOUT_SECONDS,
         pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
         board_rules: Optional[Any] = None,
+        market_rules: Optional[MarketRulesConfig] = None,
+        broker_profile: Optional[Union[str, BrokerProfile]] = None,
         stop_flag: Optional[Any] = None,
         state_store: Optional[Any] = None,
     ):
@@ -692,6 +717,10 @@ class LiveRunner:
             时限(秒), 缺省 20。须为有限的正数, 否则抛 ``ValueError``。见 ``run_live``
         :param pre_trade_checks: 下单前检查(可调用对象的序列)。元素不可调用时抛
             ``TypeError``。见 ``run_live``
+        :param market_rules: 运行级市场规则配置(``MarketRulesConfig``), 与
+            ``run_backtest`` 同义; 传其他类型抛 ``TypeError``。见 ``run_live``
+        :param broker_profile: 券商成本/执行模板(``BrokerProfile`` 对象或内置
+            模板名)。未知名称抛 ``ValueError``。见 ``run_live``
         :param state_store: 策略状态变量的存储: 状态文件路径或带 ``load()`` /
             ``save(data)`` 的对象。其他取值抛 ``TypeError``。见 ``run_live``
         """
@@ -787,8 +816,22 @@ class LiveRunner:
         )
         # 下单前检查: 构造时校验(元素不可调用即报错), run() 里写到各策略实例上。
         self._pre_trade_checks = validate_pre_trade_checks(pre_trade_checks)
-        # 申报数量规则: 只用于策略快照取整与下单前预检, 不改写交给网关的 Instrument
-        self._board_rules = resolve_board_rules(board_rules)
+        if board_rules is not None:
+            raise TypeError(
+                "LiveRunner.board_rules 已删除：请改用 market_rules=MarketRulesConfig("
+                "state_provider=..., rule_tables=[CNStockRules()])"
+            )
+        if market_rules is None:
+            self._market_rules = MarketRulesConfig()
+        elif isinstance(market_rules, MarketRulesConfig):
+            self._market_rules = market_rules
+        else:
+            raise TypeError(
+                "market_rules must be a MarketRulesConfig instance, got "
+                f"{type(market_rules).__name__}"
+            )
+        self._broker_profile = resolve_broker_profile(broker_profile)
+        self._market_rules_resolver = MarketRulesResolver(self._market_rules)
         # 策略状态变量的存储: 构造时归一(类型错立即报错), run() 里挂到各策略实例上。
         self._state_store = resolve_state_store(state_store)
         self._state_session: Optional[LiveStateSession] = None
@@ -893,22 +936,22 @@ class LiveRunner:
         self.engine.add_data(self.feed)
         self.engine.set_cash(cash)
 
-        from ..trading_rules import resolve_instrument_rule
-
-        board_rules = getattr(self, "_board_rules", None)
+        market_rules = getattr(self, "_market_rules", None) or MarketRulesConfig()
+        market_rule_resolver = MarketRulesResolver(market_rules)
+        live_specs = _resolve_live_instrument_specs(
+            self.instruments,
+            market_rules=market_rules,
+            broker_profile=getattr(self, "_broker_profile", None),
+            timezone=self._session_timezone(),
+        )
         for instrument in self.instruments:
-            if board_rules is not None:
-                instrument = _apply_board_rules_to_instrument(instrument, board_rules)
-            rule = resolve_instrument_rule(
-                str(instrument.symbol),
-                getattr(instrument, "asset_type", "STOCK"),
-                explicit=getattr(instrument, "sellable_after_days", None),
-                market=getattr(instrument, "market", None),
-                timezone=self._session_timezone(),
+            symbol = str(instrument.symbol)
+            instrument = _apply_market_rules_to_instrument(
+                instrument, market_rule_resolver
             )
             if hasattr(instrument, "with_sellable_after_days"):
                 instrument = instrument.with_sellable_after_days(
-                    rule.sellable_after_days
+                    live_specs[symbol].trading.sellable_after_days
                 )
             self.engine.add_instrument(instrument)
 
@@ -1893,16 +1936,19 @@ class LiveRunner:
         strategy_targets = [strategy_instance, *slot_strategy_instances.values()]
         self._install_subscription_forwarder(strategy_targets)
         # getattr 兜底与同方法内 trading_mode 一致: 允许绕过 __init__ 的调用方。
+        market_rules = getattr(self, "_market_rules", None) or MarketRulesConfig()
+        market_rule_resolver = MarketRulesResolver(market_rules)
         instrument_snapshots = _instruments_to_snapshots(
             getattr(self, "instruments", None) or [],
-            getattr(self, "_board_rules", None),
-            self._session_timezone(),
+            market_rules=market_rules,
+            broker_profile=getattr(self, "_broker_profile", None),
+            timezone=self._session_timezone(),
         )
-        board_rules = getattr(self, "_board_rules", None)
         for target in strategy_targets:
             target._set_instrument_snapshots(instrument_snapshots)
-            # 当日交易状态(停牌等)按行情时间动态解析, 实盘预检读取该规则对象
-            target._market_rules_resolver = board_rules
+            # 当日交易状态(停牌等)按行情时间动态解析, 实盘预检读取该解析器
+            target._market_rules_resolver = market_rule_resolver
+            target._market_rules_config = market_rules
         if self.context:
             for target in strategy_targets:
                 if hasattr(target, "_context"):

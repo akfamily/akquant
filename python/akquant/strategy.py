@@ -480,10 +480,6 @@ class Strategy:
     # run_backtest / run_from_checkpoint 写 True: schedule_* 拿不到交易日列表时据此
     # 报错, 而不是落到实盘的逐次登记(单独构造的实例不受影响)。
     _framework_in_backtest: bool
-    # 本次运行的申报规则对象(run_backtest / run_live / run_from_checkpoint 的
-    # board_rules): 预检时按行情时间解析当日交易状态(停牌等). 不入存档.
-    # 已废弃: 保留到 Task 9 实盘迁移完成.
-    _board_rules_resolver: Any = None
     # 本次运行生效的 MarketRulesResolver / MarketRulesConfig (不入存档).
     _market_rules_resolver: Any = None
     _market_rules_config: Any = None
@@ -1564,14 +1560,6 @@ class Strategy:
         return _format_time_impl(self, timestamp, fmt)
 
     @property
-    def board_rules(self) -> Any:
-        """本次运行生效的申报数量 / 交易状态规则对象（已废弃别名）.
-
-        已废弃：改用 :attr:`market_rules_resolver`；保留到 Task 9 迁移完成.
-        """
-        return self._board_rules_resolver
-
-    @property
     def market_rules(self) -> Any:
         """本次运行生效的运行级市场规则配置 (``MarketRulesConfig``)."""
         return self._market_rules_config
@@ -1579,9 +1567,7 @@ class Strategy:
     @property
     def market_rules_resolver(self) -> Any:
         """本次运行生效的每日状态与数量规则解析器."""
-        if self._market_rules_resolver is not None:
-            return self._market_rules_resolver
-        return self._board_rules_resolver
+        return self._market_rules_resolver
 
     @property
     def now(self) -> Optional[pd.Timestamp]:

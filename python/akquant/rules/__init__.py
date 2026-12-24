@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from ..order_rules import MarketRulesResolver
 from .config import (
     BUILTIN_BROKER_PROFILES,
     BrokerProfile,
@@ -70,6 +71,7 @@ __all__ = [
     "InstrumentRuleResolver",
     "InstrumentSpec",
     "MarketRulesConfig",
+    "MarketRulesResolver",
     "OptionsFeeRule",
     "PRODUCT_PRESETS",
     "PriceLimitRule",

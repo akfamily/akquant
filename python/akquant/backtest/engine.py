@@ -9160,7 +9160,6 @@ def run_from_checkpoint(
     merged_instrument_snapshots.update(warm_start_instrument_snapshots)
     for current_strategy in all_strategy_instances:
         current_strategy._set_instrument_snapshots(merged_instrument_snapshots)
-        current_strategy._board_rules_resolver = resume_market_rule_resolver
         current_strategy._market_rules_resolver = resume_market_rule_resolver
         current_strategy._market_rules_config = resume_market_rules
 
