@@ -148,3 +148,14 @@ def test_removed_china_options_kwarg_raises_type_error() -> None:
             strategy_config=StrategyConfig(),
             china_options=object(),  # type: ignore[call-arg]
         )
+
+
+def test_options_rules_coerces_prefix_list_and_normalizes_prefix() -> None:
+    """前缀规整大小写/空白, 列表转为不可变 tuple 并校验元素类型."""
+    rule = OptionsFeeRule(symbol_prefix="  rb ", commission_per_contract=1.0)
+    assert rule.symbol_prefix == "RB"
+    rules = CNOptionsRules(fee_by_symbol_prefix=[rule])  # type: ignore[arg-type]
+    assert isinstance(rules.fee_by_symbol_prefix, tuple)
+    assert rules == CNOptionsRules(fee_by_symbol_prefix=(rule,))
+    with pytest.raises(TypeError, match="must be OptionsFeeRule"):
+        CNOptionsRules(fee_by_symbol_prefix=(object(),))  # type: ignore[arg-type]

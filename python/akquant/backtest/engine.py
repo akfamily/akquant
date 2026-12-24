@@ -3623,6 +3623,7 @@ def _apply_option_fee_rules(
                 extra=_build_backtest_log_extra(
                     phase="risk",
                     strategy_id=log_strategy_id,
+                    slot=log_strategy_id,
                 ),
             )
             break

@@ -125,6 +125,7 @@ if __name__ == "__main__":
         strike_price=3800.0,  # 行权价
         underlying_symbol="RB2310",  # 标的期货合约（期权必填）
         multiplier=10.0,  # 1张期权对应1手期货 (10吨)
+        # 期权买方不收保证金，卖方由引擎按保证金模型自动计算，无需显式写 margin_ratio
     )
 
     from akquant import (

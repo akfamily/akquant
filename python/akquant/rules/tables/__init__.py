@@ -9,7 +9,7 @@ from .cn_futures import (
     FuturesInstrumentTemplate,
     FuturesValidationRule,
 )
-from .cn_options import CNOptionsRules, OptionsFeeRule
+from .cn_options import CN_OPTIONS_RULES_VERSION, CNOptionsRules, OptionsFeeRule
 from .cn_stock import (
     CNStockPriceLimitTable,
     CNStockRules,
@@ -35,6 +35,7 @@ def rule_table_from_dict(payload: Mapping[str, Any]) -> Any:
 
 __all__ = [
     "CN_FUTURES_RULES_VERSION",
+    "CN_OPTIONS_RULES_VERSION",
     "CNFuturesRules",
     "CNOptionsRules",
     "CNStockPriceLimitTable",

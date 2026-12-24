@@ -87,12 +87,22 @@ class CNOptionsRules:
 
     def __post_init__(self) -> None:
         """校验非负费率与前缀唯一."""
+        object.__setattr__(
+            self,
+            "fee_by_symbol_prefix",
+            tuple(self.fee_by_symbol_prefix),
+        )
         _check_non_negative("commission_per_contract", self.commission_per_contract)
         _check_non_negative("exchange_fee_per_contract", self.exchange_fee_per_contract)
         _check_non_negative("clearing_fee_per_contract", self.clearing_fee_per_contract)
         _check_non_negative("exercise_fee_per_contract", self.exercise_fee_per_contract)
         seen: Dict[str, int] = {}
         for idx, rule in enumerate(self.fee_by_symbol_prefix):
+            if not isinstance(rule, OptionsFeeRule):
+                raise TypeError(
+                    f"fee_by_symbol_prefix[{idx}] must be OptionsFeeRule, "
+                    f"got {type(rule).__name__}"
+                )
             if rule.symbol_prefix in seen:
                 raise ValueError(
                     f"fee_by_symbol_prefix[{idx}] duplicates symbol_prefix "
