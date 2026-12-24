@@ -137,6 +137,7 @@ class MyStrategy(Strategy):
 Tick 校验默认开启，总开关是 `MarketRulesConfig.enforce_tick_size`；设为 `False` 时全局关闭。关闭粒度：
 
 - 运行级 `MarketRulesConfig.enforce_tick_size=False`：立即关闭所有品种的 tick 校验；全局关闭时品种级开关不能单独打开；
+- 运行级 `MarketRulesConfig(enforce_lot_size=False)`：全局关闭数量（整手）校验，股票同样生效；
 - 期货前缀规则 `FuturesValidationRule(enforce_tick_size=False)`（`CNFuturesRules.validation_by_symbol_prefix`）：按品种前缀关闭（`CNFuturesRules.enforce_tick_size` 作为表级默认，同样受总开关约束）；
 - 品种级 `InstrumentConfig.enforce_tick_size=False`（或预构建 `Instrument(enforce_tick_size=False)`）：解析后随 `Instrument` 下发到撮合层，回测、续跑与实盘 paper 撮合同样按品种生效；全局开启时显式关闭该品种即不校验 tick。`enforce_lot_size` / `enforce_price_limit` 的品种级开关同理；其中显式 `enforce_price_limit=False` 还会抑制涨跌停推导与缺列处理，见 [Runtime Config 指南](runtime_config.md)。
 
@@ -165,7 +166,7 @@ market_rules = MarketRulesConfig(
 )
 ```
 
-本地 paper / replay 撮合读取品种级校验开关（见上）；真实柜台报单前的网关校验 `_validate_price_tick` 目前没有单独的关闭开关，只有在标的未登记或 `tick_size <= 0` 时才会跳过校验。
+本地 paper / replay 撮合读取品种级校验开关（见上）；真实柜台报单前的网关校验 `_validate_price_tick` 目前没有单独的关闭开关，只有在标的未登记、`tick_size <= 0`，或资产类型不是 `STOCK` / `FUND` 时才会跳过校验。
 
 **不建议关闭**，因为：
 

@@ -65,6 +65,7 @@ or set `InstrumentConfig.price_limit_pct` explicitly to model convertible-bond l
 Tick validation is on by default; the master switch is `MarketRulesConfig.enforce_tick_size`. Setting it to `False` disables validation globally. Granularity:
 
 - Run-level `MarketRulesConfig.enforce_tick_size=False`: immediately disables tick validation for every instrument; per-instrument switches cannot turn it back on;
+- Run-level `MarketRulesConfig(enforce_lot_size=False)`: disables quantity (whole-lot) validation globally, including for stocks;
 - Futures prefix rule `FuturesValidationRule(enforce_tick_size=False)` (`CNFuturesRules.validation_by_symbol_prefix`): disables validation per product prefix (`CNFuturesRules.enforce_tick_size` is a table-level default, bounded by the master switch too);
 - Per-instrument `InstrumentConfig.enforce_tick_size=False` (or a prebuilt `Instrument(enforce_tick_size=False)`): written onto the `Instrument` and enforced per instrument in the matching layer for backtests, checkpoint resume and live paper matching; with the global switch on, disabling it for an instrument skips tick validation for that instrument. The same applies to per-instrument `enforce_lot_size` / `enforce_price_limit`; explicit `enforce_price_limit=False` also suppresses price-limit derivation and missing-column handling (see the [Runtime Config Guide](runtime_config.md)).
 
@@ -93,4 +94,4 @@ market_rules = MarketRulesConfig(
 )
 ```
 
-Not recommended: the broker or exchange will reject the order later, where it is more expensive to diagnose. Local paper / replay matching reads the per-instrument switches described above; the broker-side gateway check `_validate_price_tick` still has no separate off switch and only skips when the instrument is unregistered or `tick_size <= 0`.
+Not recommended: the broker or exchange will reject the order later, where it is more expensive to diagnose. Local paper / replay matching reads the per-instrument switches described above; the broker-side gateway check `_validate_price_tick` still has no separate off switch and only skips when the instrument is unregistered, `tick_size <= 0`, or the asset type is not `STOCK` / `FUND`.
