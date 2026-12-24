@@ -65,7 +65,7 @@ def test_zero_price_limit_disables_validation() -> None:
 
 
 def test_unknown_board_has_no_price_limit() -> None:
-    """规则表无匹配板块时不设置涨跌停比例."""
+    """规则表无匹配板块时不设置涨跌停比例，但行情列仍可拦截."""
     spec = resolve_instrument_spec(
         "510300.SH",
         "FUND",
@@ -75,6 +75,7 @@ def test_unknown_board_has_no_price_limit() -> None:
     )
     assert spec.identity.board == "fund"
     assert spec.trading.price_limit_pct is None
+    assert spec.trading.validation.price_limit is True
     assert spec.sources["price_limit_pct"] == "none"
 
 

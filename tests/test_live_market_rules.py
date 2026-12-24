@@ -225,3 +225,49 @@ def test_live_broker_profile_resolves_cost_and_execution() -> None:
     _run(strategy, "600000.SH", broker_profile="cn_stock_standard")
     order = next(iter(strategy.orders.values()))
     assert str(order.status).lower().endswith("filled")
+
+
+def test_live_paper_applies_per_instrument_validation_flags() -> None:
+    """实盘 paper 注册的标的带解析后的校验开关与板块."""
+    from akquant.live._runner import _resolve_live_instrument_specs
+    from akquant.rules import InstrumentSpec
+
+    inst = _instrument("688001.SH")
+    specs = _resolve_live_instrument_specs(
+        [inst],
+        market_rules=MarketRulesConfig(),
+        timezone="Asia/Shanghai",
+    )
+    assert isinstance(specs["688001.SH"], InstrumentSpec)
+    strategy = _FirstBarOrder(100)
+    _run(strategy, "688001.SH", market_rules=MarketRulesConfig())
+    order = next(iter(strategy.orders.values()))
+    assert str(order.status).lower().endswith("filled"), (
+        order.status,
+        order.reject_reason,
+    )
+
+
+def test_live_paper_applies_run_level_tick_validation_off_to_instrument() -> None:
+    """实盘 paper 注册的标的带解析后的校验开关: 运行级关闭 tick 校验后放行."""
+
+    class _MisalignedBuy(_FirstBarOrder):
+        def on_bar(self, bar: Bar) -> None:
+            if getattr(self, "_sent", False):
+                return
+            self._sent = True
+            self.buy(bar.symbol, 100, price=10.005)
+
+    rejected = _MisalignedBuy(100)
+    _run(rejected, "600000.SH")
+    rejected_order = next(iter(rejected.orders.values()))
+    assert str(rejected_order.status).lower().endswith("rejected")
+    assert "tick size" in str(rejected_order.reject_reason or "")
+
+    filled = _MisalignedBuy(100)
+    _run(filled, "600000.SH", market_rules=MarketRulesConfig(enforce_tick_size=False))
+    filled_order = next(iter(filled.orders.values()))
+    assert str(filled_order.status).lower().endswith("filled"), (
+        filled_order.status,
+        filled_order.reject_reason,
+    )

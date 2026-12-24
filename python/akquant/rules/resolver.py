@@ -341,10 +341,12 @@ def resolve_instrument_spec(
     }
 
     futures_template = None
+    futures_table = None
     if market_rules is not None and asset == "FUTURES":
         for table in market_rules.rule_tables:
             match = getattr(table, "match_template", None)
             if callable(match):
+                futures_table = table
                 futures_template = match(symbol)
                 if futures_template is not None:
                     break
@@ -601,23 +603,34 @@ def resolve_instrument_spec(
     global_pl = market_rules.enforce_price_limit if market_rules is not None else True
     template_tick = getattr(futures_template, "enforce_tick_size", None)
     template_lot = getattr(futures_template, "enforce_lot_size", None)
-    inst_tick = _first_set(enforce_tick_size, template_tick, True)
-    inst_lot = _first_set(enforce_lot_size, template_lot, True)
+    table_tick = (
+        getattr(futures_table, "enforce_tick_size", None)
+        if futures_table is not None
+        else None
+    )
+    table_lot = (
+        getattr(futures_table, "enforce_lot_size", None)
+        if futures_table is not None
+        else None
+    )
+    inst_tick = _first_set(enforce_tick_size, template_tick, table_tick, True)
+    inst_lot = _first_set(enforce_lot_size, template_lot, table_lot, True)
     inst_pl = _first_set(enforce_price_limit, True, True)
+    price_limit_disabled = pct is not None and pct <= 0
     validation = ValidationFlags(
         tick_size=bool(global_tick and inst_tick),
         lot_size=bool(global_lot and inst_lot),
-        price_limit=bool(global_pl and inst_pl and pct is not None and pct > 0),
+        price_limit=bool(global_pl and inst_pl and not price_limit_disabled),
     )
     sources["enforce_tick_size"] = _validation_source(
         enforce_tick_size,
-        template_value=template_tick,
+        template_value=template_tick if template_tick is not None else table_tick,
         market_rules=market_rules,
         explicit_source=contract_source,
     )
     sources["enforce_lot_size"] = _validation_source(
         enforce_lot_size,
-        template_value=template_lot,
+        template_value=template_lot if template_lot is not None else table_lot,
         market_rules=market_rules,
         explicit_source=contract_source,
     )

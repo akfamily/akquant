@@ -4426,9 +4426,6 @@ def test_analyzer_manager_never_propagates_plugin_errors() -> None:
 
 def test_run_backtest_china_futures_validation_prefix_override() -> None:
     """Prefix validation config should override default futures lot validation."""
-    probe = akquant.Engine()
-    if not hasattr(probe, "set_futures_validation_options_by_prefix"):
-        pytest.skip("Engine binary does not expose futures prefix validation methods")
 
     class FractionalFuturesBuyStrategy(akquant.Strategy):
         def __init__(self) -> None:

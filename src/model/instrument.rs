@@ -465,6 +465,29 @@ impl Instrument {
         cloned
     }
 
+    /// 返回带已解析校验开关与板块的副本(不修改原对象).
+    ///
+    /// ``board`` 与构造函数同样归一化: 去除首尾空白并转小写, 空串视为 ``None``。
+    pub fn with_validation_flags(
+        &self,
+        tick_size: bool,
+        lot_size: bool,
+        price_limit: bool,
+        board: Option<String>,
+    ) -> Instrument {
+        let mut cloned = self.clone();
+        cloned.core.validation = ValidationFlags {
+            tick_size,
+            lot_size,
+            price_limit,
+        };
+        cloned.core.board = board.and_then(|raw| {
+            let normalized = raw.trim().to_ascii_lowercase();
+            (!normalized.is_empty()).then_some(normalized)
+        });
+        cloned
+    }
+
     #[getter]
     pub fn get_multiplier(&self) -> f64 {
         decimal_to_f64_nearest(self.multiplier()).unwrap_or(1.0)
@@ -941,6 +964,23 @@ mod tests {
         futures.core.sellable_after_days = None;
         let same = futures.with_sellable_after_days(1);
         assert_eq!(same.sellable_after_days(), 0);
+    }
+
+    #[test]
+    fn test_with_validation_flags_sets_flags_and_normalizes_board() {
+        let stock = stock_instrument(Decimal::new(100, 0), None, None);
+        let resolved =
+            stock.with_validation_flags(false, true, false, Some(" STAR ".to_string()));
+        assert!(!resolved.validation().tick_size);
+        assert!(resolved.validation().lot_size);
+        assert!(!resolved.validation().price_limit);
+        assert_eq!(resolved.board(), Some("star"));
+        // 原对象不受影响
+        assert!(stock.validation().tick_size);
+        assert_eq!(stock.board(), None);
+        // 空白板块视为 None
+        let blank = stock.with_validation_flags(true, true, true, Some("   ".to_string()));
+        assert_eq!(blank.board(), None);
     }
 
     fn stock_instrument(

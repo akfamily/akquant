@@ -1631,6 +1631,13 @@ class Instrument:
         enforce_price_limit: typing.Optional[bool] = ...,
     ) -> "Instrument": ...
     def with_sellable_after_days(self, sellable_after_days: int) -> "Instrument": ...
+    def with_validation_flags(
+        self,
+        tick_size: bool,
+        lot_size: bool,
+        price_limit: bool,
+        board: typing.Optional[str],
+    ) -> "Instrument": ...
 
 class LiveTradeStats:
     r"""

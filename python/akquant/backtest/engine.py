@@ -2545,50 +2545,11 @@ def _resolver_defaults(
     }
 
 
-_VALIDATION_SOURCE_FIELDS = (
-    ("enforce_tick_size", "tick_size", "enforce_tick_size"),
-    ("enforce_lot_size", "lot_size", "enforce_lot_size"),
-    ("enforce_price_limit", "price_limit", "enforce_price_limit"),
-)
-
-
-def _warn_per_instrument_validation_noop(
-    market_rules: MarketRulesConfig,
-    specs: Mapping[str, InstrumentSpec],
-    logger: logging.Logger,
-) -> None:
-    """品种级显式关闭的校验开关本期不会下发撮合，显式告警避免审计误导."""
-    disabled: Dict[str, List[str]] = {}
-    for source_key, flag_attr, label in _VALIDATION_SOURCE_FIELDS:
-        if not getattr(market_rules, source_key):
-            continue
-        symbols = [
-            str(sym)
-            for sym, spec in sorted(specs.items())
-            if spec.sources.get(source_key) in _EXPLICIT_INSTRUMENT_SOURCES
-            and spec.explicit_switches.get(flag_attr) is False
-        ]
-        if symbols:
-            disabled[label] = symbols
-    if not disabled:
-        return
-    details = "; ".join(
-        f"{label}: {', '.join(symbols)}" for label, symbols in disabled.items()
-    )
-    logger.warning(
-        "品种级校验开关（%s）已显式关闭：本期撮合层仍按运行级 "
-        "MarketRulesConfig.enforce_* 开关执行；其中涨跌停关闭已用于规则推导与缺列"
-        "处理，其余品种级关闭将在第三期由 Rust 按品种下发后生效",
-        details,
-    )
-
-
 def _apply_market_rules_config(
     engine: Any, market_rules: Optional[MarketRulesConfig]
 ) -> None:
     """把运行级市场规则开关下发给引擎(run_backtest 与续跑共用)."""
     rules = market_rules or MarketRulesConfig()
-    engine.set_stock_validation_options(bool(rules.enforce_tick_size))
     engine.set_stock_price_limit_options(
         bool(rules.enforce_price_limit),
         rules.price_limit_mode,
@@ -2767,8 +2728,7 @@ def _apply_checkpoint_spec(
                     price_limit=bool(
                         not cp_explicit_price_off
                         and market_rules.enforce_price_limit
-                        and cp_pct is not None
-                        and cp_pct > 0
+                        and not (cp_pct is not None and cp_pct <= 0)
                     ),
                 ),
             ),
@@ -2855,7 +2815,7 @@ def _apply_checkpoint_spec(
             switches["price_limit"] = False
         if "price_limit_pct" in trading_updates or cp_explicit_pl_off:
             price_flag = bool(
-                not explicit_pl_off and new_pct is not None and new_pct > 0
+                not explicit_pl_off and not (new_pct is not None and new_pct <= 0)
             )
         else:
             price_flag = validation.price_limit
@@ -2900,8 +2860,7 @@ def _apply_checkpoint_spec(
                 price_limit=bool(
                     market_rules.enforce_price_limit
                     and merged_validation.price_limit
-                    and merged_pct is not None
-                    and merged_pct > 0
+                    and not (merged_pct is not None and merged_pct <= 0)
                 ),
             ),
         ),
@@ -3890,47 +3849,12 @@ def _apply_futures_rules_config(
     has_futures_instruments: bool,
     logger: logging.Logger,
 ) -> None:
-    """把期货规则表的校验开关与前缀校验/费率下发给引擎(run_backtest 与续跑共用).
+    """把期货规则表的费率规则下发给引擎(run_backtest 与续跑共用).
 
-    前缀规则在引擎侧是覆盖默认值而非 AND；运行级 ``MarketRulesConfig.enforce_*``
-    关闭时, 品种级前缀开关不能单独打开, 因此下发前先与运行级开关做 AND 掩码。
-    ``CNFuturesRules.enforce_*`` 属于规则表默认值, 前缀规则可按旧语义覆盖它。
+    校验开关已按品种折入 ``Instrument.validation``，不再在此下发。
     """
     if futures_rules is None or not has_futures_instruments:
         return
-    if hasattr(engine, "set_futures_validation_options"):
-        cast(Any, engine).set_futures_validation_options(
-            bool(market_rules.enforce_tick_size and futures_rules.enforce_tick_size),
-            bool(market_rules.enforce_lot_size and futures_rules.enforce_lot_size),
-        )
-    else:
-        logger.warning(
-            "set_futures_validation_options is not available in current engine binary"
-        )
-    for prefix, (
-        tick_opt,
-        lot_opt,
-    ) in futures_rules.validation_rules_by_prefix().items():
-        masked_tick = (
-            bool(tick_opt) and bool(market_rules.enforce_tick_size)
-            if tick_opt is not None
-            else None
-        )
-        masked_lot = (
-            bool(lot_opt) and bool(market_rules.enforce_lot_size)
-            if lot_opt is not None
-            else None
-        )
-        if hasattr(engine, "set_futures_validation_options_by_prefix"):
-            cast(Any, engine).set_futures_validation_options_by_prefix(
-                prefix, masked_tick, masked_lot
-            )
-        else:
-            logger.warning(
-                "set_futures_validation_options_by_prefix is not available "
-                "in current engine binary"
-            )
-            break
     for prefix, commission_rate_value in futures_rules.fee_rules_by_prefix().items():
         if hasattr(engine, "set_futures_fee_rules_by_prefix"):
             cast(Any, engine).set_futures_fee_rules_by_prefix(
@@ -6907,8 +6831,7 @@ def run_backtest(
             stream_mode,
         )
 
-    # 市场规则开关须在注册自定义撮合器之前下发: set_stock_validation_options
-    # 会重建 Stock/Fund 撮合器, 若在其后调用会覆盖用户的自定义撮合器。
+    # 市场规则开关在注册自定义撮合器之前下发(与既有顺序保持一致)。
     _apply_market_rules_config(engine, resolved_market_rules)
 
     # Register Custom Matchers
@@ -7317,6 +7240,13 @@ def run_backtest(
                 resolved_prebuilt = prebuilt.with_sellable_after_days(
                     prebuilt_spec.trading.sellable_after_days
                 )
+            if hasattr(resolved_prebuilt, "with_validation_flags"):
+                resolved_prebuilt = resolved_prebuilt.with_validation_flags(
+                    prebuilt_spec.trading.validation.tick_size,
+                    prebuilt_spec.trading.validation.lot_size,
+                    prebuilt_spec.trading.validation.price_limit,
+                    prebuilt_spec.identity.board,
+                )
             engine.add_instrument(resolved_prebuilt)
             instrument_snapshots[sym] = instrument_snapshot_from_spec(
                 prebuilt_spec,
@@ -7481,6 +7411,10 @@ def run_backtest(
             p_sellable_after_days,
             min_quantity=p_min_quantity,
             quantity_step=p_quantity_step,
+            board=spec.identity.board,
+            enforce_tick_size=spec.trading.validation.tick_size,
+            enforce_lot_size=spec.trading.validation.lot_size,
+            enforce_price_limit=spec.trading.validation.price_limit,
         )
         engine.add_instrument(instr)
         instrument_snapshots[sym] = instrument_snapshot_from_spec(
@@ -7498,9 +7432,6 @@ def run_backtest(
             resolved_market_rules.limit_up_key,
             resolved_market_rules.limit_down_key,
         ),
-    )
-    _warn_per_instrument_validation_noop(
-        resolved_market_rules, instrument_specs, logger
     )
     _apply_instrument_overrides(
         engine, all_strategy_instances, instrument_specs, logger
@@ -9349,6 +9280,13 @@ def run_from_checkpoint(
                 resolved_prebuilt = prebuilt.with_sellable_after_days(
                     merged_spec.trading.sellable_after_days
                 )
+            if hasattr(resolved_prebuilt, "with_validation_flags"):
+                resolved_prebuilt = resolved_prebuilt.with_validation_flags(
+                    merged_spec.trading.validation.tick_size,
+                    merged_spec.trading.validation.lot_size,
+                    merged_spec.trading.validation.price_limit,
+                    merged_spec.identity.board,
+                )
             engine.add_instrument(resolved_prebuilt)
             warm_start_instrument_snapshots[sym] = instrument_snapshot_from_spec(
                 merged_spec,
@@ -9521,6 +9459,10 @@ def run_from_checkpoint(
             min_quantity=p_min_quantity,
             quantity_step=p_quantity_step,
             market=spec.identity.market,
+            board=spec.identity.board,
+            enforce_tick_size=spec.trading.validation.tick_size,
+            enforce_lot_size=spec.trading.validation.lot_size,
+            enforce_price_limit=spec.trading.validation.price_limit,
         )
         engine.add_instrument(instr)
         warm_start_instrument_snapshots[sym] = instrument_snapshot_from_spec(
@@ -9542,8 +9484,6 @@ def run_from_checkpoint(
             resume_market_rules.limit_down_key,
         ),
     )
-    _warn_per_instrument_validation_noop(resume_market_rules, instrument_specs, logger)
-
     merged_instrument_snapshots = dict(existing_instrument_snapshots)
     merged_instrument_snapshots.update(warm_start_instrument_snapshots)
     for current_strategy in all_strategy_instances:

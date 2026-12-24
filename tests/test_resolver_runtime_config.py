@@ -1,7 +1,7 @@
 from datetime import date
 
 import pytest
-from akquant import InstrumentConfig
+from akquant import CNFuturesRules, InstrumentConfig
 from akquant.rules import (
     BUILTIN_BROKER_PROFILES,
     BrokerProfile,
@@ -141,6 +141,21 @@ def test_price_limit_zero_disables_validation() -> None:
     spec = resolve_instrument_spec("600000.SH", "STOCK", price_limit_pct=0)
     assert spec.trading.price_limit_pct == 0.0
     assert spec.trading.validation.price_limit is False
+
+
+def test_missing_price_limit_pct_keeps_price_limit_validation_enabled() -> None:
+    """无内置涨跌停比例(如基金)时仍允许按行情列拦截."""
+    spec = resolve_instrument_spec("510300.SH", "FUND", market="CN")
+    assert spec.trading.price_limit_pct is None
+    assert spec.trading.validation.price_limit is True
+
+
+def test_futures_table_level_enforce_tick_size_false_disables_validation() -> None:
+    """CNFuturesRules 表级 enforce_tick_size=False 折入品种解析结果."""
+    rules = MarketRulesConfig(rule_tables=(CNFuturesRules(enforce_tick_size=False),))
+    spec = resolve_instrument_spec("RB2401", "FUTURES", market_rules=rules)
+    assert spec.trading.validation.tick_size is False
+    assert spec.sources["enforce_tick_size"] == "rule_table"
 
 
 def test_state_margin_ratio_overrides_default_but_not_explicit() -> None:

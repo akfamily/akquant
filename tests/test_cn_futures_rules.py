@@ -364,3 +364,25 @@ def test_run_level_enable_tick_size_rejects_misaligned_price() -> None:
     assert any("tick size" in reason for reason in reject_reasons)
     spec = result.resolved_config["instrument_rules"]["instruments"]["RB2401"]
     assert spec["trading"]["validation"]["tick_size"] is True
+
+
+def test_table_level_disable_tick_size_applies_without_prefix_rule() -> None:
+    """表级 enforce_tick_size=False 不依赖前缀校验也能放行非 tick 价格."""
+    rules = MarketRulesConfig(
+        rule_tables=(
+            CNFuturesRules(
+                enforce_tick_size=False,
+                instrument_templates_by_symbol_prefix=(
+                    FuturesInstrumentTemplate(
+                        symbol_prefix="RB",
+                        multiplier=10.0,
+                        tick_size=1.0,
+                    ),
+                ),
+            ),
+        )
+    )
+    result = _run_futures_limit(rules, price=4000.5)
+    assert not result.executions_df.empty
+    spec = result.resolved_config["instrument_rules"]["instruments"]["RB2401"]
+    assert spec["trading"]["validation"]["tick_size"] is False

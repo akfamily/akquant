@@ -324,24 +324,13 @@ def _explicit_or_unset(value: Any) -> Any:
 
 
 def _apply_market_rules_to_instrument(
-    inst: Instrument, resolver: MarketRulesResolver
+    inst: Instrument, spec: InstrumentSpec
 ) -> Instrument:
-    """给引擎用的标的副本补上解析后的数量规则(不改调用方传入的 Instrument).
+    """给引擎用的标的副本补上解析后的数量规则与校验开关(不改调用方传入的 Instrument).
 
-    replay/paper 的本地撮合由引擎按 Instrument 校验数量; 规则只补未显式设置的
-    ``min_quantity`` / ``quantity_step``, 其余字段原样复制。
+    replay/paper 的本地撮合由引擎按 Instrument 校验数量与价格; 解析后的
+    ``min_quantity`` / ``quantity_step``、板块与校验开关写入副本, 其余字段原样复制。
     """
-    min_quantity = getattr(inst, "min_quantity", None)
-    quantity_step = getattr(inst, "quantity_step", None)
-    if min_quantity is not None and quantity_step is not None:
-        return inst
-    rule = resolver.resolve_rule(str(inst.symbol), None)
-    if rule is None:
-        return inst
-    if min_quantity is None:
-        min_quantity = rule.min_quantity
-    if quantity_step is None:
-        quantity_step = rule.quantity_step
     return Instrument(
         symbol=str(inst.symbol),
         asset_type=inst.asset_type,
@@ -359,9 +348,13 @@ def _apply_market_rules_to_instrument(
         implied_volatility=getattr(inst, "implied_volatility", None),
         reference_volatility=getattr(inst, "reference_volatility", None),
         sellable_after_days=getattr(inst, "sellable_after_days", None),
-        min_quantity=min_quantity,
-        quantity_step=quantity_step,
+        min_quantity=spec.contract.min_quantity,
+        quantity_step=spec.contract.quantity_step,
         market=getattr(inst, "market", None),
+        board=spec.identity.board,
+        enforce_tick_size=spec.trading.validation.tick_size,
+        enforce_lot_size=spec.trading.validation.lot_size,
+        enforce_price_limit=spec.trading.validation.price_limit,
     )
 
 
@@ -937,7 +930,17 @@ class LiveRunner:
         self.engine.set_cash(cash)
 
         market_rules = getattr(self, "_market_rules", None) or MarketRulesConfig()
-        market_rule_resolver = MarketRulesResolver(market_rules)
+        if hasattr(self.engine, "set_stock_price_limit_options"):
+            self.engine.set_stock_price_limit_options(
+                bool(market_rules.enforce_price_limit),
+                market_rules.price_limit_mode,
+                market_rules.limit_up_key,
+                market_rules.limit_down_key,
+            )
+        if market_rules.slippage_price_bounds == "bar_hl" and hasattr(
+            self.engine, "set_stock_slippage_price_bounds"
+        ):
+            self.engine.set_stock_slippage_price_bounds(True)
         live_specs = _resolve_live_instrument_specs(
             self.instruments,
             market_rules=market_rules,
@@ -947,7 +950,7 @@ class LiveRunner:
         for instrument in self.instruments:
             symbol = str(instrument.symbol)
             instrument = _apply_market_rules_to_instrument(
-                instrument, market_rule_resolver
+                instrument, live_specs[symbol]
             )
             if hasattr(instrument, "with_sellable_after_days"):
                 instrument = instrument.with_sellable_after_days(

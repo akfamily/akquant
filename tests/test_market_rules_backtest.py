@@ -233,32 +233,6 @@ def test_explicit_instrument_validation_on_does_not_warn_noop(caplog: Any) -> No
     assert not any("已显式关闭" in record.getMessage() for record in caplog.records)
 
 
-def test_per_instrument_price_limit_off_warning_states_effective_scope(
-    caplog: Any,
-) -> None:
-    """涨跌停品种级关闭告警说明其已在推导/缺列处理生效, 仅撮合层待第三期."""
-    config = BacktestConfig(
-        strategy_config=StrategyConfig(initial_cash=100_000.0),
-        instruments_config=[
-            InstrumentConfig(
-                symbol=SYMBOL,
-                asset_type="STOCK",
-                enforce_price_limit=False,
-            )
-        ],
-    )
-    with caplog.at_level(logging.WARNING):
-        _run(config=config, market_rules=MarketRulesConfig(enforce_price_limit=True))
-    messages = [
-        record.getMessage()
-        for record in caplog.records
-        if "已显式关闭" in record.getMessage()
-    ]
-    assert messages
-    assert "规则推导与缺列处理" in messages[0]
-    assert "第三期" in messages[0]
-
-
 def test_explicit_instrument_price_limit_off_suppresses_derived_limits() -> None:
     """品种级显式关闭涨跌停时不推导涨跌停列, 涨停价买单可成交."""
     config = BacktestConfig(
@@ -274,30 +248,6 @@ def test_explicit_instrument_price_limit_off_suppresses_derived_limits() -> None
     # 缺省板块 main 会按 10% 推导涨停价 11.0 并拦截该买单
     result = _run(config=config)
     assert result.orders_df["status"].tolist() == ["filled"]
-
-
-def test_per_instrument_validation_switch_warns_noop(caplog: Any) -> None:
-    """品种级显式关闭校验在第三期前不生效, 运行期给出告警."""
-    config = BacktestConfig(
-        strategy_config=StrategyConfig(initial_cash=100_000.0),
-        instruments_config=[
-            InstrumentConfig(
-                symbol=SYMBOL,
-                asset_type="STOCK",
-                enforce_price_limit=False,
-            )
-        ],
-    )
-    with caplog.at_level(logging.WARNING):
-        _run(config=config, market_rules=MarketRulesConfig(enforce_price_limit=True))
-    assert any(
-        "第三期" in record.getMessage() and SYMBOL in record.getMessage()
-        for record in caplog.records
-    )
-    caplog.clear()
-    with caplog.at_level(logging.WARNING):
-        _run(config=config, market_rules=MarketRulesConfig(enforce_price_limit=False))
-    assert not any("第三期" in record.getMessage() for record in caplog.records)
 
 
 def test_strategy_exposes_market_rules_and_snapshot() -> None:
