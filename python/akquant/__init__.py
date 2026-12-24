@@ -35,6 +35,7 @@ from .bar_batch import BarBatch
 from .bar_generator import BarGenerator
 from .checkpoint import load_checkpoint, save_checkpoint
 from .config import (
+    _REMOVED_CONFIG_CLASSES,
     CN_STOCK_STAMP_TAX_SCHEDULE,
     BacktestConfig,
     InstrumentAssetTypeEnum,
@@ -416,16 +417,6 @@ else:
 _REMOVED_SESSION_CONFIG_CLASSES = {
     "ChinaFuturesSessionConfig": "ChinaFuturesConfig.sessions",
     "ChinaOptionsSessionConfig": "ChinaOptionsConfig.sessions",
-}
-
-_REMOVED_CONFIG_CLASSES = {
-    "ChinaStockConfig": "请改用 market_rules=MarketRulesConfig(...)",
-    "ChinaFuturesConfig": "请改用 MarketRulesConfig(rule_tables=[CNFuturesRules(...)])",
-    "ChinaFuturesFeeConfig": "请改用 FuturesFeeRule",
-    "ChinaFuturesValidationConfig": "请改用 FuturesValidationRule",
-    "ChinaFuturesInstrumentTemplateConfig": "请改用 FuturesInstrumentTemplate",
-    "ChinaOptionsConfig": "请改用 MarketRulesConfig(rule_tables=[CNOptionsRules(...)])",
-    "ChinaOptionsFeeConfig": "请改用 OptionsFeeRule",
 }
 
 
