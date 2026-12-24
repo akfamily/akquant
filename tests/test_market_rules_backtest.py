@@ -210,8 +210,8 @@ def test_explicit_instrument_price_limit_on_with_missing_rule_still_errors() -> 
         )
 
 
-def test_explicit_instrument_validation_on_does_not_warn_noop(caplog: Any) -> None:
-    """显式开启校验开关不触发"品种级关闭被忽略"告警."""
+def test_explicit_instrument_validation_on_resolves_to_enabled() -> None:
+    """显式开启品种级校验开关时, 解析结果来源为 instrument_config 且生效."""
     config = BacktestConfig(
         strategy_config=StrategyConfig(initial_cash=100_000.0),
         instruments_config=[
@@ -223,14 +223,15 @@ def test_explicit_instrument_validation_on_does_not_warn_noop(caplog: Any) -> No
             )
         ],
     )
-    with caplog.at_level(logging.WARNING):
-        _run(
-            config=config,
-            market_rules=MarketRulesConfig(
-                enforce_price_limit=True, price_limit_missing="allow"
-            ),
-        )
-    assert not any("已显式关闭" in record.getMessage() for record in caplog.records)
+    result = _run(
+        config=config,
+        market_rules=MarketRulesConfig(
+            enforce_price_limit=True, price_limit_missing="allow"
+        ),
+    )
+    spec = result.resolved_config["instrument_rules"]["instruments"][SYMBOL]
+    assert spec["sources"]["enforce_price_limit"] == "instrument_config"
+    assert spec["trading"]["validation"]["price_limit"] is True
 
 
 def test_explicit_instrument_price_limit_off_suppresses_derived_limits() -> None:

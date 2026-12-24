@@ -70,6 +70,12 @@ class _BuyOdd(_BuyOnce):
     quantity = 50
 
 
+class _BuyOdd150(_BuyOnce):
+    """买 150 股（奇数股），用于验证全局数量校验开关."""
+
+    quantity = 150
+
+
 def _run(
     data: Any, strategy: type[Strategy], config: BacktestConfig, **kwargs: Any
 ) -> Any:
@@ -309,3 +315,19 @@ def test_prebuilt_explicit_price_limit_off_allows_limit_up_fill() -> None:
         instruments=[_prebuilt(MAIN, enforce_price_limit=False)],
     )
     assert len(allowed.executions_df) == 1
+
+
+def test_global_lot_switch_off_allows_stock_odd_lot_buy() -> None:
+    """运行级 enforce_lot_size=False 对股票同样关闭整手校验."""
+    data = _bars(MAIN, [10.0, 10.0])
+    config = _config(InstrumentConfig(symbol=MAIN, asset_type="STOCK", lot_size=100))
+    rejected = _run(data, _BuyOdd150, config)
+    assert rejected.orders_df["status"].tolist() == ["rejected"]
+    assert "lot" in str(rejected.orders_df["reject_reason"].iloc[0]).lower()
+    allowed = _run(
+        data,
+        _BuyOdd150,
+        config,
+        market_rules=MarketRulesConfig(enforce_lot_size=False),
+    )
+    assert allowed.orders_df["status"].tolist() == ["filled"]

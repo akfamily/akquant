@@ -482,6 +482,7 @@ def compare_results(baseline_dir: Path, current_dir: Path) -> List[str]:
 ORDER_DETAIL_COLUMNS = [
     "created_at",
     "updated_at",
+    "symbol",
     "side",
     "order_type",
     "quantity",
