@@ -26,6 +26,7 @@ from akquant.backtest.result import BacktestResult
 
 sys.path.append(str(Path(__file__).parent / "strategies"))
 
+from cn_multi_board_price_limit import CnMultiBoardPriceLimitStrategy  # noqa: E402
 from futures_margin import FutureMarginStrategy  # noqa: E402
 from futures_night_weekend import FuturesNightWeekendStrategy  # noqa: E402
 from option_basic import OptionBasicStrategy  # noqa: E402
@@ -77,7 +78,7 @@ def futures_night_weekend_config() -> Dict[str, Any]:
     }
 
 
-# 八个 golden 场景: (test_name, strategy_cls, data_file, config)。基线比对、流式一致性、
+# 九个 golden 场景: (test_name, strategy_cls, data_file, config)。基线比对、流式一致性、
 # simulate_ticks 不变量三个套件共用这一份, 不各自抄配置。
 # 其中的配置对象(dict、InstrumentConfig)在套件间共用, 必须当作只读, 不得原地修改。
 _SCENARIOS: List[Tuple[str, Any, str, Dict[str, Any]]] = [
@@ -205,6 +206,21 @@ _SCENARIOS: List[Tuple[str, Any, str, Dict[str, Any]]] = [
         {
             "broker_profile": "cn_stock_standard",
             "enforce_price_limit": False,
+        },
+    ),
+    # CN 多板块涨跌停: 主板 10% / 科创 20% / 创业 20% / 北交所 30% 按板块规则推导,
+    # 基金无内置比例、走行情显式 limit_up/limit_down 列。买入单在 day1 一字涨停
+    # 被拦、day2 开盘成交; 卖出单在 day3 一字跌停被拦、day4 开盘成交。
+    (
+        "cn_multi_board_price_limit",
+        CnMultiBoardPriceLimitStrategy,
+        "cn_multi_board_price_limit.parquet",
+        {
+            "lot_size": 100,
+            "commission_rate": 0.0003,
+            "min_commission": 5.0,
+            "stamp_tax_rate": 0.001,
+            "transfer_fee_rate": 0.00002,
         },
     ),
 ]
@@ -418,6 +434,7 @@ def compare_results(baseline_dir: Path, current_dir: Path) -> List[str]:
 
 
 # 逐笔比对的订单列; 订单 UUID 每次随机, 按下单时刻等确定性字段排序后比对。
+# 含 ``symbol``: 多标的场景同一时刻会同时下单, 少了它排序不唯一, 会退回 UUID 顺序。
 ORDER_DETAIL_COLUMNS = [
     "created_at",
     "updated_at",
@@ -431,7 +448,14 @@ ORDER_DETAIL_COLUMNS = [
     "status",
     "time_in_force",
 ]
-ORDER_SORT_COLUMNS = ["created_at", "side", "order_type", "quantity", "limit_price"]
+ORDER_SORT_COLUMNS = [
+    "created_at",
+    "symbol",
+    "side",
+    "order_type",
+    "quantity",
+    "limit_price",
+]
 
 
 def _order_details(orders_path: Path) -> List[Dict[str, Any]]:
