@@ -38,12 +38,12 @@ class _BuyEachPhase(Strategy):
 
 def _config(
     instruments: list[akquant.InstrumentConfig],
-    china_options: Optional[akquant.ChinaOptionsConfig] = None,
+    market_rules: Optional[akquant.MarketRulesConfig] = None,
 ) -> akquant.BacktestConfig:
     return akquant.BacktestConfig(
         strategy_config=akquant.StrategyConfig(initial_cash=1_000_000.0),
         instruments_config=instruments,
-        china_options=china_options,
+        market_rules=market_rules,
     )
 
 
@@ -55,7 +55,7 @@ def _phase2_fees(
     tmp_path: Path,
     instruments: list[akquant.InstrumentConfig],
     target: str,
-    china_options: Optional[akquant.ChinaOptionsConfig] = None,
+    market_rules: Optional[akquant.MarketRulesConfig] = None,
     phase2_prebuilt: Optional[list[akquant.Instrument]] = None,
 ) -> list[float]:
     strat = _BuyEachPhase()
@@ -69,7 +69,7 @@ def _phase2_fees(
     r1 = run_backtest(
         data=data1,
         strategy=strat,
-        config=_config(instruments, china_options),
+        config=_config(instruments, market_rules),
         show_progress=False,
     )
     ckpt = tmp_path / "c.pkl"
@@ -82,7 +82,7 @@ def _phase2_fees(
     r2 = run_from_checkpoint(
         checkpoint_path=str(ckpt),
         data=data2,
-        config=_config(instruments if phase2_prebuilt is None else [], china_options),
+        config=_config(instruments if phase2_prebuilt is None else [], market_rules),
         show_progress=False,
         **extra,
     )
@@ -115,13 +115,17 @@ def test_resumed_option_uses_per_contract_fees(tmp_path: Path) -> None:
 
 
 def test_resumed_custom_option_fee_config(tmp_path: Path) -> None:
-    """续跑段沿用 config.china_options 的自定义期权费率, 不回落到默认 6.6."""
-    china_options = akquant.ChinaOptionsConfig(
-        commission_per_contract=1.0,
-        exchange_fee_per_contract=0.0,
-        clearing_fee_per_contract=0.0,
+    """续跑段沿用 market_rules 中 CNOptionsRules 的自定义期权费率, 不回落到默认 6.6."""
+    rules = akquant.MarketRulesConfig(
+        rule_tables=(
+            akquant.CNOptionsRules(
+                commission_per_contract=1.0,
+                exchange_fee_per_contract=0.0,
+                clearing_fee_per_contract=0.0,
+            ),
+        )
     )
-    fees = _phase2_fees(tmp_path, _option_instruments(), "OPT", china_options)
+    fees = _phase2_fees(tmp_path, _option_instruments(), "OPT", rules)
     assert fees
     assert fees[-1] == pytest.approx(1.0)
 
@@ -145,16 +149,20 @@ def test_resumed_option_fees_without_instruments_config(tmp_path: Path) -> None:
         ),
         akquant.Instrument(symbol="UL", asset_type=akquant.AssetType.Fund),
     ]
-    china_options = akquant.ChinaOptionsConfig(
-        commission_per_contract=1.0,
-        exchange_fee_per_contract=0.0,
-        clearing_fee_per_contract=0.0,
+    rules = akquant.MarketRulesConfig(
+        rule_tables=(
+            akquant.CNOptionsRules(
+                commission_per_contract=1.0,
+                exchange_fee_per_contract=0.0,
+                clearing_fee_per_contract=0.0,
+            ),
+        )
     )
     fees = _phase2_fees(
         tmp_path,
         _option_instruments(),
         "OPT",
-        china_options,
+        rules,
         phase2_prebuilt=prebuilt,
     )
     assert len(fees) == 2  # 两段各成交一笔, [-1] 是续跑段

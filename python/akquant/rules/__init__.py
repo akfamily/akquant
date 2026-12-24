@@ -44,6 +44,7 @@ from .tables.cn_futures import (
     FuturesInstrumentTemplate,
     FuturesValidationRule,
 )
+from .tables.cn_options import CNOptionsRules, OptionsFeeRule
 from .tables.cn_stock import (
     CNStockPriceLimitTable,
     CNStockRules,
@@ -55,6 +56,7 @@ __all__ = [
     "BUILTIN_BROKER_PROFILES",
     "BrokerProfile",
     "CNFuturesRules",
+    "CNOptionsRules",
     "CNStockPriceLimitTable",
     "CNStockRules",
     "ContractSpec",
@@ -68,6 +70,7 @@ __all__ = [
     "InstrumentRuleResolver",
     "InstrumentSpec",
     "MarketRulesConfig",
+    "OptionsFeeRule",
     "PRODUCT_PRESETS",
     "PriceLimitRule",
     "RuleEntry",

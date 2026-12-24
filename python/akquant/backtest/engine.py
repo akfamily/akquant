@@ -45,7 +45,6 @@ from ..akquant import (
 from ..analyzer_plugin import AnalyzerManager, AnalyzerPlugin
 from ..config import (
     BacktestConfig,
-    ChinaOptionsConfig,
     ChinaStockConfig,
     RiskConfig,
     StrategyConfig,
@@ -73,6 +72,7 @@ from ..risk import apply_risk_config
 from ..rules import (
     BrokerProfile,
     CNFuturesRules,
+    CNOptionsRules,
     MarketRulesConfig,
     find_rule_table,
     resolve_broker_profile,
@@ -3468,7 +3468,7 @@ def _apply_fund_fee_rules(
 def _apply_option_market_rules(
     engine: Any,
     *,
-    china_options_config: Optional[ChinaOptionsConfig],
+    options_rules: Optional[CNOptionsRules],
     has_futures_instruments: bool,
     commission_policy: CommissionPolicy,
     logger: logging.Logger,
@@ -3485,7 +3485,7 @@ def _apply_option_market_rules(
     )
     # 期权按张计费、行权结算费都只在 ChinaMarket 里实现; SimpleMarket 会按成交额
     # 百分比收期权费用, 口径完全不对。只有显式 use_china_market=False 才走 Simple。
-    if china_options_config is None or china_options_config.use_china_market:
+    if options_rules is None or options_rules.use_china_market:
         engine.use_china_market()
         return True
     if hasattr(engine, "use_simple_market_policy"):
@@ -3589,13 +3589,13 @@ def _apply_futures_rules_config(
 
 def _apply_option_fee_rules(
     engine: Any,
-    china_options_config: Optional[ChinaOptionsConfig],
+    options_rules: Optional[CNOptionsRules],
     logger: logging.Logger,
     *,
     log_strategy_id: Optional[str] = None,
 ) -> None:
     """下发全局期权费率与按品种前缀的期权费率规则(调用方保证含期权标的)."""
-    option_fees = china_options_config or ChinaOptionsConfig()
+    option_fees = options_rules or CNOptionsRules()
     engine.set_option_fee_rules(
         float(option_fees.commission_per_contract),
         float(option_fees.exchange_fee_per_contract),
@@ -3603,31 +3603,29 @@ def _apply_option_fee_rules(
         float(option_fees.exercise_fee_per_contract),
         bool(option_fees.sell_open_exempt),
     )
-    if china_options_config and china_options_config.fee_by_symbol_prefix:
-        for option_fee_rule in china_options_config.fee_by_symbol_prefix:
-            prefix = option_fee_rule.symbol_prefix.strip().upper()
-            if not prefix:
-                continue
-            if hasattr(engine, "set_options_fee_rules_by_prefix"):
-                cast(Any, engine).set_options_fee_rules_by_prefix(
-                    prefix,
-                    float(option_fee_rule.commission_per_contract),
-                    float(option_fee_rule.exchange_fee_per_contract),
-                    float(option_fee_rule.clearing_fee_per_contract),
-                    float(option_fee_rule.exercise_fee_per_contract),
-                    bool(option_fee_rule.sell_open_exempt),
-                )
-            else:
-                logger.warning(
-                    "set_options_fee_rules_by_prefix is not available "
-                    "in current engine binary",
-                    extra=_build_backtest_log_extra(
-                        phase="risk",
-                        strategy_id=log_strategy_id,
-                        slot=log_strategy_id,
-                    ),
-                )
-                break
+    for option_fee_rule in option_fees.fee_by_symbol_prefix:
+        prefix = option_fee_rule.symbol_prefix.strip().upper()
+        if not prefix:
+            continue
+        if hasattr(engine, "set_options_fee_rules_by_prefix"):
+            cast(Any, engine).set_options_fee_rules_by_prefix(
+                prefix,
+                float(option_fee_rule.commission_per_contract),
+                float(option_fee_rule.exchange_fee_per_contract),
+                float(option_fee_rule.clearing_fee_per_contract),
+                float(option_fee_rule.exercise_fee_per_contract),
+                bool(option_fee_rule.sell_open_exempt),
+            )
+        else:
+            logger.warning(
+                "set_options_fee_rules_by_prefix is not available "
+                "in current engine binary",
+                extra=_build_backtest_log_extra(
+                    phase="risk",
+                    strategy_id=log_strategy_id,
+                ),
+            )
+            break
 
 
 def _apply_instrument_overrides(
@@ -4837,6 +4835,7 @@ def run_backtest(
     _reject_removed_run_args(kwargs, "run_backtest")
     resolved_market_rules = _resolve_market_rules_arg(market_rules, config)
     futures_rules = find_rule_table(resolved_market_rules, CNFuturesRules)
+    options_rules = find_rule_table(resolved_market_rules, CNOptionsRules)
     market_rule_resolver = MarketRulesResolver(resolved_market_rules)
     if resolved_market_rules.enforce_price_limit:
         explicit_pct_by_symbol: Dict[str, Optional[float]] = {}
@@ -6618,12 +6617,10 @@ def run_backtest(
         setattr(current_strategy, "_default_fill_policy", dict(default_fill_policy))
 
     # 4.1 市场规则配置
-    china_options_config: Optional[ChinaOptionsConfig] = None
     has_futures_instruments = False
     has_options_instruments = False
     has_non_futures_instruments = False
     if config is not None:
-        china_options_config = config.china_options
         if config.instruments_config:
             if isinstance(config.instruments_config, list):
                 for inst in config.instruments_config:
@@ -6705,7 +6702,7 @@ def run_backtest(
     elif has_options_instruments:
         market_model_is_china = _apply_option_market_rules(
             engine,
-            china_options_config=china_options_config,
+            options_rules=options_rules,
             has_futures_instruments=has_futures_instruments,
             commission_policy=commission_policy,
             logger=logger,
@@ -6777,7 +6774,7 @@ def run_backtest(
         # 校验/费率/时段设置, 不重置期权费率, 提前到此处等价)。
         _apply_option_fee_rules(
             engine,
-            china_options_config,
+            options_rules,
             logger,
             log_strategy_id=effective_strategy_id,
         )
@@ -9118,8 +9115,8 @@ def run_from_checkpoint(
     # 市场选择与 run_backtest 对齐期权口径: 含期权(且未走期货市场)时由
     # _apply_option_market_rules 选 China/Simple。必须在 set_stock_fee_policy 之前,
     # use_china_market() 会重置股票费率。
-    china_options_config = config.china_options if config is not None else None
     resume_futures_rules = find_rule_table(resume_market_rules, CNFuturesRules)
+    resume_options_rules = find_rule_table(resume_market_rules, CNOptionsRules)
     # 判定来源: 本段 instruments_config + 合约快照(第一段登记、从 checkpoint 恢复的
     # existing_instrument_snapshots, 以及本段新建的 warm_start_instrument_snapshots,
     # 含 instruments= 预构建合约)。二者在上方 2.5 节已构建完成。快照 asset_type 为
@@ -9174,7 +9171,7 @@ def run_from_checkpoint(
     elif has_options_instruments:
         market_model_is_china = _apply_option_market_rules(
             engine,
-            china_options_config=china_options_config,
+            options_rules=resume_options_rules,
             has_futures_instruments=has_futures_instruments,
             commission_policy=resolved_commission_policy,
             logger=logger,
@@ -9240,6 +9237,7 @@ def run_from_checkpoint(
         )
         resume_market_rule_resolver = MarketRulesResolver(resume_market_rules)
     resume_futures_rules = find_rule_table(resume_market_rules, CNFuturesRules)
+    resume_options_rules = find_rule_table(resume_market_rules, CNOptionsRules)
     _apply_market_rules_config(engine, resume_market_rules)
     _apply_fund_fee_rules(
         engine,
@@ -9266,7 +9264,7 @@ def run_from_checkpoint(
     )
 
     if has_options_instruments:
-        _apply_option_fee_rules(engine, china_options_config, logger)
+        _apply_option_fee_rules(engine, resume_options_rules, logger)
 
     # 按品种费用覆盖/滑点映射: 引擎快照与策略 pickle 都不可靠地携带这些静态配置,
     # 续跑须与 run_backtest 一样重新下发。须在市场选择与全局费率之后; 此处策略实例

@@ -4808,14 +4808,18 @@ def test_run_backtest_china_options_fee_prefix() -> None:
                 lot_size=1,
             )
         ],
-        china_options=akquant.ChinaOptionsConfig(
-            commission_per_contract=0.0,
-            fee_by_symbol_prefix=[
-                akquant.ChinaOptionsFeeConfig(
-                    symbol_prefix="OPT",
+        market_rules=akquant.MarketRulesConfig(
+            rule_tables=(
+                akquant.CNOptionsRules(
                     commission_per_contract=0.0,
-                )
-            ],
+                    fee_by_symbol_prefix=(
+                        akquant.OptionsFeeRule(
+                            symbol_prefix="OPT",
+                            commission_per_contract=0.0,
+                        ),
+                    ),
+                ),
+            )
         ),
     )
     high_fee_config = akquant.BacktestConfig(
@@ -4839,14 +4843,18 @@ def test_run_backtest_china_options_fee_prefix() -> None:
                 lot_size=1,
             )
         ],
-        china_options=akquant.ChinaOptionsConfig(
-            commission_per_contract=0.0,
-            fee_by_symbol_prefix=[
-                akquant.ChinaOptionsFeeConfig(
-                    symbol_prefix="OPT",
-                    commission_per_contract=12.0,
-                )
-            ],
+        market_rules=akquant.MarketRulesConfig(
+            rule_tables=(
+                akquant.CNOptionsRules(
+                    commission_per_contract=0.0,
+                    fee_by_symbol_prefix=(
+                        akquant.OptionsFeeRule(
+                            symbol_prefix="OPT",
+                            commission_per_contract=12.0,
+                        ),
+                    ),
+                ),
+            )
         ),
     )
     result_base = akquant.run_backtest(
@@ -4871,22 +4879,22 @@ def test_run_backtest_china_options_fee_prefix() -> None:
 
 
 def test_china_options_config_rejects_duplicate_prefix() -> None:
-    """Duplicate china options fee prefixes should fail fast."""
+    """Duplicate options fee prefixes should fail fast."""
     with pytest.raises(
         ValueError,
         match="fee_by_symbol_prefix\\[1\\] duplicates symbol_prefix 'OPT'",
     ):
-        akquant.ChinaOptionsConfig(
-            fee_by_symbol_prefix=[
-                akquant.ChinaOptionsFeeConfig(
+        akquant.CNOptionsRules(
+            fee_by_symbol_prefix=(
+                akquant.OptionsFeeRule(
                     symbol_prefix="OPT",
                     commission_per_contract=2.0,
                 ),
-                akquant.ChinaOptionsFeeConfig(
+                akquant.OptionsFeeRule(
                     symbol_prefix="opt",
                     commission_per_contract=3.0,
                 ),
-            ]
+            )
         )
 
 

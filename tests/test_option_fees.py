@@ -55,7 +55,7 @@ class _Trader(Strategy):
 
 
 def _commissions(
-    actions: dict[int, tuple[str, float]], china_options: Any = None
+    actions: dict[int, tuple[str, float]], market_rules: Any = None
 ) -> list[float]:
     trader = _Trader()
     trader.actions = actions
@@ -65,7 +65,7 @@ def _commissions(
             _option_conf(),
             akquant.InstrumentConfig(symbol="UL", asset_type="FUND"),
         ],
-        china_options=china_options,
+        market_rules=market_rules,
     )
     result = akquant.run_backtest(
         data={"OPT": _bars("OPT", [0.1] * 8), "UL": _bars("UL", [2.0] * 8)},
@@ -84,7 +84,7 @@ def _filled_commissions(result: Any) -> list[float]:
 
 
 def test_default_market_uses_per_contract_fees_for_options() -> None:
-    """没配 china_options 时也按张计费: 买开 2 张 = 2 × 6.6."""
+    """没配期权规则表时也按张计费: 买开 2 张 = 2 × 6.6."""
     assert _commissions({1: ("buy", 2)}) == pytest.approx([13.2])
 
 
@@ -112,36 +112,44 @@ def test_sell_crossing_zero_splits_fee() -> None:
         (True, 6.0),
     ],
 )
-def test_china_options_config_overrides_fee_fields(
+def test_options_rules_override_fee_fields(
     sell_open_exempt: bool, expected: float
 ) -> None:
-    """ChinaOptionsConfig 的费率字段与 sell_open_exempt 开关都生效."""
-    cfg = akquant.ChinaOptionsConfig(
-        commission_per_contract=2.0,
-        exchange_fee_per_contract=1.0,
-        clearing_fee_per_contract=0.5,
-        sell_open_exempt=sell_open_exempt,
+    """CNOptionsRules 的费率字段与 sell_open_exempt 开关都生效."""
+    rules = akquant.MarketRulesConfig(
+        rule_tables=(
+            akquant.CNOptionsRules(
+                commission_per_contract=2.0,
+                exchange_fee_per_contract=1.0,
+                clearing_fee_per_contract=0.5,
+                sell_open_exempt=sell_open_exempt,
+            ),
+        )
     )
-    assert _commissions({1: ("sell", 3)}, cfg) == pytest.approx([expected])
+    assert _commissions({1: ("sell", 3)}, rules) == pytest.approx([expected])
 
 
 def test_prefix_fee_rule_takes_priority() -> None:
     """前缀规则优先于全局规则."""
-    cfg = akquant.ChinaOptionsConfig(
-        commission_per_contract=5.0,
-        fee_by_symbol_prefix=[
-            akquant.ChinaOptionsFeeConfig(
-                symbol_prefix="OPT",
-                commission_per_contract=1.0,
-                exchange_fee_per_contract=0.0,
-                clearing_fee_per_contract=0.0,
-            )
-        ],
+    rules = akquant.MarketRulesConfig(
+        rule_tables=(
+            akquant.CNOptionsRules(
+                commission_per_contract=5.0,
+                fee_by_symbol_prefix=(
+                    akquant.OptionsFeeRule(
+                        symbol_prefix="OPT",
+                        commission_per_contract=1.0,
+                        exchange_fee_per_contract=0.0,
+                        clearing_fee_per_contract=0.0,
+                    ),
+                ),
+            ),
+        )
     )
-    assert _commissions({1: ("buy", 4)}, cfg) == pytest.approx([4.0])
+    assert _commissions({1: ("buy", 4)}, rules) == pytest.approx([4.0])
 
 
 def test_negative_fee_is_rejected() -> None:
     """费率不能为负."""
     with pytest.raises(ValueError, match="exchange_fee_per_contract must be >= 0"):
-        akquant.ChinaOptionsConfig(exchange_fee_per_contract=-1.0)
+        akquant.CNOptionsRules(exchange_fee_per_contract=-1.0)

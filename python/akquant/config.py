@@ -178,8 +178,9 @@ class InstrumentConfig:
     These fields override the global settings in `StrategyConfig` for
     this specific asset. ChinaMarket 下期权按张计费，不受这四个费用字段影响；
     但显式 `use_china_market=False` 走 SimpleMarket 时，覆盖同样作用于期权。
-    `run_from_checkpoint` 续跑时这些覆盖同样生效，`china_options` 配置
-    （取自调用方传入的 `config.china_options`）也会下发到续跑段。
+    `run_from_checkpoint` 续跑时这些覆盖同样生效，`CNOptionsRules`
+    配置（经 `market_rules=MarketRulesConfig(rule_tables=[...])` 传入）也会
+    下发到续跑段。
     :param commission_rate: Commission rate (e.g., 0.0003).
     :param min_commission: Minimum commission per order.
     :param stamp_tax_rate: Stamp tax rate (sell side only).
@@ -872,6 +873,10 @@ class StrategyConfig:
             "请改用 market_rules=MarketRulesConfig(rule_tables=[CNFuturesRules(...)])，"
             "模板/前缀费率/前缀校验都放到 CNFuturesRules 里"
         ),
+        "china_options": lambda _v: (
+            "请改用 market_rules=MarketRulesConfig(rule_tables=[CNOptionsRules(...)])，"
+            "按前缀费率放到 CNOptionsRules.fee_by_symbol_prefix"
+        ),
     }
 )
 @dataclass
@@ -925,7 +930,6 @@ class BacktestConfig:
     instruments_config: Optional[
         Union[List[InstrumentConfig], Dict[str, InstrumentConfig]]
     ] = None  # Detailed props (Overrides defaults)
-    china_options: Optional[ChinaOptionsConfig] = None
     market_rules: Optional[Any] = None  # MarketRulesConfig, 避免循环导入用 Any
     broker_profile: Optional[Union[str, Any]] = None  # str | BrokerProfile
 

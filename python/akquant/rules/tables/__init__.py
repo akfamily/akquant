@@ -9,6 +9,7 @@ from .cn_futures import (
     FuturesInstrumentTemplate,
     FuturesValidationRule,
 )
+from .cn_options import CNOptionsRules, OptionsFeeRule
 from .cn_stock import (
     CNStockPriceLimitTable,
     CNStockRules,
@@ -27,17 +28,21 @@ def rule_table_from_dict(payload: Mapping[str, Any]) -> Any:
         return CNStockRules.from_dict(payload)
     if table_type == "cn_futures":
         return CNFuturesRules.from_dict(payload)
+    if table_type == "cn_options":
+        return CNOptionsRules.from_dict(payload)
     raise ValueError(f"Unknown rule table type: {table_type!r}")
 
 
 __all__ = [
     "CN_FUTURES_RULES_VERSION",
     "CNFuturesRules",
+    "CNOptionsRules",
     "CNStockPriceLimitTable",
     "CNStockRules",
     "FuturesFeeRule",
     "FuturesInstrumentTemplate",
     "FuturesValidationRule",
+    "OptionsFeeRule",
     "PriceLimitRule",
     "rule_table_from_dict",
 ]
