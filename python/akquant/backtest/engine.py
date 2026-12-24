@@ -2595,15 +2595,43 @@ def _apply_checkpoint_spec(
         RuleSource.INSTRUMENT_OBJECT.value,
     )
     if explicit_spec is None:
+        cp_sources = checkpoint_spec.sources
+        cp_validation = checkpoint_spec.trading.validation
+        cp_pct = checkpoint_spec.trading.price_limit_pct
+        cp_explicit_price_off = (
+            cp_sources.get("enforce_price_limit") in explicit_keep
+            and not cp_validation.price_limit
+        )
         merged = replace(
             checkpoint_spec,
+            trading=replace(
+                checkpoint_spec.trading,
+                validation=ValidationFlags(
+                    tick_size=(
+                        cp_validation.tick_size
+                        if cp_sources.get("enforce_tick_size") in explicit_keep
+                        else bool(market_rules.enforce_tick_size)
+                    ),
+                    lot_size=(
+                        cp_validation.lot_size
+                        if cp_sources.get("enforce_lot_size") in explicit_keep
+                        else bool(market_rules.enforce_lot_size)
+                    ),
+                    price_limit=bool(
+                        not cp_explicit_price_off
+                        and market_rules.enforce_price_limit
+                        and cp_pct is not None
+                        and cp_pct > 0
+                    ),
+                ),
+            ),
             sources={
                 key: (
                     value
                     if key in ("identity", "board", "market", "asset_type")
                     else RuleSource.CHECKPOINT.value
                 )
-                for key, value in checkpoint_spec.sources.items()
+                for key, value in cp_sources.items()
             },
         )
     else:
@@ -2642,20 +2670,12 @@ def _apply_checkpoint_spec(
         for field_name, updates, cp_obj, attr in mapping:
             if sources.get(field_name) in explicit_keep:
                 continue
-            updates[attr] = getattr(cp_obj, attr)
+            cp_value = getattr(cp_obj, attr)
+            if field_name == "session_template" and cp_value is None:
+                continue
+            updates[attr] = cp_value
             sources[field_name] = RuleSource.CHECKPOINT.value
         validation = trading.validation
-        cp_validation = cp_trading.validation
-        tick_flag = (
-            validation.tick_size
-            if sources.get("enforce_tick_size") in explicit_keep
-            else cp_validation.tick_size
-        )
-        lot_flag = (
-            validation.lot_size
-            if sources.get("enforce_lot_size") in explicit_keep
-            else cp_validation.lot_size
-        )
         new_pct = trading_updates.get("price_limit_pct", trading.price_limit_pct)
         if "price_limit_pct" in trading_updates:
             explicit_pl_off = (
@@ -2667,9 +2687,11 @@ def _apply_checkpoint_spec(
             )
         else:
             price_flag = validation.price_limit
+        # tick/lot 开关保持当前解析结果(已含当前全局开关与模板), 不取存档的
+        # 生效值, 否则存档保存时被全局关闭压掉的 False 无法被当前显式开关重开。
         trading_updates["validation"] = ValidationFlags(
-            tick_size=bool(tick_flag),
-            lot_size=bool(lot_flag),
+            tick_size=validation.tick_size,
+            lot_size=validation.lot_size,
             price_limit=price_flag,
         )
         merged = replace(
@@ -7655,7 +7677,7 @@ def run_from_checkpoint(
     """
     import os
 
-    from ..checkpoint import CHECKPOINT_SCHEMA_VERSION, load_checkpoint
+    from ..checkpoint import _ensure_supported_schema, load_checkpoint
 
     if "simulate_ticks" in kwargs:
         raise ValueError(
@@ -7826,16 +7848,9 @@ def run_from_checkpoint(
     )
     if not isinstance(restored_backtest_config, dict):
         restored_backtest_config = {}
-    checkpoint_schema = getattr(
-        strategy_instance, "_warm_start_checkpoint_schema", None
+    _ensure_supported_schema(
+        getattr(strategy_instance, "_warm_start_checkpoint_schema", None)
     )
-    if checkpoint_schema != CHECKPOINT_SCHEMA_VERSION:
-        raise ValueError(
-            "Checkpoint schema 版本不兼容："
-            f"存档为 {checkpoint_schema!r}，当前需要 {CHECKPOINT_SCHEMA_VERSION}。"
-            "旧存档不再支持静默推断，请用旧版本 AKQuant 读取，"
-            "或重新运行回测生成 checkpoint"
-        )
     # 运行级策略优先级: 显式参数 > config > 存档 > 默认；状态提供者不可序列化，
     # 存档中恢复的 rule_tables 以 from_policy_dict 重建。
     restored_market_rules_payload = restored_backtest_config.get("market_rules")

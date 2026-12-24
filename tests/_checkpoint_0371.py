@@ -68,7 +68,11 @@ class HoldThenSell(Strategy):
 
 
 def generate(path: str) -> None:
-    """用当前安装的 akquant 跑第一段并保存存档（供 0.3.71 venv 调用）."""
+    """用 0.3.71 venv 中安装的 akquant 跑第一段并保存存档.
+
+    只能用 0.3.71 venv 运行：当前版本已要求 ``save_checkpoint(config=...)``
+    且 schema v2 与 0.3.71 存档不兼容，无法再生成本夹具.
+    """
     from akquant import run_backtest, save_checkpoint
 
     result = run_backtest(
@@ -79,6 +83,6 @@ def generate(path: str) -> None:
         show_progress=False,
     )
     assert result.engine is not None
-    save_checkpoint(result.engine, result.strategy, path, config=result)
+    save_checkpoint(result.engine, result.strategy, path)  # type: ignore[arg-type]
     print("cash", result.engine.portfolio.cash)
     print(result.orders_df[["symbol", "side", "filled_quantity", "avg_price"]])

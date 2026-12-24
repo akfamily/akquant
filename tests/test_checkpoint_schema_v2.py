@@ -14,6 +14,7 @@ from akquant import (
     CurrentClose,
     InstrumentConfig,
     MarketRulesConfig,
+    NextOpen,
     Strategy,
     StrategyConfig,
     load_checkpoint,
@@ -21,6 +22,7 @@ from akquant import (
     run_from_checkpoint,
     save_checkpoint,
 )
+from akquant.order_rules import TradeState
 from akquant.rules import InstrumentSpec
 
 SYMBOL = "600000.SH"
@@ -56,10 +58,37 @@ def _config(**kwargs: Any) -> BacktestConfig:
     )
 
 
-def _run_phase1(tmp_path: Path, **kwargs: Any) -> tuple[Path, Any]:
+class _BuyOnJan10(Strategy):
+    """在续跑段首日 2025-01-10 买入 100 股."""
+
+    def on_bar(self, bar: Bar) -> None:
+        if str(bar.timestamp_iso)[:10] == "2025-01-10":
+            self.buy(bar.symbol, 100)
+
+
+def _two_day_bars(second_price: float) -> pd.DataFrame:
+    ts = pd.to_datetime(["2025-01-10 10:00", "2025-01-13 10:00"]).tz_localize(
+        "Asia/Shanghai"
+    )
+    return pd.DataFrame(
+        {
+            "timestamp": ts,
+            "open": [10.0, second_price],
+            "high": [10.0, second_price],
+            "low": [10.0, second_price],
+            "close": [10.0, second_price],
+            "volume": 1_000_000,
+            "symbol": SYMBOL,
+        }
+    )
+
+
+def _run_phase1(
+    tmp_path: Path, strategy: type[Strategy] = _BuyOncePerPhase, **kwargs: Any
+) -> tuple[Path, Any]:
     result = run_backtest(
         data=_bars("2025-01-02"),
-        strategy=_BuyOncePerPhase,
+        strategy=strategy,
         config=_config(**kwargs),
         fill_policy=CurrentClose(),
         show_progress=False,
@@ -202,3 +231,135 @@ def test_resume_uses_current_rule_table_when_symbol_not_in_checkpoint(
     assert specs[SYMBOL]["sources"]["price_limit_pct"] == "checkpoint"
     assert specs["300750.SZ"]["trading"]["price_limit_pct"] == 0.2
     assert specs["300750.SZ"]["sources"]["price_limit_pct"] == "rule_table"
+
+
+def test_resume_checkpoint_none_price_limit_suppresses_rule_table(
+    tmp_path: Path,
+) -> None:
+    """存档 price_limit_pct=None 时不回落到当前规则表推导涨跌停价."""
+    ckpt, phase1 = _run_phase1(
+        tmp_path,
+        strategy=_BuyOnJan10,
+        market_rules=MarketRulesConfig(
+            enforce_price_limit=False,
+            rule_tables=(CNStockRules(),),
+        ),
+    )
+    first_resolved = phase1.resolved_config
+    assert first_resolved is not None
+    first_spec = first_resolved["instrument_rules"]["instruments"][SYMBOL]
+    assert first_spec["trading"]["price_limit_pct"] == 0.1
+    with ckpt.open("rb") as fh:
+        snapshot = pickle.load(fh)
+    # 构造存档无静态涨跌停比例的形态
+    snapshot["instrument_specs"][SYMBOL]["trading"]["price_limit_pct"] = None
+    rules_map = snapshot["backtest_config"]["instrument_rules"]["instruments"]
+    rules_map[SYMBOL]["trading"]["price_limit_pct"] = None
+    with ckpt.open("wb") as fh:
+        pickle.dump(snapshot, fh)
+    resumed = run_from_checkpoint(
+        checkpoint_path=str(ckpt),
+        data=_two_day_bars(12.0),
+        config=_config(),
+        market_rules=MarketRulesConfig(rule_tables=(CNStockRules(),)),
+        fill_policy=NextOpen(),
+        show_progress=False,
+    )
+    resolved = resumed.resolved_config
+    assert resolved is not None
+    spec = resolved["instrument_rules"]["instruments"][SYMBOL]
+    assert spec["trading"]["price_limit_pct"] is None
+    assert spec["sources"]["price_limit_pct"] == "checkpoint"
+    # 若回落到规则表会推出 10% 涨停价 11.0 并拦截 12.0 的买单
+    assert len(resumed.executions_df) == 1
+
+
+def test_resume_explicit_zero_price_limit_overrides_checkpoint(
+    tmp_path: Path,
+) -> None:
+    """显式 price_limit_pct=0 压过存档静态比例并关闭涨跌停."""
+    ckpt, _ = _run_phase1(tmp_path, strategy=_BuyOnJan10)
+    config = BacktestConfig(
+        strategy_config=StrategyConfig(initial_cash=1_000_000.0),
+        instruments_config=[InstrumentConfig(symbol=SYMBOL, price_limit_pct=0)],
+    )
+    resumed = run_from_checkpoint(
+        checkpoint_path=str(ckpt),
+        data=_two_day_bars(12.0),
+        config=config,
+        fill_policy=NextOpen(),
+        show_progress=False,
+    )
+    resolved = resumed.resolved_config
+    assert resolved is not None
+    spec = resolved["instrument_rules"]["instruments"][SYMBOL]
+    assert spec["trading"]["price_limit_pct"] == 0.0
+    assert spec["sources"]["price_limit_pct"] == "instrument_config"
+    assert spec["trading"]["validation"]["price_limit"] is False
+    # 存档 10% 会拦截 12.0；显式 0 关闭约束后成交
+    assert len(resumed.executions_df) == 1
+
+
+def test_resume_daily_trade_state_overrides_checkpoint_price_limit(
+    tmp_path: Path,
+) -> None:
+    """当日 TradeState.price_limit_pct 覆盖存档静态比例."""
+    ckpt, _ = _run_phase1(tmp_path, strategy=_BuyOnJan10)
+
+    def provider(symbol: str, timestamp: Any) -> TradeState:
+        return TradeState(price_limit_pct=0.05)
+
+    resumed = run_from_checkpoint(
+        checkpoint_path=str(ckpt),
+        data=_two_day_bars(10.8),
+        config=_config(),
+        market_rules=MarketRulesConfig(
+            state_provider=provider,
+            rule_tables=(CNStockRules(),),
+        ),
+        fill_policy=NextOpen(),
+        show_progress=False,
+    )
+    resolved = resumed.resolved_config
+    assert resolved is not None
+    spec = resolved["instrument_rules"]["instruments"][SYMBOL]
+    assert spec["trading"]["price_limit_pct"] == 0.1
+    assert spec["sources"]["price_limit_pct"] == "checkpoint"
+    # 当日状态 5% -> 涨停价 10.5，10.8 的买单被拦截；存档 10% 会放行 10.8
+    assert len(resumed.orders_df) >= 1
+    assert resumed.executions_df.empty
+
+
+def test_resume_explicit_market_rules_reenables_tick_and_lot_validation(
+    tmp_path: Path,
+) -> None:
+    """存档时全局关闭的 tick/lot 校验可被续跑显式 market_rules 重新打开."""
+    ckpt, phase1 = _run_phase1(
+        tmp_path,
+        market_rules=MarketRulesConfig(
+            enforce_tick_size=False,
+            enforce_lot_size=False,
+        ),
+    )
+    first_resolved = phase1.resolved_config
+    assert first_resolved is not None
+    first_spec = first_resolved["instrument_rules"]["instruments"][SYMBOL]
+    assert first_spec["trading"]["validation"]["tick_size"] is False
+    assert first_spec["trading"]["validation"]["lot_size"] is False
+    resumed = run_from_checkpoint(
+        checkpoint_path=str(ckpt),
+        data=_bars("2025-01-10"),
+        config=_config(),
+        market_rules=MarketRulesConfig(
+            enforce_tick_size=True,
+            enforce_lot_size=True,
+        ),
+        show_progress=False,
+    )
+    resolved = resumed.resolved_config
+    assert resolved is not None
+    spec = resolved["instrument_rules"]["instruments"][SYMBOL]
+    assert spec["trading"]["validation"]["tick_size"] is True
+    assert spec["trading"]["validation"]["lot_size"] is True
+    assert spec["sources"]["enforce_tick_size"] == "market_rules"
+    assert spec["sources"]["enforce_lot_size"] == "market_rules"

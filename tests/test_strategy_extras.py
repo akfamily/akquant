@@ -2092,7 +2092,7 @@ def test_run_warm_start_inherits_config_from_snapshot(tmp_path: Path) -> None:
     assert price == pytest.approx(201.0 * 1.1)
 
 
-def test_run_warm_start_without_snapshot_config_is_backward_compatible(
+def test_run_warm_start_without_snapshot_config_degrades_gracefully(
     tmp_path: Path,
 ) -> None:
     """快照缺少 backtest_config 时热启动降级不报错 (issue #282)."""
