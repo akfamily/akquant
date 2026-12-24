@@ -601,3 +601,62 @@ def test_resume_respects_checkpoint_explicit_price_limit_off(tmp_path: Path) -> 
     spec2 = resolved2["instrument_rules"]["instruments"][SYMBOL]
     assert spec2["trading"]["validation"]["price_limit"] is False
     assert len(resumed2.executions_df) == 1
+
+
+class _BuyOddMisalignedOnJan10(Strategy):
+    """在续跑段首日以错位价买 150 股（奇数股），验证 tick/lot 显式关闭被沿用."""
+
+    def on_bar(self, bar: Bar) -> None:
+        if str(bar.timestamp_iso)[:10] == "2025-01-10":
+            self.buy(bar.symbol, 150, price=10.005)
+
+
+def test_resume_respects_checkpoint_explicit_tick_and_lot_off(tmp_path: Path) -> None:
+    """存档里品种级显式关闭 tick/数量校验时, 续跑缺输入仍沿用关闭."""
+    ckpt, _ = _run_phase1(
+        tmp_path,
+        strategy=_BuyOddMisalignedOnJan10,
+        instruments_config=[
+            InstrumentConfig(
+                symbol=SYMBOL,
+                asset_type="STOCK",
+                tick_size=0.01,
+                lot_size=100,
+                enforce_tick_size=False,
+                enforce_lot_size=False,
+            )
+        ],
+    )
+    resumed = run_from_checkpoint(
+        checkpoint_path=str(ckpt),
+        data=_two_day_bars(12.0),
+        fill_policy=CurrentClose(),
+        show_progress=False,
+    )
+    resolved = resumed.resolved_config
+    assert resolved is not None
+    spec = resolved["instrument_rules"]["instruments"][SYMBOL]
+    assert spec["trading"]["validation"]["tick_size"] is False
+    assert spec["trading"]["validation"]["lot_size"] is False
+    assert len(resumed.executions_df) == 1
+    assert resumed.orders_df["status"].tolist() == ["filled"]
+    # 二次续跑: 首次续跑把来源统一标为 checkpoint, 显式关闭仍需保留.
+    ckpt2 = tmp_path / "checkpoint_phase2.pkl"
+    save_checkpoint(
+        resumed.engine,  # type: ignore[arg-type]
+        resumed.strategy,
+        str(ckpt2),
+        config=resumed,
+    )
+    resumed2 = run_from_checkpoint(
+        checkpoint_path=str(ckpt2),
+        data=_two_day_bars(12.0),
+        fill_policy=CurrentClose(),
+        show_progress=False,
+    )
+    resolved2 = resumed2.resolved_config
+    assert resolved2 is not None
+    spec2 = resolved2["instrument_rules"]["instruments"][SYMBOL]
+    assert spec2["trading"]["validation"]["tick_size"] is False
+    assert spec2["trading"]["validation"]["lot_size"] is False
+    assert len(resumed2.executions_df) == 1

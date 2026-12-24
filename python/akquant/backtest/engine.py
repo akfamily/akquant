@@ -2715,20 +2715,36 @@ def _apply_checkpoint_spec(
             cp_sources.get("enforce_price_limit") in _EXPLICIT_OR_CHECKPOINT_SOURCES
             and checkpoint_spec.explicit_switches.get("price_limit") is False
         )
+        cp_explicit_tick_off = (
+            cp_sources.get("enforce_tick_size") in _EXPLICIT_OR_CHECKPOINT_SOURCES
+            and checkpoint_spec.explicit_switches.get("tick_size") is False
+        )
+        cp_explicit_lot_off = (
+            cp_sources.get("enforce_lot_size") in _EXPLICIT_OR_CHECKPOINT_SOURCES
+            and checkpoint_spec.explicit_switches.get("lot_size") is False
+        )
         merged = replace(
             checkpoint_spec,
             trading=replace(
                 checkpoint_spec.trading,
                 validation=ValidationFlags(
                     tick_size=(
-                        cp_validation.tick_size
-                        if cp_sources.get("enforce_tick_size") in explicit_keep
-                        else bool(market_rules.enforce_tick_size)
+                        False
+                        if cp_explicit_tick_off
+                        else (
+                            cp_validation.tick_size
+                            if cp_sources.get("enforce_tick_size") in explicit_keep
+                            else bool(market_rules.enforce_tick_size)
+                        )
                     ),
                     lot_size=(
-                        cp_validation.lot_size
-                        if cp_sources.get("enforce_lot_size") in explicit_keep
-                        else bool(market_rules.enforce_lot_size)
+                        False
+                        if cp_explicit_lot_off
+                        else (
+                            cp_validation.lot_size
+                            if cp_sources.get("enforce_lot_size") in explicit_keep
+                            else bool(market_rules.enforce_lot_size)
+                        )
                     ),
                     price_limit=bool(
                         not cp_explicit_price_off
@@ -2799,6 +2815,16 @@ def _apply_checkpoint_spec(
             in _EXPLICIT_OR_CHECKPOINT_SOURCES
             and checkpoint_spec.explicit_switches.get("price_limit") is False
         )
+        cp_explicit_tick_off = (
+            checkpoint_spec.sources.get("enforce_tick_size")
+            in _EXPLICIT_OR_CHECKPOINT_SOURCES
+            and checkpoint_spec.explicit_switches.get("tick_size") is False
+        )
+        cp_explicit_lot_off = (
+            checkpoint_spec.sources.get("enforce_lot_size")
+            in _EXPLICIT_OR_CHECKPOINT_SOURCES
+            and checkpoint_spec.explicit_switches.get("lot_size") is False
+        )
         current_pl_source = sources.get("enforce_price_limit")
         current_pct_explicit = sources.get("price_limit_pct") in explicit_keep
         explicit_pl_off = (
@@ -2818,17 +2844,37 @@ def _apply_checkpoint_spec(
             # 二次续跑时仍要识别出“存档显式关闭”这一来源.
             sources["enforce_price_limit"] = RuleSource.CHECKPOINT.value
             switches["price_limit"] = False
+        current_tick_source = sources.get("enforce_tick_size")
+        current_lot_source = sources.get("enforce_lot_size")
+        restore_tick_off = (
+            cp_explicit_tick_off
+            and current_tick_source not in explicit_keep
+            and explicit_spec.explicit_switches.get("tick_size") is not True
+        )
+        restore_lot_off = (
+            cp_explicit_lot_off
+            and current_lot_source not in explicit_keep
+            and explicit_spec.explicit_switches.get("lot_size") is not True
+        )
+        if restore_tick_off:
+            # 二次续跑时仍要识别出“存档显式关闭”这一来源.
+            sources["enforce_tick_size"] = RuleSource.CHECKPOINT.value
+            switches["tick_size"] = False
+        if restore_lot_off:
+            sources["enforce_lot_size"] = RuleSource.CHECKPOINT.value
+            switches["lot_size"] = False
         if "price_limit_pct" in trading_updates or cp_explicit_pl_off:
             price_flag = bool(
                 not explicit_pl_off and not (new_pct is not None and new_pct <= 0)
             )
         else:
             price_flag = validation.price_limit
-        # tick/lot 开关保持当前解析结果(已含当前全局开关与模板), 不取存档的
-        # 生效值, 否则存档保存时被全局关闭压掉的 False 无法被当前显式开关重开。
+        # tick/lot 开关不直接取存档的生效值(否则存档保存时被全局关闭压掉的 False
+        # 无法被当前显式开关重开); 但存档的显式关闭(explicit_switches 为 False
+        # 且来源为显式/checkpoint)要恢复, 与 price_limit 对称。
         trading_updates["validation"] = ValidationFlags(
-            tick_size=validation.tick_size,
-            lot_size=validation.lot_size,
+            tick_size=False if restore_tick_off else validation.tick_size,
+            lot_size=False if restore_lot_off else validation.lot_size,
             price_limit=price_flag,
         )
         merged = replace(
