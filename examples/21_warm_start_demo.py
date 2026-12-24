@@ -256,7 +256,12 @@ def main() -> None:
     # 保存快照
     print(f"\n[System] 保存快照到 {checkpoint_file}...")
     # 类型忽略: run_backtest 返回的 result.engine 类型可能未被mypy完全识别为 Engine
-    aq.save_checkpoint(result1.engine, result1.strategy, checkpoint_file)  # type: ignore[arg-type]
+    aq.save_checkpoint(
+        result1.engine,  # type: ignore[arg-type]
+        result1.strategy,
+        checkpoint_file,
+        config=result1,
+    )
 
     print("\n" + "=" * 50)
     print("阶段二：热启动续跑 (2022-01-01 -> 2023-12-31)")
