@@ -187,6 +187,47 @@ def test_etf_option_default_fees_end_to_end() -> None:
     assert [float(c) for c in filled["commission"]] == pytest.approx([6.6])
 
 
+def test_etf_option_preset_applies_cn_options_rules() -> None:
+    """ETF_OPTION 预设展开后仍识别为期权并应用 CNOptionsRules."""
+
+    class _Buy(Strategy):
+        def on_bar(self, bar: Bar) -> None:
+            if bar.symbol == "OPT" and self._bar_count == 1:
+                self.buy(symbol="OPT", quantity=1)
+
+    config = akquant.BacktestConfig(
+        strategy_config=akquant.StrategyConfig(initial_cash=1_000_000.0),
+        instruments_config=[
+            InstrumentConfig(
+                symbol="OPT",
+                asset_type="ETF_OPTION",
+                option_type="CALL",
+                strike_price=3.0,
+                expiry_date=20991231,
+                underlying_symbol="UL",
+            ),
+            InstrumentConfig(symbol="UL", asset_type="FUND"),
+        ],
+        market_rules=akquant.MarketRulesConfig(
+            rule_tables=(
+                akquant.CNOptionsRules(
+                    commission_per_contract=1.0,
+                    exchange_fee_per_contract=0.0,
+                    clearing_fee_per_contract=0.0,
+                ),
+            )
+        ),
+    )
+    result = akquant.run_backtest(
+        data={"OPT": _bars("OPT", 4, 0.1234), "UL": _bars("UL", 4, 3.0)},
+        strategy=_Buy,
+        config=config,
+        show_progress=False,
+    )
+    filled = result.orders_df[result.orders_df["filled_quantity"] > 0]
+    assert [float(c) for c in filled["commission"]] == pytest.approx([1.0])
+
+
 def test_unknown_asset_type_still_rejected() -> None:
     """非底层类型也非预设名的 asset_type 仍然报错."""
     with pytest.raises(ValueError, match="Unsupported asset_type"):

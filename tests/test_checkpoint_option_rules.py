@@ -48,7 +48,9 @@ def _config(
 
 
 def _price(ic: akquant.InstrumentConfig) -> float:
-    return 0.1 if str(ic.asset_type).upper() == "OPTION" else 10.0
+    if str(ic.asset_type).upper() == "OPTION" or ic.product_preset == "ETF_OPTION":
+        return 0.1
+    return 10.0
 
 
 def _phase2_fees(
@@ -171,6 +173,33 @@ def test_resumed_option_fees_without_instruments_config(tmp_path: Path) -> None:
         phase2_prebuilt=prebuilt,
     )
     assert len(fees) == 2  # 两段各成交一笔, [-1] 是续跑段
+    assert fees[-1] == pytest.approx(1.0)
+
+
+def test_resumed_etf_option_preset_uses_cn_options_rules(tmp_path: Path) -> None:
+    """续跑段 ETF_OPTION 预设展开为期权并按 CNOptionsRules 按张计费."""
+    instruments = [
+        akquant.InstrumentConfig(
+            symbol="OPT",
+            asset_type="ETF_OPTION",
+            option_type="CALL",
+            strike_price=2.0,
+            expiry_date=20991231,
+            underlying_symbol="UL",
+        ),
+        akquant.InstrumentConfig(symbol="UL", asset_type="FUND"),
+    ]
+    rules = akquant.MarketRulesConfig(
+        rule_tables=(
+            akquant.CNOptionsRules(
+                commission_per_contract=1.0,
+                exchange_fee_per_contract=0.0,
+                clearing_fee_per_contract=0.0,
+            ),
+        )
+    )
+    fees = _phase2_fees(tmp_path, instruments, "OPT", rules)
+    assert len(fees) == 2
     assert fees[-1] == pytest.approx(1.0)
 
 

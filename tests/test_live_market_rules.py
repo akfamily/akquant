@@ -164,3 +164,64 @@ def test_live_rejects_unknown_broker_profile_before_registration() -> None:
     """未知 broker_profile 在注册标的前即报 ValueError."""
     with pytest.raises(ValueError):
         _run(_FirstBarOrder(100), "600000.SH", broker_profile="no_such_profile")
+
+
+def test_live_resolution_failure_raises_before_registration() -> None:
+    """规则解析失败在注册标的前抛出, 不留下半登记的合约."""
+    from typing import cast
+
+    from akquant.live._runner import LiveRunner
+
+    class _RecordingEngine:
+        def __init__(self) -> None:
+            self.registered: List[Any] = []
+
+        def add_data(self, *args: Any) -> None:
+            pass
+
+        def set_cash(self, *args: Any) -> None:
+            pass
+
+        def add_instrument(self, instrument: Any) -> None:
+            self.registered.append(instrument)
+
+    class _RaisingRuleTable:
+        def resolve_rule(self, symbol: str, timestamp: Any) -> Any:
+            raise ValueError("rule table failed")
+
+    runner = LiveRunner(
+        strategy_cls=_FirstBarOrder,
+        instruments=[_instrument("600000.SH")],
+        broker="replay",
+        trading_mode="paper",
+        market_rules=MarketRulesConfig(rule_tables=(_RaisingRuleTable(),)),
+    )
+    engine = _RecordingEngine()
+    runner.engine = cast(Any, engine)
+    with pytest.raises(ValueError, match="rule table failed"):
+        runner.run(cash=1_000_000.0)
+    assert engine.registered == []
+
+
+def test_live_broker_profile_resolves_cost_and_execution() -> None:
+    """实盘显式 broker_profile 解析到品种规格并正常跑通 paper 会话."""
+    from akquant.live._runner import _resolve_live_instrument_specs
+    from akquant.rules import resolve_broker_profile
+
+    profile = resolve_broker_profile("cn_stock_standard")
+    specs = _resolve_live_instrument_specs(
+        [_instrument("600000.SH")],
+        market_rules=MarketRulesConfig(),
+        broker_profile=profile,
+        timezone="Asia/Shanghai",
+    )
+    spec = specs["600000.SH"]
+    assert spec.cost.commission_rate == pytest.approx(0.0003)
+    assert spec.cost.min_commission == pytest.approx(5.0)
+    assert spec.execution.slippage == {"type": "percent", "value": 0.0002}
+    assert spec.execution.volume_limit_pct == pytest.approx(0.2)
+    assert spec.sources["commission_rate"] == "broker_profile"
+    strategy = _FirstBarOrder(100)
+    _run(strategy, "600000.SH", broker_profile="cn_stock_standard")
+    order = next(iter(strategy.orders.values()))
+    assert str(order.status).lower().endswith("filled")

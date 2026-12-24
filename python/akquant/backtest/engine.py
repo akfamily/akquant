@@ -79,6 +79,7 @@ from ..rules import (
 )
 from ..rules.market import resolve_board, resolve_market
 from ..rules.models import UNSET, InstrumentSpec, RuleSource, ValidationFlags
+from ..rules.presets import expand_product_preset
 from ..rules.resolver import InstrumentRuleResolver
 from ..rules.snapshot import instrument_snapshot_from_spec
 from ..rules.tables.cn_stock import CNStockPriceLimitTable
@@ -1578,6 +1579,14 @@ def _build_session_underlying_of(
     return underlying_of
 
 
+def _effective_asset_type(conf: Any) -> Any:
+    """返回品种配置的有效资产类型（预设名展开为底层类型）."""
+    preset = getattr(conf, "product_preset", None)
+    if preset:
+        return expand_product_preset(str(preset)).get("asset_type", UNSET)
+    return getattr(conf, "asset_type", UNSET)
+
+
 def _build_session_asset_type_of(
     prebuilt_instruments: Dict[str, Any],
     inst_conf_map: Dict[str, Any],
@@ -1635,7 +1644,10 @@ def _build_session_asset_type_of(
             )
         conf = inst_conf_map.get(symbol)
         if conf is not None:
-            return to_asset_type(conf.asset_type, symbol)
+            raw_asset = _effective_asset_type(conf)
+            if raw_asset is None or raw_asset is UNSET:
+                return fallback
+            return to_asset_type(raw_asset, symbol)
         upper = symbol.upper()
         if any(upper.startswith(p) for p in prefixes):
             return AssetType.Futures
@@ -2497,6 +2509,79 @@ def _broker_profile_defaults(profile: Optional[BrokerProfile]) -> Dict[str, Any]
     return {k: v for k, v in values.items() if v is not None}
 
 
+def _resolver_defaults(
+    *,
+    commission_rate: float,
+    min_commission: float,
+    stamp_tax_rate: float,
+    transfer_fee_rate: float,
+    stamp_tax_schedule: Sequence[Tuple[Any, float]],
+    normalized_global_slippage: Mapping[str, Any],
+    volume_limit_pct: float,
+    round_fill_price: bool,
+    explicit_defaults: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    """构造 ``InstrumentRuleResolver(defaults=...)`` 的全局默认字典.
+
+    ``run_backtest`` 与 ``run_from_checkpoint`` 共用，保证续跑新增品种的审计
+    成本/执行值与引擎实际下发值一致。
+    """
+    slippage_policy = dict(normalized_global_slippage)
+    return {
+        "default_commission_rate": float(commission_rate),
+        "default_min_commission": float(min_commission),
+        "default_stamp_tax_rate": float(stamp_tax_rate),
+        "default_transfer_fee_rate": float(transfer_fee_rate),
+        "default_stamp_tax_schedule": stamp_tax_schedule,
+        "default_slippage": (
+            slippage_policy
+            if slippage_policy.get("type") != "zero"
+            and float(slippage_policy.get("value", 0.0)) > 0
+            else None
+        ),
+        "default_volume_limit_pct": float(volume_limit_pct),
+        "default_round_fill_price": bool(round_fill_price),
+        "explicit_defaults": dict(explicit_defaults or {}),
+    }
+
+
+_VALIDATION_SOURCE_FIELDS = (
+    ("enforce_tick_size", "tick_size", "enforce_tick_size"),
+    ("enforce_lot_size", "lot_size", "enforce_lot_size"),
+    ("enforce_price_limit", "price_limit", "enforce_price_limit"),
+)
+
+
+def _warn_per_instrument_validation_noop(
+    market_rules: MarketRulesConfig,
+    specs: Mapping[str, InstrumentSpec],
+    logger: logging.Logger,
+) -> None:
+    """品种级显式关闭的校验开关本期不会下发撮合，显式告警避免审计误导."""
+    disabled: Dict[str, List[str]] = {}
+    for source_key, flag_attr, label in _VALIDATION_SOURCE_FIELDS:
+        if not getattr(market_rules, source_key):
+            continue
+        symbols = [
+            str(sym)
+            for sym, spec in sorted(specs.items())
+            if spec.sources.get(source_key) in _EXPLICIT_INSTRUMENT_SOURCES
+            and getattr(spec.trading.validation, flag_attr) is False
+        ]
+        if symbols:
+            disabled[label] = symbols
+    if not disabled:
+        return
+    details = "; ".join(
+        f"{label}: {', '.join(symbols)}" for label, symbols in disabled.items()
+    )
+    logger.warning(
+        "品种级校验开关（%s）将在第三期由 Rust 按品种下发后生效；本期仅运行级 "
+        "MarketRulesConfig.enforce_* 开关生效，已忽略上述品种级关闭",
+        details,
+    )
+
+
 def _apply_market_rules_config(
     engine: Any, market_rules: Optional[MarketRulesConfig]
 ) -> None:
@@ -2574,7 +2659,11 @@ def _explicit_price_limit_maps_from_config(
         if conf_symbol is None:
             continue
         raw_pct = getattr(inst_conf, "price_limit_pct", None)
-        if raw_pct is not UNSET and raw_pct is not None:
+        raw_enforce = getattr(inst_conf, "enforce_price_limit", UNSET)
+        if raw_enforce is not UNSET and raw_enforce is not None and not raw_enforce:
+            # 品种级显式关闭涨跌停: 0 抑制规则表推导与后续缺列告警/报错
+            explicit_pct_by_symbol[str(conf_symbol)] = 0.0
+        elif raw_pct is not UNSET and raw_pct is not None:
             explicit_pct_by_symbol[str(conf_symbol)] = raw_pct
         raw_board = getattr(inst_conf, "board", None)
         if raw_board is not UNSET and raw_board is not None:
@@ -2582,24 +2671,58 @@ def _explicit_price_limit_maps_from_config(
     return explicit_pct_by_symbol, board_by_symbol
 
 
+_CHECKPOINT_DISPATCH_FIELDS = frozenset(
+    {
+        "commission_rate",
+        "min_commission",
+        "stamp_tax_rate",
+        "transfer_fee_rate",
+        "stamp_tax_schedule",
+        "slippage",
+    }
+)
+_CHECKPOINT_EXPLICIT_SOURCES = frozenset(
+    {
+        RuleSource.INSTRUMENT_CONFIG.value,
+        RuleSource.INSTRUMENT_OBJECT.value,
+        RuleSource.CHECKPOINT.value,
+    }
+)
+
+
+def _restored_checkpoint_source(field_name: str, cp_source: Optional[str]) -> str:
+    """存档字段的来源标签：品种级显式成本/滑点仍标 checkpoint 以便续跑下发."""
+    if field_name in _CHECKPOINT_DISPATCH_FIELDS:
+        if cp_source in _CHECKPOINT_EXPLICIT_SOURCES:
+            return RuleSource.CHECKPOINT.value
+        return cp_source or RuleSource.CHECKPOINT.value
+    return RuleSource.CHECKPOINT.value
+
+
 def _apply_checkpoint_spec(
     explicit_spec: Optional[InstrumentSpec],
     checkpoint_spec: Optional[InstrumentSpec],
     market_rules: MarketRulesConfig,
+    *,
+    keep_broker_profile: bool = False,
+    override_fields: Optional[set[str]] = None,
 ) -> Optional[InstrumentSpec]:
     """合并 checkpoint 规格：显式配置字段优先，其余字段用存档值并标 checkpoint."""
+    override_fields_set = set(override_fields or ())
     if checkpoint_spec is None:
         return explicit_spec
-    explicit_keep = (
+    explicit_keep = {
         RuleSource.INSTRUMENT_CONFIG.value,
         RuleSource.INSTRUMENT_OBJECT.value,
-    )
+    }
+    if keep_broker_profile:
+        explicit_keep.add(RuleSource.BROKER_PROFILE.value)
     if explicit_spec is None:
         cp_sources = checkpoint_spec.sources
         cp_validation = checkpoint_spec.trading.validation
         cp_pct = checkpoint_spec.trading.price_limit_pct
         cp_explicit_price_off = (
-            cp_sources.get("enforce_price_limit") in explicit_keep
+            cp_sources.get("enforce_price_limit") in _EXPLICIT_OR_CHECKPOINT_SOURCES
             and not cp_validation.price_limit
         )
         merged = replace(
@@ -2629,7 +2752,7 @@ def _apply_checkpoint_spec(
                 key: (
                     value
                     if key in ("identity", "board", "market", "asset_type")
-                    else RuleSource.CHECKPOINT.value
+                    else _restored_checkpoint_source(key, value)
                 )
                 for key, value in cp_sources.items()
             },
@@ -2668,20 +2791,42 @@ def _apply_checkpoint_spec(
             ("round_fill_price", execution_updates, cp_execution, "round_fill_price"),
         )
         for field_name, updates, cp_obj, attr in mapping:
-            if sources.get(field_name) in explicit_keep:
+            if (
+                field_name in override_fields_set
+                or sources.get(field_name) in explicit_keep
+            ):
                 continue
             cp_value = getattr(cp_obj, attr)
             if field_name == "session_template" and cp_value is None:
                 continue
             updates[attr] = cp_value
-            sources[field_name] = RuleSource.CHECKPOINT.value
+            sources[field_name] = _restored_checkpoint_source(
+                field_name, checkpoint_spec.sources.get(field_name)
+            )
         validation = trading.validation
         new_pct = trading_updates.get("price_limit_pct", trading.price_limit_pct)
-        if "price_limit_pct" in trading_updates:
-            explicit_pl_off = (
-                sources.get("enforce_price_limit") in explicit_keep
-                and not validation.price_limit
-            )
+        cp_explicit_pl_off = (
+            checkpoint_spec.sources.get("enforce_price_limit")
+            in _EXPLICIT_OR_CHECKPOINT_SOURCES
+            and not cp_trading.validation.price_limit
+        )
+        current_pl_source = sources.get("enforce_price_limit")
+        current_pct_explicit = sources.get("price_limit_pct") in explicit_keep
+        explicit_pl_off = (
+            current_pl_source in explicit_keep and not validation.price_limit
+        ) or (
+            cp_explicit_pl_off
+            and current_pl_source not in explicit_keep
+            and not current_pct_explicit
+        )
+        if (
+            cp_explicit_pl_off
+            and current_pl_source not in explicit_keep
+            and not current_pct_explicit
+        ):
+            # 二次续跑时仍要识别出“存档显式关闭”这一来源.
+            sources["enforce_price_limit"] = RuleSource.CHECKPOINT.value
+        if "price_limit_pct" in trading_updates or cp_explicit_pl_off:
             price_flag = bool(
                 not explicit_pl_off and new_pct is not None and new_pct > 0
             )
@@ -2735,6 +2880,16 @@ def _apply_checkpoint_spec(
     )
 
 
+_EXPLICIT_INSTRUMENT_SOURCES = (
+    RuleSource.INSTRUMENT_CONFIG.value,
+    RuleSource.INSTRUMENT_OBJECT.value,
+)
+_EXPLICIT_OR_CHECKPOINT_SOURCES = (
+    *_EXPLICIT_INSTRUMENT_SOURCES,
+    RuleSource.CHECKPOINT.value,
+)
+
+
 def _handle_price_limit_missing(
     market_rules: MarketRulesConfig,
     specs: Mapping[str, InstrumentSpec],
@@ -2753,6 +2908,10 @@ def _handle_price_limit_missing(
         if spec.identity.market == "CN"
         and spec.trading.price_limit_pct is None
         and sym not in covered
+        and not (
+            spec.sources.get("enforce_price_limit") in _EXPLICIT_OR_CHECKPOINT_SOURCES
+            and spec.trading.validation.price_limit is False
+        )
     )
     if not missing:
         return
@@ -2806,9 +2965,17 @@ def _tick_size_map_from_config(config: Any) -> Dict[str, float]:
         items = list(items.values())
     for inst in items:
         sym = getattr(inst, "symbol", None)
+        if not sym:
+            continue
         tick = getattr(inst, "tick_size", None)
-        if sym and tick is not None and tick is not UNSET:
+        if tick is not None and tick is not UNSET:
             ticks[str(sym)] = float(tick)
+            continue
+        preset = getattr(inst, "product_preset", None)
+        if preset:
+            preset_tick = expand_product_preset(str(preset)).get("tick_size")
+            if preset_tick is not None:
+                ticks[str(sym)] = float(preset_tick)
     return ticks
 
 
@@ -2975,13 +3142,13 @@ def _maybe_derive_price_limit_columns(
     inst_items = getattr(config, "instruments_config", None) or []
     if isinstance(inst_items, dict):
         for inst_symbol, inst_conf in inst_items.items():
-            asset_value = getattr(inst_conf, "asset_type", None)
+            asset_value = _effective_asset_type(inst_conf)
             if asset_value is not UNSET and asset_value is not None:
                 asset_types[str(inst_symbol)] = asset_value
     else:
         for inst_conf in inst_items:
             inst_symbol = getattr(inst_conf, "symbol", None)
-            asset_value = getattr(inst_conf, "asset_type", None)
+            asset_value = _effective_asset_type(inst_conf)
             if (
                 inst_symbol is not None
                 and asset_value is not UNSET
@@ -3800,6 +3967,12 @@ def _apply_instrument_overrides(
     """按解析后的 InstrumentSpec 下发品种级费用覆盖与滑点映射."""
     # InstrumentConfig 上的四个费用字段按品种覆盖市场费率。必须在市场选择与全局费率
     # 设置之后调用(Rust 侧整体替换市场配置时会带上已有覆盖, 但先设全局再设覆盖更直观)。
+    # 品种级费用/滑点下发的来源: 显式配置与从存档继承的规格(续跑不重传配置
+    # 时 checkpoint 来源同样必须下发，否则审计生效但引擎丢失覆盖)。
+    dispatch_sources = (
+        RuleSource.INSTRUMENT_CONFIG.value,
+        RuleSource.CHECKPOINT.value,
+    )
     for conf_symbol, spec in instrument_specs.items():
         cost_sources = {
             "commission_rate": spec.sources.get("commission_rate"),
@@ -3807,34 +3980,27 @@ def _apply_instrument_overrides(
             "stamp_tax_rate": spec.sources.get("stamp_tax_rate"),
             "transfer_fee_rate": spec.sources.get("transfer_fee_rate"),
         }
-        if any(
-            source == RuleSource.INSTRUMENT_CONFIG.value
-            for source in cost_sources.values()
-        ):
+        if any(source in dispatch_sources for source in cost_sources.values()):
             engine.set_instrument_fee_override(
                 str(conf_symbol),
                 commission_rate=(
                     float(spec.cost.commission_rate)
-                    if cost_sources["commission_rate"]
-                    == RuleSource.INSTRUMENT_CONFIG.value
+                    if cost_sources["commission_rate"] in dispatch_sources
                     else None
                 ),
                 min_commission=(
                     float(spec.cost.min_commission)
-                    if cost_sources["min_commission"]
-                    == RuleSource.INSTRUMENT_CONFIG.value
+                    if cost_sources["min_commission"] in dispatch_sources
                     else None
                 ),
                 stamp_tax_rate=(
                     float(spec.cost.stamp_tax_rate)
-                    if cost_sources["stamp_tax_rate"]
-                    == RuleSource.INSTRUMENT_CONFIG.value
+                    if cost_sources["stamp_tax_rate"] in dispatch_sources
                     else None
                 ),
                 transfer_fee_rate=(
                     float(spec.cost.transfer_fee_rate)
-                    if cost_sources["transfer_fee_rate"]
-                    == RuleSource.INSTRUMENT_CONFIG.value
+                    if cost_sources["transfer_fee_rate"] in dispatch_sources
                     else None
                 ),
             )
@@ -3843,7 +4009,7 @@ def _apply_instrument_overrides(
     instrument_slippage_map: Dict[str, Any] = {}
     for conf_symbol, spec in instrument_specs.items():
         if (
-            spec.sources.get("slippage") == RuleSource.INSTRUMENT_CONFIG.value
+            spec.sources.get("slippage") in dispatch_sources
             and spec.execution.slippage is not None
         ):
             instrument_slippage_map[str(conf_symbol)] = _normalize_slippage_policy(
@@ -5544,24 +5710,17 @@ def run_backtest(
         price_limit_table=resolved_market_rules.price_limit_table,
         default_sellable_after_days=default_override,
         timezone=timezone,
-        defaults={
-            "default_commission_rate": commission_rate,
-            "default_min_commission": min_commission,
-            "default_stamp_tax_rate": stamp_tax_rate,
-            "default_transfer_fee_rate": transfer_fee_rate,
-            "default_stamp_tax_schedule": resolved_stamp_tax_schedule,
-            "default_slippage": (
-                normalized_global_slippage
-                if normalized_global_slippage["type"] != "zero"
-                and normalized_global_slippage["value"] > 0
-                else None
-            ),
-            "default_volume_limit_pct": volume_limit_pct,
-            "default_round_fill_price": bool(
-                getattr(strategy_config, "round_fill_price", True)
-            ),
-            "explicit_defaults": explicit_defaults,
-        },
+        defaults=_resolver_defaults(
+            commission_rate=commission_rate,
+            min_commission=min_commission,
+            stamp_tax_rate=stamp_tax_rate,
+            transfer_fee_rate=transfer_fee_rate,
+            stamp_tax_schedule=resolved_stamp_tax_schedule,
+            normalized_global_slippage=normalized_global_slippage,
+            volume_limit_pct=volume_limit_pct,
+            round_fill_price=bool(getattr(strategy_config, "round_fill_price", True)),
+            explicit_defaults=explicit_defaults,
+        ),
     )
     preliminary_symbols: List[str] = list(effective_symbols)
     if config and config.instruments:
@@ -6771,34 +6930,24 @@ def run_backtest(
     has_non_futures_instruments = False
     if config is not None:
         if config.instruments_config:
-            if isinstance(config.instruments_config, list):
-                for inst in config.instruments_config:
-                    raw_asset = inst.asset_type
-                    if raw_asset is None or raw_asset is UNSET:
-                        has_non_futures_instruments = True
-                        continue
-                    asset_name = _parse_asset_type_name(raw_asset)
-                    if asset_name == "futures":
-                        has_futures_instruments = True
-                    elif asset_name == "option":
-                        has_options_instruments = True
-                        has_non_futures_instruments = True
-                    else:
-                        has_non_futures_instruments = True
-            elif isinstance(config.instruments_config, dict):
-                for inst in config.instruments_config.values():
-                    raw_asset = inst.asset_type
-                    if raw_asset is None or raw_asset is UNSET:
-                        has_non_futures_instruments = True
-                        continue
-                    asset_name = _parse_asset_type_name(raw_asset)
-                    if asset_name == "futures":
-                        has_futures_instruments = True
-                    elif asset_name == "option":
-                        has_options_instruments = True
-                        has_non_futures_instruments = True
-                    else:
-                        has_non_futures_instruments = True
+            configured_items = (
+                config.instruments_config
+                if isinstance(config.instruments_config, list)
+                else config.instruments_config.values()
+            )
+            for inst in configured_items:
+                raw_asset = _effective_asset_type(inst)
+                if raw_asset is None or raw_asset is UNSET:
+                    has_non_futures_instruments = True
+                    continue
+                asset_name = _parse_asset_type_name(raw_asset)
+                if asset_name == "futures":
+                    has_futures_instruments = True
+                elif asset_name == "option":
+                    has_options_instruments = True
+                    has_non_futures_instruments = True
+                else:
+                    has_non_futures_instruments = True
     if not has_futures_instruments or not has_options_instruments:
         default_asset_name = _parse_asset_type_name(
             kwargs.get("asset_type", AssetType.Stock)
@@ -7321,6 +7470,9 @@ def run_backtest(
             resolved_market_rules.limit_up_key,
             resolved_market_rules.limit_down_key,
         ),
+    )
+    _warn_per_instrument_validation_noop(
+        resolved_market_rules, instrument_specs, logger
     )
     _apply_instrument_overrides(
         engine, all_strategy_instances, instrument_specs, logger
@@ -7868,6 +8020,9 @@ def run_from_checkpoint(
     resume_futures_rules = find_rule_table(resume_market_rules, CNFuturesRules)
     resume_options_rules = find_rule_table(resume_market_rules, CNOptionsRules)
     restored_broker_profile_payload = restored_backtest_config.get("broker_profile")
+    profile_explicit = broker_profile is not None or (
+        config is not None and config.broker_profile is not None
+    )
     if broker_profile is not None:
         resume_broker_profile = _resolve_broker_profile(broker_profile)
     elif config is not None and config.broker_profile is not None:
@@ -7966,9 +8121,17 @@ def run_from_checkpoint(
         )
         for sym, cp_spec in restored_spec_map.items():
             if sym not in resume_pct_by_symbol:
-                pct = cp_spec.trading.price_limit_pct
-                # None 表示存档无静态规则: 用 0.0 抑制规则表查表, 当日状态仍可覆盖
-                resume_static_by_symbol[sym] = pct if pct is not None else 0.0
+                if (
+                    cp_spec.sources.get("enforce_price_limit")
+                    in _EXPLICIT_OR_CHECKPOINT_SOURCES
+                    and cp_spec.trading.validation.price_limit is False
+                ):
+                    # 存档里显式关闭涨跌停: 0 抑制规则表推导与后续缺列告警/报错
+                    resume_pct_by_symbol[sym] = 0.0
+                else:
+                    pct = cp_spec.trading.price_limit_pct
+                    # None 表示存档无静态规则: 用 0.0 抑制规则表查表, 当日状态仍可覆盖
+                    resume_static_by_symbol[sym] = pct if pct is not None else 0.0
             if cp_spec.identity.board and sym not in resume_board_by_symbol:
                 resume_board_by_symbol[sym] = cp_spec.identity.board
         derive_items: List[Any] = []
@@ -8910,12 +9073,199 @@ def run_from_checkpoint(
         data_map_for_indicators,
         fallback=checkpoint_day,
     )
+    # 费率/印花税/滑点/量限的解析提前到 resolver 之前: 续跑新增品种的审计
+    # 成本/执行默认值必须与 2.6/2.7 下发到引擎的全局值完全一致。
+    # 优先级：显式入参 > 本次显式 broker_profile > config.strategy_config >
+    # checkpoint 存档 > 默认。
+    resume_override_fields: set[str] = set()
+    if commission_policy is not None or kwargs.get("commission_policy") is not None:
+        resume_override_fields.add("commission_rate")
+    if kwargs.get("commission_rate") is not None:
+        resume_override_fields.add("commission_rate")
+    if commission_policy is None:
+        commission_policy = cast(
+            Optional[CommissionPolicy], kwargs.get("commission_policy")
+        )
+    if commission_policy is None and not (
+        profile_explicit and broker_profile_values.get("commission_rate") is not None
+    ):
+        restored_commission = restored_backtest_config.get("commission_policy")
+        if isinstance(restored_commission, dict):
+            commission_policy = cast(CommissionPolicy, dict(restored_commission))
+    commission_rate_value = cast(Optional[float], kwargs.get("commission_rate"))
+    raw_stamp_tax_arg = kwargs.get("stamp_tax_rate", kwargs.get("stamp_tax"))
+    stamp_tax_rate_value = cast(Optional[float], raw_stamp_tax_arg)
+    if stamp_tax_rate_value is None and not (
+        profile_explicit and broker_profile_values.get("stamp_tax_rate") is not None
+    ):
+        stamp_tax_rate_value = cast(
+            Optional[float], restored_backtest_config.get("stamp_tax_rate")
+        )
+    raw_transfer_fee_arg = kwargs.get("transfer_fee_rate", kwargs.get("transfer_fee"))
+    transfer_fee_rate_value = cast(Optional[float], raw_transfer_fee_arg)
+    if transfer_fee_rate_value is None and not (
+        profile_explicit and broker_profile_values.get("transfer_fee_rate") is not None
+    ):
+        transfer_fee_rate_value = cast(
+            Optional[float], restored_backtest_config.get("transfer_fee_rate")
+        )
+    raw_min_commission_arg = kwargs.get("min_commission")
+    min_commission_value = cast(Optional[float], raw_min_commission_arg)
+    if min_commission_value is None and not (
+        profile_explicit and broker_profile_values.get("min_commission") is not None
+    ):
+        min_commission_value = cast(
+            Optional[float], restored_backtest_config.get("min_commission")
+        )
+    (
+        resolved_commission_policy,
+        stamp_tax,
+        transfer_fee,
+        min_commission,
+    ) = _resolve_stock_fee_rules(
+        commission_policy=commission_policy,
+        commission_rate=commission_rate_value,
+        stamp_tax_rate=stamp_tax_rate_value,
+        transfer_fee_rate=transfer_fee_rate_value,
+        min_commission=min_commission_value,
+        broker_profile_values=broker_profile_values,
+        strategy_config=strategy_config,
+    )
+    # 印花税时间表优先级：显式入参 > 显式固定税率（不查表）> config >
+    # 显式模板 > 存档 > 模板。
+    resume_rate_explicit = raw_stamp_tax_arg is not None
+    resume_schedule_input = kwargs.get("stamp_tax_schedule")
+    if (
+        resume_schedule_input is None
+        and not resume_rate_explicit
+        and config is not None
+        and config.strategy_config is not None
+    ):
+        resume_schedule_input = config.strategy_config.stamp_tax_schedule
+    if (
+        resume_schedule_input is None
+        and not resume_rate_explicit
+        and not (
+            profile_explicit
+            and broker_profile_values.get("stamp_tax_schedule") is not None
+        )
+    ):
+        resume_schedule_input = restored_backtest_config.get("stamp_tax_schedule")
+    resolved_stamp_tax_schedule = _resolve_stamp_tax_schedule(
+        resume_schedule_input,
+        rate_explicit=resume_rate_explicit,
+        broker_profile_values=broker_profile_values,
+    )
+    if resolved_stamp_tax_schedule:
+        stamp_tax = resolved_stamp_tax_schedule[-1][1]
+    resume_commission_rate = (
+        float(resolved_commission_policy["value"])
+        if resolved_commission_policy["type"] == "percent"
+        else 0.0
+    )
+    resume_explicit_defaults: Dict[str, Any] = {}
+    if commission_rate_value is not None:
+        resume_explicit_defaults["commission_rate"] = float(commission_rate_value)
+    if raw_min_commission_arg is not None:
+        resume_explicit_defaults["min_commission"] = float(raw_min_commission_arg)
+    if raw_stamp_tax_arg is not None:
+        resume_explicit_defaults["stamp_tax_rate"] = float(raw_stamp_tax_arg)
+    if raw_transfer_fee_arg is not None:
+        resume_explicit_defaults["transfer_fee_rate"] = float(raw_transfer_fee_arg)
+    if kwargs.get("stamp_tax_schedule") is not None:
+        resume_explicit_defaults["stamp_tax_schedule"] = resolved_stamp_tax_schedule
+    if raw_min_commission_arg is not None:
+        resume_override_fields.add("min_commission")
+    if raw_stamp_tax_arg is not None:
+        resume_override_fields.add("stamp_tax_rate")
+        # 显式固定税率不查时间表, 不能被存档时间表覆盖.
+        resume_override_fields.add("stamp_tax_schedule")
+    if raw_transfer_fee_arg is not None:
+        resume_override_fields.add("transfer_fee_rate")
+    if kwargs.get("stamp_tax_schedule") is not None:
+        resume_override_fields.add("stamp_tax_schedule")
+    if kwargs.get("slippage") is not None:
+        resume_override_fields.add("slippage")
+    if kwargs.get("volume_limit_pct") is not None:
+        resume_override_fields.add("volume_limit_pct")
+    if profile_explicit:
+        for field_name in (
+            "commission_rate",
+            "min_commission",
+            "stamp_tax_rate",
+            "transfer_fee_rate",
+            "stamp_tax_schedule",
+            "slippage",
+            "volume_limit_pct",
+        ):
+            if broker_profile_values.get(field_name) is not None:
+                resume_override_fields.add(field_name)
+    if strategy_config is not None:
+        if getattr(strategy_config, "slippage", None) is not None:
+            resume_override_fields.add("slippage")
+        if getattr(strategy_config, "stamp_tax_schedule", None):
+            resume_override_fields.add("stamp_tax_schedule")
+        if config is not None:
+            resume_override_fields.add("volume_limit_pct")
+
+    warm_start_slippage: SlippageInput = cast(SlippageInput, kwargs.get("slippage"))
+    if (
+        warm_start_slippage is None
+        and profile_explicit
+        and broker_profile_values.get("slippage") is not None
+    ):
+        warm_start_slippage = cast(SlippageInput, broker_profile_values.get("slippage"))
+    if warm_start_slippage is None and strategy_config is not None:
+        warm_start_slippage = strategy_config.slippage
+    if warm_start_slippage is None:
+        warm_start_slippage = cast(
+            SlippageInput, restored_backtest_config.get("slippage")
+        )
+    normalized_global_slippage = _normalize_slippage_policy(
+        warm_start_slippage,
+        logger=logger,
+        scope="Global",
+    )
+    if kwargs.get("slippage") is not None:
+        resume_explicit_defaults["slippage"] = dict(normalized_global_slippage)
+
+    restored_snapshot_features = cast(
+        Mapping[str, Any],
+        getattr(strategy_instance, "_warm_start_snapshot_features", None) or {},
+    )
+    if (
+        kwargs.get("volume_limit_pct") is None
+        and profile_explicit
+        and broker_profile_values.get("volume_limit_pct") is not None
+    ):
+        warm_start_volume_limit = float(broker_profile_values["volume_limit_pct"])
+    else:
+        warm_start_volume_limit = _resolve_warm_start_volume_limit(
+            cast(Optional[float], kwargs.get("volume_limit_pct")),
+            strategy_config,
+            restored_backtest_config,
+            restored_snapshot_features,
+        )
+    if kwargs.get("volume_limit_pct") is not None:
+        resume_explicit_defaults["volume_limit_pct"] = float(kwargs["volume_limit_pct"])
+
     resume_resolver = InstrumentRuleResolver(
         market_rules=resume_market_rules,
         broker_profile=resume_broker_profile,
         price_limit_table=price_limit_table,
         default_sellable_after_days=default_override,
         timezone=timezone_name,
+        defaults=_resolver_defaults(
+            commission_rate=resume_commission_rate,
+            min_commission=min_commission,
+            stamp_tax_rate=stamp_tax,
+            transfer_fee_rate=transfer_fee,
+            stamp_tax_schedule=resolved_stamp_tax_schedule,
+            normalized_global_slippage=normalized_global_slippage,
+            volume_limit_pct=warm_start_volume_limit,
+            round_fill_price=bool(getattr(strategy_config, "round_fill_price", True)),
+            explicit_defaults=resume_explicit_defaults,
+        ),
     )
     for sym in sorted(symbols_to_add):
         if sym in prebuilt_instruments:
@@ -8956,7 +9306,11 @@ def run_from_checkpoint(
                 explicit_sellable_source=RuleSource.INSTRUMENT_OBJECT.value,
             )
             merged_spec = _apply_checkpoint_spec(
-                prebuilt_spec, restored_spec_map.get(sym), resume_market_rules
+                prebuilt_spec,
+                restored_spec_map.get(sym),
+                resume_market_rules,
+                keep_broker_profile=profile_explicit,
+                override_fields=resume_override_fields,
             )
             if merged_spec is None:
                 merged_spec = prebuilt_spec
@@ -9066,7 +9420,11 @@ def run_from_checkpoint(
             )
             static_attrs = {}
         merged_spec = _apply_checkpoint_spec(
-            spec, restored_spec_map.get(sym), resume_market_rules
+            spec,
+            restored_spec_map.get(sym),
+            resume_market_rules,
+            keep_broker_profile=profile_explicit,
+            override_fields=resume_override_fields,
         )
         if merged_spec is not None:
             spec = merged_spec
@@ -9155,6 +9513,7 @@ def run_from_checkpoint(
             resume_market_rules.limit_down_key,
         ),
     )
+    _warn_per_instrument_validation_noop(resume_market_rules, instrument_specs, logger)
 
     merged_instrument_snapshots = dict(existing_instrument_snapshots)
     merged_instrument_snapshots.update(warm_start_instrument_snapshots)
@@ -9164,74 +9523,8 @@ def run_from_checkpoint(
         current_strategy._market_rules_config = resume_market_rules
 
     # 2.6 Re-configure Market Model
-    # Engine restoration might lose market model config if not in State.
-    # Default to SimpleMarket (T+0) or ChinaMarket (T+1) based on kwargs.
-    if commission_policy is None:
-        commission_policy = cast(
-            Optional[CommissionPolicy], kwargs.get("commission_policy")
-        )
-    # 费率优先级：显式入参 > 快照配置 > _resolve_stock_fee_rules 内部默认。
-    # commission_policy 覆盖快照的 commission_policy；其余标量缺省时回退快照。
-    if commission_policy is None:
-        restored_commission = restored_backtest_config.get("commission_policy")
-        if isinstance(restored_commission, dict):
-            commission_policy = cast(CommissionPolicy, dict(restored_commission))
-    commission_rate_value = cast(Optional[float], kwargs.get("commission_rate"))
-    stamp_tax_rate_value = cast(
-        Optional[float], kwargs.get("stamp_tax_rate", kwargs.get("stamp_tax"))
-    )
-    if stamp_tax_rate_value is None:
-        stamp_tax_rate_value = cast(
-            Optional[float], restored_backtest_config.get("stamp_tax_rate")
-        )
-    transfer_fee_rate_value = cast(
-        Optional[float], kwargs.get("transfer_fee_rate", kwargs.get("transfer_fee"))
-    )
-    if transfer_fee_rate_value is None:
-        transfer_fee_rate_value = cast(
-            Optional[float], restored_backtest_config.get("transfer_fee_rate")
-        )
-    min_commission_value = cast(Optional[float], kwargs.get("min_commission"))
-    if min_commission_value is None:
-        min_commission_value = cast(
-            Optional[float], restored_backtest_config.get("min_commission")
-        )
-    (
-        resolved_commission_policy,
-        stamp_tax,
-        transfer_fee,
-        min_commission,
-    ) = _resolve_stock_fee_rules(
-        commission_policy=commission_policy,
-        commission_rate=commission_rate_value,
-        stamp_tax_rate=stamp_tax_rate_value,
-        transfer_fee_rate=transfer_fee_rate_value,
-        min_commission=min_commission_value,
-        broker_profile_values=broker_profile_values,
-        strategy_config=strategy_config,
-    )
-    # 印花税时间表优先级：显式入参 > 显式固定税率（不查表）> 存档 > 模板。
-    resume_rate_explicit = (
-        kwargs.get("stamp_tax_rate", kwargs.get("stamp_tax")) is not None
-    )
-    resume_schedule_input = kwargs.get("stamp_tax_schedule")
-    if (
-        resume_schedule_input is None
-        and not resume_rate_explicit
-        and config is not None
-        and config.strategy_config is not None
-    ):
-        resume_schedule_input = config.strategy_config.stamp_tax_schedule
-    if resume_schedule_input is None and not resume_rate_explicit:
-        resume_schedule_input = restored_backtest_config.get("stamp_tax_schedule")
-    resolved_stamp_tax_schedule = _resolve_stamp_tax_schedule(
-        resume_schedule_input,
-        rate_explicit=resume_rate_explicit,
-        broker_profile_values=broker_profile_values,
-    )
-    if resolved_stamp_tax_schedule:
-        stamp_tax = resolved_stamp_tax_schedule[-1][1]
-
+    # 费率/印花税已在 2.5 解析仪表规格之前完成(见 resume_resolver 构造处),
+    # 此处只需按 2.5 重新登记的标的与快照选择市场模型并下发费率。
     # 市场选择与 run_backtest 对齐期权口径: 含期权(且未走期货市场)时由
     # _apply_option_market_rules 选 China/Simple。必须在 set_stock_fee_policy 之前,
     # use_china_market() 会重置股票费率。
@@ -9247,9 +9540,10 @@ def run_from_checkpoint(
         ]
     }
     configured_asset_names = [
-        _parse_asset_type_name(c.asset_type)
+        _parse_asset_type_name(_effective_asset_type(c))
         for c in inst_conf_map.values()
-        if c.asset_type is not None and c.asset_type is not UNSET
+        if _effective_asset_type(c) is not None
+        and _effective_asset_type(c) is not UNSET
     ]
     has_options_instruments = (
         "OPTION" in snapshot_asset_types or "option" in configured_asset_names
@@ -9370,7 +9664,12 @@ def run_from_checkpoint(
     )
 
     if has_options_instruments:
-        _apply_option_fee_rules(engine, resume_options_rules, logger)
+        _apply_option_fee_rules(
+            engine,
+            resume_options_rules,
+            logger,
+            log_strategy_id=effective_strategy_id,
+        )
 
     # 按品种费用覆盖/滑点映射: 引擎快照与策略 pickle 都不可靠地携带这些静态配置,
     # 续跑须与 run_backtest 一样重新下发。须在市场选择与全局费率之后; 此处策略实例
@@ -9384,20 +9683,7 @@ def run_from_checkpoint(
 
     # 2.7 Re-configure Slippage & Volume Limit (issue #282)
     # 引擎状态不保留滑点/量比配置，热启动须与 run_backtest 一样重新应用，
-    # 否则二阶段会按原价撮合。显式入参优先，缺省时回退 config.strategy_config。
-    # 优先级：显式入参 > config.strategy_config > 快照配置 > 默认
-    warm_start_slippage: SlippageInput = cast(SlippageInput, kwargs.get("slippage"))
-    if warm_start_slippage is None and strategy_config is not None:
-        warm_start_slippage = strategy_config.slippage
-    if warm_start_slippage is None:
-        warm_start_slippage = cast(
-            SlippageInput, restored_backtest_config.get("slippage")
-        )
-    normalized_global_slippage = _normalize_slippage_policy(
-        warm_start_slippage,
-        logger=logger,
-        scope="Global",
-    )
+    # 否则二阶段会按原价撮合。解析已在 2.5 之前完成(与 resolver 默认共用)。
     if (
         normalized_global_slippage["type"] != "zero"
         and normalized_global_slippage["value"] > 0
@@ -9413,15 +9699,6 @@ def run_from_checkpoint(
                 normalized_global_slippage,
             )
 
-    warm_start_volume_limit = _resolve_warm_start_volume_limit(
-        cast(Optional[float], kwargs.get("volume_limit_pct")),
-        strategy_config,
-        restored_backtest_config,
-        cast(
-            Mapping[str, Any],
-            getattr(strategy_instance, "_warm_start_snapshot_features", None) or {},
-        ),
-    )
     if hasattr(engine, "set_volume_limit"):
         engine.set_volume_limit(warm_start_volume_limit)
 

@@ -62,7 +62,11 @@ or set `InstrumentConfig.price_limit_pct` explicitly to model convertible-bond l
 
 ## Disabling validation
 
-Tick validation is on by default; the master switch is `MarketRulesConfig.enforce_tick_size`. Setting it to `False` disables validation globally, while with it left on you can disable per instrument via `InstrumentConfig.enforce_tick_size=False` or per futures prefix via `FuturesValidationRule(enforce_tick_size=False)` (`CNFuturesRules.enforce_tick_size` is bounded by the master switch too):
+Tick validation is on by default; the master switch is `MarketRulesConfig.enforce_tick_size`. Setting it to `False` disables validation globally. Granularity actually enforced today:
+
+- Run-level `MarketRulesConfig.enforce_tick_size=False`: immediately disables tick validation for stocks/funds and futures;
+- Futures prefix rule `FuturesValidationRule(enforce_tick_size=False)` (`CNFuturesRules.validation_by_symbol_prefix`): already dispatched to the engine and disables validation per product prefix (`CNFuturesRules.enforce_tick_size` is bounded by the master switch too);
+- Per-instrument `InstrumentConfig.enforce_tick_size=False`: in phase 2 it only populates the resolved spec and audit (`trading.validation` holds resolved target values); dispatching it per instrument into matching waits for phase 3. Explicitly disabling it while the global switch is on logs a runtime warning saying so. The same applies to per-instrument `enforce_lot_size` / `enforce_price_limit`; explicit `enforce_price_limit=False` already takes effect in price-limit derivation and missing-column handling (see the [Runtime Config Guide](runtime_config.md)).
 
 ```python
 from akquant import BacktestConfig, MarketRulesConfig, StrategyConfig

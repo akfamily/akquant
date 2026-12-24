@@ -155,6 +155,79 @@ def test_price_limit_missing_error_and_warn(caplog: Any) -> None:
     assert any(SYMBOL in record.getMessage() for record in caplog.records)
 
 
+def test_explicit_instrument_price_limit_off_skips_missing_error_and_warn(
+    caplog: Any,
+) -> None:
+    """品种级显式关闭涨跌停时, 缺列处理不再报错或告警."""
+    config = BacktestConfig(
+        strategy_config=StrategyConfig(initial_cash=100_000.0),
+        instruments_config=[
+            InstrumentConfig(
+                symbol=SYMBOL,
+                asset_type="STOCK",
+                board="other",
+                enforce_price_limit=False,
+            )
+        ],
+    )
+    result = _run(
+        config=config,
+        market_rules=MarketRulesConfig(price_limit_missing="error"),
+    )
+    assert result.orders_df["status"].tolist() == ["filled"]
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        _run(
+            config=config,
+            market_rules=MarketRulesConfig(price_limit_missing="warn"),
+        )
+    assert not any(
+        SYMBOL in record.getMessage() and "涨跌停" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+def test_explicit_instrument_price_limit_off_suppresses_derived_limits() -> None:
+    """品种级显式关闭涨跌停时不推导涨跌停列, 涨停价买单可成交."""
+    config = BacktestConfig(
+        strategy_config=StrategyConfig(initial_cash=100_000.0),
+        instruments_config=[
+            InstrumentConfig(
+                symbol=SYMBOL,
+                asset_type="STOCK",
+                enforce_price_limit=False,
+            )
+        ],
+    )
+    # 缺省板块 main 会按 10% 推导涨停价 11.0 并拦截该买单
+    result = _run(config=config)
+    assert result.orders_df["status"].tolist() == ["filled"]
+
+
+def test_per_instrument_validation_switch_warns_noop(caplog: Any) -> None:
+    """品种级显式关闭校验在第三期前不生效, 运行期给出告警."""
+    config = BacktestConfig(
+        strategy_config=StrategyConfig(initial_cash=100_000.0),
+        instruments_config=[
+            InstrumentConfig(
+                symbol=SYMBOL,
+                asset_type="STOCK",
+                enforce_price_limit=False,
+            )
+        ],
+    )
+    with caplog.at_level(logging.WARNING):
+        _run(config=config, market_rules=MarketRulesConfig(enforce_price_limit=True))
+    assert any(
+        "第三期" in record.getMessage() and SYMBOL in record.getMessage()
+        for record in caplog.records
+    )
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        _run(config=config, market_rules=MarketRulesConfig(enforce_price_limit=False))
+    assert not any("第三期" in record.getMessage() for record in caplog.records)
+
+
 def test_strategy_exposes_market_rules_and_snapshot() -> None:
     """策略可读取 market_rules、解析器与标的快照."""
     seen: dict[str, Any] = {}

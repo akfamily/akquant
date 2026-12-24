@@ -134,7 +134,11 @@ class MyStrategy(Strategy):
 
 ## 5. 关闭校验
 
-Tick 校验默认开启，总开关是 `MarketRulesConfig.enforce_tick_size`；设为 `False` 时全局关闭，保持开启时仍可用 `InstrumentConfig.enforce_tick_size=False` 按品种关闭，或用期货前缀规则 `FuturesValidationRule(enforce_tick_size=False)` 按前缀关闭（`CNFuturesRules.enforce_tick_size` 同样受总开关约束）：
+Tick 校验默认开启，总开关是 `MarketRulesConfig.enforce_tick_size`；设为 `False` 时全局关闭。当前实际生效的关闭粒度：
+
+- 运行级 `MarketRulesConfig.enforce_tick_size=False`：立即关闭股票/基金与期货的 tick 校验；
+- 期货前缀规则 `FuturesValidationRule(enforce_tick_size=False)`（`CNFuturesRules.validation_by_symbol_prefix`）：已下发到引擎，按品种前缀关闭（`CNFuturesRules.enforce_tick_size` 同样受总开关约束）；
+- 品种级 `InstrumentConfig.enforce_tick_size=False`：第二期只写入解析结果与审计（`trading.validation` 为解析后的目标值），按品种下发到撮合要等第三期；全局开启时显式关闭会在运行期打一条 warning 说明这一点。`enforce_lot_size` / `enforce_price_limit` 的品种级开关同理；其中显式 `enforce_price_limit=False` 在涨跌停推导与缺列处理中已生效，见 [Runtime Config 指南](runtime_config.md)。
 
 ```python
 from akquant import BacktestConfig, MarketRulesConfig, StrategyConfig, run_backtest

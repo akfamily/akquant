@@ -51,9 +51,12 @@ class _BuyOncePerPhase(Strategy):
 
 
 def _config(**kwargs: Any) -> BacktestConfig:
+    instruments_config = kwargs.pop(
+        "instruments_config", [InstrumentConfig(symbol=SYMBOL)]
+    )
     return BacktestConfig(
         strategy_config=StrategyConfig(initial_cash=1_000_000.0),
-        instruments_config=[InstrumentConfig(symbol=SYMBOL)],
+        instruments_config=instruments_config,
         **kwargs,
     )
 
@@ -363,3 +366,169 @@ def test_resume_explicit_market_rules_reenables_tick_and_lot_validation(
     assert spec["trading"]["validation"]["lot_size"] is True
     assert spec["sources"]["enforce_tick_size"] == "market_rules"
     assert spec["sources"]["enforce_lot_size"] == "market_rules"
+
+
+def test_resume_without_config_keeps_instrument_cost_and_slippage_overrides(
+    tmp_path: Path,
+) -> None:
+    """续跑不重传配置时, 品种级费用覆盖与滑点仍在引擎中生效且审计来源一致."""
+    ckpt, _ = _run_phase1(
+        tmp_path,
+        instruments_config=[
+            InstrumentConfig(
+                symbol=SYMBOL,
+                commission_rate=0.005,
+                min_commission=0.0,
+                slippage={"type": "fixed", "value": 0.5},
+            )
+        ],
+    )
+    resumed = run_from_checkpoint(
+        checkpoint_path=str(ckpt),
+        data=_bars("2025-01-10"),
+        symbols=SYMBOL,
+        fill_policy=CurrentClose(),
+        show_progress=False,
+    )
+    execs = resumed.executions_df
+    phase2_execs = execs[execs["timestamp"].astype(str).str.startswith("2025-01-10")]
+    assert phase2_execs["price"].tolist() == pytest.approx([10.5])
+    assert phase2_execs["commission"].tolist() == pytest.approx([5.25])
+    assert getattr(resumed.strategy, "_instrument_slippage_map", None) == {
+        SYMBOL: {"type": "fixed", "value": 0.5}
+    }
+    resolved = resumed.resolved_config
+    assert resolved is not None
+    spec = resolved["instrument_rules"]["instruments"][SYMBOL]
+    assert spec["cost"]["commission_rate"] == pytest.approx(0.005)
+    assert spec["cost"]["min_commission"] == pytest.approx(0.0)
+    assert spec["execution"]["slippage"] == {"type": "fixed", "value": 0.5}
+    assert spec["sources"]["commission_rate"] == "checkpoint"
+    assert spec["sources"]["min_commission"] == "checkpoint"
+    assert spec["sources"]["slippage"] == "checkpoint"
+
+
+def test_resume_new_symbol_audit_cost_matches_engine_defaults(tmp_path: Path) -> None:
+    """续跑新增品种的审计成本/执行值与引擎实际下发值一致."""
+    phase1 = run_backtest(
+        data=_bars("2025-01-02"),
+        strategy=_BuyOncePerPhase,
+        config=_config(),
+        commission_rate=0.0003,
+        min_commission=5.0,
+        slippage={"type": "percent", "value": 0.002},
+        volume_limit_pct=0.1,
+        fill_policy=CurrentClose(),
+        show_progress=False,
+    )
+    ckpt = tmp_path / "ckpt.pkl"
+    save_checkpoint(
+        phase1.engine,  # type: ignore[arg-type]
+        phase1.strategy,
+        str(ckpt),
+        config=phase1,
+    )
+    new_symbol = "300750.SZ"
+    data = pd.concat(
+        [
+            _bars("2025-01-10"),
+            _bars("2025-01-10").assign(symbol=new_symbol),
+        ]
+    )
+    resumed = run_from_checkpoint(
+        checkpoint_path=str(ckpt),
+        data=data,
+        fill_policy=CurrentClose(),
+        show_progress=False,
+    )
+    resolved = resumed.resolved_config
+    assert resolved is not None
+    spec = resolved["instrument_rules"]["instruments"][new_symbol]
+    assert spec["cost"]["commission_rate"] == pytest.approx(0.0003)
+    assert spec["cost"]["min_commission"] == pytest.approx(5.0)
+    assert spec["execution"]["slippage"] == {"type": "percent", "value": 0.002}
+    assert spec["execution"]["volume_limit_pct"] == pytest.approx(0.1)
+    assert spec["sources"]["commission_rate"] == "strategy_default"
+    assert spec["sources"]["slippage"] == "strategy_default"
+    assert resolved["volume_limit_pct"] == pytest.approx(0.1)
+    rows = resumed.executions_df[resumed.executions_df["symbol"] == new_symbol]
+    assert len(rows) == 1
+    assert float(rows.iloc[0]["price"]) == pytest.approx(10.02)
+    assert float(rows.iloc[0]["commission"]) == pytest.approx(5.0)
+
+
+def test_resume_explicit_broker_profile_overrides_checkpoint(tmp_path: Path) -> None:
+    """续跑显式传入新 broker_profile 时全局费率与品种审计都用新模板."""
+    ckpt, _ = _run_phase1(tmp_path, broker_profile="cn_stock_standard")
+    resumed = run_from_checkpoint(
+        checkpoint_path=str(ckpt),
+        data=_bars("2025-01-10"),
+        symbols=SYMBOL,
+        broker_profile="cn_stock_t1_low_fee",
+        fill_policy=CurrentClose(),
+        show_progress=False,
+    )
+    resolved = resumed.resolved_config
+    assert resolved is not None
+    spec = resolved["instrument_rules"]["instruments"][SYMBOL]
+    assert spec["cost"]["commission_rate"] == pytest.approx(0.0002)
+    assert spec["cost"]["min_commission"] == pytest.approx(3.0)
+    assert spec["execution"]["slippage"] == {"type": "percent", "value": 0.0001}
+    assert spec["execution"]["volume_limit_pct"] == pytest.approx(0.25)
+    assert spec["sources"]["commission_rate"] == "broker_profile"
+    assert spec["sources"]["slippage"] == "broker_profile"
+    rows = resumed.executions_df[
+        resumed.executions_df["timestamp"].astype(str).str.startswith("2025-01-10")
+    ]
+    assert len(rows) == 1
+    assert float(rows.iloc[0]["price"]) == pytest.approx(10.001)
+    assert float(rows.iloc[0]["commission"]) == pytest.approx(3.005)
+
+
+def test_resume_respects_checkpoint_explicit_price_limit_off(tmp_path: Path) -> None:
+    """存档里品种级显式关闭涨跌停时, 续跑缺列处理与推导都不再报缺规则."""
+    ckpt, _ = _run_phase1(
+        tmp_path,
+        strategy=_BuyOnJan10,
+        instruments_config=[
+            InstrumentConfig(
+                symbol=SYMBOL,
+                asset_type="STOCK",
+                enforce_price_limit=False,
+                price_limit_pct=0.1,
+            )
+        ],
+        market_rules=MarketRulesConfig(price_limit_missing="error"),
+    )
+    resumed = run_from_checkpoint(
+        checkpoint_path=str(ckpt),
+        data=_two_day_bars(12.0),
+        market_rules=MarketRulesConfig(price_limit_missing="error"),
+        fill_policy=NextOpen(),
+        show_progress=False,
+    )
+    resolved = resumed.resolved_config
+    assert resolved is not None
+    spec = resolved["instrument_rules"]["instruments"][SYMBOL]
+    assert spec["trading"]["validation"]["price_limit"] is False
+    assert len(resumed.executions_df) == 1
+    # 二次续跑: 首次续跑把来源统一标为 checkpoint, 显式关闭仍需保留.
+    ckpt2 = tmp_path / "checkpoint_phase2.pkl"
+    save_checkpoint(
+        resumed.engine,  # type: ignore[arg-type]
+        resumed.strategy,
+        str(ckpt2),
+        config=resumed,
+    )
+    resumed2 = run_from_checkpoint(
+        checkpoint_path=str(ckpt2),
+        data=_two_day_bars(12.0),
+        market_rules=MarketRulesConfig(price_limit_missing="error"),
+        fill_policy=NextOpen(),
+        show_progress=False,
+    )
+    resolved2 = resumed2.resolved_config
+    assert resolved2 is not None
+    spec2 = resolved2["instrument_rules"]["instruments"][SYMBOL]
+    assert spec2["trading"]["validation"]["price_limit"] is False
+    assert len(resumed2.executions_df) == 1

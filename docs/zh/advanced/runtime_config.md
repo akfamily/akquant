@@ -263,7 +263,7 @@ result = run_backtest(
 - `rule_tables` 缺省为空：**不开启**分板块申报数量规则，数量校验回落到 `lot_size` 整除；需要分板块最低量与步长时显式加入 `CNStockRules()`。
 - 期货品种前缀模板、前缀费率与前缀校验开关都放在 `CNFuturesRules(...)`（字段 `instrument_templates_by_symbol_prefix`、`fee_by_symbol_prefix`、`validation_by_symbol_prefix`，以及全局 `enforce_tick_size` / `enforce_lot_size` / `use_china_futures_market`）。
 - 期权按张费率放在 `CNOptionsRules(...)`（`commission_per_contract` 等四项费用、`fee_by_symbol_prefix`、`sell_open_exempt`、`use_china_market`），前缀覆盖条目为 `OptionsFeeRule(...)`。
-- 全局 `enforce_*` 开关是上限：全局关闭时品种级开关不能单独打开；全局开启时可用 `InstrumentConfig.enforce_*` 按品种关闭。
+- 全局 `enforce_*` 开关是上限：全局关闭时品种级开关不能单独打开；全局开启时可用 `InstrumentConfig.enforce_*` 按品种关闭。**第二期实际生效范围**：运行级 `MarketRulesConfig.enforce_*` 开关直接控制撮合；期货前缀规则 `CNFuturesRules.validation_by_symbol_prefix`（`FuturesValidationRule`）已经下发到引擎。`InstrumentConfig.enforce_tick_size` / `enforce_lot_size` / `enforce_price_limit` 目前写入解析结果与审计（`trading.validation` 为解析后的目标值），其中显式 `enforce_price_limit=False` 会在涨跌停推导与缺列处理中生效，但按品种下发到撮合层要等第三期；全局开启时显式关闭品种级开关会在运行期打一条 warning 说明第三期生效。实盘 `run_live` 同样按运行级开关与期货前缀规则校验。
 
 ### 12.2 `BrokerProfile`
 
@@ -279,7 +279,7 @@ result = run_backtest(
 | `volume_limit_pct` | 成交量限制比例 |
 | `lot_size` | 每手数量 |
 
-模板只提供成本与执行默认值，不携带交易制度规则；显式参数优先于模板值。自定义模板可直接构造 `BrokerProfile(name="my_broker", commission_rate=0.0002, ...)` 传入。
+模板只提供成本与执行默认值，不携带交易制度规则；显式参数优先于模板值。自定义模板可直接构造 `BrokerProfile(name="my_broker", commission_rate=0.0002, ...)` 传入。`BrokerProfile.lot_size` 目前只在回测/续跑中作为未显式设置 `lot_size` 品种的运行级兜底（解析来源标 `broker_profile`）；实盘解析不使用该字段（以 `Instrument.lot_size` 为准），也不会单独下发到撮合层。实盘 paper 撮合的费用/滑点仍由 `run_live(commission_rate=..., slippage=...)` 等参数控制，`broker_profile` 当前只参与实盘品种规格解析与策略侧快照。
 
 ### 12.3 常用组合
 
@@ -309,7 +309,7 @@ result = run_backtest(
 
 > **按交易日的交易状态**：停牌、风险警示等随交易日变化的状态由数据侧提供。传入 `MarketRulesConfig(state_provider=fn)`，其中 `fn(symbol, timestamp) -> TradeState`（`timestamp` 为下单时的行情时间，无则 `None`），返回 `TradeState(tradeable=False, reason=...)` 时该日新申报在预检阶段被拒单并归类为 `Trade State`；返回 `None` 时非严格模式放行，`state_provider_strict=True` 视为不可交易。框架不内置历史 ST 名录或停复牌时间表。`run_backtest`、`run_live` 与续跑 `run_from_checkpoint(market_rules=...)` 均按同一协议校验。
 
-> **与涨跌停拦截联动**：`MarketRulesConfig(enforce_price_limit=True)` 缺省开启。行情（DataFrame 或 `{symbol: DataFrame}` 输入）缺少 `limit_up` / `limit_down` 列时，`run_backtest` 会推导涨跌停价（`round(prev_close × (1 ± pct))`，按 `tick_size` 四舍五入）并只填补缺失单元格，已有值不覆盖，不要求 `rule_tables` 含 `CNStockRules`。前收盘价优先级：行情 `prev_close` / `pre_close` 列 > 上一交易日最后一根 bar 收盘价 > 日线上一行收盘价（某行 `prev_close` 缺失时逐行回落）。比例优先级：显式 `InstrumentConfig.price_limit_pct` > 当日 `TradeState.price_limit_pct` > 按生效日期查板块规则表（板块缺省时按代码前缀推断）；显式 `price_limit_pct=0` 关闭该品种涨跌停。各来源都未给出比例时按 `price_limit_missing` 处理：`"allow"` 静默放行，`"warn"`（缺省）告警一次并放行，`"error"` 抛 `ValueError`。也可以自行预先算好上下限列传入。缺列推导只在回测侧对 DataFrame 或 `{symbol: DataFrame}` 输入生效：`run_live` 不推导涨跌停列，`List[Bar]` 输入也不在推导范围内。全局 `enforce_price_limit` 关闭时品种级开关不能单独打开。
+> **与涨跌停拦截联动**：`MarketRulesConfig(enforce_price_limit=True)` 缺省开启。行情（DataFrame 或 `{symbol: DataFrame}` 输入）缺少 `limit_up` / `limit_down` 列时，`run_backtest` 会推导涨跌停价（`round(prev_close × (1 ± pct))`，按 `tick_size` 四舍五入）并只填补缺失单元格，已有值不覆盖，不要求 `rule_tables` 含 `CNStockRules`。前收盘价优先级：行情 `prev_close` / `pre_close` 列 > 上一交易日最后一根 bar 收盘价 > 日线上一行收盘价（某行 `prev_close` 缺失时逐行回落）。比例优先级：显式 `InstrumentConfig.price_limit_pct` > 当日 `TradeState.price_limit_pct` > 按生效日期查板块规则表（板块缺省时按代码前缀推断）；显式 `price_limit_pct=0` 关闭该品种涨跌停。显式 `InstrumentConfig.enforce_price_limit=False` 同样抑制该品种的涨跌停推导，并使 `price_limit_missing` 的 `warn` / `error` 跳过该品种（第三期前它不会关闭引擎对行情已有涨跌停列的拦截，见 12.1）。各来源都未给出比例时按 `price_limit_missing` 处理：`"allow"` 静默放行，`"warn"`（缺省）告警一次并放行，`"error"` 抛 `ValueError`。也可以自行预先算好上下限列传入。缺列推导只在回测侧对 DataFrame 或 `{symbol: DataFrame}` 输入生效：`run_live` 不推导涨跌停列，`List[Bar]` 输入也不在推导范围内。全局 `enforce_price_limit` 关闭时品种级开关不能单独打开。
 
 ## 14. 品种级交易规则审计（instrument_rules）
 
@@ -317,13 +317,13 @@ result = run_backtest(
 
 - `identity`：市场、交易所、板块等身份字段；
 - `contract`：tick、lot、最低量、步长、乘数等合约规格；
-- `trading`：T+N、涨跌停比例、保证金、校验开关；
+- `trading`：T+N、涨跌停比例、保证金、校验开关（`validation` 为解析后的目标值，其中品种级开关按 12.1 所述在第三期下发到撮合）；
 - `cost` / `execution`：成本与执行偏好；
 - `sources` / `rule_ids` / `rule_version`：每个字段的来源、命中的规则与规则表版本。
 
 `price_limit_pct` 的来源优先级为：显式品种配置 > 每日交易状态 > 生效日期规则表 > 无。
 
-`resolved_config` 同时保存 `market_rules`（`MarketRulesConfig.policy_dict()`）与 `broker_profile`（`BrokerProfile.to_dict()`）。续跑时规则优先级为：**显式新配置 > checkpoint 存档规则 > 规则表/默认**。checkpoint schema 已升级到 v2，不兼容旧存档（读取时抛 `ValueError`），旧存档请用旧版本读取或重新运行生成。
+`resolved_config` 同时保存 `market_rules`（`MarketRulesConfig.policy_dict()`）与 `broker_profile`（`BrokerProfile.to_dict()`）。续跑时规则优先级为：**显式新配置 > checkpoint 存档规则 > 规则表/默认**。显式传入的新 `broker_profile` 会覆盖存档模板，并重新解析全局费率/滑点/量限与品种成本/执行（审计来源标 `broker_profile`）；不重传配置时，存档里的品种级费用覆盖与滑点仍会重新下发到引擎，续跑新增品种的审计成本/执行默认值与引擎实际值一致。`state_provider` 与自定义 `price_limit_table` 不随存档序列化，续跑需要重新传入（见 [Warm Start 注意事项](warm_start.md)）。checkpoint schema 已升级到 v2，不兼容旧存档（读取时抛 `ValueError`），旧存档请用旧版本读取或重新运行生成。
 
 ## 15. 从旧配置迁移
 

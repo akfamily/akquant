@@ -168,6 +168,76 @@ def test_instrument_rule_resolver_kwargs_override_defaults() -> None:
     assert overridden.identity.timezone == "UTC"
 
 
+def test_rule_table_resolve_rule_accepts_two_arg_protocol_and_one_arg() -> None:
+    """规则表按 ``resolve_rule(symbol, None)`` 调用, 同时兼容单参旧表."""
+    from akquant.rules import (
+        InstrumentRule,
+        MarketRulesConfig,
+    )
+    from akquant.rules import (
+        resolve_instrument_spec as resolve_spec,
+    )
+
+    calls: list[tuple[str, object]] = []
+
+    class _TwoArgTable:
+        def resolve_rule(self, symbol: str, timestamp: object) -> InstrumentRule:
+            calls.append((symbol, timestamp))
+            return InstrumentRule(min_quantity=200, quantity_step=1)
+
+    spec = resolve_spec(
+        "688001.SH",
+        "STOCK",
+        market="CN",
+        market_rules=MarketRulesConfig(rule_tables=(_TwoArgTable(),)),
+    )
+    assert calls == [("688001.SH", None)]
+    assert spec.contract.min_quantity == 200
+    assert spec.contract.quantity_step == 1
+    assert spec.sources["min_quantity"] == "rule_table"
+
+    class _OneArgTable:
+        def resolve_rule(self, symbol: str) -> InstrumentRule:
+            calls.append((symbol, "one-arg"))
+            return InstrumentRule(min_quantity=100, quantity_step=10)
+
+    spec2 = resolve_spec(
+        "600000.SH",
+        "STOCK",
+        market="CN",
+        market_rules=MarketRulesConfig(rule_tables=(_OneArgTable(),)),
+    )
+    assert calls[-1] == ("600000.SH", "one-arg")
+    assert spec2.contract.min_quantity == 100
+    assert spec2.contract.quantity_step == 10
+
+
+def test_rules_package_import_orders_avoid_circular_import() -> None:
+    """``akquant.rules`` / ``order_rules`` / ``config`` 任意导入顺序都不循环报错."""
+    import subprocess
+    import sys
+
+    snippets = (
+        (
+            "import akquant.order_rules; "
+            "from akquant.rules import MarketRulesResolver; "
+            "import akquant.config"
+        ),
+        (
+            "import akquant.rules; "
+            "from akquant.rules import MarketRulesResolver; "
+            "import akquant.order_rules"
+        ),
+        (
+            "import akquant.config; "
+            "import akquant.order_rules; "
+            "from akquant.rules import MarketRulesResolver"
+        ),
+    )
+    for snippet in snippets:
+        subprocess.run([sys.executable, "-c", snippet], check=True)
+
+
 def test_rules_package_exports_core_symbols() -> None:
     """``akquant.rules`` 导出核心规则符号."""
     from akquant.rules import (

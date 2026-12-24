@@ -7,7 +7,8 @@
 
 from __future__ import annotations
 
-from ..order_rules import MarketRulesResolver
+from typing import Any
+
 from .config import (
     BUILTIN_BROKER_PROFILES,
     BrokerProfile,
@@ -90,3 +91,13 @@ __all__ = [
     "trade_state_reject_reason",
     "validate_price_limit_pct",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    """按需导出 ``MarketRulesResolver``，避免 ``rules`` 与 ``order_rules`` 循环导入."""
+    if name == "MarketRulesResolver":
+        from ..order_rules import MarketRulesResolver
+
+        globals()[name] = MarketRulesResolver
+        return MarketRulesResolver
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

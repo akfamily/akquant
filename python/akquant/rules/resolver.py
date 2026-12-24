@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 from datetime import date, datetime
 from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
@@ -72,6 +73,32 @@ def _first_set(*values: Any) -> Any:
         if value is not UNSET and value is not None:
             return value
     return None
+
+
+def _call_rule_resolver(rule_fn: Any, symbol: str) -> Any:
+    """按公共协议 ``resolve_rule(symbol, timestamp)`` 调用规则表查询.
+
+    规则表查询不依赖"当前日期", 这里时间戳传 ``None``。为兼容只接受一个参数的
+    旧式自定义规则表, 先用 ``inspect.signature`` 判断参数个数再决定调用形式,
+    不通过捕获 ``TypeError`` 回退(那会吞掉规则表内部的类型错误)。
+    """
+    try:
+        sig = inspect.signature(rule_fn)
+    except (TypeError, ValueError):
+        return rule_fn(symbol, None)
+    has_varargs = False
+    positional_count = 0
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_POSITIONAL:
+            has_varargs = True
+        elif param.kind in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        ):
+            positional_count += 1
+    if has_varargs or positional_count >= 2:
+        return rule_fn(symbol, None)
+    return rule_fn(symbol)
 
 
 def _resolve_layered_value(
@@ -426,7 +453,7 @@ def resolve_instrument_spec(
         for table in market_rules.rule_tables:
             rule_fn = getattr(table, "resolve_rule", None)
             if callable(rule_fn):
-                candidate = rule_fn(symbol)
+                candidate = _call_rule_resolver(rule_fn, symbol)
                 if candidate is not None:
                     table_rule = candidate
                     break
