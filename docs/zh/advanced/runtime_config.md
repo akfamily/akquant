@@ -263,7 +263,7 @@ result = run_backtest(
 - `rule_tables` 缺省为空：**不开启**分板块申报数量规则，数量校验回落到 `lot_size` 整除；需要分板块最低量与步长时显式加入 `CNStockRules()`。
 - 期货品种前缀模板、前缀费率与前缀校验开关都放在 `CNFuturesRules(...)`（字段 `instrument_templates_by_symbol_prefix`、`fee_by_symbol_prefix`、`validation_by_symbol_prefix`，以及全局 `enforce_tick_size` / `enforce_lot_size` / `use_china_futures_market`）。表级 `enforce_tick_size` / `enforce_lot_size` 作为期货品种校验开关的默认值参与品种解析（优先级低于显式 `InstrumentConfig` 与模板/前缀规则）。
 - 期权按张费率放在 `CNOptionsRules(...)`（`commission_per_contract` 等四项费用、`fee_by_symbol_prefix`、`sell_open_exempt`、`use_china_market`），前缀覆盖条目为 `OptionsFeeRule(...)`。
-- 全局 `enforce_*` 开关是上限：全局关闭时品种级开关不能单独打开；全局开启时可用 `InstrumentConfig.enforce_*` 按品种关闭。运行级与品种级开关共同决定撮合：解析器把每个品种的 `enforce_tick_size` / `enforce_lot_size` / `enforce_price_limit` 与 `board` 写入 `trading.validation`，随 `Instrument` 下发到回测、续跑与实盘 paper 撮合层，撮合按品种读取这些开关（tick 校验、数量校验与涨跌停拦截均如此）。期货校验开关优先级为：显式 `InstrumentConfig` > `FuturesInstrumentTemplate` / `FuturesValidationRule` > `CNFuturesRules.enforce_*` 表级默认 > `True`，再与运行级总开关取与。实盘 `run_live` 用同一解析器生成品种规格（数量规则、交易日状态、期权元数据与策略侧快照），并把解析后的校验开关写入本地撮合（`paper` / `replay`）使用的 `Instrument`；真实柜台报单前的网关校验按网关自身规则执行。
+- 全局 `enforce_*` 开关是上限：全局关闭时品种级开关不能单独打开；全局开启时可用 `InstrumentConfig.enforce_*` 按品种关闭。运行级与品种级开关共同决定撮合：解析器把每个品种的 `enforce_tick_size` / `enforce_lot_size` / `enforce_price_limit` 写入 `trading.validation`，板块写入 `identity.board`，再随 `Instrument` 下发到回测、续跑与实盘 paper 撮合层，撮合按品种读取这些开关（tick 校验、数量校验与涨跌停拦截均如此）。期货校验开关优先级为：显式 `InstrumentConfig` > `FuturesInstrumentTemplate` / `FuturesValidationRule` > `CNFuturesRules.enforce_*` 表级默认 > `True`，再与运行级总开关取与。实盘 `run_live` 用同一解析器生成品种规格（数量规则、交易日状态、期权元数据与策略侧快照），并把解析后的校验开关写入本地撮合（`paper` / `replay`）使用的 `Instrument`；真实柜台报单前的网关校验按网关自身规则执行。
 
 ### 12.2 `BrokerProfile`
 
