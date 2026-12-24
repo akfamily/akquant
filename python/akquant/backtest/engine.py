@@ -2633,6 +2633,11 @@ def _explicit_price_limit_maps_from_config(
     return explicit_pct_by_symbol, board_by_symbol
 
 
+def _explicit_false_validation_switch(obj: Any, name: str) -> Any:
+    """预构建对象上显式关闭的校验开关作为显式输入; 默认 True 视为未设置."""
+    return False if getattr(obj, name, True) is False else UNSET
+
+
 def _explicit_validation_switch_symbols_from_config(
     config: Optional[BacktestConfig],
 ) -> set[str]:
@@ -7221,6 +7226,15 @@ def run_backtest(
                 quantity_step=getattr(prebuilt, "quantity_step", UNSET),
                 sellable_after_days=raw_sellable,
                 price_limit_pct=raw_price_limit,
+                enforce_tick_size=_explicit_false_validation_switch(
+                    prebuilt, "enforce_tick_size"
+                ),
+                enforce_lot_size=_explicit_false_validation_switch(
+                    prebuilt, "enforce_lot_size"
+                ),
+                enforce_price_limit=_explicit_false_validation_switch(
+                    prebuilt, "enforce_price_limit"
+                ),
                 option_margin_model=getattr(prebuilt, "option_margin_model", UNSET),
                 option_type=getattr(prebuilt, "option_type", UNSET),
                 strike_price=getattr(prebuilt, "strike_price", UNSET),
@@ -9252,6 +9266,15 @@ def run_from_checkpoint(
                 quantity_step=getattr(prebuilt, "quantity_step", UNSET),
                 sellable_after_days=raw_sellable,
                 price_limit_pct=raw_price_limit,
+                enforce_tick_size=_explicit_false_validation_switch(
+                    prebuilt, "enforce_tick_size"
+                ),
+                enforce_lot_size=_explicit_false_validation_switch(
+                    prebuilt, "enforce_lot_size"
+                ),
+                enforce_price_limit=_explicit_false_validation_switch(
+                    prebuilt, "enforce_price_limit"
+                ),
                 option_margin_model=getattr(prebuilt, "option_margin_model", UNSET),
                 option_type=getattr(prebuilt, "option_type", UNSET),
                 strike_price=getattr(prebuilt, "strike_price", UNSET),

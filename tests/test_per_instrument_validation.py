@@ -247,3 +247,65 @@ def test_prebuilt_instrument_receives_resolved_validation_flags() -> None:
         market_rules=MarketRulesConfig(enforce_tick_size=False),
     )
     assert off.orders_df["status"].tolist() == ["filled"]
+
+
+def _prebuilt(symbol: str, **kwargs: Any) -> Instrument:
+    defaults: dict[str, Any] = {
+        "symbol": symbol,
+        "asset_type": AssetType.Stock,
+        "multiplier": 1.0,
+        "margin_ratio": 1.0,
+        "tick_size": 0.01,
+        "lot_size": 100.0,
+    }
+    defaults.update(kwargs)
+    return Instrument(**defaults)
+
+
+def test_prebuilt_explicit_tick_off_only_affects_configured_symbol() -> None:
+    """预构建 Instrument 显式 enforce_tick_size=False 只影响该标的."""
+    data = pd.concat(
+        [
+            _bars(MAIN, [10.0, 10.0]),
+            _bars(STAR, [10.0, 10.0]),
+        ]
+    )
+
+    class _Misaligned(Strategy):
+        def on_bar(self, bar: Bar) -> None:
+            sent: set[str] = getattr(self, "_sent", set())
+            if bar.symbol in sent:
+                return
+            sent.add(bar.symbol)
+            self._sent = sent
+            price = 10.005 if bar.symbol == STAR else 10.015
+            self.buy(bar.symbol, 100, price=price)
+
+    result = _run(
+        data,
+        _Misaligned,
+        _config(),
+        instruments=[
+            _prebuilt(MAIN),
+            _prebuilt(STAR, enforce_tick_size=False),
+        ],
+    )
+    main_orders = result.orders_df[result.orders_df["symbol"] == MAIN]
+    star_orders = result.orders_df[result.orders_df["symbol"] == STAR]
+    assert main_orders["status"].tolist() == ["rejected"]
+    assert "tick size" in str(main_orders["reject_reason"].iloc[0])
+    assert star_orders["status"].tolist() == ["filled"]
+
+
+def test_prebuilt_explicit_price_limit_off_allows_limit_up_fill() -> None:
+    """预构建 Instrument 显式 enforce_price_limit=False 时行情涨停列不拦买单."""
+    data = _bars(MAIN, [11.0, 11.0], limit_up=11.0, limit_down=9.0)
+    blocked = _run(data, _BuyOnce, _config(), instruments=[_prebuilt(MAIN)])
+    assert blocked.executions_df.empty
+    allowed = _run(
+        data,
+        _BuyOnce,
+        _config(),
+        instruments=[_prebuilt(MAIN, enforce_price_limit=False)],
+    )
+    assert len(allowed.executions_df) == 1

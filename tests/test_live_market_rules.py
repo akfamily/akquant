@@ -271,3 +271,61 @@ def test_live_paper_applies_run_level_tick_validation_off_to_instrument() -> Non
         filled_order.status,
         filled_order.reject_reason,
     )
+
+
+def test_live_paper_prebuilt_explicit_price_limit_off_allows_limit_up_fill() -> None:
+    """实盘 paper: 预构建 Instrument 显式关闭涨跌停校验时行情涨停列不拦买单."""
+    symbol = "600000.SH"
+    stamps = pd.date_range(
+        "2025-01-02 09:35", periods=2, freq="1min", tz="Asia/Shanghai"
+    )
+    bars = [
+        Bar(
+            timestamp=int(ts.value),
+            open=11.0,
+            high=11.0,
+            low=11.0,
+            close=11.0,
+            volume=1000.0,
+            symbol=symbol,
+            extra={"limit_up": 11.0, "limit_down": 9.0},
+        )
+        for ts in stamps
+    ]
+
+    def _run_with(inst: Instrument) -> _FirstBarOrder:
+        strategy = _FirstBarOrder(100)
+        run_live(
+            strategy_cls=strategy,
+            instruments=[inst],
+            broker="replay",
+            trading_mode="paper",
+            gateway_options={"bars": bars},
+            cash=1_000_000.0,
+            show_progress=False,
+            duration="60s",
+        )
+        return strategy
+
+    blocked = _run_with(_instrument(symbol))
+    assert not any(
+        str(order.status).lower().endswith("filled")
+        for order in blocked.orders.values()
+    )
+
+    allowed = _run_with(
+        Instrument(
+            symbol=symbol,
+            asset_type=AssetType.Stock,
+            multiplier=1.0,
+            margin_ratio=1.0,
+            tick_size=0.01,
+            lot_size=100.0,
+            enforce_price_limit=False,
+        )
+    )
+    order = next(iter(allowed.orders.values()))
+    assert str(order.status).lower().endswith("filled"), (
+        order.status,
+        order.reject_reason,
+    )

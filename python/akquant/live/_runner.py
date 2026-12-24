@@ -323,6 +323,11 @@ def _explicit_or_unset(value: Any) -> Any:
     return UNSET if value is None else value
 
 
+def _explicit_false_switch(value: Any) -> Any:
+    """显式关闭的校验开关作为解析输入; 默认 True 视为未设置."""
+    return False if value is False else UNSET
+
+
 def _apply_market_rules_to_instrument(
     inst: Instrument, spec: InstrumentSpec
 ) -> Instrument:
@@ -390,6 +395,15 @@ def _resolve_live_instrument_specs(
                 getattr(inst, "sellable_after_days", None)
             ),
             price_limit_pct=_explicit_or_unset(getattr(inst, "price_limit_pct", None)),
+            enforce_tick_size=_explicit_false_switch(
+                getattr(inst, "enforce_tick_size", True)
+            ),
+            enforce_lot_size=_explicit_false_switch(
+                getattr(inst, "enforce_lot_size", True)
+            ),
+            enforce_price_limit=_explicit_false_switch(
+                getattr(inst, "enforce_price_limit", True)
+            ),
             option_margin_model=_explicit_or_unset(
                 getattr(inst, "option_margin_model", None)
             ),
@@ -930,17 +944,6 @@ class LiveRunner:
         self.engine.set_cash(cash)
 
         market_rules = getattr(self, "_market_rules", None) or MarketRulesConfig()
-        if hasattr(self.engine, "set_stock_price_limit_options"):
-            self.engine.set_stock_price_limit_options(
-                bool(market_rules.enforce_price_limit),
-                market_rules.price_limit_mode,
-                market_rules.limit_up_key,
-                market_rules.limit_down_key,
-            )
-        if market_rules.slippage_price_bounds == "bar_hl" and hasattr(
-            self.engine, "set_stock_slippage_price_bounds"
-        ):
-            self.engine.set_stock_slippage_price_bounds(True)
         live_specs = _resolve_live_instrument_specs(
             self.instruments,
             market_rules=market_rules,
@@ -970,6 +973,19 @@ class LiveRunner:
             self.engine.use_china_futures_market()
         else:
             self.engine.use_china_market()
+        # 涨跌停/滑点边界配置须在执行模式与市场配置之后: use_simulated_execution()
+        # 会新建撮合器并把涨跌停配置重置为默认关闭, 先下发会被冲掉。
+        if hasattr(self.engine, "set_stock_price_limit_options"):
+            self.engine.set_stock_price_limit_options(
+                bool(market_rules.enforce_price_limit),
+                market_rules.price_limit_mode,
+                market_rules.limit_up_key,
+                market_rules.limit_down_key,
+            )
+        if market_rules.slippage_price_bounds == "bar_hl" and hasattr(
+            self.engine, "set_stock_slippage_price_bounds"
+        ):
+            self.engine.set_stock_slippage_price_bounds(True)
         # paper 撮合参数(费率/滑点/量限)须在市场配置之后: use_china_market() 会
         # 重建市场配置, 先下发会被冲掉。
         apply_paper_execution_params(self.engine, self._paper_execution)
