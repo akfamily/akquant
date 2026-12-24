@@ -38,7 +38,7 @@ impl OptionSettlementHandler {
             let Some(instr) = instruments.get(symbol) else {
                 continue;
             };
-            if instr.asset_type != AssetType::Option {
+            if instr.asset_type() != AssetType::Option {
                 continue;
             }
             let Some(expiry_date_int) = instr.expiry_date() else {
@@ -75,7 +75,7 @@ impl OptionSettlementHandler {
 
             tasks.push(SettlementTask {
                 symbol: symbol.clone(),
-                asset_type: instr.asset_type,
+                asset_type: instr.asset_type(),
                 expiry_date: Some(expiry_date_int),
                 quantity: *qty, // Full position quantity to close
                 cash_flow,
@@ -107,7 +107,7 @@ impl SettlementHandler for OptionSettlementHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::instrument::{InstrumentEnum, OptionInstrument};
+    use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
     use crate::model::types::{AssetType, OptionType};
     use chrono::NaiveDate;
     use rust_decimal_macros::dec;
@@ -120,23 +120,31 @@ mod tests {
         strike: Decimal,
     ) -> Instrument {
         Instrument {
-            asset_type: AssetType::Option,
-            market: None,
-            inner: InstrumentEnum::Option(OptionInstrument {
+            core: InstrumentCore {
                 symbol: symbol.to_string(),
+                asset_type: AssetType::Option,
+                market: None,
+                board: None,
                 multiplier: dec!(100),
                 margin_ratio: dec!(0.2),
                 tick_size: dec!(0.01),
+                lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Option {
                 option_margin_model: crate::model::OptionMarginModel::ChinaSingleLeg,
-                option_type,
+                option_type: option_type,
                 strike_price: strike,
-                expiry_date,
+                expiry_date: Some(expiry_date),
                 underlying_symbol: "UNDERLYING".to_string(),
                 settlement_type: None,
                 settlement_price: None,
                 implied_volatility: None,
                 reference_volatility: None,
-            }),
+            },
         }
     }
 
@@ -265,8 +273,11 @@ mod tests {
     fn test_configured_settlement_price_wins_over_last_price() {
         let handler = OptionSettlementHandler;
         let mut option = create_test_option("OPT_CALL", 20240101, OptionType::Call, dec!(100));
-        if let InstrumentEnum::Option(ref mut o) = option.inner {
-            o.settlement_price = Some(dec!(130));
+        if let InstrumentKind::Option {
+            settlement_price, ..
+        } = &mut option.kind
+        {
+            *settlement_price = Some(dec!(130));
         }
         let mut instruments = HashMap::new();
         instruments.insert("OPT_CALL".to_string(), option);

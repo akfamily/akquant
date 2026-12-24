@@ -96,7 +96,7 @@ pub struct AccountMetrics {
 }
 
 pub fn is_futures_margin_account(instrument: &Instrument, risk_config: &RiskConfig) -> bool {
-    risk_config.is_margin_account() && instrument.asset_type == AssetType::Futures
+    risk_config.is_margin_account() && instrument.asset_type() == AssetType::Futures
 }
 
 pub fn stock_margin_ratio_override(risk_config: &RiskConfig) -> Option<Decimal> {
@@ -274,7 +274,7 @@ pub fn calculate_account_metrics(
                 value * multiplier
             }
         };
-        if margin_account && instrument.asset_type == AssetType::Futures {
+        if margin_account && instrument.asset_type() == AssetType::Futures {
             let notional = with_multiplier(quantity.abs() * price);
             let unrealized = trade_tracker.get_unrealized_pnl(symbol, price);
             metrics.notional_value += notional;
@@ -308,22 +308,28 @@ pub fn calculate_account_metrics(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::instrument::{InstrumentEnum, StockInstrument};
+    use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
     use std::sync::Arc;
 
     fn stock(symbol: &str) -> Instrument {
         Instrument {
-            asset_type: AssetType::Stock,
-            market: None,
-            inner: InstrumentEnum::Stock(StockInstrument {
+            core: InstrumentCore {
                 symbol: symbol.to_string(),
+                asset_type: AssetType::Stock,
+                market: None,
+                board: None,
+                multiplier: Decimal::ONE,
+                margin_ratio: Decimal::ONE,
+                tick_size: Decimal::new(1, 2),
                 lot_size: Decimal::ONE,
                 min_quantity: None,
                 quantity_step: None,
-                tick_size: Decimal::new(1, 2),
-                expiry_date: None,
                 sellable_after_days: Some(0),
-            }),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Stock {
+                expiry_date: None,
+            },
         }
     }
 
@@ -353,19 +359,27 @@ mod tests {
     }
 
     fn futures(symbol: &str) -> Instrument {
-        use crate::model::instrument::FuturesInstrument;
+        use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
         Instrument {
-            asset_type: AssetType::Futures,
-            market: None,
-            inner: InstrumentEnum::Futures(FuturesInstrument {
+            core: InstrumentCore {
                 symbol: symbol.to_string(),
+                asset_type: AssetType::Futures,
+                market: None,
+                board: None,
                 multiplier: Decimal::from(10),
                 margin_ratio: Decimal::new(1, 1),
                 tick_size: Decimal::ONE,
+                lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Futures {
                 expiry_date: None,
                 settlement_type: None,
                 settlement_price: None,
-            }),
+            },
         }
     }
 
@@ -476,28 +490,36 @@ mod tests {
         use crate::margin::option_model::test_support::{
             ModelOverride, UNDERLYING_FUTURES, UnderlyingFuturesModel,
         };
-        use crate::model::instrument::OptionInstrument;
+        use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
         use crate::model::{OptionMarginModel, OptionType};
 
         let _guard = ModelOverride::install(&UNDERLYING_FUTURES);
         let option = Instrument {
-            asset_type: AssetType::Option,
-            market: None,
-            inner: InstrumentEnum::Option(OptionInstrument {
+            core: InstrumentCore {
                 symbol: "OPT".to_string(),
+                asset_type: AssetType::Option,
+                market: None,
+                board: None,
                 multiplier: Decimal::from(100),
                 margin_ratio: Decimal::new(2, 1),
                 tick_size: Decimal::new(1, 2),
+                lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Option {
                 option_margin_model: OptionMarginModel::ChinaSingleLeg,
                 option_type: OptionType::Call,
                 strike_price: Decimal::from(4000),
-                expiry_date: 20260101,
+                expiry_date: Some(20260101),
                 underlying_symbol: "RB".to_string(),
                 settlement_type: None,
                 settlement_price: None,
                 implied_volatility: None,
                 reference_volatility: None,
-            }),
+            },
         };
         let positions = Arc::new(HashMap::new());
         let (mut prices, mut instruments) = futures_market();

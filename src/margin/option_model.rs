@@ -318,7 +318,7 @@ mod tests {
     use super::test_support::{ModelOverride, UNDERLYING_FUTURES, UnderlyingFuturesModel};
     use super::*;
     use crate::margin::OptionMarginCalculator;
-    use crate::model::instrument::{FuturesInstrument, InstrumentEnum, OptionInstrument};
+    use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
     use crate::model::types::AssetType;
     use rust_decimal_macros::dec;
 
@@ -334,39 +334,55 @@ mod tests {
 
     fn short_call(model: OptionMarginModel) -> Instrument {
         Instrument {
-            asset_type: AssetType::Option,
-            market: None,
-            inner: InstrumentEnum::Option(OptionInstrument {
+            core: InstrumentCore {
                 symbol: "OPT".to_string(),
+                asset_type: AssetType::Option,
+                market: None,
+                board: None,
                 multiplier: dec!(100),
                 margin_ratio: dec!(0.2),
                 tick_size: dec!(0.01),
+                lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Option {
                 option_margin_model: model,
                 option_type: OptionType::Call,
                 strike_price: dec!(100),
-                expiry_date: 20260101,
+                expiry_date: Some(20260101),
                 underlying_symbol: "UL".to_string(),
                 settlement_type: None,
                 settlement_price: None,
                 implied_volatility: Some(dec!(0.3)),
                 reference_volatility: Some(dec!(0.2)),
-            }),
+            },
         }
     }
 
     fn underlying_futures() -> Instrument {
         Instrument {
-            asset_type: AssetType::Futures,
-            market: None,
-            inner: InstrumentEnum::Futures(FuturesInstrument {
+            core: InstrumentCore {
                 symbol: "UL".to_string(),
+                asset_type: AssetType::Futures,
+                market: None,
+                board: None,
                 multiplier: dec!(10),
                 margin_ratio: dec!(0.1),
                 tick_size: Decimal::ONE,
+                lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Futures {
                 expiry_date: None,
                 settlement_type: None,
                 settlement_price: None,
-            }),
+            },
         }
     }
 

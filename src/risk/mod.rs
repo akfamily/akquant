@@ -14,7 +14,7 @@ pub use manager::RiskManager;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::instrument::{FuturesInstrument, InstrumentEnum, StockInstrument};
+    use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
     use crate::model::{
         AssetType, ExecutionPolicyCore, Instrument, Order, OrderSide, OrderStatus, OrderType,
         TimeInForce, TradingSession,
@@ -45,32 +45,47 @@ mod tests {
     }
 
     fn create_test_instrument(symbol: &str, asset_type: AssetType) -> Instrument {
-        let inner = match asset_type {
-            AssetType::Stock => InstrumentEnum::Stock(StockInstrument {
-                symbol: symbol.to_string(),
-                lot_size: Decimal::from(100),
-                min_quantity: None,
-                quantity_step: None,
-                tick_size: Decimal::from_str("0.01").unwrap(),
-                expiry_date: None,
-                sellable_after_days: Some(1),
-            }),
-            AssetType::Futures => InstrumentEnum::Futures(FuturesInstrument {
-                symbol: symbol.to_string(),
-                multiplier: Decimal::from(10),
-                margin_ratio: Decimal::from_str("0.1").unwrap(),
-                tick_size: Decimal::from_str("0.2").unwrap(),
+        let (multiplier, margin_ratio, tick_size, lot_size, sellable_after_days) = match asset_type {
+            AssetType::Stock => (
+                Decimal::ONE,
+                Decimal::ONE,
+                Decimal::from_str("0.01").unwrap(),
+                Decimal::from(100),
+                Some(1),
+            ),
+            AssetType::Futures => (
+                Decimal::from(10),
+                Decimal::from_str("0.1").unwrap(),
+                Decimal::from_str("0.2").unwrap(),
+                Decimal::ONE,
+                Some(0),
+            ),
+            _ => panic!("Unsupported asset type for test"),
+        };
+        let core = InstrumentCore {
+            symbol: symbol.to_string(),
+            asset_type,
+            market: None,
+            board: None,
+            multiplier,
+            margin_ratio,
+            tick_size,
+            lot_size,
+            min_quantity: None,
+            quantity_step: None,
+            sellable_after_days,
+            validation: ValidationFlags::default(),
+        };
+        let kind = match asset_type {
+            AssetType::Stock => InstrumentKind::Stock { expiry_date: None },
+            AssetType::Futures => InstrumentKind::Futures {
                 expiry_date: None,
                 settlement_type: None,
                 settlement_price: None,
-            }),
+            },
             _ => panic!("Unsupported asset type for test"),
         };
-        Instrument {
-            asset_type,
-            inner,
-            market: None,
-        }
+        Instrument { core, kind }
     }
 
     #[test]

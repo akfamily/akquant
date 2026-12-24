@@ -413,7 +413,7 @@ impl SimulatedExecutionClient {
                         .sessions
                         .instruments
                         .and_then(|m| m.get(symbol))
-                        .map(|i| i.asset_type);
+                        .map(|i| i.asset_type());
                     r.segment_span_at(symbol, asset_type, ts.saturating_sub(1))
                         .ok()
                 })
@@ -838,7 +838,7 @@ impl SimulatedExecutionClient {
 
                 if let Some(order) = self.orders.get_mut(order_id) {
                     if let Some(instrument) = ctx.instruments.get(&order.symbol)
-                        && let Some(matcher) = self.matchers.get(&instrument.asset_type)
+                        && let Some(matcher) = self.matchers.get(&instrument.asset_type())
                     {
                         let match_ctx = MatchContext {
                             event,
@@ -864,7 +864,7 @@ impl SimulatedExecutionClient {
                             price_limit: match event {
                                 Event::Bar(bar)
                                     if matches!(
-                                        instrument.asset_type,
+                                        instrument.asset_type(),
                                         AssetType::Stock | AssetType::Fund
                                     ) =>
                                 {
@@ -874,7 +874,7 @@ impl SimulatedExecutionClient {
                             },
                             clamp_slippage_to_bar: self.stock_clamp_slippage_to_bar
                                 && matches!(
-                                    instrument.asset_type,
+                                    instrument.asset_type(),
                                     AssetType::Stock | AssetType::Fund
                                 ),
                         };
@@ -914,7 +914,7 @@ impl SimulatedExecutionClient {
                                 // 不扣减可平量, 其余情形与以前相同。股票类按可用持仓校验的
                                 // 品种不走这里, 仍由下面的校验整单拒绝。
                                 let stock_available_checked = matches!(
-                                    instrument.asset_type,
+                                    instrument.asset_type(),
                                     AssetType::Stock | AssetType::Fund
                                 ) && ctx.risk_config.active
                                     && !(ctx.risk_config.is_margin_account()
@@ -1192,7 +1192,7 @@ impl SimulatedExecutionClient {
                                 && trade.quantity > Decimal::ZERO
                                 && trade.side == crate::model::OrderSide::Sell
                                 && matches!(
-                                    instrument.asset_type,
+                                    instrument.asset_type(),
                                     AssetType::Stock | AssetType::Fund
                                 )
                                 && ctx.risk_config.active
@@ -1276,7 +1276,7 @@ impl SimulatedExecutionClient {
                                     used.1 += trade.quantity;
                                 }
                                 if matches!(
-                                    instrument.asset_type,
+                                    instrument.asset_type(),
                                     AssetType::Stock | AssetType::Fund
                                 ) {
                                     ctx.market_model.update_available_position(
@@ -1666,42 +1666,54 @@ mod tests {
     use std::collections::HashMap;
 
     fn create_test_instruments() -> HashMap<String, Instrument> {
-        use crate::model::instrument::{InstrumentEnum, StockInstrument};
+        use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
 
         let mut map = HashMap::new();
         let aapl = Instrument {
-            asset_type: AssetType::Stock,
-            market: None,
-            inner: InstrumentEnum::Stock(StockInstrument {
+            core: InstrumentCore {
                 symbol: "AAPL".to_string(),
+                asset_type: AssetType::Stock,
+                market: None,
+                board: None,
+                multiplier: Decimal::ONE,
+                margin_ratio: Decimal::ONE,
+                tick_size: Decimal::new(1, 2),
                 lot_size: Decimal::from(100),
                 min_quantity: None,
                 quantity_step: None,
-                tick_size: Decimal::new(1, 2),
-                expiry_date: None,
                 sellable_after_days: Some(1),
-            }),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Stock {
+                expiry_date: None,
+            },
         };
         map.insert("AAPL".to_string(), aapl);
         map
     }
 
     fn create_two_stock_instruments() -> HashMap<String, Instrument> {
-        use crate::model::instrument::{InstrumentEnum, StockInstrument};
+        use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
 
         let mut map = create_test_instruments();
         let msft = Instrument {
-            asset_type: AssetType::Stock,
-            market: None,
-            inner: InstrumentEnum::Stock(StockInstrument {
+            core: InstrumentCore {
                 symbol: "MSFT".to_string(),
+                asset_type: AssetType::Stock,
+                market: None,
+                board: None,
+                multiplier: Decimal::ONE,
+                margin_ratio: Decimal::ONE,
+                tick_size: Decimal::new(1, 2),
                 lot_size: Decimal::from(100),
                 min_quantity: None,
                 quantity_step: None,
-                tick_size: Decimal::new(1, 2),
-                expiry_date: None,
                 sellable_after_days: Some(1),
-            }),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Stock {
+                expiry_date: None,
+            },
         };
         map.insert("MSFT".to_string(), msft);
         map
@@ -2145,7 +2157,7 @@ mod tests {
 
     #[test]
     fn test_dynamic_position_sizing_for_short_option_margin() {
-        use crate::model::instrument::{InstrumentEnum, OptionInstrument, StockInstrument};
+        use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
         use crate::model::{OptionMarginModel, OptionType};
         use rust_decimal_macros::dec;
 
@@ -2154,39 +2166,53 @@ mod tests {
         instruments.insert(
             "OPT_P".to_string(),
             Instrument {
-                asset_type: AssetType::Option,
-                market: None,
-                inner: InstrumentEnum::Option(OptionInstrument {
+                core: InstrumentCore {
                     symbol: "OPT_P".to_string(),
+                    asset_type: AssetType::Option,
+                    market: None,
+                    board: None,
                     multiplier: dec!(100),
                     margin_ratio: dec!(0.2),
                     tick_size: dec!(0.01),
+                    lot_size: Decimal::ONE,
+                    min_quantity: None,
+                    quantity_step: None,
+                    sellable_after_days: Some(0),
+                    validation: ValidationFlags::default(),
+                },
+                kind: InstrumentKind::Option {
                     option_margin_model: OptionMarginModel::USBrokerSingleLegVolAdjusted,
                     option_type: OptionType::Put,
                     strike_price: dec!(100),
-                    expiry_date: 20260101,
+                    expiry_date: Some(20260101),
                     underlying_symbol: "UL".to_string(),
                     settlement_type: None,
                     settlement_price: None,
                     implied_volatility: Some(dec!(0.3)),
                     reference_volatility: Some(dec!(0.2)),
-                }),
+                },
             },
         );
         instruments.insert(
             "UL".to_string(),
             Instrument {
-                asset_type: AssetType::Stock,
-                market: None,
-                inner: InstrumentEnum::Stock(StockInstrument {
+                core: InstrumentCore {
                     symbol: "UL".to_string(),
+                    asset_type: AssetType::Stock,
+                    market: None,
+                    board: None,
+                    multiplier: Decimal::ONE,
+                    margin_ratio: Decimal::ONE,
+                    tick_size: Decimal::new(1, 2),
                     lot_size: Decimal::from(100),
                     min_quantity: None,
                     quantity_step: None,
-                    tick_size: Decimal::new(1, 2),
-                    expiry_date: None,
                     sellable_after_days: Some(1),
-                }),
+                    validation: ValidationFlags::default(),
+                },
+                kind: InstrumentKind::Stock {
+                    expiry_date: None,
+                },
             },
         );
 
@@ -2264,7 +2290,7 @@ mod tests {
 
     #[test]
     fn test_short_option_rejected_when_margin_insufficient_without_resize() {
-        use crate::model::instrument::{InstrumentEnum, OptionInstrument, StockInstrument};
+        use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
         use crate::model::{OptionMarginModel, OptionType};
         use rust_decimal_macros::dec;
 
@@ -2273,39 +2299,53 @@ mod tests {
         instruments.insert(
             "OPT_P".to_string(),
             Instrument {
-                asset_type: AssetType::Option,
-                market: None,
-                inner: InstrumentEnum::Option(OptionInstrument {
+                core: InstrumentCore {
                     symbol: "OPT_P".to_string(),
+                    asset_type: AssetType::Option,
+                    market: None,
+                    board: None,
                     multiplier: dec!(100),
                     margin_ratio: dec!(0.2),
                     tick_size: dec!(0.01),
+                    lot_size: Decimal::ONE,
+                    min_quantity: None,
+                    quantity_step: None,
+                    sellable_after_days: Some(0),
+                    validation: ValidationFlags::default(),
+                },
+                kind: InstrumentKind::Option {
                     option_margin_model: OptionMarginModel::USBrokerSingleLegVolAdjusted,
                     option_type: OptionType::Put,
                     strike_price: dec!(100),
-                    expiry_date: 20260101,
+                    expiry_date: Some(20260101),
                     underlying_symbol: "UL".to_string(),
                     settlement_type: None,
                     settlement_price: None,
                     implied_volatility: Some(dec!(0.3)),
                     reference_volatility: Some(dec!(0.2)),
-                }),
+                },
             },
         );
         instruments.insert(
             "UL".to_string(),
             Instrument {
-                asset_type: AssetType::Stock,
-                market: None,
-                inner: InstrumentEnum::Stock(StockInstrument {
+                core: InstrumentCore {
                     symbol: "UL".to_string(),
+                    asset_type: AssetType::Stock,
+                    market: None,
+                    board: None,
+                    multiplier: Decimal::ONE,
+                    margin_ratio: Decimal::ONE,
+                    tick_size: Decimal::new(1, 2),
                     lot_size: Decimal::from(100),
                     min_quantity: None,
                     quantity_step: None,
-                    tick_size: Decimal::new(1, 2),
-                    expiry_date: None,
                     sellable_after_days: Some(1),
-                }),
+                    validation: ValidationFlags::default(),
+                },
+                kind: InstrumentKind::Stock {
+                    expiry_date: None,
+                },
             },
         );
 
@@ -2392,7 +2432,7 @@ mod tests {
         // so the execution-time margin gate must not reject — the order fills in
         // full and cash/margin is allowed to go negative. Mirrors the rejection
         // test above but flips check_cash off.
-        use crate::model::instrument::{InstrumentEnum, OptionInstrument, StockInstrument};
+        use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
         use crate::model::{OptionMarginModel, OptionType};
         use rust_decimal_macros::dec;
 
@@ -2401,39 +2441,53 @@ mod tests {
         instruments.insert(
             "OPT_P".to_string(),
             Instrument {
-                asset_type: AssetType::Option,
-                market: None,
-                inner: InstrumentEnum::Option(OptionInstrument {
+                core: InstrumentCore {
                     symbol: "OPT_P".to_string(),
+                    asset_type: AssetType::Option,
+                    market: None,
+                    board: None,
                     multiplier: dec!(100),
                     margin_ratio: dec!(0.2),
                     tick_size: dec!(0.01),
+                    lot_size: Decimal::ONE,
+                    min_quantity: None,
+                    quantity_step: None,
+                    sellable_after_days: Some(0),
+                    validation: ValidationFlags::default(),
+                },
+                kind: InstrumentKind::Option {
                     option_margin_model: OptionMarginModel::USBrokerSingleLegVolAdjusted,
                     option_type: OptionType::Put,
                     strike_price: dec!(100),
-                    expiry_date: 20260101,
+                    expiry_date: Some(20260101),
                     underlying_symbol: "UL".to_string(),
                     settlement_type: None,
                     settlement_price: None,
                     implied_volatility: Some(dec!(0.3)),
                     reference_volatility: Some(dec!(0.2)),
-                }),
+                },
             },
         );
         instruments.insert(
             "UL".to_string(),
             Instrument {
-                asset_type: AssetType::Stock,
-                market: None,
-                inner: InstrumentEnum::Stock(StockInstrument {
+                core: InstrumentCore {
                     symbol: "UL".to_string(),
+                    asset_type: AssetType::Stock,
+                    market: None,
+                    board: None,
+                    multiplier: Decimal::ONE,
+                    margin_ratio: Decimal::ONE,
+                    tick_size: Decimal::new(1, 2),
                     lot_size: Decimal::from(100),
                     min_quantity: None,
                     quantity_step: None,
-                    tick_size: Decimal::new(1, 2),
-                    expiry_date: None,
                     sellable_after_days: Some(1),
-                }),
+                    validation: ValidationFlags::default(),
+                },
+                kind: InstrumentKind::Stock {
+                    expiry_date: None,
+                },
             },
         );
 

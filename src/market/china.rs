@@ -102,7 +102,7 @@ impl MarketModel for ChinaMarket {
     ) -> Option<(Decimal, Decimal)> {
         let ov = self.config.fee_overrides.get(instrument.symbol());
         let multiplier = instrument.multiplier();
-        match instrument.asset_type {
+        match instrument.asset_type() {
             AssetType::Stock => {
                 let config = self.config.stock.as_ref()?;
                 let cfg: Cow<'_, stock::StockConfig> = match ov {
@@ -150,7 +150,7 @@ impl MarketModel for ChinaMarket {
         trade_date: Option<chrono::NaiveDate>,
     ) -> Decimal {
         let ov = self.config.fee_overrides.get(instrument.symbol());
-        match instrument.asset_type {
+        match instrument.asset_type() {
             AssetType::Stock => {
                 if let Some(config) = &self.config.stock {
                     let cfg: Cow<'_, stock::StockConfig> = match ov {
@@ -230,7 +230,7 @@ impl MarketModel for ChinaMarket {
         side: OrderSide,
     ) {
         let symbol = &instrument.symbol();
-        match instrument.asset_type {
+        match instrument.asset_type() {
             AssetType::Stock | AssetType::Fund => {
                 super::core::update_available_position_by_rule(
                     available_positions,

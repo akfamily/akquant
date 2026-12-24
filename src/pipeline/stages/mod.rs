@@ -21,8 +21,8 @@ mod tests {
     use crate::engine::Engine;
     use crate::engine::strategy_handler::{PyStrategy, StrategyHandle};
     use crate::model::{
-        AssetType, Bar, BarExtra, Instrument, InstrumentEnum, Order, OrderSide, OrderStatus, OrderType,
-        StockInstrument, TimeInForce, Trade,
+        AssetType, Bar, BarExtra, Instrument, InstrumentCore, InstrumentKind, Order, OrderSide,
+        OrderStatus, OrderType, TimeInForce, Trade, ValidationFlags,
     };
     use crate::pipeline::processor::Processor;
     use pyo3::prelude::*;
@@ -38,17 +38,23 @@ mod tests {
 
     fn create_instrument(symbol: &str) -> Instrument {
         Instrument {
-            asset_type: AssetType::Stock,
-            market: None,
-            inner: InstrumentEnum::Stock(StockInstrument {
+            core: InstrumentCore {
                 symbol: symbol.to_string(),
+                asset_type: AssetType::Stock,
+                market: None,
+                board: None,
+                multiplier: Decimal::ONE,
+                margin_ratio: Decimal::ONE,
+                tick_size: dec!(0.01),
                 lot_size: dec!(100),
                 min_quantity: None,
                 quantity_step: None,
-                tick_size: dec!(0.01),
-                expiry_date: None,
                 sellable_after_days: Some(1),
-            }),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Stock {
+                expiry_date: None,
+            },
         }
     }
 
@@ -225,17 +231,25 @@ mod tests {
         engine.instruments.insert(
             "IF".to_string(),
             Instrument {
-                asset_type: AssetType::Futures,
-                market: None,
-                inner: InstrumentEnum::Futures(crate::model::instrument::FuturesInstrument {
+                core: InstrumentCore {
                     symbol: "IF".to_string(),
+                    asset_type: AssetType::Futures,
+                    market: None,
+                    board: None,
                     multiplier: dec!(300),
                     margin_ratio: dec!(0.1),
                     tick_size: dec!(0.2),
+                    lot_size: Decimal::ONE,
+                    min_quantity: None,
+                    quantity_step: None,
+                    sellable_after_days: Some(0),
+                    validation: ValidationFlags::default(),
+                },
+                kind: InstrumentKind::Futures {
                     expiry_date: None,
                     settlement_type: None,
                     settlement_price: None,
-                }),
+                },
             },
         );
         engine.risk_manager.config.account_mode = "margin".to_string();
@@ -279,17 +293,25 @@ mod tests {
         engine.instruments.insert(
             "IF".to_string(),
             Instrument {
-                asset_type: AssetType::Futures,
-                market: None,
-                inner: InstrumentEnum::Futures(crate::model::instrument::FuturesInstrument {
+                core: InstrumentCore {
                     symbol: "IF".to_string(),
+                    asset_type: AssetType::Futures,
+                    market: None,
+                    board: None,
                     multiplier: dec!(300),
                     margin_ratio: dec!(0.1),
                     tick_size: dec!(0.2),
+                    lot_size: Decimal::ONE,
+                    min_quantity: None,
+                    quantity_step: None,
+                    sellable_after_days: Some(0),
+                    validation: ValidationFlags::default(),
+                },
+                kind: InstrumentKind::Futures {
                     expiry_date: None,
                     settlement_type: None,
                     settlement_price: None,
-                }),
+                },
             },
         );
         engine.state.portfolio.cash = dec!(10000000);

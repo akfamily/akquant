@@ -13,7 +13,7 @@ impl MarginEngine {
         instrument: &Instrument,
         stock_margin_ratio_override: Option<Decimal>,
     ) -> Option<Decimal> {
-        if matches!(instrument.asset_type, AssetType::Stock | AssetType::Fund) {
+        if matches!(instrument.asset_type(), AssetType::Stock | AssetType::Fund) {
             return stock_margin_ratio_override;
         }
         None
@@ -56,7 +56,7 @@ impl MarginEngine {
         instruments: &HashMap<String, Instrument>,
         stock_margin_ratio_override: Option<Decimal>,
     ) -> Decimal {
-        match instrument.asset_type {
+        match instrument.asset_type() {
             AssetType::Option => {
                 let underlying_symbol = instrument.underlying_symbol();
                 let underlying_price =
@@ -124,45 +124,61 @@ mod tests {
     use crate::margin::option_model::test_support::{
         ModelOverride, UNDERLYING_FUTURES, UnderlyingFuturesModel,
     };
-    use crate::model::instrument::{FuturesInstrument, InstrumentEnum, OptionInstrument};
+    use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
     use crate::model::{OptionMarginModel, OptionType};
     use rust_decimal_macros::dec;
 
     fn short_call_on(underlying_symbol: &str) -> Instrument {
         Instrument {
-            asset_type: AssetType::Option,
-            market: None,
-            inner: InstrumentEnum::Option(OptionInstrument {
+            core: InstrumentCore {
                 symbol: "OPT".to_string(),
+                asset_type: AssetType::Option,
+                market: None,
+                board: None,
                 multiplier: dec!(100),
                 margin_ratio: dec!(0.2),
                 tick_size: dec!(0.01),
+                lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Option {
                 option_margin_model: OptionMarginModel::ChinaSingleLeg,
                 option_type: OptionType::Call,
                 strike_price: dec!(100),
-                expiry_date: 20260101,
+                expiry_date: Some(20260101),
                 underlying_symbol: underlying_symbol.to_string(),
                 settlement_type: None,
                 settlement_price: None,
                 implied_volatility: None,
                 reference_volatility: None,
-            }),
+            },
         }
     }
 
     fn futures(symbol: &str) -> Instrument {
         Instrument {
-            asset_type: AssetType::Futures,
-            market: None,
-            inner: InstrumentEnum::Futures(FuturesInstrument {
+            core: InstrumentCore {
                 symbol: symbol.to_string(),
+                asset_type: AssetType::Futures,
+                market: None,
+                board: None,
                 multiplier: dec!(10),
                 margin_ratio: dec!(0.1),
                 tick_size: Decimal::ONE,
+                lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Futures {
                 expiry_date: None,
                 settlement_type: None,
                 settlement_price: None,
-            }),
+            },
         }
     }
 

@@ -100,7 +100,7 @@ impl Default for FuturesMatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::instrument::{FuturesInstrument, InstrumentEnum};
+    use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
     use crate::model::{
         AssetType, ExecutionPolicyCore, Instrument, OrderRole, OrderSide, OrderStatus, OrderType,
         TimeInForce,
@@ -110,17 +110,25 @@ mod tests {
 
     fn create_futures_instrument() -> Instrument {
         Instrument {
-            asset_type: AssetType::Futures,
-            market: None,
-            inner: InstrumentEnum::Futures(FuturesInstrument {
+            core: InstrumentCore {
                 symbol: "RB2310".to_string(),
+                asset_type: AssetType::Futures,
+                market: None,
+                board: None,
                 multiplier: dec!(10),
                 margin_ratio: dec!(0.1),
                 tick_size: dec!(0.2),
+                lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Futures {
                 expiry_date: None,
                 settlement_type: None,
                 settlement_price: None,
-            }),
+            },
         }
     }
 

@@ -178,7 +178,7 @@ mod tests {
 
     use super::*;
     use crate::engine::Engine;
-    use crate::model::instrument::{InstrumentEnum, StockInstrument};
+    use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
     use crate::model::{AssetType, BarExtra, Instrument, Order, OrderSide, OrderType};
 
     /// 纯 Rust 策略: 首根 bar 市价买入 100 股, 记录收到的回调。
@@ -236,17 +236,23 @@ mod tests {
 
     fn stock(symbol: &str) -> Instrument {
         Instrument {
-            asset_type: AssetType::Stock,
-            market: None,
-            inner: InstrumentEnum::Stock(StockInstrument {
+            core: InstrumentCore {
                 symbol: symbol.to_string(),
+                asset_type: AssetType::Stock,
+                market: None,
+                board: None,
+                multiplier: Decimal::ONE,
+                margin_ratio: Decimal::ONE,
+                tick_size: dec!(0.01),
                 lot_size: dec!(100),
                 min_quantity: None,
                 quantity_step: None,
-                tick_size: dec!(0.01),
-                expiry_date: None,
                 sellable_after_days: Some(1),
-            }),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Stock {
+                expiry_date: None,
+            },
         }
     }
 

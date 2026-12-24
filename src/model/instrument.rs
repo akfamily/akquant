@@ -86,100 +86,70 @@ fn validate_instrument_inputs(
     Ok(())
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StockInstrument {
-    pub symbol: String,
-    pub lot_size: Decimal,
-    pub tick_size: Decimal,
-    pub expiry_date: Option<u32>,
-    /// 买入份额需 N 个交易日后可卖(0=T+0,1=T+1); None 表示未设置, 按 T+0。
-    #[serde(default)]
-    pub sellable_after_days: Option<u32>,
-    // 以下字段必须保持在末尾: rmp_serde 按位置数组编码, 旧存档缺尾部字段时取默认值。
-    /// 单笔委托最小数量; None 时回落到 lot_size。
-    #[serde(default)]
-    pub min_quantity: Option<Decimal>,
-    /// 数量递增单位(可为小数); None 时回落到 lot_size。
-    #[serde(default)]
-    pub quantity_step: Option<Decimal>,
+/// 品种级校验开关; 三项均默认开启。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValidationFlags {
+    pub tick_size: bool,
+    pub lot_size: bool,
+    pub price_limit: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FundInstrument {
-    pub symbol: String,
-    pub lot_size: Decimal,
-    pub tick_size: Decimal,
-    /// 买入份额需 N 个交易日后可卖(0=T+0,1=T+1); None 表示未设置, 按 T+0。
-    #[serde(default)]
-    pub sellable_after_days: Option<u32>,
-    // 以下字段必须保持在末尾(同 StockInstrument, 兼容按位置编码的旧存档)。
-    /// 单笔委托最小数量; None 时回落到 lot_size。
-    #[serde(default)]
-    pub min_quantity: Option<Decimal>,
-    /// 数量递增单位(可为小数); None 时回落到 lot_size。
-    #[serde(default)]
-    pub quantity_step: Option<Decimal>,
-    // Add other fund-specific fields if needed
+impl Default for ValidationFlags {
+    fn default() -> Self {
+        Self {
+            tick_size: true,
+            lot_size: true,
+            price_limit: true,
+        }
+    }
 }
 
+/// 所有品种共有的合约属性。
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FuturesInstrument {
+pub struct InstrumentCore {
     pub symbol: String,
+    pub asset_type: AssetType,
+    /// 市场归属: CN / HK / US / OTHER; None 表示未设置, 由 Python 解析层推断。
+    pub market: Option<String>,
+    /// 板块(小写); None 表示未设置。
+    pub board: Option<String>,
     pub multiplier: Decimal,
     pub margin_ratio: Decimal,
     pub tick_size: Decimal,
-    pub expiry_date: Option<u32>,
-    pub settlement_type: Option<SettlementType>,
-    pub settlement_price: Option<Decimal>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OptionInstrument {
-    pub symbol: String,
-    pub multiplier: Decimal,
-    pub margin_ratio: Decimal,
-    pub tick_size: Decimal,
-    pub option_margin_model: OptionMarginModel,
-    pub option_type: OptionType,
-    pub strike_price: Decimal,
-    pub expiry_date: u32,
-    pub underlying_symbol: String,
-    pub settlement_type: Option<SettlementType>,
-    /// 到期日标的结算价。配置了就优先于标的最近成交价用于到期结算。
-    #[serde(default)]
-    pub settlement_price: Option<Decimal>,
-    pub implied_volatility: Option<Decimal>,
-    pub reference_volatility: Option<Decimal>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CryptoInstrument {
-    pub symbol: String,
-    pub lot_size: Decimal, // Usually small (e.g. 0.0001)
-    pub tick_size: Decimal,
-    pub multiplier: Decimal, // Usually 1.0 for Spot, but contract size for futures
-    // 以下字段必须保持在末尾(兼容按位置编码的旧存档)。
-    /// 单笔委托最小数量; None 时回落到 lot_size。
-    #[serde(default)]
+    pub lot_size: Decimal,
     pub min_quantity: Option<Decimal>,
-    /// 数量递增单位(可为小数); None 时回落到 lot_size。
-    #[serde(default)]
     pub quantity_step: Option<Decimal>,
+    /// 买入份额需 N 个交易日后可卖(0=T+0,1=T+1); None 表示未设置, 按 T+0。
+    pub sellable_after_days: Option<u32>,
+    pub validation: ValidationFlags,
 }
 
+/// 按品种区分的合约属性。
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ForexInstrument {
-    pub symbol: String,
-    pub lot_size: Decimal,   // Standard lot is 100,000 units
-    pub tick_size: Decimal,  // Pip size (e.g. 0.0001)
-    pub multiplier: Decimal, // Usually 1.0
-    // 以下字段必须保持在末尾(兼容按位置编码的旧存档)。
-    /// 单笔委托最小数量; None 时回落到 lot_size。
-    #[serde(default)]
-    pub min_quantity: Option<Decimal>,
-    /// 数量递增单位(可为小数); None 时回落到 lot_size。
-    #[serde(default)]
-    pub quantity_step: Option<Decimal>,
+pub enum InstrumentKind {
+    Stock {
+        expiry_date: Option<u32>,
+    },
+    Fund,
+    Futures {
+        expiry_date: Option<u32>,
+        settlement_type: Option<SettlementType>,
+        settlement_price: Option<Decimal>,
+    },
+    Option {
+        option_margin_model: OptionMarginModel,
+        option_type: OptionType,
+        strike_price: Decimal,
+        expiry_date: Option<u32>,
+        underlying_symbol: String,
+        settlement_type: Option<SettlementType>,
+        /// 到期日标的结算价。配置了就优先于标的最近成交价用于到期结算。
+        settlement_price: Option<Decimal>,
+        implied_volatility: Option<Decimal>,
+        reference_volatility: Option<Decimal>,
+    },
+    Crypto,
+    Forex,
 }
 
 #[gen_stub_pyclass]
@@ -192,23 +162,13 @@ pub struct ForexInstrument {
 /// :ivar multiplier: 合约乘数
 /// :ivar margin_ratio: 保证金比率
 /// :ivar tick_size: 最小变动价位
+/// :ivar board: 板块
+/// :ivar enforce_tick_size: 是否执行最小变动价位校验
+/// :ivar enforce_lot_size: 是否执行最小交易单位校验
+/// :ivar enforce_price_limit: 是否执行涨跌停校验
 pub struct Instrument {
-    #[pyo3(get)]
-    pub asset_type: AssetType,
-    pub inner: InstrumentEnum,
-    /// 市场归属: CN / HK / US / OTHER; None 表示未设置, 由 Python 解析层推断。
-    #[serde(default)]
-    pub market: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum InstrumentEnum {
-    Stock(StockInstrument),
-    Fund(FundInstrument),
-    Futures(FuturesInstrument),
-    Option(OptionInstrument),
-    Crypto(CryptoInstrument),
-    Forex(ForexInstrument),
+    pub core: InstrumentCore,
+    pub kind: InstrumentKind,
 }
 
 /// 把 `CODE.sh` 这类小写交易所后缀归一成 `CODE.SH`。
@@ -257,9 +217,13 @@ impl Instrument {
     /// :param underlying_symbol: 标的代码 (可选)
     /// :param settlement_type: 结算方式 (可选)
     /// :param market: 市场归属 CN/HK/US/OTHER (可选)
+    /// :param board: 板块 (可选, 会去除首尾空白并转为小写)
+    /// :param enforce_tick_size: 是否执行最小变动价位校验 (可选, 默认 true)
+    /// :param enforce_lot_size: 是否执行最小交易单位校验 (可选, 默认 true)
+    /// :param enforce_price_limit: 是否执行涨跌停校验 (可选, 默认 true)
     #[new]
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (symbol, asset_type, multiplier=None, margin_ratio=None, tick_size=None, option_type=None, strike_price=None, expiry_date=None, lot_size=None, underlying_symbol=None, settlement_type=None, settlement_price=None, option_margin_model=None, implied_volatility=None, reference_volatility=None, sellable_after_days=None, min_quantity=None, quantity_step=None, market=None))]
+    #[pyo3(signature = (symbol, asset_type, multiplier=None, margin_ratio=None, tick_size=None, option_type=None, strike_price=None, expiry_date=None, lot_size=None, underlying_symbol=None, settlement_type=None, settlement_price=None, option_margin_model=None, implied_volatility=None, reference_volatility=None, sellable_after_days=None, min_quantity=None, quantity_step=None, market=None, board=None, enforce_tick_size=None, enforce_lot_size=None, enforce_price_limit=None))]
     pub fn new(
         symbol: String,
         asset_type: AssetType,
@@ -280,6 +244,10 @@ impl Instrument {
         min_quantity: Option<&Bound<'_, PyAny>>,
         quantity_step: Option<&Bound<'_, PyAny>>,
         market: Option<String>,
+        board: Option<String>,
+        enforce_tick_size: Option<bool>,
+        enforce_lot_size: Option<bool>,
+        enforce_price_limit: Option<bool>,
     ) -> PyResult<Self> {
         let clean_symbol = normalize_symbol_suffix(symbol.trim());
         let market_val = match market {
@@ -296,6 +264,16 @@ impl Instrument {
                 }
             }
             None => None,
+        };
+        // 板块不做白名单校验, 合法性由 Python 解析层保证。
+        let board_val = board.and_then(|raw| {
+            let normalized = raw.trim().to_ascii_lowercase();
+            (!normalized.is_empty()).then_some(normalized)
+        });
+        let validation = ValidationFlags {
+            tick_size: enforce_tick_size.unwrap_or(true),
+            lot_size: enforce_lot_size.unwrap_or(true),
+            price_limit: enforce_price_limit.unwrap_or(true),
         };
         let multiplier_val = multiplier
             .map(extract_decimal)
@@ -346,70 +324,80 @@ impl Instrument {
             reference_volatility_val,
         )?;
 
-        let inner = match asset_type {
-            AssetType::Stock => InstrumentEnum::Stock(StockInstrument {
-                symbol: clean_symbol.clone(),
-                lot_size: lot_val,
-                tick_size: tick_val,
-                expiry_date,
-                sellable_after_days,
-                min_quantity: min_quantity_val,
-                quantity_step: quantity_step_val,
-            }),
-            AssetType::Fund => InstrumentEnum::Fund(FundInstrument {
-                symbol: clean_symbol.clone(),
-                lot_size: lot_val,
-                tick_size: tick_val,
-                sellable_after_days,
-                min_quantity: min_quantity_val,
-                quantity_step: quantity_step_val,
-            }),
-            AssetType::Futures => InstrumentEnum::Futures(FuturesInstrument {
-                symbol: clean_symbol.clone(),
-                multiplier: multiplier_val,
-                margin_ratio: margin_val,
-                tick_size: tick_val,
+        let (core_multiplier, core_margin_ratio, core_lot_size, core_min_quantity, core_quantity_step, core_sellable_after_days) =
+            match asset_type {
+                AssetType::Stock | AssetType::Fund => (
+                    Decimal::ONE,
+                    Decimal::ONE,
+                    lot_val,
+                    min_quantity_val,
+                    quantity_step_val,
+                    sellable_after_days,
+                ),
+                AssetType::Futures | AssetType::Option => (
+                    multiplier_val,
+                    margin_val,
+                    Decimal::ONE,
+                    None,
+                    None,
+                    Some(0),
+                ),
+                AssetType::Crypto => (
+                    multiplier_val,
+                    Decimal::ONE,
+                    lot_val,
+                    min_quantity_val,
+                    quantity_step_val,
+                    Some(0),
+                ),
+                AssetType::Forex => (
+                    multiplier_val,
+                    Decimal::new(1, 2),
+                    lot_val,
+                    min_quantity_val,
+                    quantity_step_val,
+                    Some(0),
+                ),
+            };
+        let kind = match asset_type {
+            AssetType::Stock => InstrumentKind::Stock { expiry_date },
+            AssetType::Fund => InstrumentKind::Fund,
+            AssetType::Futures => InstrumentKind::Futures {
                 expiry_date,
                 settlement_type,
                 settlement_price: settlement_price_val,
-            }),
-            AssetType::Option => InstrumentEnum::Option(OptionInstrument {
-                symbol: clean_symbol.clone(),
-                multiplier: multiplier_val,
-                margin_ratio: margin_val,
-                tick_size: tick_val,
+            },
+            AssetType::Option => InstrumentKind::Option {
                 option_margin_model: option_margin_model.unwrap_or_default(),
                 option_type: option_type.unwrap_or(OptionType::Call),
                 strike_price: strike_price_val.unwrap_or(Decimal::ZERO),
-                expiry_date: expiry_date.unwrap_or(0),
+                expiry_date,
                 underlying_symbol: underlying_symbol.unwrap_or_default(),
                 settlement_type,
                 settlement_price: settlement_price_val,
                 implied_volatility: implied_volatility_val,
                 reference_volatility: reference_volatility_val,
-            }),
-            AssetType::Crypto => InstrumentEnum::Crypto(CryptoInstrument {
-                symbol: clean_symbol.clone(),
-                lot_size: lot_val,
-                tick_size: tick_val,
-                multiplier: multiplier_val,
-                min_quantity: min_quantity_val,
-                quantity_step: quantity_step_val,
-            }),
-            AssetType::Forex => InstrumentEnum::Forex(ForexInstrument {
-                symbol: clean_symbol.clone(),
-                lot_size: lot_val,
-                tick_size: tick_val,
-                multiplier: multiplier_val,
-                min_quantity: min_quantity_val,
-                quantity_step: quantity_step_val,
-            }),
+            },
+            AssetType::Crypto => InstrumentKind::Crypto,
+            AssetType::Forex => InstrumentKind::Forex,
         };
 
         Ok(Instrument {
-            asset_type,
-            inner,
-            market: market_val,
+            core: InstrumentCore {
+                symbol: clean_symbol,
+                asset_type,
+                market: market_val,
+                board: board_val,
+                multiplier: core_multiplier,
+                margin_ratio: core_margin_ratio,
+                tick_size: tick_val,
+                lot_size: core_lot_size,
+                min_quantity: core_min_quantity,
+                quantity_step: core_quantity_step,
+                sellable_after_days: core_sellable_after_days,
+                validation,
+            },
+            kind,
         })
     }
 
@@ -418,43 +406,61 @@ impl Instrument {
         self.symbol().to_string()
     }
 
+    #[getter]
+    pub fn get_asset_type(&self) -> AssetType {
+        self.core.asset_type
+    }
+
     /// 显式设置的 T+N 规则; 未设置时为 None(由 Python 解析层按 market/默认推导)。
     #[getter]
     pub fn get_sellable_after_days(&self) -> Option<u32> {
-        match &self.inner {
-            InstrumentEnum::Stock(s) => s.sellable_after_days,
-            InstrumentEnum::Fund(f) => f.sellable_after_days,
-            _ => Some(0),
-        }
+        self.core.sellable_after_days
     }
 
     /// 是否显式设置了 sellable_after_days。
     #[getter]
     pub fn get_sellable_after_days_explicit(&self) -> bool {
-        match &self.inner {
-            InstrumentEnum::Stock(s) => s.sellable_after_days.is_some(),
-            InstrumentEnum::Fund(f) => f.sellable_after_days.is_some(),
-            _ => true,
-        }
+        self.core.sellable_after_days.is_some()
     }
 
     /// 市场归属 CN/HK/US/OTHER; 未设置时为 None。
     #[getter]
     pub fn get_market(&self) -> Option<String> {
-        self.market.clone()
+        self.core.market.clone()
+    }
+
+    /// 板块; 未设置时为 None。
+    #[getter]
+    pub fn get_board(&self) -> Option<String> {
+        self.core.board.clone()
+    }
+
+    /// 是否执行最小变动价位校验。
+    #[getter]
+    pub fn get_enforce_tick_size(&self) -> bool {
+        self.core.validation.tick_size
+    }
+
+    /// 是否执行最小交易单位校验。
+    #[getter]
+    pub fn get_enforce_lot_size(&self) -> bool {
+        self.core.validation.lot_size
+    }
+
+    /// 是否执行涨跌停校验。
+    #[getter]
+    pub fn get_enforce_price_limit(&self) -> bool {
+        self.core.validation.price_limit
     }
 
     /// 返回带已解析 sellable_after_days 的副本(不修改原对象)。
     pub fn with_sellable_after_days(&self, sellable_after_days: u32) -> Instrument {
         let mut cloned = self.clone();
-        match &mut cloned.inner {
-            InstrumentEnum::Stock(s) => {
-                s.sellable_after_days = Some(sellable_after_days);
-            }
-            InstrumentEnum::Fund(f) => {
-                f.sellable_after_days = Some(sellable_after_days);
-            }
-            _ => {}
+        if matches!(
+            cloned.kind,
+            InstrumentKind::Stock { .. } | InstrumentKind::Fund
+        ) {
+            cloned.core.sellable_after_days = Some(sellable_after_days);
         }
         cloned
     }
@@ -533,165 +539,295 @@ impl Instrument {
     }
 }
 
-// Add public accessors for internal Rust usage to avoid breaking changes everywhere immediately
 impl Instrument {
     pub fn symbol(&self) -> &str {
-        match &self.inner {
-            InstrumentEnum::Stock(s) => &s.symbol,
-            InstrumentEnum::Fund(f) => &f.symbol,
-            InstrumentEnum::Futures(f) => &f.symbol,
-            InstrumentEnum::Option(o) => &o.symbol,
-            InstrumentEnum::Crypto(c) => &c.symbol,
-            InstrumentEnum::Forex(f) => &f.symbol,
-        }
+        &self.core.symbol
+    }
+
+    pub fn asset_type(&self) -> AssetType {
+        self.core.asset_type
+    }
+
+    pub fn market(&self) -> Option<&str> {
+        self.core.market.as_deref()
+    }
+
+    pub fn board(&self) -> Option<&str> {
+        self.core.board.as_deref()
+    }
+
+    pub fn validation(&self) -> ValidationFlags {
+        self.core.validation
     }
 
     pub fn multiplier(&self) -> Decimal {
-        match &self.inner {
-            InstrumentEnum::Futures(f) => f.multiplier,
-            InstrumentEnum::Option(o) => o.multiplier,
-            InstrumentEnum::Crypto(c) => c.multiplier,
-            InstrumentEnum::Forex(f) => f.multiplier,
-            _ => Decimal::ONE,
-        }
+        self.core.multiplier
     }
 
     pub fn margin_ratio(&self) -> Decimal {
-        match &self.inner {
-            InstrumentEnum::Futures(f) => f.margin_ratio,
-            InstrumentEnum::Option(o) => o.margin_ratio,
-            InstrumentEnum::Forex(_) => Decimal::new(1, 2), // 0.01 default for Forex
-            _ => Decimal::ONE,
-        }
+        self.core.margin_ratio
     }
 
     pub fn lot_size(&self) -> Decimal {
-        match &self.inner {
-            InstrumentEnum::Stock(s) => s.lot_size,
-            InstrumentEnum::Fund(f) => f.lot_size,
-            InstrumentEnum::Crypto(c) => c.lot_size,
-            InstrumentEnum::Forex(f) => f.lot_size,
-            _ => Decimal::ONE,
-        }
+        self.core.lot_size
     }
 
     fn explicit_min_quantity(&self) -> Option<Decimal> {
-        match &self.inner {
-            InstrumentEnum::Stock(s) => s.min_quantity,
-            InstrumentEnum::Fund(f) => f.min_quantity,
-            InstrumentEnum::Crypto(c) => c.min_quantity,
-            InstrumentEnum::Forex(f) => f.min_quantity,
-            _ => None,
-        }
+        self.core.min_quantity
     }
 
     fn explicit_quantity_step(&self) -> Option<Decimal> {
-        match &self.inner {
-            InstrumentEnum::Stock(s) => s.quantity_step,
-            InstrumentEnum::Fund(f) => f.quantity_step,
-            InstrumentEnum::Crypto(c) => c.quantity_step,
-            InstrumentEnum::Forex(f) => f.quantity_step,
-            _ => None,
-        }
+        self.core.quantity_step
     }
 
     /// 单笔委托最小数量; 未显式设置时回落到 ``lot_size``。
     pub fn min_quantity(&self) -> Decimal {
-        self.explicit_min_quantity()
-            .unwrap_or_else(|| self.lot_size())
+        self.explicit_min_quantity().unwrap_or_else(|| self.lot_size())
     }
 
     /// 数量递增单位; 未显式设置时回落到 ``lot_size``。
     pub fn quantity_step(&self) -> Decimal {
-        self.explicit_quantity_step()
-            .unwrap_or_else(|| self.lot_size())
+        self.explicit_quantity_step().unwrap_or_else(|| self.lot_size())
     }
 
     pub fn tick_size(&self) -> Decimal {
-        match &self.inner {
-            InstrumentEnum::Stock(s) => s.tick_size,
-            InstrumentEnum::Fund(f) => f.tick_size,
-            InstrumentEnum::Futures(f) => f.tick_size,
-            InstrumentEnum::Option(o) => o.tick_size,
-            InstrumentEnum::Crypto(c) => c.tick_size,
-            InstrumentEnum::Forex(f) => f.tick_size,
-        }
+        self.core.tick_size
     }
 
     pub fn expiry_date(&self) -> Option<u32> {
-        match &self.inner {
-            InstrumentEnum::Stock(s) => s.expiry_date,
-            InstrumentEnum::Futures(f) => f.expiry_date,
+        match &self.kind {
+            InstrumentKind::Stock { expiry_date } => *expiry_date,
+            InstrumentKind::Futures { expiry_date, .. } => *expiry_date,
             // 0 表示未配置到期日, 视为不到期
-            InstrumentEnum::Option(o) => (o.expiry_date != 0).then_some(o.expiry_date),
+            InstrumentKind::Option { expiry_date, .. } => {
+                expiry_date.and_then(|d| (d != 0).then_some(d))
+            }
             _ => None,
         }
     }
 
     pub fn underlying_symbol(&self) -> Option<&String> {
-        match &self.inner {
-            InstrumentEnum::Option(o) => Some(&o.underlying_symbol),
+        match &self.kind {
+            InstrumentKind::Option {
+                underlying_symbol, ..
+            } => Some(underlying_symbol),
             _ => None,
         }
     }
 
     pub fn strike_price(&self) -> Option<Decimal> {
-        match &self.inner {
-            InstrumentEnum::Option(o) => Some(o.strike_price),
+        match &self.kind {
+            InstrumentKind::Option { strike_price, .. } => Some(*strike_price),
             _ => None,
         }
     }
 
     pub fn option_type(&self) -> Option<OptionType> {
-        match &self.inner {
-            InstrumentEnum::Option(o) => Some(o.option_type),
+        match &self.kind {
+            InstrumentKind::Option { option_type, .. } => Some(*option_type),
             _ => None,
         }
     }
 
     pub fn option_margin_model(&self) -> Option<OptionMarginModel> {
-        match &self.inner {
-            InstrumentEnum::Option(o) => Some(o.option_margin_model),
+        match &self.kind {
+            InstrumentKind::Option {
+                option_margin_model,
+                ..
+            } => Some(*option_margin_model),
             _ => None,
         }
     }
 
     pub fn implied_volatility(&self) -> Option<Decimal> {
-        match &self.inner {
-            InstrumentEnum::Option(o) => o.implied_volatility,
+        match &self.kind {
+            InstrumentKind::Option {
+                implied_volatility, ..
+            } => *implied_volatility,
             _ => None,
         }
     }
 
     pub fn reference_volatility(&self) -> Option<Decimal> {
-        match &self.inner {
-            InstrumentEnum::Option(o) => o.reference_volatility,
+        match &self.kind {
+            InstrumentKind::Option {
+                reference_volatility,
+                ..
+            } => *reference_volatility,
             _ => None,
         }
     }
 
     pub fn settlement_type(&self) -> Option<SettlementType> {
-        match &self.inner {
-            InstrumentEnum::Futures(f) => f.settlement_type,
-            InstrumentEnum::Option(o) => o.settlement_type,
+        match &self.kind {
+            InstrumentKind::Futures {
+                settlement_type, ..
+            }
+            | InstrumentKind::Option {
+                settlement_type, ..
+            } => *settlement_type,
             _ => None,
         }
     }
 
     pub fn settlement_price(&self) -> Option<Decimal> {
-        match &self.inner {
-            InstrumentEnum::Futures(f) => f.settlement_price,
-            InstrumentEnum::Option(o) => o.settlement_price,
+        match &self.kind {
+            InstrumentKind::Futures {
+                settlement_price, ..
+            }
+            | InstrumentKind::Option {
+                settlement_price, ..
+            } => *settlement_price,
             _ => None,
         }
     }
 
     /// 买入份额需 N 个交易日后可卖(0=T+0,1=T+1)。未设置或非股票/基金返回 0(T+0)。
     pub fn sellable_after_days(&self) -> u32 {
-        match &self.inner {
-            InstrumentEnum::Stock(s) => s.sellable_after_days.unwrap_or(0),
-            InstrumentEnum::Fund(f) => f.sellable_after_days.unwrap_or(0),
-            _ => 0,
+        self.core.sellable_after_days.unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) mod test_support {
+    use super::*;
+
+    fn stock_core(symbol: &str) -> InstrumentCore {
+        InstrumentCore {
+            symbol: symbol.to_string(),
+            asset_type: AssetType::Stock,
+            market: None,
+            board: None,
+            multiplier: Decimal::ONE,
+            margin_ratio: Decimal::ONE,
+            tick_size: Decimal::new(1, 2),
+            lot_size: Decimal::from(100),
+            min_quantity: None,
+            quantity_step: None,
+            sellable_after_days: Some(1),
+            validation: ValidationFlags::default(),
+        }
+    }
+
+    pub fn stock(symbol: &str) -> Instrument {
+        Instrument {
+            core: stock_core(symbol),
+            kind: InstrumentKind::Stock { expiry_date: None },
+        }
+    }
+
+    pub fn fund(symbol: &str) -> Instrument {
+        Instrument {
+            core: InstrumentCore {
+                symbol: symbol.to_string(),
+                asset_type: AssetType::Fund,
+                market: None,
+                board: None,
+                multiplier: Decimal::ONE,
+                margin_ratio: Decimal::ONE,
+                tick_size: Decimal::new(1, 3),
+                lot_size: Decimal::from(100),
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(1),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Fund,
+        }
+    }
+
+    pub fn futures(symbol: &str) -> Instrument {
+        Instrument {
+            core: InstrumentCore {
+                symbol: symbol.to_string(),
+                asset_type: AssetType::Futures,
+                market: None,
+                board: None,
+                multiplier: Decimal::from(10),
+                margin_ratio: Decimal::new(1, 1),
+                tick_size: Decimal::new(2, 1),
+                lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Futures {
+                expiry_date: None,
+                settlement_type: None,
+                settlement_price: None,
+            },
+        }
+    }
+
+    pub fn option(symbol: &str) -> Instrument {
+        Instrument {
+            core: InstrumentCore {
+                symbol: symbol.to_string(),
+                asset_type: AssetType::Option,
+                market: None,
+                board: None,
+                multiplier: Decimal::from(100),
+                margin_ratio: Decimal::new(2, 1),
+                tick_size: Decimal::new(1, 2),
+                lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Option {
+                option_margin_model: OptionMarginModel::default(),
+                option_type: OptionType::Call,
+                strike_price: Decimal::from(100),
+                expiry_date: Some(20260101),
+                underlying_symbol: "UNDERLYING".to_string(),
+                settlement_type: None,
+                settlement_price: None,
+                implied_volatility: None,
+                reference_volatility: None,
+            },
+        }
+    }
+
+    pub fn crypto(symbol: &str) -> Instrument {
+        Instrument {
+            core: InstrumentCore {
+                symbol: symbol.to_string(),
+                asset_type: AssetType::Crypto,
+                market: None,
+                board: None,
+                multiplier: Decimal::ONE,
+                margin_ratio: Decimal::ONE,
+                tick_size: Decimal::new(1, 2),
+                lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Crypto,
+        }
+    }
+
+    pub fn forex(symbol: &str) -> Instrument {
+        Instrument {
+            core: InstrumentCore {
+                symbol: symbol.to_string(),
+                asset_type: AssetType::Forex,
+                market: None,
+                board: None,
+                multiplier: Decimal::ONE,
+                margin_ratio: Decimal::new(1, 2),
+                tick_size: Decimal::new(1, 4),
+                lot_size: Decimal::from(100_000),
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Forex,
         }
     }
 }
@@ -710,23 +846,124 @@ mod tests {
         assert_eq!(decimal_to_f64_nearest(Decimal::new(1, 3)), Some(0.001));
     }
 
+    fn new_default(asset_type: AssetType) -> Instrument {
+        Instrument::new(
+            "X".to_string(),
+            asset_type,
+            None, None, None, None, None, None, None, None, None, None, None, None,
+            None, None, None, None, None, None, None, None, None,
+        )
+        .expect("instrument should build")
+    }
+
+    #[test]
+    fn test_new_defaults_validation_flags_enabled() {
+        let inst = new_default(AssetType::Stock);
+        assert_eq!(inst.asset_type(), AssetType::Stock);
+        assert_eq!(inst.validation(), ValidationFlags::default());
+        assert!(inst.validation().tick_size);
+        assert!(inst.validation().lot_size);
+        assert!(inst.validation().price_limit);
+        assert_eq!(inst.board(), None);
+    }
+
+    #[test]
+    fn test_new_sets_board_and_validation_flags() {
+        pyo3::Python::initialize();
+        let inst = pyo3::Python::attach(|py| {
+            let lot_size = pyo3::types::PyFloat::new(py, 200.0);
+            Instrument::new(
+                "688001.SH".to_string(),
+                AssetType::Stock,
+                None, None, None, None, None, None, Some(lot_size.as_any()), None, None, None,
+                None, None, None, Some(1), None, None, Some("CN".to_string()),
+                Some(" STAR ".to_string()), Some(false), Some(true), Some(false),
+            )
+        })
+        .expect("instrument should build");
+        assert_eq!(inst.core.market.as_deref(), Some("CN"));
+        assert_eq!(inst.core.board.as_deref(), Some("star"));
+        assert!(!inst.validation().tick_size);
+        assert!(inst.validation().lot_size);
+        assert!(!inst.validation().price_limit);
+        assert_eq!(inst.get_enforce_tick_size(), false);
+        assert_eq!(inst.get_enforce_lot_size(), true);
+        assert_eq!(inst.get_enforce_price_limit(), false);
+        assert_eq!(inst.get_board().as_deref(), Some("star"));
+    }
+
+    #[test]
+    fn test_new_stores_asset_specific_core_defaults() {
+        let stock = new_default(AssetType::Stock);
+        assert_eq!(stock.multiplier(), Decimal::ONE);
+        assert_eq!(stock.margin_ratio(), Decimal::ONE);
+        assert_eq!(stock.lot_size(), Decimal::ONE);
+        assert_eq!(stock.sellable_after_days(), 0);
+        assert_eq!(stock.get_sellable_after_days(), None);
+        assert!(!stock.get_sellable_after_days_explicit());
+
+        let futures = new_default(AssetType::Futures);
+        assert_eq!(futures.lot_size(), Decimal::ONE);
+        assert!(futures.explicit_min_quantity().is_none());
+        assert_eq!(futures.get_sellable_after_days(), Some(0));
+        assert!(futures.get_sellable_after_days_explicit());
+
+        let forex = new_default(AssetType::Forex);
+        assert_eq!(forex.margin_ratio(), Decimal::new(1, 2));
+    }
+
+    #[test]
+    fn test_new_option_expiry_zero_maps_to_none() {
+        pyo3::Python::initialize();
+        let inst = pyo3::Python::attach(|py| {
+            let strike_price = pyo3::types::PyFloat::new(py, 100.0);
+            Instrument::new(
+                "OPT".to_string(),
+                AssetType::Option,
+                None, None, None, Some(OptionType::Call), Some(strike_price.as_any()), Some(0),
+                None, Some("UNDERLYING".to_string()), None, None, None, None, None, None, None,
+                None, None, None, None, None, None,
+            )
+        })
+        .expect("instrument should build");
+        assert_eq!(inst.expiry_date(), None);
+        assert_eq!(inst.strike_price(), Some(Decimal::new(100, 0)));
+    }
+
+    #[test]
+    fn test_with_sellable_after_days_only_affects_stock_and_fund() {
+        let stock = stock_instrument(Decimal::new(100, 0), None, None);
+        let resolved = stock.with_sellable_after_days(0);
+        assert_eq!(resolved.sellable_after_days(), 0);
+        assert_eq!(stock.sellable_after_days(), 1);
+
+        let mut futures = new_default(AssetType::Futures);
+        futures.core.sellable_after_days = None;
+        let same = futures.with_sellable_after_days(1);
+        assert_eq!(same.sellable_after_days(), 0);
+    }
+
     fn stock_instrument(
         lot_size: Decimal,
         min_quantity: Option<Decimal>,
         quantity_step: Option<Decimal>,
     ) -> Instrument {
         Instrument {
-            asset_type: AssetType::Stock,
-            market: None,
-            inner: InstrumentEnum::Stock(StockInstrument {
+            core: InstrumentCore {
                 symbol: "600000.SH".to_string(),
-                lot_size,
+                asset_type: AssetType::Stock,
+                market: None,
+                board: None,
+                multiplier: Decimal::ONE,
+                margin_ratio: Decimal::ONE,
                 tick_size: Decimal::new(1, 2),
-                expiry_date: None,
-                sellable_after_days: Some(1),
+                lot_size,
                 min_quantity,
                 quantity_step,
-            }),
+                sellable_after_days: Some(1),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Stock { expiry_date: None },
         }
     }
 
@@ -735,6 +972,10 @@ mod tests {
         let inst = Instrument::new(
             "X".to_string(),
             AssetType::Stock,
+            None,
+            None,
+            None,
+            None,
             None,
             None,
             None,
@@ -835,6 +1076,10 @@ mod tests {
             Some(20260101),
             None,
             Some("".to_string()),
+            None,
+            None,
+            None,
+            None,
             None,
             None,
             None,

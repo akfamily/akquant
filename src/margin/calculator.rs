@@ -141,24 +141,32 @@ impl MarginCalculator for OptionMarginCalculator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::instrument::{FuturesInstrument, InstrumentEnum, OptionInstrument};
+    use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
     use crate::model::types::{AssetType, OptionMarginModel, OptionType};
     use rust_decimal_macros::dec;
 
     #[test]
     fn linear_margin_caps_on_overflow() {
         let instrument = Instrument {
-            asset_type: AssetType::Futures,
-            market: None,
-            inner: InstrumentEnum::Futures(FuturesInstrument {
+            core: InstrumentCore {
                 symbol: "FUT".to_string(),
+                asset_type: AssetType::Futures,
+                market: None,
+                board: None,
                 multiplier: Decimal::MAX,
                 margin_ratio: Decimal::MAX,
                 tick_size: Decimal::ONE,
+                lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Futures {
                 expiry_date: None,
                 settlement_type: None,
                 settlement_price: None,
-            }),
+            },
         };
 
         let calc = LinearMarginCalculator;
@@ -169,23 +177,31 @@ mod tests {
     #[test]
     fn option_margin_caps_on_overflow() {
         let instrument = Instrument {
-            asset_type: AssetType::Option,
-            market: None,
-            inner: InstrumentEnum::Option(OptionInstrument {
+            core: InstrumentCore {
                 symbol: "OPT".to_string(),
+                asset_type: AssetType::Option,
+                market: None,
+                board: None,
                 multiplier: Decimal::MAX,
                 margin_ratio: Decimal::MAX,
                 tick_size: Decimal::ONE,
+                lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Option {
                 option_margin_model: OptionMarginModel::Ratio,
                 option_type: OptionType::Call,
                 strike_price: Decimal::ZERO,
-                expiry_date: 0,
+                expiry_date: Some(0),
                 underlying_symbol: "UL".to_string(),
                 settlement_type: None,
                 settlement_price: None,
                 implied_volatility: None,
                 reference_volatility: None,
-            }),
+            },
         };
 
         let calc = OptionMarginCalculator;
@@ -201,23 +217,31 @@ mod tests {
     #[test]
     fn option_margin_uses_china_single_leg_formula() {
         let instrument = Instrument {
-            asset_type: AssetType::Option,
-            market: None,
-            inner: InstrumentEnum::Option(OptionInstrument {
+            core: InstrumentCore {
                 symbol: "OPT".to_string(),
+                asset_type: AssetType::Option,
+                market: None,
+                board: None,
                 multiplier: dec!(100),
                 margin_ratio: dec!(0.2),
                 tick_size: dec!(0.01),
+                lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Option {
                 option_margin_model: OptionMarginModel::ChinaSingleLeg,
                 option_type: OptionType::Call,
                 strike_price: dec!(105),
-                expiry_date: 20260101,
+                expiry_date: Some(20260101),
                 underlying_symbol: "UL".to_string(),
                 settlement_type: None,
                 settlement_price: None,
                 implied_volatility: None,
                 reference_volatility: None,
-            }),
+            },
         };
 
         let calc = OptionMarginCalculator;
@@ -228,23 +252,31 @@ mod tests {
     #[test]
     fn option_margin_uses_china_single_leg_put_floor() {
         let instrument = Instrument {
-            asset_type: AssetType::Option,
-            market: None,
-            inner: InstrumentEnum::Option(OptionInstrument {
+            core: InstrumentCore {
                 symbol: "OPT".to_string(),
+                asset_type: AssetType::Option,
+                market: None,
+                board: None,
                 multiplier: dec!(100),
                 margin_ratio: dec!(0.2),
                 tick_size: dec!(0.01),
+                lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Option {
                 option_margin_model: OptionMarginModel::ChinaSingleLeg,
                 option_type: OptionType::Put,
                 strike_price: dec!(100),
-                expiry_date: 20260101,
+                expiry_date: Some(20260101),
                 underlying_symbol: "UL".to_string(),
                 settlement_type: None,
                 settlement_price: None,
                 implied_volatility: None,
                 reference_volatility: None,
-            }),
+            },
         };
 
         let calc = OptionMarginCalculator;
@@ -255,23 +287,31 @@ mod tests {
     #[test]
     fn option_margin_uses_us_broker_vol_adjusted_formula() {
         let instrument = Instrument {
-            asset_type: AssetType::Option,
-            market: None,
-            inner: InstrumentEnum::Option(OptionInstrument {
+            core: InstrumentCore {
                 symbol: "OPT".to_string(),
+                asset_type: AssetType::Option,
+                market: None,
+                board: None,
                 multiplier: dec!(100),
                 margin_ratio: dec!(0.2),
                 tick_size: dec!(0.01),
+                lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Option {
                 option_margin_model: OptionMarginModel::USBrokerSingleLegVolAdjusted,
                 option_type: OptionType::Put,
                 strike_price: dec!(100),
-                expiry_date: 20260101,
+                expiry_date: Some(20260101),
                 underlying_symbol: "UL".to_string(),
                 settlement_type: None,
                 settlement_price: None,
                 implied_volatility: Some(dec!(0.3)),
                 reference_volatility: Some(dec!(0.2)),
-            }),
+            },
         };
 
         let calc = OptionMarginCalculator;
@@ -281,15 +321,25 @@ mod tests {
 
     #[test]
     fn option_margin_vol_adjustment_grows_with_implied_volatility() {
-        let base_option = OptionInstrument {
+        let base_core = InstrumentCore {
             symbol: "OPT".to_string(),
+            asset_type: AssetType::Option,
+            market: None,
+            board: None,
             multiplier: dec!(100),
             margin_ratio: dec!(0.2),
             tick_size: dec!(0.01),
+            lot_size: Decimal::ONE,
+            min_quantity: None,
+            quantity_step: None,
+            sellable_after_days: Some(0),
+            validation: ValidationFlags::default(),
+        };
+        let base_option = InstrumentKind::Option {
             option_margin_model: OptionMarginModel::USBrokerSingleLegVolAdjusted,
             option_type: OptionType::Call,
             strike_price: dec!(105),
-            expiry_date: 20260101,
+            expiry_date: Some(20260101),
             underlying_symbol: "UL".to_string(),
             settlement_type: None,
             settlement_price: None,
@@ -297,17 +347,19 @@ mod tests {
             reference_volatility: Some(dec!(0.2)),
         };
         let low_vol_instrument = Instrument {
-            asset_type: AssetType::Option,
-            market: None,
-            inner: InstrumentEnum::Option(base_option.clone()),
+            core: base_core.clone(),
+            kind: base_option.clone(),
         };
+        let mut high_vol_option = base_option;
+        if let InstrumentKind::Option {
+            implied_volatility, ..
+        } = &mut high_vol_option
+        {
+            *implied_volatility = Some(dec!(0.4));
+        }
         let high_vol_instrument = Instrument {
-            asset_type: AssetType::Option,
-            market: None,
-            inner: InstrumentEnum::Option(OptionInstrument {
-                implied_volatility: Some(dec!(0.4)),
-                ..base_option
-            }),
+            core: base_core,
+            kind: high_vol_option,
         };
 
         let calc = OptionMarginCalculator;
@@ -330,23 +382,31 @@ mod tests {
             OptionMarginModel::USBrokerSingleLegVolAdjusted,
         ] {
             let instrument = Instrument {
-                asset_type: AssetType::Option,
-                market: None,
-                inner: InstrumentEnum::Option(OptionInstrument {
+                core: InstrumentCore {
                     symbol: "OPT".to_string(),
+                    asset_type: AssetType::Option,
+                    market: None,
+                    board: None,
                     multiplier: dec!(10000),
                     margin_ratio: dec!(0.35),
                     tick_size: dec!(0.0001),
+                    lot_size: Decimal::ONE,
+                    min_quantity: None,
+                    quantity_step: None,
+                    sellable_after_days: Some(0),
+                    validation: ValidationFlags::default(),
+                },
+                kind: InstrumentKind::Option {
                     option_margin_model: model,
                     option_type: OptionType::Call,
                     strike_price: dec!(3),
-                    expiry_date: 20260101,
+                    expiry_date: Some(20260101),
                     underlying_symbol: "UL".to_string(),
                     settlement_type: None,
                     settlement_price: None,
                     implied_volatility: Some(dec!(0.3)),
                     reference_volatility: Some(dec!(0.2)),
-                }),
+                },
             };
             let calc = OptionMarginCalculator;
             // 权利金 0.1 × 乘数 10000 × 5 张, 与标的价格、保证金模型无关

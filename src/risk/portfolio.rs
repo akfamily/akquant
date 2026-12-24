@@ -78,7 +78,7 @@ impl RiskRule for MaxPositionPercentRule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::instrument::{InstrumentEnum, StockInstrument};
+    use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
     use crate::model::{
         AssetType, Instrument, Order, OrderSide, OrderStatus, OrderType, TimeInForce,
     };
@@ -142,17 +142,23 @@ mod tests {
             available_positions: Arc::new(HashMap::new()),
         };
         let instrument = Instrument {
-            asset_type: AssetType::Stock,
-            market: None,
-            inner: InstrumentEnum::Stock(StockInstrument {
+            core: InstrumentCore {
                 symbol: "LONG".to_string(),
+                asset_type: AssetType::Stock,
+                market: None,
+                board: None,
+                multiplier: Decimal::ONE,
+                margin_ratio: Decimal::ONE,
+                tick_size: Decimal::new(1, 2),
                 lot_size: Decimal::ONE,
                 min_quantity: None,
                 quantity_step: None,
-                tick_size: Decimal::new(1, 2),
-                expiry_date: None,
                 sellable_after_days: Some(0),
-            }),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Stock {
+                expiry_date: None,
+            },
         };
         let instruments = HashMap::new();
         let prices = HashMap::new();
@@ -198,17 +204,23 @@ mod tests {
 
         let mut instruments = HashMap::new();
         let instr = Instrument {
-            asset_type: AssetType::Stock,
-            market: None,
-            inner: InstrumentEnum::Stock(StockInstrument {
+            core: InstrumentCore {
                 symbol: "AAPL".to_string(),
+                asset_type: AssetType::Stock,
+                market: None,
+                board: None,
+                multiplier: Decimal::ONE,
+                margin_ratio: Decimal::ONE,
+                tick_size: Decimal::new(1, 2),
                 lot_size: Decimal::from(100),
                 min_quantity: None,
                 quantity_step: None,
-                tick_size: Decimal::new(1, 2),
-                expiry_date: None,
                 sellable_after_days: Some(1),
-            }),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Stock {
+                expiry_date: None,
+            },
         };
         instruments.insert("AAPL".to_string(), instr.clone());
 
@@ -254,17 +266,23 @@ mod tests {
     #[test]
     fn max_leverage_counts_an_oco_group_once() {
         let stock = |symbol: &str| Instrument {
-            asset_type: AssetType::Stock,
-            market: None,
-            inner: InstrumentEnum::Stock(StockInstrument {
+            core: InstrumentCore {
                 symbol: symbol.to_string(),
+                asset_type: AssetType::Stock,
+                market: None,
+                board: None,
+                multiplier: Decimal::ONE,
+                margin_ratio: Decimal::ONE,
+                tick_size: Decimal::new(1, 2),
                 lot_size: Decimal::ONE,
                 min_quantity: None,
                 quantity_step: None,
-                tick_size: Decimal::new(1, 2),
-                expiry_date: None,
                 sellable_after_days: Some(0),
-            }),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Stock {
+                expiry_date: None,
+            },
         };
         let instrument = stock("A");
         let instruments =

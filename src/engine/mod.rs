@@ -41,21 +41,27 @@ mod tests {
 
     #[test]
     fn test_engine_add_instrument() {
-        use crate::model::instrument::{InstrumentEnum, StockInstrument};
+        use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
 
         let mut engine = Engine::new();
         let instr = Instrument {
-            asset_type: AssetType::Stock,
-            market: None,
-            inner: InstrumentEnum::Stock(StockInstrument {
+            core: InstrumentCore {
                 symbol: "AAPL".to_string(),
+                asset_type: AssetType::Stock,
+                market: None,
+                board: None,
+                multiplier: Decimal::ONE,
+                margin_ratio: Decimal::ONE,
+                tick_size: Decimal::new(1, 2),
                 lot_size: Decimal::from(100),
                 min_quantity: None,
                 quantity_step: None,
-                tick_size: Decimal::new(1, 2),
-                expiry_date: None,
                 sellable_after_days: Some(1),
-            }),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Stock {
+                expiry_date: None,
+            },
         };
         engine.add_instrument(instr);
         assert!(engine.instruments.contains_key("AAPL"));

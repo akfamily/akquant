@@ -45,8 +45,8 @@ impl ExecutionMatcher for StockMatcher {
 mod tests {
     use super::*;
     use crate::model::{
-        ExecutionPolicyCore, Instrument, InstrumentEnum, OrderSide, OrderStatus, OrderType,
-        PositionEffect, PriceBasis, StockInstrument, TemporalPolicy, TimeInForce,
+        ExecutionPolicyCore, Instrument, InstrumentCore, InstrumentKind, OrderSide, OrderStatus,
+        OrderType, PositionEffect, PriceBasis, TemporalPolicy, TimeInForce, ValidationFlags,
     };
     use rust_decimal::Decimal;
     use rust_decimal_macros::dec;
@@ -67,17 +67,23 @@ mod tests {
 
     fn create_instrument() -> Instrument {
         Instrument {
-            asset_type: crate::model::AssetType::Stock,
-            market: None,
-            inner: InstrumentEnum::Stock(StockInstrument {
+            core: InstrumentCore {
                 symbol: "AAPL".to_string(),
+                asset_type: crate::model::AssetType::Stock,
+                market: None,
+                board: None,
+                multiplier: Decimal::ONE,
+                margin_ratio: Decimal::ONE,
+                tick_size: dec!(0.01),
                 lot_size: dec!(100),
                 min_quantity: None,
                 quantity_step: None,
-                tick_size: dec!(0.01),
-                expiry_date: None,
                 sellable_after_days: Some(1),
-            }),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Stock {
+                expiry_date: None,
+            },
         }
     }
 
@@ -194,10 +200,8 @@ mod tests {
     fn test_open_sell_rejects_below_explicit_min_quantity() {
         let matcher = StockMatcher::default();
         let mut instr = create_instrument();
-        if let InstrumentEnum::Stock(ref mut stock) = instr.inner {
-            stock.min_quantity = Some(dec!(200));
-            stock.quantity_step = Some(dec!(1));
-        }
+        instr.core.min_quantity = Some(dec!(200));
+        instr.core.quantity_step = Some(dec!(1));
         let mut order = create_order(OrderSide::Sell, OrderType::Limit, Some(dec!(2.83)), None);
         order.position_effect = PositionEffect::Open;
         order.quantity = dec!(100);

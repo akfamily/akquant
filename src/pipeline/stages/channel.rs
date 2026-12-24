@@ -449,24 +449,31 @@ mod tests {
     use chrono::NaiveDate;
     use pyo3::prelude::*;
     use pyo3::types::PyList;
+    use rust_decimal::Decimal;
     use rust_decimal_macros::dec;
 
     fn stock_engine() -> Engine {
-        use crate::model::instrument::{Instrument, InstrumentEnum, StockInstrument};
+        use crate::model::instrument::{Instrument, InstrumentCore, InstrumentKind, ValidationFlags};
         use crate::model::types::AssetType;
         let mut engine = Engine::new();
         engine.add_instrument(Instrument {
-            asset_type: AssetType::Stock,
-            market: None,
-            inner: InstrumentEnum::Stock(StockInstrument {
+            core: InstrumentCore {
                 symbol: "600000.SH".to_string(),
+                asset_type: AssetType::Stock,
+                market: None,
+                board: None,
+                multiplier: Decimal::ONE,
+                margin_ratio: Decimal::ONE,
+                tick_size: dec!(0.01),
                 lot_size: dec!(100),
                 min_quantity: None,
                 quantity_step: None,
-                tick_size: dec!(0.01),
-                expiry_date: None,
                 sellable_after_days: Some(1),
-            }),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Stock {
+                expiry_date: None,
+            },
         });
         engine
     }
@@ -573,19 +580,27 @@ mod tests {
     }
 
     fn futures(symbol: &str, margin_ratio: rust_decimal::Decimal) -> crate::model::Instrument {
-        use crate::model::instrument::{FuturesInstrument, Instrument, InstrumentEnum};
+        use crate::model::instrument::{Instrument, InstrumentCore, InstrumentKind, ValidationFlags};
         Instrument {
-            asset_type: crate::model::AssetType::Futures,
-            market: None,
-            inner: InstrumentEnum::Futures(FuturesInstrument {
+            core: InstrumentCore {
                 symbol: symbol.to_string(),
+                asset_type: crate::model::AssetType::Futures,
+                market: None,
+                board: None,
                 multiplier: dec!(10),
-                margin_ratio,
+                margin_ratio: margin_ratio,
                 tick_size: dec!(1),
+                lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Futures {
                 expiry_date: None,
                 settlement_type: None,
                 settlement_price: None,
-            }),
+            },
         }
     }
 

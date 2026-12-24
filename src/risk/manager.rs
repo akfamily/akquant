@@ -213,7 +213,7 @@ impl RiskManager {
         let Some(instrument) = ctx.instruments.get(&order.symbol) else {
             return false;
         };
-        if !matches!(instrument.asset_type, AssetType::Stock | AssetType::Fund) {
+        if !matches!(instrument.asset_type(), AssetType::Stock | AssetType::Fund) {
             return false;
         }
 
@@ -380,7 +380,7 @@ impl RiskManager {
         }
 
         // Check asset-specific rules
-        if let Some(rules) = self.asset_rules.get(&instrument.asset_type) {
+        if let Some(rules) = self.asset_rules.get(&instrument.asset_type()) {
             for rule in rules {
                 if defer_available_position_check && rule.defer_for_delayed_execution() {
                     continue;
@@ -402,7 +402,7 @@ impl RiskManager {
 mod tests {
     use super::*;
     use crate::market::{SimpleMarket, SimpleMarketConfig};
-    use crate::model::instrument::{InstrumentEnum, StockInstrument};
+    use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
     use crate::model::{ExecutionPolicyCore, OrderSide, OrderType, TradingSession};
     use std::sync::Arc;
 
@@ -428,17 +428,23 @@ mod tests {
     fn locked_stock_sell_fixture() -> (HashMap<String, Instrument>, Portfolio, Order) {
         let symbol = "AAPL".to_string();
         let instrument = Instrument {
-            asset_type: AssetType::Stock,
-            market: None,
-            inner: InstrumentEnum::Stock(StockInstrument {
+            core: InstrumentCore {
                 symbol: symbol.clone(),
+                asset_type: AssetType::Stock,
+                market: None,
+                board: None,
+                multiplier: Decimal::ONE,
+                margin_ratio: Decimal::ONE,
+                tick_size: Decimal::new(1, 2),
                 lot_size: Decimal::from(100),
                 min_quantity: None,
                 quantity_step: None,
-                tick_size: Decimal::new(1, 2),
-                expiry_date: None,
                 sellable_after_days: Some(1),
-            }),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Stock {
+                expiry_date: None,
+            },
         };
         let instruments = HashMap::from([(symbol.clone(), instrument)]);
         // Held but fully T+1 locked: positions has it, available_positions does not.

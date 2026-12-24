@@ -33,19 +33,27 @@ mod tests {
         let market = ChinaMarket::from_config(config);
 
         // Create a Futures instrument
-        use crate::model::instrument::{FuturesInstrument, InstrumentEnum};
+        use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
         let instr = Instrument {
-            asset_type: AssetType::Futures,
-            market: None,
-            inner: InstrumentEnum::Futures(FuturesInstrument {
+            core: InstrumentCore {
                 symbol: "IF2206".to_string(),
+                asset_type: AssetType::Futures,
+                market: None,
+                board: None,
                 multiplier: Decimal::from(300),
-                tick_size: Decimal::from_str("0.2").unwrap(),
                 margin_ratio: Decimal::from_str("0.1").unwrap(),
+                tick_size: Decimal::from_str("0.2").unwrap(),
+                lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Futures {
                 expiry_date: None,
                 settlement_type: None,
                 settlement_price: None,
-            }),
+            },
         };
 
         // This should panic because futures config is missing
@@ -72,19 +80,27 @@ mod tests {
         ));
 
         let market = ChinaMarket::from_config(config);
-        use crate::model::instrument::{FuturesInstrument, InstrumentEnum};
+        use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
         let instr = Instrument {
-            asset_type: AssetType::Futures,
-            market: None,
-            inner: InstrumentEnum::Futures(FuturesInstrument {
+            core: InstrumentCore {
                 symbol: "RB2310".to_string(),
+                asset_type: AssetType::Futures,
+                market: None,
+                board: None,
                 multiplier: Decimal::from(10),
-                tick_size: Decimal::from_str("1").unwrap(),
                 margin_ratio: Decimal::from_str("0.1").unwrap(),
+                tick_size: Decimal::from_str("1").unwrap(),
+                lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Futures {
                 expiry_date: None,
                 settlement_type: None,
                 settlement_price: None,
-            }),
+            },
         };
 
         let commission = market.calculate_commission(
@@ -112,25 +128,33 @@ mod tests {
         ));
 
         let market = ChinaMarket::from_config(config);
-        use crate::model::instrument::{InstrumentEnum, OptionInstrument};
+        use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
         let instr = Instrument {
-            asset_type: AssetType::Option,
-            market: None,
-            inner: InstrumentEnum::Option(OptionInstrument {
+            core: InstrumentCore {
                 symbol: "OPT_510050_C_202601".to_string(),
+                asset_type: AssetType::Option,
+                market: None,
+                board: None,
                 multiplier: Decimal::from(1),
                 margin_ratio: Decimal::from_str("0.2").unwrap(),
                 tick_size: Decimal::from_str("0.0001").unwrap(),
+                lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Option {
                 option_margin_model: crate::model::OptionMarginModel::ChinaSingleLeg,
-                strike_price: Decimal::from(2),
                 option_type: crate::model::OptionType::Call,
-                expiry_date: 20260131,
+                strike_price: Decimal::from(2),
+                expiry_date: Some(20260131),
                 underlying_symbol: "510050.SH".to_string(),
                 settlement_type: None,
                 settlement_price: None,
                 implied_volatility: None,
                 reference_volatility: None,
-            }),
+            },
         };
 
         let commission = market.calculate_commission(

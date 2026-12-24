@@ -1630,6 +1630,10 @@ class Instrument:
     sellable_after_days: typing.Optional[int]
     sellable_after_days_explicit: bool
     market: typing.Optional[str]
+    board: typing.Optional[str]
+    enforce_tick_size: bool
+    enforce_lot_size: bool
+    enforce_price_limit: bool
     underlying_symbol: typing.Optional[str]
     option_type: typing.Optional[OptionType]
     strike_price: typing.Optional[float]
@@ -1655,6 +1659,10 @@ class Instrument:
         min_quantity: typing.Optional[float] = ...,
         quantity_step: typing.Optional[float] = ...,
         market: typing.Optional[str] = ...,
+        board: typing.Optional[str] = ...,
+        enforce_tick_size: typing.Optional[bool] = ...,
+        enforce_lot_size: typing.Optional[bool] = ...,
+        enforce_price_limit: typing.Optional[bool] = ...,
     ) -> "Instrument": ...
     def with_sellable_after_days(self, sellable_after_days: int) -> "Instrument": ...
 

@@ -177,7 +177,7 @@ impl RiskRule for CashMarginRule {
         // RiskManager::init_rules. If that registration is ever removed, futures
         // margin accounts would lose ALL submission-time margin checks silently.
         // `risk_rules_cover_futures_margin_account` guards that invariant.
-        if ctx.config.is_margin_account() && ctx.instrument.asset_type == AssetType::Futures {
+        if ctx.config.is_margin_account() && ctx.instrument.asset_type() == AssetType::Futures {
             return Ok(());
         }
         if ctx.config.check_cash {
@@ -310,7 +310,7 @@ fn calc_required_margin_delta(
 ) -> Result<Decimal, AkQuantError> {
     if let Some(instr) = instruments.get(&order.symbol)
         && config.is_margin_account()
-        && (instr.asset_type == AssetType::Stock || instr.asset_type == AssetType::Fund)
+        && (instr.asset_type() == AssetType::Stock || instr.asset_type() == AssetType::Fund)
     {
         let price = prices
             .get(&order.symbol)
@@ -578,7 +578,7 @@ pub(crate) fn check_affordability(
 mod tests {
     use super::*;
     use crate::margin::MarginEngine;
-    use crate::model::instrument::{InstrumentEnum, OptionInstrument, StockInstrument};
+    use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
     use crate::model::{Instrument, OptionMarginModel, OptionType, OrderType, TimeInForce};
     use crate::portfolio::Portfolio;
     use crate::risk::RiskConfig;
@@ -587,39 +587,53 @@ mod tests {
 
     fn create_stock_instrument(symbol: &str) -> Instrument {
         Instrument {
-            asset_type: AssetType::Stock,
-            market: None,
-            inner: InstrumentEnum::Stock(StockInstrument {
+            core: InstrumentCore {
                 symbol: symbol.to_string(),
+                asset_type: AssetType::Stock,
+                market: None,
+                board: None,
+                multiplier: Decimal::ONE,
+                margin_ratio: Decimal::ONE,
+                tick_size: dec!(0.01),
                 lot_size: dec!(100),
                 min_quantity: None,
                 quantity_step: None,
-                tick_size: dec!(0.01),
-                expiry_date: None,
                 sellable_after_days: Some(1),
-            }),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Stock {
+                expiry_date: None,
+            },
         }
     }
 
     fn create_china_short_put(symbol: &str, underlying_symbol: &str) -> Instrument {
         Instrument {
-            asset_type: AssetType::Option,
-            market: None,
-            inner: InstrumentEnum::Option(OptionInstrument {
+            core: InstrumentCore {
                 symbol: symbol.to_string(),
+                asset_type: AssetType::Option,
+                market: None,
+                board: None,
                 multiplier: dec!(100),
                 margin_ratio: dec!(0.2),
                 tick_size: dec!(0.01),
+                lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Option {
                 option_margin_model: OptionMarginModel::ChinaSingleLeg,
                 option_type: OptionType::Put,
                 strike_price: dec!(100),
-                expiry_date: 20260101,
+                expiry_date: Some(20260101),
                 underlying_symbol: underlying_symbol.to_string(),
                 settlement_type: None,
                 settlement_price: None,
                 implied_volatility: None,
                 reference_volatility: None,
-            }),
+            },
         }
     }
 

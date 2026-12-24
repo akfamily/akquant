@@ -709,13 +709,13 @@ impl Engine {
         let active: Vec<(String, Option<crate::model::AssetType>)> = self
             .instruments
             .values()
-            .map(|i| (i.symbol().to_string(), Some(i.asset_type)))
+            .map(|i| (i.symbol().to_string(), Some(i.asset_type())))
             .collect();
         // 期权 → 标的：标的为已登记期货的商品期权跟随期货时段表（由 instruments 推导，不入存档）。
         let mut underlyings: Vec<(String, String)> = self
             .instruments
             .values()
-            .filter(|i| i.asset_type == crate::model::AssetType::Option)
+            .filter(|i| i.asset_type() == crate::model::AssetType::Option)
             .filter_map(|i| {
                 i.underlying_symbol()
                     .filter(|u| !u.trim().is_empty())
@@ -730,7 +730,7 @@ impl Engine {
         let asset_types = self
             .instruments
             .values()
-            .map(|i| (i.symbol().to_string(), i.asset_type))
+            .map(|i| (i.symbol().to_string(), i.asset_type()))
             .collect();
         self.window_aggregator
             .write()
@@ -798,7 +798,7 @@ impl Engine {
             return Ok(span.2);
         }
         let resolver = self.session_resolver.as_ref().expect("已构造");
-        let asset_type = self.instruments.get(symbol).map(|i| i.asset_type);
+        let asset_type = self.instruments.get(symbol).map(|i| i.asset_type());
         // 跨多段的区间（如只有日期的日线覆盖整个交易日）不落在单个时段区间内，上面的
         // 品种缓存永不命中。解析结果只取决于（时段表, 区间），同一时间戳上同一时段表
         // 的各品种共享：缓存最近一次的 (时段表指针, interval_start, ts) → 时段。
@@ -2479,7 +2479,7 @@ impl Engine {
     /// 落在 20:55～02:30（夜盘可能的时间）时返回提示文案。
     pub(crate) fn futures_night_hint(&self, symbol: &str, timestamp: i64) -> Option<String> {
         let instrument = self.instruments.get(symbol)?;
-        if instrument.asset_type != crate::model::AssetType::Futures {
+        if instrument.asset_type() != crate::model::AssetType::Futures {
             return None;
         }
         let resolver = self.session_resolver.as_ref()?;
