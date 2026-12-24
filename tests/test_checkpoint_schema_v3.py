@@ -1,4 +1,4 @@
-"""checkpoint schema v2 与续跑优先级."""
+"""checkpoint schema v3 与续跑优先级."""
 
 import pickle
 from datetime import date
@@ -121,12 +121,12 @@ def test_instrument_spec_from_dict_roundtrip() -> None:
     assert restored.to_dict() == payload
 
 
-def test_save_checkpoint_writes_schema_v2_fields(tmp_path: Path) -> None:
-    """存档快照顶层写入 schema v2 字段."""
+def test_save_checkpoint_writes_schema_v3_fields(tmp_path: Path) -> None:
+    """存档快照顶层写入 schema v3 字段."""
     ckpt, result = _run_phase1(tmp_path)
     with open(ckpt, "rb") as f:
         snapshot = pickle.load(f)
-    assert snapshot["schema_version"] == 2
+    assert snapshot["schema_version"] == 3
     assert snapshot["instrument_specs"][SYMBOL]["identity"]["market"] == "CN"
     assert snapshot["market_rules"]["enforce_price_limit"] is True
     assert snapshot["backtest_config"]["instrument_rules"]["instruments"][SYMBOL]
@@ -161,6 +161,30 @@ def test_load_checkpoint_rejects_old_schema(tmp_path: Path) -> None:
         pickle.dump(snapshot, f)
     with pytest.raises(ValueError, match="Checkpoint schema 版本不兼容"):
         load_checkpoint(str(old))
+
+
+def test_load_checkpoint_rejects_v2_schema(tmp_path: Path) -> None:
+    """schema_version=2 的存档按版本不兼容拒绝."""
+    ckpt, _ = _run_phase1(tmp_path)
+    with open(ckpt, "rb") as f:
+        snapshot = pickle.load(f)
+    snapshot["schema_version"] = 2
+    old = tmp_path / "v2.pkl"
+    with open(old, "wb") as f:
+        pickle.dump(snapshot, f)
+    with pytest.raises(ValueError, match="Checkpoint schema 版本不兼容"):
+        load_checkpoint(str(old))
+
+
+def test_engine_load_state_bytes_rejects_legacy_bytes() -> None:
+    """引擎直接加载无版本头或旧版本头的状态字节时报明确错误."""
+    import akquant
+
+    engine = akquant.Engine()
+    with pytest.raises(ValueError, match="schema 版本不兼容"):
+        engine.load_state_bytes(b"")
+    with pytest.raises(ValueError, match="schema 版本不兼容"):
+        engine.load_state_bytes(b"AKQS" + (2).to_bytes(4, "little") + b"\x90")
 
 
 def test_resume_inherits_checkpoint_market_rules_and_spec(tmp_path: Path) -> None:

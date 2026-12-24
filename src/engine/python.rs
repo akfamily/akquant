@@ -897,15 +897,15 @@ impl Engine {
                 .collect(),
         };
         let bytes =
-            rmp_serde::to_vec(&snapshot).map_err(|e| PyValueError::new_err(e.to_string()))?;
+            crate::engine::state::encode_engine_state(&snapshot).map_err(PyValueError::new_err)?;
         Ok(PyBytes::new(py, &bytes))
     }
 
     /// 从二进制数据加载状态
     pub(crate) fn load_state_bytes(&mut self, data: &Bound<'_, PyBytes>) -> PyResult<()> {
         let bytes = data.as_bytes();
-        let snapshot: crate::engine::state::EngineSnapshot =
-            rmp_serde::from_slice(bytes).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let snapshot = crate::engine::state::decode_engine_state(bytes)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
         self.state.portfolio = snapshot.portfolio;
         self.state.order_manager = snapshot.order_manager;

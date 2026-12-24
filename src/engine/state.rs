@@ -10,6 +10,63 @@ use crate::model::Instrument;
 use crate::order_manager::OrderManager;
 use crate::portfolio::Portfolio;
 
+/// 引擎状态二进制格式的 schema 版本。
+///
+/// 版本 3：`Instrument` 改为 `core` + `kind` 布局，此前无版本头的快照无法可靠解码。
+pub const ENGINE_STATE_SCHEMA_VERSION: u32 = 3;
+
+/// 引擎状态字节的魔数前缀，用于区分带版本头的新格式与旧的无头 msgpack。
+const ENGINE_STATE_MAGIC: &[u8; 4] = b"AKQS";
+
+/// 引擎状态解码错误。
+#[derive(Debug)]
+pub enum EngineStateDecodeError {
+    /// 缺少版本头或版本不是当前支持的版本。
+    Unsupported { found: Option<u32> },
+    /// 版本头正确但载荷无法按 msgpack 解码。
+    Corrupt(String),
+}
+
+impl std::fmt::Display for EngineStateDecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsupported { found: None } => write!(
+                f,
+                "引擎状态 schema 版本不兼容：存档缺少版本头（可能为第二期及更早的 checkpoint）。当前需要 schema {ENGINE_STATE_SCHEMA_VERSION}，请用旧版本 AKQuant 读取，或重新运行回测生成 checkpoint"
+            ),
+            Self::Unsupported { found: Some(v) } => write!(
+                f,
+                "引擎状态 schema 版本不兼容：存档为 {v}，当前需要 {ENGINE_STATE_SCHEMA_VERSION}。请用旧版本 AKQuant 读取，或重新运行回测生成 checkpoint"
+            ),
+            Self::Corrupt(e) => write!(f, "引擎状态解码失败: {e}"),
+        }
+    }
+}
+
+/// 将引擎快照编码为 `MAGIC + version(LE u32) + msgpack`。
+pub fn encode_engine_state(snapshot: &EngineSnapshot) -> Result<Vec<u8>, String> {
+    let payload = rmp_serde::to_vec(snapshot).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::with_capacity(ENGINE_STATE_MAGIC.len() + 4 + payload.len());
+    bytes.extend_from_slice(ENGINE_STATE_MAGIC);
+    bytes.extend_from_slice(&ENGINE_STATE_SCHEMA_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&payload);
+    Ok(bytes)
+}
+
+/// 解码带版本头的引擎状态字节。
+pub fn decode_engine_state(bytes: &[u8]) -> Result<EngineSnapshot, EngineStateDecodeError> {
+    if bytes.len() < 8 || bytes[..4] != ENGINE_STATE_MAGIC[..] {
+        return Err(EngineStateDecodeError::Unsupported { found: None });
+    }
+    let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    if version != ENGINE_STATE_SCHEMA_VERSION {
+        return Err(EngineStateDecodeError::Unsupported {
+            found: Some(version),
+        });
+    }
+    rmp_serde::from_slice(&bytes[8..]).map_err(|e| EngineStateDecodeError::Corrupt(e.to_string()))
+}
+
 /// Shared state container for Engine
 pub struct SharedState {
     pub portfolio: Portfolio,
@@ -31,7 +88,7 @@ impl SharedState {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct EngineSnapshot {
     pub current_time: i64,
     pub portfolio: Portfolio,
@@ -73,7 +130,7 @@ pub struct EngineSnapshot {
     pub order_ledgers: HashMap<String, crate::order_ledger::OrderLedgerSnapshot>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
 pub struct StrategyRiskStateSnapshot {
     pub default_strategy_id: Option<String>,

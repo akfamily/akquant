@@ -9,8 +9,9 @@ from .log import get_logger
 
 logger = get_logger("checkpoint")
 
-#: 当前 checkpoint 快照 schema 版本。旧版本存档不再支持静默推断。
-CHECKPOINT_SCHEMA_VERSION = 2
+#: 当前 checkpoint 快照 schema 版本 (v3：引擎状态带 AKQS 版本头，Instrument 改为
+#: core + kind 布局)。旧版本存档不再支持静默推断。
+CHECKPOINT_SCHEMA_VERSION = 3
 
 
 def _ensure_supported_schema(schema_version: Any) -> None:

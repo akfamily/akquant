@@ -19,7 +19,7 @@ use crate::risk::RiskConfig;
 
 /// 订单管理器
 /// 负责管理订单列表、成交记录及状态流转
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrderManager {
     /// 历史订单 (已完成)
     pub orders: Vec<Order>,
@@ -70,13 +70,13 @@ pub struct OrderManager {
 /// 追加的部分补进来; 历史表变短则整个重建。
 ///
 /// 前提: 历史表里已有订单的 id 不会被原地改写(现有代码只往表尾追加)。
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 struct FinishedOrderIndex {
     first_position: HashMap<String, usize>,
     covered: usize,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingBracketPlan {
     pub stop_trigger_price: Option<Decimal>,
     pub take_profit_price: Option<Decimal>,

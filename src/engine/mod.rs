@@ -253,32 +253,6 @@ mod tests {
             order_ledgers: HashMap::new(),
         };
 
-        // 旧格式存档: msgpack 数组缺少末尾三个交易日进度字段, 读入时应为 None
-        let old_encoded: Vec<u8> = rmp_serde::to_vec(&(
-            &snapshot.current_time,
-            &snapshot.portfolio,
-            &snapshot.order_manager,
-            &snapshot.last_prices,
-            &snapshot.instruments,
-            &snapshot.initial_cash,
-            &snapshot.margin_accrued_interest,
-            &snapshot.margin_daily_interest,
-            &snapshot.history_state,
-            &snapshot.window_aggregator_state,
-            &snapshot.strategy_risk_state,
-        ))
-        .unwrap();
-        let old_decoded: EngineSnapshot = rmp_serde::from_slice(&old_encoded).unwrap();
-        assert_eq!(old_decoded.current_time, 123456789);
-        assert_eq!(old_decoded.current_trading_day, None);
-        assert_eq!(old_decoded.last_settled_trading_day, None);
-        assert_eq!(old_decoded.last_corp_action_date, None);
-        assert_eq!(old_decoded.last_event_ts_in_day, None);
-        assert_eq!(
-            old_decoded.session_config,
-            crate::engine::core::SessionConfig::default()
-        );
-
         let encoded: Vec<u8> = rmp_serde::to_vec(&snapshot).unwrap();
         let decoded: EngineSnapshot = rmp_serde::from_slice(&encoded).unwrap();
 
@@ -308,6 +282,73 @@ mod tests {
                 .map(|snapshot| snapshot.default_capacity),
             Some(3)
         );
+    }
+
+    #[test]
+    fn test_engine_state_envelope_round_trip_and_rejects_legacy() {
+        use crate::engine::state::{
+            ENGINE_STATE_SCHEMA_VERSION, EngineSnapshot, EngineStateDecodeError,
+            decode_engine_state, encode_engine_state,
+        };
+        use crate::portfolio::Portfolio;
+        use std::collections::HashMap;
+        use std::sync::Arc;
+
+        let snapshot = EngineSnapshot {
+            current_time: 123,
+            portfolio: Portfolio {
+                cash: Decimal::from(50000),
+                positions: Arc::new(HashMap::new()),
+                available_positions: Arc::new(HashMap::new()),
+            },
+            order_manager: crate::order_manager::OrderManager::new(),
+            last_prices: HashMap::new(),
+            instruments: HashMap::new(),
+            initial_cash: Some(Decimal::from(50000)),
+            margin_accrued_interest: Decimal::ZERO,
+            margin_daily_interest: Decimal::ZERO,
+            history_state: None,
+            window_aggregator_state: None,
+            strategy_risk_state: Default::default(),
+            current_trading_day: None,
+            last_settled_trading_day: None,
+            last_corp_action_date: None,
+            session_config: Default::default(),
+            last_event_ts_in_day: None,
+            order_ledgers: HashMap::new(),
+        };
+        let encoded = encode_engine_state(&snapshot).expect("encode");
+        assert_eq!(&encoded[..4], b"AKQS");
+        assert_eq!(
+            u32::from_le_bytes(encoded[4..8].try_into().unwrap()),
+            ENGINE_STATE_SCHEMA_VERSION
+        );
+        let decoded = decode_engine_state(&encoded).expect("decode");
+        assert_eq!(decoded.current_time, 123);
+        assert_eq!(decoded.initial_cash, Some(Decimal::from(50000)));
+
+        // 旧版本头: 明确报不支持并带上发现的版本
+        let mut old = encoded.clone();
+        old[4..8].copy_from_slice(&2u32.to_le_bytes());
+        match decode_engine_state(&old) {
+            Err(EngineStateDecodeError::Unsupported { found }) => assert_eq!(found, Some(2)),
+            other => panic!("expected Unsupported, got {:?}", other),
+        }
+
+        // 无头的旧 msgpack 快照
+        let legacy = rmp_serde::to_vec(&snapshot).unwrap();
+        match decode_engine_state(&legacy) {
+            Err(EngineStateDecodeError::Unsupported { found }) => assert_eq!(found, None),
+            other => panic!("expected Unsupported, got {:?}", other),
+        }
+
+        // 头正确但载荷损坏
+        let mut corrupt = encoded.clone();
+        corrupt.truncate(10);
+        assert!(matches!(
+            decode_engine_state(&corrupt),
+            Err(EngineStateDecodeError::Corrupt(_))
+        ));
     }
 
     #[test]
