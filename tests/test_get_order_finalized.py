@@ -214,4 +214,4 @@ def test_finalized_order_cache_is_not_checkpointed(tmp_path: Path) -> None:
     assert "_known_orders" not in state
 
     # 走真实 checkpoint 路径: 留档若泄漏进快照, 这里就会抛。
-    save_checkpoint(result.engine, restored, str(tmp_path / "ckpt.pkl"))  # type: ignore[arg-type]
+    save_checkpoint(result.engine, restored, str(tmp_path / "ckpt.pkl"), config=result)  # type: ignore[arg-type]

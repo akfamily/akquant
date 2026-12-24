@@ -70,7 +70,7 @@ def _two_phase_merge(tmp_path: Path) -> tuple[Any, Any]:
         initial_cash=1_000_000.0,
         show_progress=False,
     )
-    save_checkpoint(r1.engine, r1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(r1.engine, r1.strategy, str(checkpoint), config=r1)  # type: ignore[arg-type]
     r2 = run_from_checkpoint(
         checkpoint_path=str(checkpoint),
         data=phase2,
@@ -138,7 +138,7 @@ def test_merge_results_single_result_is_identity(tmp_path: Path) -> None:
         initial_cash=1_000_000.0,
         show_progress=False,
     )
-    save_checkpoint(r.engine, r.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(r.engine, r.strategy, str(checkpoint), config=r)  # type: ignore[arg-type]
     merged = merge_results(r)
     assert len(merged.equity_curve) == len(r.equity_curve)
     assert merged.equity_curve.iloc[-1] == pytest.approx(float(r.equity_curve.iloc[-1]))

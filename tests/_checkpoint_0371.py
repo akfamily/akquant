@@ -79,6 +79,6 @@ def generate(path: str) -> None:
         show_progress=False,
     )
     assert result.engine is not None
-    save_checkpoint(result.engine, result.strategy, path)
+    save_checkpoint(result.engine, result.strategy, path, config=result)
     print("cash", result.engine.portfolio.cash)
     print(result.orders_df[["symbol", "side", "filled_quantity", "avg_price"]])

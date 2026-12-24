@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, fields, is_dataclass
-from datetime import date
+from datetime import date, datetime
 from enum import Enum
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
@@ -186,6 +186,20 @@ def _plain(value: Any) -> Any:
     return value
 
 
+def _optional_date(value: Any) -> Optional[date]:
+    """把可选的 ISO 日期字符串（可带时间部分）或 date 转为 ``date``."""
+    if value is None:
+        return None
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value
+    return date.fromisoformat(str(value)[:10])
+
+
+def _optional_float(value: Any) -> Optional[float]:
+    """把可选数值转为 ``float``."""
+    return None if value is None else float(value)
+
+
 @dataclass(frozen=True)
 class InstrumentSpec:
     """品种级交易规则的完整规格."""
@@ -211,3 +225,76 @@ class InstrumentSpec:
             "rule_ids": {str(k): str(v) for k, v in self.rule_ids.items()},
             "rule_version": self.rule_version,
         }
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any]) -> "InstrumentSpec":
+        """从 ``to_dict`` 结果重建规格."""
+        identity = dict(payload["identity"])
+        contract = dict(payload["contract"])
+        trading = dict(payload["trading"])
+        validation = dict(trading.get("validation") or {})
+        cost = dict(payload.get("cost") or {})
+        execution = dict(payload.get("execution") or {})
+        schedule = tuple(
+            (_optional_date(item[0]), float(item[1]))
+            for item in (cost.get("stamp_tax_schedule") or ())
+        )
+        return cls(
+            identity=InstrumentIdentity(
+                symbol=str(identity["symbol"]),
+                asset_type=str(identity["asset_type"]),
+                market=str(identity["market"]),
+                exchange=identity.get("exchange"),
+                board=identity.get("board"),
+                currency=identity.get("currency"),
+                timezone=identity.get("timezone"),
+            ),
+            contract=ContractSpec(
+                multiplier=float(contract["multiplier"]),
+                tick_size=float(contract["tick_size"]),
+                lot_size=float(contract["lot_size"]),
+                min_quantity=_optional_float(contract.get("min_quantity")),
+                quantity_step=_optional_float(contract.get("quantity_step")),
+                expiry_date=_optional_date(contract.get("expiry_date")),
+                option=(
+                    dict(contract["option"])
+                    if contract.get("option") is not None
+                    else None
+                ),
+            ),
+            trading=TradingRuleSpec(
+                sellable_after_days=int(trading["sellable_after_days"]),
+                price_limit_pct=_optional_float(trading.get("price_limit_pct")),
+                margin_ratio=float(trading.get("margin_ratio", 1.0)),
+                session_template=trading.get("session_template"),
+                short_selling=bool(trading.get("short_selling", False)),
+                validation=ValidationFlags(
+                    tick_size=bool(validation.get("tick_size", True)),
+                    lot_size=bool(validation.get("lot_size", True)),
+                    price_limit=bool(validation.get("price_limit", False)),
+                ),
+            ),
+            cost=CostSpec(
+                commission_rate=float(cost.get("commission_rate", 0.0)),
+                min_commission=float(cost.get("min_commission", 0.0)),
+                stamp_tax_rate=float(cost.get("stamp_tax_rate", 0.0)),
+                transfer_fee_rate=float(cost.get("transfer_fee_rate", 0.0)),
+                stamp_tax_schedule=tuple(
+                    (day, rate) for day, rate in schedule if day is not None
+                ),
+            ),
+            execution=ExecutionPolicy(
+                slippage=(
+                    dict(execution["slippage"])
+                    if execution.get("slippage") is not None
+                    else None
+                ),
+                volume_limit_pct=float(execution.get("volume_limit_pct", 0.0)),
+                round_fill_price=bool(execution.get("round_fill_price", True)),
+            ),
+            sources={str(k): str(v) for k, v in (payload.get("sources") or {}).items()},
+            rule_ids={
+                str(k): str(v) for k, v in (payload.get("rule_ids") or {}).items()
+            },
+            rule_version=str(payload.get("rule_version", "")),
+        )

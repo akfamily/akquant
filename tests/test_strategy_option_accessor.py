@@ -466,7 +466,7 @@ def test_strategy_with_option_accessed_can_checkpoint_and_resume(tmp_path: Any) 
     )
     assert "_option_api" in first.strategy.__dict__
     ckpt = tmp_path / "option.pkl"
-    save_checkpoint(first.engine, first.strategy, str(ckpt))  # type: ignore[arg-type]
+    save_checkpoint(first.engine, first.strategy, str(ckpt), config=first)  # type: ignore[arg-type]
     resumed = run_from_checkpoint(
         checkpoint_path=str(ckpt),
         data=frames("2024-01-10 15:00"),

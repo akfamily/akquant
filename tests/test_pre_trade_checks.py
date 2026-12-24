@@ -628,7 +628,7 @@ def test_checks_are_not_pickled_with_the_strategy(tmp_path: Any) -> None:
     strategy._framework_pre_trade_checks = (lambda order, s: "blocked",)
     assert "_framework_pre_trade_checks" not in strategy.__getstate__()
     path = str(tmp_path / "checked.ckpt")
-    aq.save_checkpoint(first.engine, strategy, path)
+    aq.save_checkpoint(first.engine, strategy, path, config=first)
     # 存档不改动内存里的实例
     assert len(strategy._framework_pre_trade_checks) == 1
 
@@ -670,7 +670,7 @@ class _BuyOnFifthBar(Strategy):
 def _resume_after_four_bars(tmp_path: Any, first_kwargs: Any, **kwargs: Any) -> Any:
     first = _backtest(_BuyOnFifthBar(), data=_frame(4), **first_kwargs)
     path = str(tmp_path / "run.ckpt")
-    aq.save_checkpoint(first.engine, first.strategy, path)
+    aq.save_checkpoint(first.engine, first.strategy, path, config=first)
     resumed = aq.run_from_checkpoint(
         path,
         data=_frame(4, start="2024-02-01"),

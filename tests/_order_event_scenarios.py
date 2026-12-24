@@ -283,7 +283,7 @@ def _scenario_random_checkpoint() -> object:
     first = _run(RandomTrader, data.iloc[:split], ["X", "Y"], volume_limit_pct=0.2)
     with tempfile.TemporaryDirectory() as tmp:
         ckpt = str(Path(tmp) / "ckpt.pkl")
-        save_checkpoint(first.engine, first.strategy, ckpt)  # type: ignore[arg-type]
+        save_checkpoint(first.engine, first.strategy, ckpt, config=first)  # type: ignore[arg-type]
         resumed = run_from_checkpoint(
             checkpoint_path=ckpt,
             data=data.iloc[split:],

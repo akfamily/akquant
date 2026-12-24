@@ -168,7 +168,7 @@ def test_warm_start_redeclare_is_not_a_duplicate(tmp_path: Path) -> None:
     s1 = r1.strategy
     assert s1 is not None
     n1 = len(s1.rows)
-    save_checkpoint(r1.engine, s1, str(ckpt))  # type: ignore[arg-type]
+    save_checkpoint(r1.engine, s1, str(ckpt), config=r1)  # type: ignore[arg-type]
     phase2 = _bars(10, "2024-01-02 10:05:00")
     r2 = run_from_checkpoint(str(ckpt), data=phase2, symbols="X", show_progress=False)
     s2 = r2.strategy

@@ -63,7 +63,7 @@ def test_window_history_survives_checkpoint(tmp_path: Path) -> None:
     # 阶段 1 应收到 2 根窗口: 09:35(在 09:36 派发) 与尾部 flush 的 09:40
     n1 = len(strat1.seen_window_hist)
     assert n1 == 2, strat1.seen_window_hist
-    save_checkpoint(r1.engine, strat1, str(ckpt))  # type: ignore[arg-type]
+    save_checkpoint(r1.engine, strat1, str(ckpt), config=r1)  # type: ignore[arg-type]
     # 阶段 2: 09:38..09:41
     # (参数形式参照 tests/test_strategy_extras.py 里 run_from_checkpoint 的既有调用)
     phase2 = _minute_bars("X", "2024-01-02 09:38:00", 4)
@@ -92,7 +92,7 @@ def test_load_checkpoint_warns_for_pre_window_series_snapshot(tmp_path: Path) ->
         symbols="X",
         show_progress=False,
     )
-    save_checkpoint(r1.engine, r1.strategy, str(ckpt))  # type: ignore[arg-type]
+    save_checkpoint(r1.engine, r1.strategy, str(ckpt), config=r1)  # type: ignore[arg-type]
     with ckpt.open("rb") as fh:
         snap = pickle.load(fh)
     assert snap["snapshot_features"]["history_window_series"] is True
@@ -109,7 +109,7 @@ def test_load_checkpoint_warns_for_pre_window_series_snapshot(tmp_path: Path) ->
         show_progress=False,
     )
     plain = tmp_path / "plain.pkl"
-    save_checkpoint(r2.engine, r2.strategy, str(plain))  # type: ignore[arg-type]
+    save_checkpoint(r2.engine, r2.strategy, str(plain), config=r2)  # type: ignore[arg-type]
     with plain.open("rb") as fh:
         snap = pickle.load(fh)
     snap["snapshot_features"].pop("history_window_series")

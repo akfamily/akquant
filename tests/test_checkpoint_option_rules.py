@@ -73,7 +73,12 @@ def _phase2_fees(
         show_progress=False,
     )
     ckpt = tmp_path / "c.pkl"
-    save_checkpoint(r1.engine, r1.strategy, str(ckpt))  # type: ignore[arg-type]
+    save_checkpoint(
+        r1.engine,  # type: ignore[arg-type]
+        r1.strategy,
+        str(ckpt),
+        config=r1,
+    )
     # phase2_prebuilt 给定时, 续跑段 config 不带 instruments_config, 合约改由
     # instruments= 预构建对象登记。
     extra: dict[str, Any] = {}

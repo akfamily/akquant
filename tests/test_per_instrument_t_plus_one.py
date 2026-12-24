@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pickle
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -765,12 +766,12 @@ def test_checkpoint_ignores_removed_t_plus_one_and_writes_new_config(
     )
     ckpt = tmp_path / "legacy_config.pkl"
     assert part1.engine is not None
-    save_checkpoint(
-        part1.engine,
-        part1.strategy,
-        str(ckpt),
-        config={"t_plus_one": True, "timezone": "America/New_York"},
-    )
+    save_checkpoint(part1.engine, part1.strategy, str(ckpt), config=part1)
+    with open(ckpt, "rb") as fh:
+        snapshot = pickle.load(fh)
+    snapshot["backtest_config"]["t_plus_one"] = True
+    with open(ckpt, "wb") as fh:
+        pickle.dump(snapshot, fh)
     part2 = run_from_checkpoint(
         checkpoint_path=str(ckpt),
         data={"AAPL": _daily_frame("AAPL", ["2025-01-03"])},
@@ -785,6 +786,5 @@ def test_checkpoint_ignores_removed_t_plus_one_and_writes_new_config(
     assert rules["default_source"] == "market_default"
     assert rules["instruments"]["AAPL"]["trading"]["sellable_after_days"] == 0
     assert (
-        rules["instruments"]["AAPL"]["sources"]["sellable_after_days"]
-        == "timezone_fallback"
+        rules["instruments"]["AAPL"]["sources"]["sellable_after_days"] == "checkpoint"
     )

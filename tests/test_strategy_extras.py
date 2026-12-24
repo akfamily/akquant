@@ -1791,7 +1791,7 @@ def test_run_warm_start_end_to_end_lifecycle(tmp_path: Path) -> None:
         show_progress=False,
     )
 
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     result2 = run_from_checkpoint(
         checkpoint_path=str(checkpoint),
@@ -1831,7 +1831,7 @@ def test_run_warm_start_preserves_get_history_window(tmp_path: Path) -> None:
         initial_cash=100000.0,
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
     warm_result = run_from_checkpoint(
         checkpoint_path=str(checkpoint),
         data=phase2,
@@ -1870,7 +1870,7 @@ def test_run_warm_start_warns_for_legacy_checkpoint_without_history_feature_mark
         initial_cash=100000.0,
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     with checkpoint.open("rb") as fh:
         snapshot = pickle.load(fh)
@@ -1909,7 +1909,7 @@ def test_load_checkpoint_warns_for_pre_tick_split_snapshot(tmp_path: Path) -> No
         initial_cash=100000.0,
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     # Simulate a checkpoint written by a version that already had the
     # history-buffer-snapshot feature but predates the tick/bar split: keep
@@ -1951,7 +1951,7 @@ def test_run_warm_start_respects_instruments_config_and_merges_snapshots(
         symbols="BASE",
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     result2 = run_from_checkpoint(
         checkpoint_path=str(checkpoint),
@@ -2020,7 +2020,7 @@ def _warm_start_phase2_fill_price(
         show_progress=False,
         config=BacktestConfig(strategy_config=StrategyConfig(slippage=slippage)),
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     result2 = run_from_checkpoint(
         checkpoint_path=str(checkpoint),
@@ -2095,7 +2095,7 @@ def test_run_warm_start_inherits_config_from_snapshot(tmp_path: Path) -> None:
 def test_run_warm_start_without_snapshot_config_is_backward_compatible(
     tmp_path: Path,
 ) -> None:
-    """旧快照 (不传 config) 无 backtest_config，热启动降级不报错 (issue #282)."""
+    """快照缺少 backtest_config 时热启动降级不报错 (issue #282)."""
     checkpoint = tmp_path / "snapshot_legacy.pkl"
     phase1 = _make_bars("2023-01-01", 2, symbol="SLIP")
     phase2 = _make_bars("2023-02-01", 3, symbol="SLIP", start_price=200.0)
@@ -2110,8 +2110,13 @@ def test_run_warm_start_without_snapshot_config_is_backward_compatible(
             strategy_config=StrategyConfig(slippage={"type": "percent", "value": 0.1})
         ),
     )
-    # 不传 config，模拟旧快照
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
+    # 模拟缺少 resolved_config 的降级快照
+    with checkpoint.open("rb") as fh:
+        snapshot = pickle.load(fh)
+    snapshot.pop("backtest_config", None)
+    with checkpoint.open("wb") as fh:
+        pickle.dump(snapshot, fh)
 
     # 无快照配置、无显式入参 -> 无滑点，按原价撮合，且不抛错
     result2 = run_from_checkpoint(
@@ -2179,7 +2184,7 @@ def test_run_warm_start_functional_lifecycle(tmp_path: Path) -> None:
         show_progress=False,
     )
 
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     result2 = run_from_checkpoint(
         checkpoint_path=str(checkpoint),
@@ -2223,7 +2228,7 @@ def test_run_warm_start_restores_functional_slot_strategies(tmp_path: Path) -> N
         strategies_by_slot={"beta": _functional_warm_beta_on_bar},
     )
 
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     result2 = run_from_checkpoint(
         checkpoint_path=str(checkpoint),
@@ -2276,7 +2281,7 @@ def test_run_warm_start_accepts_symbols_alias(tmp_path: Path) -> None:
         symbols="TEST",
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     result2 = run_from_checkpoint(
         checkpoint_path=str(checkpoint),
@@ -2303,7 +2308,7 @@ def test_run_warm_start_rejects_legacy_symbol_keyword_alias(
         symbols="TEST",
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     with pytest.raises(ValueError, match="no longer accepts `symbol`"):
         run_from_checkpoint(
@@ -2326,7 +2331,7 @@ def test_run_warm_start_rejects_conflicting_symbol_and_symbols(tmp_path: Path) -
         symbols="AAA",
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     with pytest.raises(ValueError, match="no longer accepts `symbol`"):
         run_from_checkpoint(
@@ -2350,7 +2355,7 @@ def test_run_warm_start_accepts_strategy_runtime_config(tmp_path: Path) -> None:
         symbols="TEST",
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     result2 = run_from_checkpoint(
         checkpoint_path=str(checkpoint),
@@ -2377,7 +2382,7 @@ def test_run_warm_start_exposes_resolved_execution_policy(tmp_path: Path) -> Non
         symbols="TEST",
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     result2 = run_from_checkpoint(
         checkpoint_path=str(checkpoint),
@@ -2411,7 +2416,7 @@ def test_run_warm_start_rejects_legacy_execution_overrides_without_fill_policy(
         symbols="TEST",
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     with pytest.raises(
         ValueError,
@@ -2441,7 +2446,7 @@ def test_run_warm_start_rejects_legacy_timer_override_without_fill_policy(
         symbols="TEST",
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     with pytest.raises(
         ValueError,
@@ -2471,7 +2476,7 @@ def test_run_warm_start_rejects_legacy_execution_overrides_when_compat_disabled(
         symbols="TEST",
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     with pytest.raises(
         ValueError,
@@ -2501,7 +2506,7 @@ def test_run_warm_start_rejects_non_bool_legacy_execution_policy_compat(
         symbols="TEST",
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     with pytest.raises(
         TypeError, match="legacy_execution_policy_compat is no longer supported"
@@ -2531,7 +2536,7 @@ def test_run_warm_start_rejects_legacy_by_env_default(
         symbols="TEST",
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     with pytest.raises(
         ValueError,
@@ -2561,7 +2566,7 @@ def test_run_warm_start_rejects_invalid_legacy_env_default(
         symbols="TEST",
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
     monkeypatch.setenv("AKQ_LEGACY_EXECUTION_POLICY_COMPAT", "bad")
     result2 = run_from_checkpoint(
         checkpoint_path=str(checkpoint),
@@ -2586,7 +2591,7 @@ def test_run_warm_start_explicit_fill_policy_dict_raises(tmp_path: Path) -> None
         symbols="TEST",
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     with pytest.raises(TypeError, match="no longer accepts a dict"):
         _ = run_from_checkpoint(
@@ -2615,7 +2620,7 @@ def test_run_warm_start_explicit_compat_overrides_env_default(
         symbols="TEST",
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
     monkeypatch.setenv("AKQ_LEGACY_EXECUTION_POLICY_COMPAT", "false")
     with pytest.raises(
         ValueError,
@@ -2661,7 +2666,7 @@ def test_run_warm_start_restores_strategy_risk_state(tmp_path: Path) -> None:
         strategy_max_order_size={"alpha": 5.0, "beta": 20.0},
         strategy_risk_cooldown_bars={"alpha": 2},
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     result2 = run_from_checkpoint(
         checkpoint_path=str(checkpoint),
@@ -2708,7 +2713,7 @@ def test_run_warm_start_accepts_multi_slot_risk_overrides(tmp_path: Path) -> Non
         strategy_id="alpha",
         strategies_by_slot={"beta": WarmStartRiskStateStrategy},
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     result2 = run_from_checkpoint(
         checkpoint_path=str(checkpoint),
@@ -2753,7 +2758,7 @@ def test_run_warm_start_accepts_multi_slot_risk_from_config(tmp_path: Path) -> N
         show_progress=False,
         config=config,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     result2 = run_from_checkpoint(
         checkpoint_path=str(checkpoint),
@@ -2796,7 +2801,7 @@ def test_run_warm_start_explicit_slot_risk_overrides_config(tmp_path: Path) -> N
         show_progress=False,
         config=config,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     result2 = run_from_checkpoint(
         checkpoint_path=str(checkpoint),
@@ -2832,7 +2837,7 @@ def test_run_warm_start_accepts_fee_rate_names_and_default_timezone(
         symbols="TEST",
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     result2 = run_from_checkpoint(
         checkpoint_path=str(checkpoint),
@@ -2861,7 +2866,7 @@ def test_run_warm_start_rejects_unknown_broker_profile(tmp_path: Path) -> None:
         symbols="TEST",
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     with pytest.raises(ValueError, match="Unknown broker_profile"):
         run_from_checkpoint(
@@ -2887,7 +2892,7 @@ def test_run_warm_start_runtime_config_override_true_by_default(
         symbols="TEST",
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     with caplog.at_level(logging.WARNING, logger="akquant"):
         result2 = run_from_checkpoint(
@@ -2919,7 +2924,7 @@ def test_run_warm_start_runtime_config_override_false_keeps_strategy_config(
         symbols="TEST",
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     with caplog.at_level(logging.WARNING, logger="akquant"):
         with pytest.raises(ValueError, match="warm_conflict_boom"):
@@ -2950,7 +2955,7 @@ def test_run_warm_start_rejects_invalid_strategy_runtime_config_type(
         symbols="TEST",
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     with pytest.raises(TypeError, match="strategy_runtime_config"):
         run_from_checkpoint(
@@ -2976,7 +2981,7 @@ def test_run_warm_start_rejects_invalid_runtime_config_from_forwarded_kwargs(
         symbols="TEST",
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     forwarded_kwargs = cast(Any, {"strategy_runtime_config": "invalid"})
     with pytest.raises(TypeError, match="strategy_runtime_config"):
@@ -3003,7 +3008,7 @@ def test_run_warm_start_accepts_runtime_config_from_forwarded_kwargs(
         symbols="TEST",
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     forwarded_kwargs = cast(
         Any, {"strategy_runtime_config": {"error_mode": "continue"}}
@@ -3035,7 +3040,7 @@ def test_run_warm_start_rejects_unknown_strategy_runtime_config_fields(
         symbols="TEST",
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     with pytest.raises(ValueError, match="unknown fields: unknown_flag"):
         run_from_checkpoint(
@@ -3061,7 +3066,7 @@ def test_run_warm_start_rejects_invalid_strategy_runtime_config_values(
         symbols="TEST",
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     with pytest.raises(ValueError, match="invalid strategy_runtime_config"):
         run_from_checkpoint(
@@ -3173,7 +3178,7 @@ def test_run_warm_start_multi_symbol_continuity(tmp_path: Path) -> None:
         show_progress=False,
     )
 
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     result2 = run_from_checkpoint(
         checkpoint_path=str(checkpoint),
@@ -3216,7 +3221,7 @@ def test_run_warm_start_multi_symbol_dataframe_continuity(tmp_path: Path) -> Non
         initial_cash=100000.0,
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     warm_result = run_from_checkpoint(
         checkpoint_path=str(checkpoint),
@@ -3279,7 +3284,7 @@ def test_run_warm_start_open_position_preserves_initial_market_value(
         fill_policy=CurrentClose(),
         config=config,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     result2 = run_from_checkpoint(
         checkpoint_path=str(checkpoint),
@@ -3376,7 +3381,7 @@ def test_run_warm_start_multi_symbol_event_idempotency(tmp_path: Path) -> None:
         fill_policy=CurrentClose(),
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     result2 = run_from_checkpoint(
         checkpoint_path=str(checkpoint),
@@ -6474,7 +6479,7 @@ def test_checkpoint_resume_explicit_fill_policy_overrides_stale_strategy_map(
         show_progress=False,
         strategy_fill_policy={"_default": NextClose()},
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     result2 = run_from_checkpoint(
         checkpoint_path=str(checkpoint),
@@ -6511,7 +6516,7 @@ def test_checkpoint_resume_without_strategy_slippage_clears_stale_map(
         show_progress=False,
         strategy_slippage={"_default": {"type": "fixed", "value": 5.0}},
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     result2 = run_from_checkpoint(
         checkpoint_path=str(checkpoint),
@@ -6547,7 +6552,7 @@ def test_checkpoint_resume_explicit_zero_commission_overrides_stale_strategy_map
         show_progress=False,
         strategy_commission={"_default": {"type": "percent", "value": 0.02}},
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     result2 = run_from_checkpoint(
         checkpoint_path=str(checkpoint),

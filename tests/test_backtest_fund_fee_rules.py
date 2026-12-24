@@ -153,7 +153,7 @@ def test_resumed_fund_uses_explicit_commission_rate(tmp_path: Path) -> None:
         **_EXPLICIT,
     )
     ckpt = tmp_path / "fund.pkl"
-    save_checkpoint(first.engine, first.strategy, str(ckpt))  # type: ignore[arg-type]
+    save_checkpoint(first.engine, first.strategy, str(ckpt), config=first)  # type: ignore[arg-type]
     resumed = run_from_checkpoint(
         checkpoint_path=str(ckpt),
         data=_bars("2026-02-16"),

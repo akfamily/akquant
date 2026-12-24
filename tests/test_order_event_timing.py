@@ -203,7 +203,7 @@ def test_checkpoint_resume_does_not_renotify_open_orders(tmp_path: Path) -> None
         data=data.iloc[:4], strategy=ResumeProbe, symbols="X", show_progress=False
     )
     ckpt = tmp_path / "ckpt.pkl"
-    save_checkpoint(first.engine, first.strategy, str(ckpt))  # type: ignore[arg-type]
+    save_checkpoint(first.engine, first.strategy, str(ckpt), config=first)  # type: ignore[arg-type]
     resumed = run_from_checkpoint(
         checkpoint_path=str(ckpt),
         data=data.iloc[4:],
@@ -238,7 +238,7 @@ def test_checkpoint_resume_cancel_not_renotified(tmp_path: Path) -> None:
         show_progress=False,
     )
     ckpt = tmp_path / "ckpt.pkl"
-    save_checkpoint(first.engine, first.strategy, str(ckpt))  # type: ignore[arg-type]
+    save_checkpoint(first.engine, first.strategy, str(ckpt), config=first)  # type: ignore[arg-type]
     resumed = run_from_checkpoint(
         checkpoint_path=str(ckpt),
         data=data.iloc[4:],

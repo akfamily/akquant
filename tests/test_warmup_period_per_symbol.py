@@ -211,7 +211,7 @@ def test_legacy_checkpoint_without_symbol_bar_counts_skips_replay_single_symbol(
     strategy1 = cast(_WarmupGateObserver, result1.strategy)
     assert strategy1.on_bar_symbols == ["X"]  # phase1 内仅第 4 根触发过一次
 
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
     _strip_symbol_bar_counts(checkpoint)
 
     result2 = run_from_checkpoint(
@@ -246,7 +246,7 @@ def test_legacy_checkpoint_without_symbol_bar_counts_skips_replay_multi_symbol(
         initial_cash=1e5,
         show_progress=False,
     )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
     _strip_symbol_bar_counts(checkpoint)
 
     result2 = run_from_checkpoint(
@@ -288,7 +288,7 @@ def test_legacy_checkpoint_without_symbol_bar_counts_resumes_partial_warmup(
     strategy1 = cast(_WarmupGateObserver, result1.strategy)
     assert strategy1.on_bar_symbols == []  # 存档时确实还没攒够, 一次都没触发过
 
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
     _strip_symbol_bar_counts(checkpoint)
 
     result2 = run_from_checkpoint(

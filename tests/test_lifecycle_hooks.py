@@ -333,7 +333,7 @@ def test_resume_mid_day_does_not_refire_pre_open_or_before(tmp_path: Any) -> Non
     assert kinds1 == ["pre_open", "before"]
     path = str(tmp_path / "mid.ckpt")
     assert r1.engine is not None
-    save_checkpoint(r1.engine, r1.strategy, path)
+    save_checkpoint(r1.engine, r1.strategy, path, config=r1)
 
     part2 = _minute(["2024-01-02 14:00", "2024-01-02 15:00", "2024-01-03 09:31"])
     r2 = run_from_checkpoint(
@@ -400,7 +400,7 @@ def test_resume_across_unsettled_day_matches_continuous_run(tmp_path: Any) -> No
     )
     assert r1.strategy is not None and r1.engine is not None
     path = str(tmp_path / "unsettled.ckpt")
-    save_checkpoint(r1.engine, r1.strategy, path)
+    save_checkpoint(r1.engine, r1.strategy, path, config=r1)
     r2 = run_from_checkpoint(
         path,
         data=_minute(part2),

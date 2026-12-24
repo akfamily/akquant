@@ -149,7 +149,7 @@ def test_on_start_sees_restored_account_when_resuming(tmp_path: Path) -> None:
     equity_at_save = float(engine.get_account_metrics()[0])
     assert dict(engine.portfolio.positions) == {SYMBOL: 1000.0}
     checkpoint = tmp_path / "checkpoint.pkl"
-    aq.save_checkpoint(engine, first.strategy, str(checkpoint))  # type: ignore[arg-type]
+    aq.save_checkpoint(engine, first.strategy, str(checkpoint), config=first)
 
     second = aq.run_from_checkpoint(
         checkpoint_path=str(checkpoint),

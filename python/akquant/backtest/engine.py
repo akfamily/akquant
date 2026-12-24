@@ -6,6 +6,7 @@ import re
 import sys
 import warnings
 from dataclasses import asdict, dataclass, fields, replace
+from types import SimpleNamespace
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -77,12 +78,8 @@ from ..rules import (
     resolve_broker_profile,
 )
 from ..rules.market import resolve_board, resolve_market
-from ..rules.models import UNSET, InstrumentSpec, RuleSource
-from ..rules.resolver import (
-    InstrumentRuleResolver,
-    resolve_instrument_spec,
-    validate_price_limit_pct,
-)
+from ..rules.models import UNSET, InstrumentSpec, RuleSource, ValidationFlags
+from ..rules.resolver import InstrumentRuleResolver
 from ..rules.snapshot import instrument_snapshot_from_spec
 from ..rules.tables.cn_stock import CNStockPriceLimitTable
 from ..schema import COLUMN_ALIASES
@@ -130,11 +127,8 @@ from ..strategy_window import (
 from ..trading_rules import (
     SOURCE_CHECKPOINT,
     SOURCE_EXPLICIT_DEFAULT,
-    SOURCE_INSTRUMENT_CONFIG,
-    SOURCE_INSTRUMENT_OBJECT,
     SOURCE_MARKET_DEFAULT,
     validate_default_sellable_after_days,
-    validate_sellable_after_days,
 )
 from ..utils.inspector import infer_warmup_period
 from ..window_preload import apply_window_preload
@@ -2561,6 +2555,164 @@ def _resolve_market_rules_arg(
     return MarketRulesConfig()
 
 
+def _explicit_price_limit_maps_from_config(
+    config: Optional[BacktestConfig],
+) -> Tuple[Dict[str, Optional[float]], Dict[str, Optional[str]]]:
+    """从 ``config.instruments_config`` 提取显式涨跌停比例与板块覆盖."""
+    explicit_pct_by_symbol: Dict[str, Optional[float]] = {}
+    board_by_symbol: Dict[str, Optional[str]] = {}
+    if config is None or not config.instruments_config:
+        return explicit_pct_by_symbol, board_by_symbol
+    if isinstance(config.instruments_config, dict):
+        inst_pairs: List[Tuple[Any, Any]] = list(config.instruments_config.items())
+    else:
+        inst_pairs = [
+            (getattr(inst_conf, "symbol", None), inst_conf)
+            for inst_conf in config.instruments_config
+        ]
+    for conf_symbol, inst_conf in inst_pairs:
+        if conf_symbol is None:
+            continue
+        raw_pct = getattr(inst_conf, "price_limit_pct", None)
+        if raw_pct is not UNSET and raw_pct is not None:
+            explicit_pct_by_symbol[str(conf_symbol)] = raw_pct
+        raw_board = getattr(inst_conf, "board", None)
+        if raw_board is not UNSET and raw_board is not None:
+            board_by_symbol[str(conf_symbol)] = raw_board
+    return explicit_pct_by_symbol, board_by_symbol
+
+
+def _apply_checkpoint_spec(
+    explicit_spec: Optional[InstrumentSpec],
+    checkpoint_spec: Optional[InstrumentSpec],
+    market_rules: MarketRulesConfig,
+) -> Optional[InstrumentSpec]:
+    """合并 checkpoint 规格：显式配置字段优先，其余字段用存档值并标 checkpoint."""
+    if checkpoint_spec is None:
+        return explicit_spec
+    explicit_keep = (
+        RuleSource.INSTRUMENT_CONFIG.value,
+        RuleSource.INSTRUMENT_OBJECT.value,
+    )
+    if explicit_spec is None:
+        merged = replace(
+            checkpoint_spec,
+            sources={
+                key: (
+                    value
+                    if key in ("identity", "board", "market", "asset_type")
+                    else RuleSource.CHECKPOINT.value
+                )
+                for key, value in checkpoint_spec.sources.items()
+            },
+        )
+    else:
+        sources = dict(explicit_spec.sources)
+        contract = explicit_spec.contract
+        trading = explicit_spec.trading
+        cost = explicit_spec.cost
+        execution = explicit_spec.execution
+        contract_updates: Dict[str, Any] = {}
+        trading_updates: Dict[str, Any] = {}
+        cost_updates: Dict[str, Any] = {}
+        execution_updates: Dict[str, Any] = {}
+        cp_contract = checkpoint_spec.contract
+        cp_trading = checkpoint_spec.trading
+        cp_cost = checkpoint_spec.cost
+        cp_execution = checkpoint_spec.execution
+        mapping = (
+            ("multiplier", contract_updates, cp_contract, "multiplier"),
+            ("tick_size", contract_updates, cp_contract, "tick_size"),
+            ("lot_size", contract_updates, cp_contract, "lot_size"),
+            ("min_quantity", contract_updates, cp_contract, "min_quantity"),
+            ("quantity_step", contract_updates, cp_contract, "quantity_step"),
+            ("sellable_after_days", trading_updates, cp_trading, "sellable_after_days"),
+            ("price_limit_pct", trading_updates, cp_trading, "price_limit_pct"),
+            ("margin_ratio", trading_updates, cp_trading, "margin_ratio"),
+            ("session_template", trading_updates, cp_trading, "session_template"),
+            ("commission_rate", cost_updates, cp_cost, "commission_rate"),
+            ("min_commission", cost_updates, cp_cost, "min_commission"),
+            ("stamp_tax_rate", cost_updates, cp_cost, "stamp_tax_rate"),
+            ("transfer_fee_rate", cost_updates, cp_cost, "transfer_fee_rate"),
+            ("stamp_tax_schedule", cost_updates, cp_cost, "stamp_tax_schedule"),
+            ("slippage", execution_updates, cp_execution, "slippage"),
+            ("volume_limit_pct", execution_updates, cp_execution, "volume_limit_pct"),
+            ("round_fill_price", execution_updates, cp_execution, "round_fill_price"),
+        )
+        for field_name, updates, cp_obj, attr in mapping:
+            if sources.get(field_name) in explicit_keep:
+                continue
+            updates[attr] = getattr(cp_obj, attr)
+            sources[field_name] = RuleSource.CHECKPOINT.value
+        validation = trading.validation
+        cp_validation = cp_trading.validation
+        tick_flag = (
+            validation.tick_size
+            if sources.get("enforce_tick_size") in explicit_keep
+            else cp_validation.tick_size
+        )
+        lot_flag = (
+            validation.lot_size
+            if sources.get("enforce_lot_size") in explicit_keep
+            else cp_validation.lot_size
+        )
+        new_pct = trading_updates.get("price_limit_pct", trading.price_limit_pct)
+        if "price_limit_pct" in trading_updates:
+            explicit_pl_off = (
+                sources.get("enforce_price_limit") in explicit_keep
+                and not validation.price_limit
+            )
+            price_flag = bool(
+                not explicit_pl_off and new_pct is not None and new_pct > 0
+            )
+        else:
+            price_flag = validation.price_limit
+        trading_updates["validation"] = ValidationFlags(
+            tick_size=bool(tick_flag),
+            lot_size=bool(lot_flag),
+            price_limit=price_flag,
+        )
+        merged = replace(
+            explicit_spec,
+            contract=(
+                replace(contract, **contract_updates) if contract_updates else contract
+            ),
+            trading=(
+                replace(trading, **trading_updates) if trading_updates else trading
+            ),
+            cost=replace(cost, **cost_updates) if cost_updates else cost,
+            execution=(
+                replace(execution, **execution_updates)
+                if execution_updates
+                else execution
+            ),
+            sources=sources,
+        )
+    # 全局开关关闭时品种级开关不能单独打开
+    merged_validation = merged.trading.validation
+    merged_pct = merged.trading.price_limit_pct
+    return replace(
+        merged,
+        trading=replace(
+            merged.trading,
+            validation=ValidationFlags(
+                tick_size=bool(
+                    market_rules.enforce_tick_size and merged_validation.tick_size
+                ),
+                lot_size=bool(
+                    market_rules.enforce_lot_size and merged_validation.lot_size
+                ),
+                price_limit=bool(
+                    market_rules.enforce_price_limit
+                    and merged_validation.price_limit
+                    and merged_pct is not None
+                    and merged_pct > 0
+                ),
+            ),
+        ),
+    )
+
+
 def _handle_price_limit_missing(
     market_rules: MarketRulesConfig,
     specs: Mapping[str, InstrumentSpec],
@@ -4827,24 +4979,10 @@ def run_backtest(
     options_rules = find_rule_table(resolved_market_rules, CNOptionsRules)
     market_rule_resolver = MarketRulesResolver(resolved_market_rules)
     if resolved_market_rules.enforce_price_limit:
-        explicit_pct_by_symbol: Dict[str, Optional[float]] = {}
-        board_by_symbol: Dict[str, Optional[str]] = {}
-        if config is not None and config.instruments_config:
-            inst_pairs: List[Tuple[Any, Any]] = []
-            if isinstance(config.instruments_config, dict):
-                inst_pairs = list(config.instruments_config.items())
-            else:
-                for inst_conf in config.instruments_config:
-                    inst_pairs.append((getattr(inst_conf, "symbol", None), inst_conf))
-            for conf_symbol, inst_conf in inst_pairs:
-                if conf_symbol is None:
-                    continue
-                raw_pct = getattr(inst_conf, "price_limit_pct", None)
-                if raw_pct is not UNSET and raw_pct is not None:
-                    explicit_pct_by_symbol[str(conf_symbol)] = raw_pct
-                raw_board = getattr(inst_conf, "board", None)
-                if raw_board is not UNSET and raw_board is not None:
-                    board_by_symbol[str(conf_symbol)] = raw_board
+        (
+            explicit_pct_by_symbol,
+            board_by_symbol,
+        ) = _explicit_price_limit_maps_from_config(config)
         data = _maybe_derive_price_limit_columns(
             data,
             market_rule_resolver,
@@ -7471,6 +7609,7 @@ def run_from_checkpoint(
     indicator_recorder: Optional[IndicatorSink] = None,
     config: Optional[BacktestConfig] = None,
     market_rules: Optional[MarketRulesConfig] = None,
+    broker_profile: Optional[Union[str, BrokerProfile]] = None,
     sessions: Optional[SessionsArg] = None,
     trading_calendar: Optional[Iterable[Any]] = None,
     run_info: Optional[Mapping[str, Any]] = None,
@@ -7510,11 +7649,13 @@ def run_from_checkpoint(
         续跑时需重新传入，不传则续跑段没有检查
     :param market_rules: 运行级市场规则配置 ``MarketRulesConfig``；不传时沿用
         ``config.market_rules``，其次存档里的已解析配置
+    :param broker_profile: 券商成本模板（内置名称或 ``BrokerProfile``）；不传时沿用
+        ``config.broker_profile``，其次存档里的已解析模板
     :param stop_flag: 可编程停止标志，与 ``run_backtest`` 同义
     """
     import os
 
-    from ..checkpoint import load_checkpoint
+    from ..checkpoint import CHECKPOINT_SCHEMA_VERSION, load_checkpoint
 
     if "simulate_ticks" in kwargs:
         raise ValueError(
@@ -7524,8 +7665,6 @@ def run_from_checkpoint(
     _reject_removed_run_args(kwargs, "run_from_checkpoint")
     frozen_run_info = freeze_run_info(run_info)
     checked_pre_trade_checks = validate_pre_trade_checks(pre_trade_checks)
-    resume_market_rules = _resolve_market_rules_arg(market_rules, config)
-    resume_market_rule_resolver = MarketRulesResolver(resume_market_rules)
 
     logger = get_logger("backtest")
     if not has_configured_handler(logger.name, namespace_only=True):
@@ -7664,6 +7803,7 @@ def run_from_checkpoint(
     session_underlying_of = _build_session_underlying_of(
         session_prebuilt, session_conf_map
     )
+    raw_symbols_arg = symbols
     symbols, effective_symbols, symbols_explicit = _resolve_effective_symbols(
         symbols=symbols,
         kwargs=kwargs,
@@ -7686,6 +7826,63 @@ def run_from_checkpoint(
     )
     if not isinstance(restored_backtest_config, dict):
         restored_backtest_config = {}
+    checkpoint_schema = getattr(
+        strategy_instance, "_warm_start_checkpoint_schema", None
+    )
+    if checkpoint_schema != CHECKPOINT_SCHEMA_VERSION:
+        raise ValueError(
+            "Checkpoint schema 版本不兼容："
+            f"存档为 {checkpoint_schema!r}，当前需要 {CHECKPOINT_SCHEMA_VERSION}。"
+            "旧存档不再支持静默推断，请用旧版本 AKQuant 读取，"
+            "或重新运行回测生成 checkpoint"
+        )
+    # 运行级策略优先级: 显式参数 > config > 存档 > 默认；状态提供者不可序列化，
+    # 存档中恢复的 rule_tables 以 from_policy_dict 重建。
+    restored_market_rules_payload = restored_backtest_config.get("market_rules")
+    if market_rules is not None:
+        resume_market_rules = _resolve_market_rules_arg(market_rules, None)
+    elif config is not None and config.market_rules is not None:
+        resume_market_rules = _resolve_market_rules_arg(None, config)
+    elif isinstance(restored_market_rules_payload, Mapping):
+        resume_market_rules = MarketRulesConfig.from_policy_dict(
+            restored_market_rules_payload
+        )
+    else:
+        resume_market_rules = MarketRulesConfig()
+    resume_market_rule_resolver = MarketRulesResolver(resume_market_rules)
+    resume_futures_rules = find_rule_table(resume_market_rules, CNFuturesRules)
+    resume_options_rules = find_rule_table(resume_market_rules, CNOptionsRules)
+    restored_broker_profile_payload = restored_backtest_config.get("broker_profile")
+    if broker_profile is not None:
+        resume_broker_profile = _resolve_broker_profile(broker_profile)
+    elif config is not None and config.broker_profile is not None:
+        resume_broker_profile = _resolve_broker_profile(config.broker_profile)
+    elif isinstance(restored_broker_profile_payload, Mapping):
+        resume_broker_profile = _resolve_broker_profile(
+            BrokerProfile.from_dict(restored_broker_profile_payload)
+        )
+    else:
+        resume_broker_profile = None
+    restored_spec_map: Dict[str, InstrumentSpec] = {}
+    raw_restored_specs = restored_backtest_config.get("instrument_specs")
+    if isinstance(raw_restored_specs, Mapping):
+        for sym, payload in raw_restored_specs.items():
+            if isinstance(payload, Mapping):
+                try:
+                    restored_spec_map[str(sym)] = InstrumentSpec.from_dict(payload)
+                except (KeyError, TypeError, ValueError):
+                    continue
+    if not restored_spec_map:
+        raw_restored_rules = restored_backtest_config.get("instrument_rules")
+        if isinstance(raw_restored_rules, Mapping) and isinstance(
+            raw_restored_rules.get("instruments"), Mapping
+        ):
+            for sym, payload in raw_restored_rules["instruments"].items():
+                if isinstance(payload, Mapping):
+                    try:
+                        restored_spec_map[str(sym)] = InstrumentSpec.from_dict(payload)
+                    except (KeyError, TypeError, ValueError):
+                        continue
     # 时区先于时段解析、日期数据改写与数据加载确定：未传沿用存档（引擎状态不含时区）
     timezone_name = _resolve_resume_timezone(
         kwargs.get("timezone"), restored_backtest_config, logger
@@ -7743,6 +7940,56 @@ def run_from_checkpoint(
 
     # polars / pyarrow 输入统一转 pandas, 复用既有数据路径(issue #298)
     data = coerce_to_pandas(data)
+    # 行情缺涨跌停列时先按续跑规则推导并补齐(与 run_backtest 同一口径):
+    # 显式 InstrumentConfig 优先, 其次是存档 InstrumentSpec 的静态比例(优先于
+    # 规则表, 但低于当日 TradeState), 最后才查规则表; 须在数据装入 DataFeed
+    # 之前改写 DataFrame/dict。
+    if resume_market_rules.enforce_price_limit:
+        resume_static_by_symbol: Dict[str, Optional[float]] = {}
+        resume_pct_by_symbol, resume_board_by_symbol = (
+            _explicit_price_limit_maps_from_config(config)
+        )
+        for sym, cp_spec in restored_spec_map.items():
+            if sym not in resume_pct_by_symbol:
+                pct = cp_spec.trading.price_limit_pct
+                # None 表示存档无静态规则: 用 0.0 抑制规则表查表, 当日状态仍可覆盖
+                resume_static_by_symbol[sym] = pct if pct is not None else 0.0
+            if cp_spec.identity.board and sym not in resume_board_by_symbol:
+                resume_board_by_symbol[sym] = cp_spec.identity.board
+        derive_items: List[Any] = []
+        if config is not None and config.instruments_config:
+            raw_derive = config.instruments_config
+            derive_items = (
+                list(raw_derive.values())
+                if isinstance(raw_derive, dict)
+                else list(raw_derive)
+            )
+        derive_symbols = {str(getattr(item, "symbol", "")) for item in derive_items}
+        for sym, cp_spec in restored_spec_map.items():
+            if sym in derive_symbols:
+                continue
+            derive_items.append(
+                SimpleNamespace(
+                    symbol=sym,
+                    tick_size=cp_spec.contract.tick_size,
+                    asset_type=cp_spec.identity.asset_type,
+                )
+            )
+        derive_config: Any = SimpleNamespace(
+            instruments_config=derive_items,
+            timezone=timezone_name,
+        )
+        data = _maybe_derive_price_limit_columns(
+            data,
+            resume_market_rule_resolver,
+            resume_market_rules,
+            raw_symbols_arg,
+            derive_config,
+            static_price_limit_by_symbol=resume_static_by_symbol,
+            explicit_price_limit_by_symbol=resume_pct_by_symbol,
+            price_limit_table=resume_market_rules.price_limit_table,
+            board_by_symbol=resume_board_by_symbol,
+        )
 
     if isinstance(data, DataFeed):
         feed = data
@@ -8421,32 +8668,19 @@ def run_from_checkpoint(
     # 引擎快照通常不包含静态配置 (Instrument)，因此需要为热启动阶段
     # 重新注入相关 instrument。这里尽量与 run_backtest 保持相同解析规则，
     # 以保证 instruments_config / instruments / 默认参数在冷热启动下语义一致。
-    resume_profile = _resolve_broker_profile(
-        cast(Optional[Any], kwargs.get("broker_profile"))
-    )
-    broker_profile_values = _broker_profile_defaults(resume_profile)
-    persisted_rules_payload = restored_backtest_config.get("instrument_rules")
-    persisted_rule_map: Dict[str, Dict[str, Any]] = {}
-    persisted_default_days: Optional[int] = None
-    if isinstance(persisted_rules_payload, dict):
-        raw_persisted_rules = persisted_rules_payload.get("instruments")
-        if isinstance(raw_persisted_rules, dict):
-            persisted_rule_map = {
-                str(sym): dict(rule)
-                for sym, rule in raw_persisted_rules.items()
-                if isinstance(rule, dict)
-            }
-        raw_persisted_default = persisted_rules_payload.get(
-            "default_sellable_after_days"
-        )
-        if isinstance(raw_persisted_default, int) and not isinstance(
-            raw_persisted_default, bool
+    broker_profile_values = _broker_profile_defaults(resume_broker_profile)
+    restored_default_days: Optional[int] = None
+    raw_restored_rules = restored_backtest_config.get("instrument_rules")
+    if isinstance(raw_restored_rules, Mapping):
+        raw_restored_default = raw_restored_rules.get("default_sellable_after_days")
+        if isinstance(raw_restored_default, int) and not isinstance(
+            raw_restored_default, bool
         ):
-            persisted_default_days = raw_persisted_default
+            restored_default_days = raw_restored_default
 
     # 默认规则优先级：显式入参 > 存档已解析配置 > 市场/资产类别默认。
     # 品种级规则优先于这里
-    # (见 persisted_rule_map 与 InstrumentConfig.sellable_after_days)。
+    # (见 restored_spec_map 与 InstrumentConfig.sellable_after_days)。
     default_override: Optional[int] = None
     default_days_source = SOURCE_MARKET_DEFAULT
     if "default_sellable_after_days" in kwargs:
@@ -8459,58 +8693,9 @@ def run_from_checkpoint(
             restored_backtest_config.get("default_sellable_after_days")
         )
         default_days_source = SOURCE_CHECKPOINT
-    elif persisted_default_days is not None:
-        default_override = persisted_default_days
+    elif restored_default_days is not None:
+        default_override = restored_default_days
         default_days_source = SOURCE_CHECKPOINT
-
-    def _persisted_trading_value(sym: str, field: str) -> Any:
-        payload = persisted_rule_map.get(sym)
-        if payload is None:
-            return None
-        trading = payload.get("trading")
-        if isinstance(trading, dict) and trading.get(field) is not None:
-            return trading.get(field)
-        # 兼容旧扁平结构: 旧存档把 sellable_after_days 放在顶层
-        if field == "sellable_after_days":
-            return payload.get(field)
-        return None
-
-    def _apply_persisted_trading_rules(
-        sym: str,
-        spec: InstrumentSpec,
-        *,
-        explicit_sellable: Optional[int],
-        explicit_price_limit: Optional[float],
-    ) -> InstrumentSpec:
-        sources = dict(spec.sources)
-        trading = spec.trading
-        changed = False
-        if explicit_sellable is None:
-            persisted_sellable = _persisted_trading_value(sym, "sellable_after_days")
-            if persisted_sellable is not None:
-                validated_days = validate_sellable_after_days(
-                    spec.identity.asset_type, persisted_sellable, symbol=sym
-                )
-                trading = replace(trading, sellable_after_days=validated_days)
-                sources["sellable_after_days"] = RuleSource.CHECKPOINT.value
-                changed = True
-        if explicit_price_limit is None:
-            persisted_price_limit = _persisted_trading_value(sym, "price_limit_pct")
-            if persisted_price_limit is not None:
-                pct = validate_price_limit_pct(persisted_price_limit, symbol=sym)
-                trading = replace(
-                    trading,
-                    price_limit_pct=pct,
-                    validation=replace(
-                        trading.validation,
-                        price_limit=pct is not None and pct > 0,
-                    ),
-                )
-                sources["price_limit_pct"] = RuleSource.CHECKPOINT.value
-                changed = True
-        if not changed:
-            return spec
-        return replace(spec, trading=trading, sources=sources)
 
     symbols_to_add: set[str] = set()
     if data_map_for_indicators:
@@ -8580,7 +8765,22 @@ def run_from_checkpoint(
     default_reference_volatility = kwargs.get("reference_volatility", None)
     default_settlement_type = kwargs.get("settlement_type", None)
     default_settlement_price = kwargs.get("settlement_price", None)
-    lot_size = kwargs.get("lot_size", 1)
+    explicit_lot_size = kwargs.get("lot_size")
+    lot_size: Any = explicit_lot_size
+    if lot_size is None and broker_profile_values:
+        lot_size = cast(
+            Optional[Union[int, Dict[str, int]]],
+            broker_profile_values.get("lot_size"),
+        )
+    lot_size_default_source = (
+        RuleSource.EXPLICIT_DEFAULT.value
+        if explicit_lot_size is not None
+        else (
+            RuleSource.BROKER_PROFILE.value
+            if lot_size is not None
+            else RuleSource.FRAMEWORK_DEFAULT.value
+        )
+    )
 
     def _parse_asset_type(val: Union[str, AssetType]) -> AssetType:
         if isinstance(val, AssetType):
@@ -8672,7 +8872,9 @@ def run_from_checkpoint(
     )
     warm_start_instrument_snapshots: Dict[str, InstrumentSnapshot] = {}
     instrument_specs: Dict[str, InstrumentSpec] = {}
-    price_limit_table = CNStockPriceLimitTable()
+    price_limit_table = (
+        resume_market_rules.price_limit_table or CNStockPriceLimitTable()
+    )
     # 续跑段的规则表查询日: 本次 start_time > 本段数据最早时间戳 > 存档交易日
     # （存档最后已结算/当前交易日）。存档交易日只是 DataFeed 无时间戳时的兜底；
     # 若它恰好落在规则生效日边界另一侧，查询结果可能与续跑首日不同。
@@ -8693,95 +8895,65 @@ def run_from_checkpoint(
         data_map_for_indicators,
         fallback=checkpoint_day,
     )
+    resume_resolver = InstrumentRuleResolver(
+        market_rules=resume_market_rules,
+        broker_profile=resume_broker_profile,
+        price_limit_table=price_limit_table,
+        default_sellable_after_days=default_override,
+        timezone=timezone_name,
+    )
     for sym in sorted(symbols_to_add):
         if sym in prebuilt_instruments:
             prebuilt = prebuilt_instruments[sym]
             prebuilt_asset = _asset_type_to_upper_name(
                 getattr(prebuilt, "asset_type", "")
             )
-            prebuilt_spec = resolve_instrument_spec(
+            raw_sellable = getattr(prebuilt, "sellable_after_days", UNSET)
+            if raw_sellable is None:
+                raw_sellable = UNSET
+            raw_price_limit = getattr(prebuilt, "price_limit_pct", UNSET)
+            if raw_price_limit is None:
+                raw_price_limit = UNSET
+            prebuilt_spec = resume_resolver.resolve(
                 sym,
                 prebuilt_asset,
-                market=getattr(prebuilt, "market", None),
-                board=getattr(prebuilt, "board", None),
+                market=getattr(prebuilt, "market", UNSET),
+                board=getattr(prebuilt, "board", UNSET),
                 tick_size=getattr(prebuilt, "tick_size", UNSET),
                 lot_size=getattr(prebuilt, "lot_size", UNSET),
                 multiplier=getattr(prebuilt, "multiplier", UNSET),
                 margin_ratio=getattr(prebuilt, "margin_ratio", UNSET),
                 min_quantity=getattr(prebuilt, "min_quantity", UNSET),
                 quantity_step=getattr(prebuilt, "quantity_step", UNSET),
-                sellable_after_days=getattr(prebuilt, "sellable_after_days", None),
-                price_limit_pct=getattr(prebuilt, "price_limit_pct", None),
-                default_sellable_after_days=default_override,
-                timezone=timezone_name,
+                sellable_after_days=raw_sellable,
+                price_limit_pct=raw_price_limit,
+                option_margin_model=getattr(prebuilt, "option_margin_model", UNSET),
+                option_type=getattr(prebuilt, "option_type", UNSET),
+                strike_price=getattr(prebuilt, "strike_price", UNSET),
+                expiry_date=getattr(prebuilt, "expiry_date", UNSET),
+                underlying_symbol=getattr(prebuilt, "underlying_symbol", UNSET),
+                implied_volatility=getattr(prebuilt, "implied_volatility", UNSET),
+                reference_volatility=getattr(prebuilt, "reference_volatility", UNSET),
+                settlement_type=getattr(prebuilt, "settlement_type", UNSET),
+                settlement_price=getattr(prebuilt, "settlement_price", UNSET),
                 trading_date=run_trading_date,
-                price_limit_table=price_limit_table,
                 contract_source=RuleSource.INSTRUMENT_OBJECT.value,
-                explicit_sellable_source=SOURCE_INSTRUMENT_OBJECT,
+                explicit_sellable_source=RuleSource.INSTRUMENT_OBJECT.value,
             )
-            prebuilt_spec = _apply_persisted_trading_rules(
-                sym,
-                prebuilt_spec,
-                explicit_sellable=getattr(prebuilt, "sellable_after_days", None),
-                explicit_price_limit=getattr(prebuilt, "price_limit_pct", None),
+            merged_spec = _apply_checkpoint_spec(
+                prebuilt_spec, restored_spec_map.get(sym), resume_market_rules
             )
-            instrument_specs[sym] = prebuilt_spec
+            if merged_spec is None:
+                merged_spec = prebuilt_spec
+            instrument_specs[sym] = merged_spec
             resolved_prebuilt = prebuilt
             if hasattr(prebuilt, "with_sellable_after_days"):
                 resolved_prebuilt = prebuilt.with_sellable_after_days(
-                    prebuilt_spec.trading.sellable_after_days
+                    merged_spec.trading.sellable_after_days
                 )
             engine.add_instrument(resolved_prebuilt)
-            warm_start_instrument_snapshots[sym] = InstrumentSnapshot(
-                symbol=sym,
-                asset_type=prebuilt_asset,
-                sellable_after_days=prebuilt_spec.trading.sellable_after_days,
-                multiplier=float(getattr(prebuilt, "multiplier", 1.0)),
-                margin_ratio=float(getattr(prebuilt, "margin_ratio", 1.0)),
-                option_margin_model=_option_margin_model_to_upper_name(
-                    getattr(prebuilt, "option_margin_model", None)
-                ),
-                tick_size=float(
-                    getattr(prebuilt, "tick_size", None)
-                    or _default_tick_size_for_asset_type(
-                        getattr(prebuilt, "asset_type", "")
-                    )
-                ),
-                lot_size=float(getattr(prebuilt, "lot_size", 1.0) or 1.0),
-                option_type=_option_type_to_upper_name(
-                    getattr(prebuilt, "option_type", None)
-                ),
-                strike_price=(
-                    float(getattr(prebuilt, "strike_price"))
-                    if getattr(prebuilt, "strike_price", None) is not None
-                    else None
-                ),
-                expiry_date=_normalize_expiry_date_yyyymmdd(
-                    getattr(prebuilt, "expiry_date", None)
-                ),
-                underlying_symbol=(
-                    str(getattr(prebuilt, "underlying_symbol"))
-                    if getattr(prebuilt, "underlying_symbol", None) is not None
-                    else None
-                ),
-                implied_volatility=(
-                    float(getattr(prebuilt, "implied_volatility"))
-                    if getattr(prebuilt, "implied_volatility", None) is not None
-                    else None
-                ),
-                reference_volatility=(
-                    float(getattr(prebuilt, "reference_volatility"))
-                    if getattr(prebuilt, "reference_volatility", None) is not None
-                    else None
-                ),
-                settlement_type=_settlement_type_to_upper_name(
-                    getattr(prebuilt, "settlement_type", None)
-                ),
-                settlement_price=(
-                    float(getattr(prebuilt, "settlement_price"))
-                    if getattr(prebuilt, "settlement_price", None) is not None
-                    else None
-                ),
+            warm_start_instrument_snapshots[sym] = instrument_snapshot_from_spec(
+                merged_spec,
                 sell_odd_lot_exempt=_sell_odd_lot_exempt_for(
                     resume_market_rule_resolver, sym
                 ),
@@ -8791,66 +8963,42 @@ def run_from_checkpoint(
             )
             continue
 
-        symbol_lot_size: Optional[float] = None
+        current_lot_size: Optional[float] = None
         if isinstance(lot_size, int):
-            symbol_lot_size = float(lot_size)
+            current_lot_size = float(lot_size)
         elif isinstance(lot_size, dict):
             raw_lot_size = lot_size.get(sym)
             if raw_lot_size is not None:
-                symbol_lot_size = float(raw_lot_size)
+                current_lot_size = float(raw_lot_size)
+        fallback_lot_size = float(current_lot_size or 1.0)
+        fallback_lot_source = (
+            lot_size_default_source
+            if current_lot_size is not None
+            else RuleSource.FRAMEWORK_DEFAULT.value
+        )
 
         conf = inst_conf_map.get(sym)
-        if conf is None:
-            p_asset_type = default_asset_type
-            p_multiplier = default_multiplier
-            p_margin_ratio = default_margin_ratio
-            p_tick_size = default_tick_size
-            p_lot_size = float(symbol_lot_size or 1.0)
-            p_option_type = _parse_option_type(default_option_type)
-            p_option_margin_model = _parse_option_margin_model(
-                default_option_margin_model
-                if default_option_margin_model is not None
-                else ("CHINA_SINGLE_LEG" if p_asset_type == AssetType.Option else None)
+        if conf is not None:
+            option_overrides = _normalize_option_for_spec(
+                option_type=conf.option_type,
+                option_margin_model=conf.option_margin_model,
+                strike_price=conf.strike_price,
+                expiry_date=conf.expiry_date,
+                underlying_symbol=conf.underlying_symbol,
+                implied_volatility=conf.implied_volatility,
+                reference_volatility=conf.reference_volatility,
+                settlement_type=conf.settlement_type,
+                settlement_price=conf.settlement_price,
             )
-            p_strike_price = default_strike_price
-            p_expiry_date = default_expiry_date
-            p_underlying_symbol = None
-            p_implied_volatility = default_implied_volatility
-            p_reference_volatility = default_reference_volatility
-            p_settlement_type, p_settlement_mode = _parse_settlement_type(
-                default_settlement_type
+            spec = _resolve_config_spec(
+                resume_resolver,
+                conf,
+                default_asset_type,
+                trading_date=run_trading_date,
+                fallback_lot_size=fallback_lot_size,
+                fallback_lot_source=fallback_lot_source,
+                extra_overrides=option_overrides,
             )
-            p_settlement_price = default_settlement_price
-            static_attrs: Dict[str, Any] = {}
-        else:
-            raw_asset_type = conf.asset_type
-            if raw_asset_type is UNSET or raw_asset_type is None:
-                p_asset_type = default_asset_type
-            else:
-                p_asset_type = _parse_asset_type(raw_asset_type)
-            p_multiplier = conf.multiplier
-            p_margin_ratio = conf.margin_ratio
-            p_tick_size = conf.tick_size
-            p_lot_size = (
-                float(conf.lot_size)
-                if conf.lot_size is not None and conf.lot_size is not UNSET
-                else float(symbol_lot_size or 1.0)
-            )
-            p_option_type = _parse_option_type(conf.option_type)
-            p_option_margin_model = _parse_option_margin_model(
-                conf.option_margin_model
-                if conf.option_margin_model is not None
-                else ("CHINA_SINGLE_LEG" if p_asset_type == AssetType.Option else None)
-            )
-            p_strike_price = conf.strike_price
-            p_expiry_date = _normalize_expiry_date_yyyymmdd(conf.expiry_date)
-            p_underlying_symbol = conf.underlying_symbol
-            p_implied_volatility = conf.implied_volatility
-            p_reference_volatility = conf.reference_volatility
-            p_settlement_type, p_settlement_mode = _parse_settlement_type(
-                conf.settlement_type
-            )
-            p_settlement_price = conf.settlement_price
             static_attrs = getattr(conf, "static_attrs", {})
             if static_attrs is None:
                 static_attrs = {}
@@ -8858,6 +9006,79 @@ def run_from_checkpoint(
                 raise TypeError(
                     "InstrumentConfig.static_attrs must be Dict[str, scalar]"
                 )
+        else:
+            option_overrides = _normalize_option_for_spec(
+                option_type=default_option_type,
+                option_margin_model=default_option_margin_model,
+                strike_price=default_strike_price,
+                expiry_date=default_expiry_date,
+                underlying_symbol=None,
+                implied_volatility=default_implied_volatility,
+                reference_volatility=default_reference_volatility,
+                settlement_type=default_settlement_type,
+                settlement_price=default_settlement_price,
+            )
+            futures_match = (
+                resume_futures_rules.match_template(sym)
+                if resume_futures_rules is not None
+                else None
+            )
+            spec = resume_resolver.resolve(
+                sym,
+                "FUTURES" if futures_match is not None else default_asset_type,
+                tick_size=(
+                    UNSET
+                    if futures_match is not None and futures_match.tick_size is not None
+                    else default_tick_size
+                ),
+                default_lot_size=fallback_lot_size,
+                default_lot_source=fallback_lot_source,
+                multiplier=(
+                    UNSET
+                    if futures_match is not None
+                    and futures_match.multiplier is not None
+                    else default_multiplier
+                ),
+                margin_ratio=(
+                    UNSET
+                    if futures_match is not None
+                    and futures_match.margin_ratio is not None
+                    else default_margin_ratio
+                ),
+                trading_date=run_trading_date,
+                contract_source=RuleSource.FRAMEWORK_DEFAULT.value,
+                **option_overrides,
+            )
+            static_attrs = {}
+        merged_spec = _apply_checkpoint_spec(
+            spec, restored_spec_map.get(sym), resume_market_rules
+        )
+        if merged_spec is not None:
+            spec = merged_spec
+        instrument_specs[sym] = spec
+
+        p_asset_type = _parse_asset_type(spec.identity.asset_type)
+        p_multiplier = float(spec.contract.multiplier)
+        p_margin_ratio = float(spec.trading.margin_ratio)
+        p_tick_size = float(spec.contract.tick_size)
+        p_lot_size = float(spec.contract.lot_size)
+        p_min_quantity = spec.contract.min_quantity
+        p_quantity_step = spec.contract.quantity_step
+        p_sellable_after_days = spec.trading.sellable_after_days
+        option_meta = dict(spec.contract.option or {})
+        p_option_type = _parse_option_type(option_meta.get("option_type"))
+        p_option_margin_model = _parse_option_margin_model(
+            option_meta.get("option_margin_model")
+        )
+        p_strike_price = option_meta.get("strike_price")
+        p_expiry_date = _normalize_expiry_date_yyyymmdd(option_meta.get("expiry_date"))
+        p_underlying_symbol = option_meta.get("underlying_symbol")
+        p_implied_volatility = option_meta.get("implied_volatility")
+        p_reference_volatility = option_meta.get("reference_volatility")
+        p_settlement_type, p_settlement_mode = _parse_settlement_type(
+            option_meta.get("settlement_type")
+        )
+        p_settlement_price = option_meta.get("settlement_price")
 
         if p_asset_type != AssetType.Futures:
             p_settlement_type = None
@@ -8869,88 +9090,15 @@ def run_from_checkpoint(
             p_option_margin_model = None
             p_implied_volatility = None
             p_reference_volatility = None
-
-        p_min_quantity = (
-            getattr(conf, "min_quantity", None) if conf is not None else None
-        )
-        p_quantity_step = (
-            getattr(conf, "quantity_step", None) if conf is not None else None
-        )
-        if conf is not None:
-            conf_explicit: Dict[str, Any] = {}
-            for field_name in (
-                "commission_rate",
-                "min_commission",
-                "stamp_tax_rate",
-                "transfer_fee_rate",
-                "slippage",
-                "volume_limit_pct",
-                "round_fill_price",
-                "enforce_tick_size",
-                "enforce_lot_size",
-                "enforce_price_limit",
-                "session_template",
-            ):
-                field_value = getattr(conf, field_name, UNSET)
-                if field_value is not UNSET and field_value is not None:
-                    conf_explicit[field_name] = field_value
-            spec = resolve_instrument_spec(
-                sym,
-                p_asset_type,
-                market=getattr(conf, "market", None),
-                board=getattr(conf, "board", None),
-                tick_size=p_tick_size,
-                lot_size=p_lot_size,
-                multiplier=p_multiplier,
-                margin_ratio=p_margin_ratio,
-                min_quantity=p_min_quantity,
-                quantity_step=p_quantity_step,
-                sellable_after_days=conf.sellable_after_days,
-                price_limit_pct=getattr(conf, "price_limit_pct", None),
-                default_sellable_after_days=default_override,
-                timezone=timezone_name,
-                trading_date=run_trading_date,
-                price_limit_table=price_limit_table,
-                contract_source=RuleSource.INSTRUMENT_CONFIG.value,
-                explicit_sellable_source=SOURCE_INSTRUMENT_CONFIG,
-                **conf_explicit,
+        if (
+            p_settlement_mode == "SETTLEMENT_PRICE"
+            and p_settlement_price is None
+            and p_asset_type == AssetType.Futures
+        ):
+            raise ValueError(
+                "settlement_price is required for "
+                f"settlement_type=settlement_price ({sym})"
             )
-            raw_sellable = conf.sellable_after_days
-            raw_price_limit = getattr(conf, "price_limit_pct", None)
-        else:
-            spec = resolve_instrument_spec(
-                sym,
-                p_asset_type,
-                tick_size=p_tick_size,
-                lot_size=p_lot_size,
-                multiplier=p_multiplier,
-                margin_ratio=p_margin_ratio,
-                min_quantity=p_min_quantity,
-                quantity_step=p_quantity_step,
-                default_sellable_after_days=default_override,
-                timezone=timezone_name,
-                trading_date=run_trading_date,
-                price_limit_table=price_limit_table,
-                contract_source=RuleSource.FRAMEWORK_DEFAULT.value,
-            )
-            raw_sellable = None
-            raw_price_limit = None
-        spec = _apply_persisted_trading_rules(
-            sym,
-            spec,
-            explicit_sellable=(raw_sellable if raw_sellable is not UNSET else None),
-            explicit_price_limit=(
-                raw_price_limit if raw_price_limit is not UNSET else None
-            ),
-        )
-        instrument_specs[sym] = spec
-        p_multiplier = float(spec.contract.multiplier)
-        p_margin_ratio = float(spec.trading.margin_ratio)
-        p_tick_size = float(spec.contract.tick_size)
-        p_lot_size = float(spec.contract.lot_size)
-        p_min_quantity = spec.contract.min_quantity
-        p_quantity_step = spec.contract.quantity_step
-        p_sellable_after_days = spec.trading.sellable_after_days
         instr = Instrument(
             symbol=sym,
             asset_type=p_asset_type,
@@ -8973,47 +9121,25 @@ def run_from_checkpoint(
             market=spec.identity.market,
         )
         engine.add_instrument(instr)
-        warm_start_instrument_snapshots[sym] = InstrumentSnapshot(
-            symbol=sym,
-            asset_type=_asset_type_to_upper_name(p_asset_type),
-            sellable_after_days=p_sellable_after_days,
-            multiplier=float(p_multiplier),
-            margin_ratio=float(p_margin_ratio),
-            option_margin_model=_option_margin_model_to_upper_name(
-                p_option_margin_model
-            ),
-            tick_size=float(p_tick_size),
-            lot_size=float(p_lot_size),
-            min_quantity=p_min_quantity,
-            quantity_step=p_quantity_step,
-            option_type=_option_type_to_upper_name(p_option_type),
-            strike_price=(
-                float(p_strike_price) if p_strike_price is not None else None
-            ),
-            expiry_date=p_expiry_date,
-            underlying_symbol=(
-                str(p_underlying_symbol) if p_underlying_symbol is not None else None
-            ),
-            implied_volatility=(
-                float(p_implied_volatility)
-                if p_implied_volatility is not None
-                else None
-            ),
-            reference_volatility=(
-                float(p_reference_volatility)
-                if p_reference_volatility is not None
-                else None
-            ),
-            settlement_type=p_settlement_mode,
-            settlement_price=(
-                float(p_settlement_price) if p_settlement_price is not None else None
-            ),
-            static_attrs=dict(static_attrs),
+        warm_start_instrument_snapshots[sym] = instrument_snapshot_from_spec(
+            spec,
+            static_attrs=static_attrs,
             sell_odd_lot_exempt=_sell_odd_lot_exempt_for(
                 resume_market_rule_resolver, sym
             ),
         )
         logger.info(f"Re-registered configured instrument for checkpoint resume: {sym}")
+
+    _handle_price_limit_missing(
+        resume_market_rules,
+        instrument_specs,
+        logger,
+        _symbols_with_limit_columns(
+            data,
+            resume_market_rules.limit_up_key,
+            resume_market_rules.limit_down_key,
+        ),
+    )
 
     merged_instrument_snapshots = dict(existing_instrument_snapshots)
     merged_instrument_snapshots.update(warm_start_instrument_snapshots)
@@ -9095,8 +9221,6 @@ def run_from_checkpoint(
     # 市场选择与 run_backtest 对齐期权口径: 含期权(且未走期货市场)时由
     # _apply_option_market_rules 选 China/Simple。必须在 set_stock_fee_policy 之前,
     # use_china_market() 会重置股票费率。
-    resume_futures_rules = find_rule_table(resume_market_rules, CNFuturesRules)
-    resume_options_rules = find_rule_table(resume_market_rules, CNOptionsRules)
     # 判定来源: 本段 instruments_config + 合约快照(第一段登记、从 checkpoint 恢复的
     # existing_instrument_snapshots, 以及本段新建的 warm_start_instrument_snapshots,
     # 含 instruments= 预构建合约)。二者在上方 2.5 节已构建完成。快照 asset_type 为
@@ -9205,19 +9329,7 @@ def run_from_checkpoint(
     if resume_zero_volume_orders == "keep_intraday":
         cast(Any, engine).set_keep_orders_on_zero_volume(True)
     # 股票/基金撮合开关(tick 校验、涨跌停拦截、滑点边界)引擎状态不保留, 续跑须重新
-    # 下发: 本次传入的 market_rules / config.market_rules 优先, 否则沿用存档;
-    # Task 8 完整重写。
-    if (
-        market_rules is None
-        and (config is None or config.market_rules is None)
-        and isinstance(restored_backtest_config.get("market_rules"), dict)
-    ):
-        resume_market_rules = MarketRulesConfig.from_policy_dict(
-            restored_backtest_config["market_rules"]
-        )
-        resume_market_rule_resolver = MarketRulesResolver(resume_market_rules)
-    resume_futures_rules = find_rule_table(resume_market_rules, CNFuturesRules)
-    resume_options_rules = find_rule_table(resume_market_rules, CNOptionsRules)
+    # 下发；resume_market_rules 已在上方按 显式参数 > config > 存档 > 默认 解析。
     _apply_market_rules_config(engine, resume_market_rules)
     _apply_fund_fee_rules(
         engine,
@@ -9594,14 +9706,10 @@ def run_from_checkpoint(
     # 续跑结果同样挂已解析配置，供再次存档后链式续跑：以存档为底，覆盖本段
     # 实际生效的值；本段没有生效值的项（无风控、未设成交策略）保留存档原值
     audit_instrument_rules: Dict[str, Any] = {}
-    for sym, payload in persisted_rule_map.items():
+    for sym, cp_spec in restored_spec_map.items():
         if sym in instrument_specs:
             continue
-        # 只沿用新结构存档；旧扁平结构没有完整规格，跳过
-        if isinstance(payload.get("identity"), dict) and isinstance(
-            payload.get("trading"), dict
-        ):
-            audit_instrument_rules[sym] = payload
+        audit_instrument_rules[sym] = cp_spec.to_dict()
     for sym, spec in instrument_specs.items():
         audit_instrument_rules[sym] = spec.to_dict()
     segment_resolved = _build_resolved_backtest_config(
@@ -9611,7 +9719,7 @@ def run_from_checkpoint(
         stamp_tax_rate=stamp_tax,
         stamp_tax_schedule=resolved_stamp_tax_schedule,
         market_rules=resume_market_rules,
-        broker_profile=resume_profile,
+        broker_profile=resume_broker_profile,
         zero_volume_orders=resume_zero_volume_orders,
         transfer_fee_rate=transfer_fee,
         min_commission=min_commission,
