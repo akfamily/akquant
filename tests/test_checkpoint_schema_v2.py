@@ -333,6 +333,51 @@ def test_resume_daily_trade_state_overrides_checkpoint_price_limit(
     assert resumed.executions_df.empty
 
 
+def test_resume_explicit_price_limit_on_saved_under_global_off_stays_on(
+    tmp_path: Path,
+) -> None:
+    """存档时全局关闭不污染显式开启的品种级涨跌停, 续跑全局开启后仍生效."""
+    ckpt, phase1 = _run_phase1(
+        tmp_path,
+        strategy=_BuyOnJan10,
+        instruments_config=[
+            InstrumentConfig(
+                symbol=SYMBOL,
+                asset_type="STOCK",
+                board="main",
+                enforce_price_limit=True,
+            )
+        ],
+        market_rules=MarketRulesConfig(
+            enforce_price_limit=False,
+            rule_tables=(CNStockRules(),),
+        ),
+    )
+    first_resolved = phase1.resolved_config
+    assert first_resolved is not None
+    first_spec = first_resolved["instrument_rules"]["instruments"][SYMBOL]
+    assert first_spec["trading"]["validation"]["price_limit"] is False
+    assert first_spec["sources"]["enforce_price_limit"] == "instrument_config"
+    assert first_spec["explicit_switches"]["price_limit"] is True
+    resumed = run_from_checkpoint(
+        checkpoint_path=str(ckpt),
+        data=_two_day_bars(12.0),
+        config=_config(),
+        market_rules=MarketRulesConfig(
+            enforce_price_limit=True,
+            rule_tables=(CNStockRules(),),
+        ),
+        fill_policy=NextOpen(),
+        show_progress=False,
+    )
+    resolved = resumed.resolved_config
+    assert resolved is not None
+    spec = resolved["instrument_rules"]["instruments"][SYMBOL]
+    assert spec["trading"]["validation"]["price_limit"] is True
+    # 存档 10% 涨停价 11.0 应拦截 12.0 的买单; 误判为显式关闭会放行
+    assert resumed.executions_df.empty
+
+
 def test_resume_explicit_market_rules_reenables_tick_and_lot_validation(
     tmp_path: Path,
 ) -> None:

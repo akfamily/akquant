@@ -2566,7 +2566,7 @@ def _warn_per_instrument_validation_noop(
             str(sym)
             for sym, spec in sorted(specs.items())
             if spec.sources.get(source_key) in _EXPLICIT_INSTRUMENT_SOURCES
-            and getattr(spec.trading.validation, flag_attr) is False
+            and spec.explicit_switches.get(flag_attr) is False
         ]
         if symbols:
             disabled[label] = symbols
@@ -2576,8 +2576,9 @@ def _warn_per_instrument_validation_noop(
         f"{label}: {', '.join(symbols)}" for label, symbols in disabled.items()
     )
     logger.warning(
-        "品种级校验开关（%s）将在第三期由 Rust 按品种下发后生效；本期仅运行级 "
-        "MarketRulesConfig.enforce_* 开关生效，已忽略上述品种级关闭",
+        "品种级校验开关（%s）已显式关闭：本期撮合层仍按运行级 "
+        "MarketRulesConfig.enforce_* 开关执行；其中涨跌停关闭已用于规则推导与缺列"
+        "处理，其余品种级关闭将在第三期由 Rust 按品种下发后生效",
         details,
     )
 
@@ -2671,6 +2672,29 @@ def _explicit_price_limit_maps_from_config(
     return explicit_pct_by_symbol, board_by_symbol
 
 
+def _explicit_validation_switch_symbols_from_config(
+    config: Optional[BacktestConfig],
+) -> set[str]:
+    """返回在 ``config.instruments_config`` 中显式设置校验开关的品种."""
+    symbols: set[str] = set()
+    if config is None or not config.instruments_config:
+        return symbols
+    if isinstance(config.instruments_config, dict):
+        inst_pairs: List[Tuple[Any, Any]] = list(config.instruments_config.items())
+    else:
+        inst_pairs = [
+            (getattr(inst_conf, "symbol", None), inst_conf)
+            for inst_conf in config.instruments_config
+        ]
+    for conf_symbol, inst_conf in inst_pairs:
+        if conf_symbol is None:
+            continue
+        raw_enforce = getattr(inst_conf, "enforce_price_limit", UNSET)
+        if raw_enforce is not UNSET and raw_enforce is not None:
+            symbols.add(str(conf_symbol))
+    return symbols
+
+
 _CHECKPOINT_DISPATCH_FIELDS = frozenset(
     {
         "commission_rate",
@@ -2723,7 +2747,7 @@ def _apply_checkpoint_spec(
         cp_pct = checkpoint_spec.trading.price_limit_pct
         cp_explicit_price_off = (
             cp_sources.get("enforce_price_limit") in _EXPLICIT_OR_CHECKPOINT_SOURCES
-            and not cp_validation.price_limit
+            and checkpoint_spec.explicit_switches.get("price_limit") is False
         )
         merged = replace(
             checkpoint_spec,
@@ -2808,17 +2832,19 @@ def _apply_checkpoint_spec(
         cp_explicit_pl_off = (
             checkpoint_spec.sources.get("enforce_price_limit")
             in _EXPLICIT_OR_CHECKPOINT_SOURCES
-            and not cp_trading.validation.price_limit
+            and checkpoint_spec.explicit_switches.get("price_limit") is False
         )
         current_pl_source = sources.get("enforce_price_limit")
         current_pct_explicit = sources.get("price_limit_pct") in explicit_keep
         explicit_pl_off = (
-            current_pl_source in explicit_keep and not validation.price_limit
+            current_pl_source in explicit_keep
+            and explicit_spec.explicit_switches.get("price_limit") is False
         ) or (
             cp_explicit_pl_off
             and current_pl_source not in explicit_keep
             and not current_pct_explicit
         )
+        switches = dict(explicit_spec.explicit_switches)
         if (
             cp_explicit_pl_off
             and current_pl_source not in explicit_keep
@@ -2826,6 +2852,7 @@ def _apply_checkpoint_spec(
         ):
             # 二次续跑时仍要识别出“存档显式关闭”这一来源.
             sources["enforce_price_limit"] = RuleSource.CHECKPOINT.value
+            switches["price_limit"] = False
         if "price_limit_pct" in trading_updates or cp_explicit_pl_off:
             price_flag = bool(
                 not explicit_pl_off and new_pct is not None and new_pct > 0
@@ -2854,6 +2881,7 @@ def _apply_checkpoint_spec(
                 else execution
             ),
             sources=sources,
+            explicit_switches=switches,
         )
     # 全局开关关闭时品种级开关不能单独打开
     merged_validation = merged.trading.validation
@@ -2910,7 +2938,7 @@ def _handle_price_limit_missing(
         and sym not in covered
         and not (
             spec.sources.get("enforce_price_limit") in _EXPLICIT_OR_CHECKPOINT_SOURCES
-            and spec.trading.validation.price_limit is False
+            and spec.explicit_switches.get("price_limit") is False
         )
     )
     if not missing:
@@ -8119,12 +8147,13 @@ def run_from_checkpoint(
         resume_pct_by_symbol, resume_board_by_symbol = (
             _explicit_price_limit_maps_from_config(config)
         )
+        config_switch_symbols = _explicit_validation_switch_symbols_from_config(config)
         for sym, cp_spec in restored_spec_map.items():
-            if sym not in resume_pct_by_symbol:
+            if sym not in resume_pct_by_symbol and sym not in config_switch_symbols:
                 if (
                     cp_spec.sources.get("enforce_price_limit")
                     in _EXPLICIT_OR_CHECKPOINT_SOURCES
-                    and cp_spec.trading.validation.price_limit is False
+                    and cp_spec.explicit_switches.get("price_limit") is False
                 ):
                     # 存档里显式关闭涨跌停: 0 抑制规则表推导与后续缺列告警/报错
                     resume_pct_by_symbol[sym] = 0.0

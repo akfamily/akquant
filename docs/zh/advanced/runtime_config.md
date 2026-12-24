@@ -263,7 +263,7 @@ result = run_backtest(
 - `rule_tables` 缺省为空：**不开启**分板块申报数量规则，数量校验回落到 `lot_size` 整除；需要分板块最低量与步长时显式加入 `CNStockRules()`。
 - 期货品种前缀模板、前缀费率与前缀校验开关都放在 `CNFuturesRules(...)`（字段 `instrument_templates_by_symbol_prefix`、`fee_by_symbol_prefix`、`validation_by_symbol_prefix`，以及全局 `enforce_tick_size` / `enforce_lot_size` / `use_china_futures_market`）。
 - 期权按张费率放在 `CNOptionsRules(...)`（`commission_per_contract` 等四项费用、`fee_by_symbol_prefix`、`sell_open_exempt`、`use_china_market`），前缀覆盖条目为 `OptionsFeeRule(...)`。
-- 全局 `enforce_*` 开关是上限：全局关闭时品种级开关不能单独打开；全局开启时可用 `InstrumentConfig.enforce_*` 按品种关闭。**第二期实际生效范围**：运行级 `MarketRulesConfig.enforce_*` 开关直接控制撮合；期货前缀规则 `CNFuturesRules.validation_by_symbol_prefix`（`FuturesValidationRule`）已经下发到引擎。`InstrumentConfig.enforce_tick_size` / `enforce_lot_size` / `enforce_price_limit` 目前写入解析结果与审计（`trading.validation` 为解析后的目标值），其中显式 `enforce_price_limit=False` 会在涨跌停推导与缺列处理中生效，但按品种下发到撮合层要等第三期；全局开启时显式关闭品种级开关会在运行期打一条 warning 说明第三期生效。实盘 `run_live` 同样按运行级开关与期货前缀规则校验。
+- 全局 `enforce_*` 开关是上限：全局关闭时品种级开关不能单独打开；全局开启时可用 `InstrumentConfig.enforce_*` 按品种关闭。**第二期实际生效范围**：运行级 `MarketRulesConfig.enforce_*` 开关直接控制撮合；期货前缀规则 `CNFuturesRules.validation_by_symbol_prefix`（`FuturesValidationRule`）已经下发到引擎。`InstrumentConfig.enforce_tick_size` / `enforce_lot_size` / `enforce_price_limit` 目前写入解析结果与审计（`trading.validation` 为解析后的目标值），其中显式 `enforce_price_limit=False` 会在涨跌停推导与缺列处理中生效，但按品种下发到撮合层要等第三期；全局开启时显式关闭品种级开关会在运行期打一条 warning 说明第三期生效。实盘 `run_live` 会用同一解析器生成品种规格（数量规则、交易日状态、期权元数据与策略侧快照），但运行级 `MarketRulesConfig.enforce_*` 开关与期货前缀校验规则目前只下发到回测/续跑引擎，实盘撮合（`paper` / `replay` 或柜台）不读取这些开关。
 
 ### 12.2 `BrokerProfile`
 
@@ -319,7 +319,8 @@ result = run_backtest(
 - `contract`：tick、lot、最低量、步长、乘数等合约规格；
 - `trading`：T+N、涨跌停比例、保证金、校验开关（`validation` 为解析后的目标值，其中品种级开关按 12.1 所述在第三期下发到撮合）；
 - `cost` / `execution`：成本与执行偏好；
-- `sources` / `rule_ids` / `rule_version`：每个字段的来源、命中的规则与规则表版本。
+- `sources` / `rule_ids` / `rule_version`：每个字段的来源、命中的规则与规则表版本；
+- `explicit_switches`：品种配置或合约对象上显式设置的校验开关原值（如 `{"price_limit": false}`），用于区分“显式关闭”与“解析后有效值为 false”。
 
 `price_limit_pct` 的来源优先级为：显式品种配置 > 每日交易状态 > 生效日期规则表 > 无。
 

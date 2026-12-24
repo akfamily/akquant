@@ -203,6 +203,63 @@ def test_resumed_etf_option_preset_uses_cn_options_rules(tmp_path: Path) -> None
     assert fees[-1] == pytest.approx(1.0)
 
 
+def test_resumed_new_etf_option_preset_symbol_uses_cn_options_rules(
+    tmp_path: Path,
+) -> None:
+    """续跑新增的 ETF_OPTION 预设标的(存档无快照)按期权识别并按张计费."""
+    ul = akquant.InstrumentConfig(symbol="UL", asset_type="FUND")
+    opt = akquant.InstrumentConfig(
+        symbol="OPT",
+        asset_type="ETF_OPTION",
+        option_type="CALL",
+        strike_price=2.0,
+        expiry_date=20991231,
+        underlying_symbol="UL",
+    )
+    rules = akquant.MarketRulesConfig(
+        rule_tables=(
+            akquant.CNOptionsRules(
+                commission_per_contract=1.0,
+                exchange_fee_per_contract=0.0,
+                clearing_fee_per_contract=0.0,
+            ),
+        )
+    )
+    strat = _BuyEachPhase()
+    strat.target = "OPT"
+    r1 = run_backtest(
+        data={"UL": _bars("UL", "2024-01-02", 5, 10.0)},
+        strategy=strat,
+        config=_config([ul], rules),
+        show_progress=False,
+    )
+    ckpt = tmp_path / "c.pkl"
+    save_checkpoint(
+        r1.engine,  # type: ignore[arg-type]
+        r1.strategy,
+        str(ckpt),
+        config=r1,
+    )
+    r2 = run_from_checkpoint(
+        checkpoint_path=str(ckpt),
+        data={
+            "UL": _bars("UL", "2024-01-10", 5, 10.0),
+            "OPT": _bars("OPT", "2024-01-10", 5, 0.1),
+        },
+        config=_config([ul, opt], rules),
+        show_progress=False,
+    )
+    filled = r2.orders_df[
+        (r2.orders_df["filled_quantity"] > 0) & (r2.orders_df["symbol"] == "OPT")
+    ]
+    assert [float(c) for c in filled["commission"]] == [pytest.approx(1.0)]
+    resolved = r2.resolved_config
+    assert resolved is not None
+    spec = resolved["instrument_rules"]["instruments"]["OPT"]
+    assert spec["identity"]["asset_type"] == "OPTION"
+    assert spec["identity"]["market"] == "CN"
+
+
 def test_resumed_instrument_fee_override(tmp_path: Path) -> None:
     """续跑段 InstrumentConfig.commission_rate 按品种覆盖仍生效."""
     instruments = [

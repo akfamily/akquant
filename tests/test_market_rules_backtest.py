@@ -182,9 +182,81 @@ def test_explicit_instrument_price_limit_off_skips_missing_error_and_warn(
             market_rules=MarketRulesConfig(price_limit_missing="warn"),
         )
     assert not any(
-        SYMBOL in record.getMessage() and "涨跌停" in record.getMessage()
+        SYMBOL in record.getMessage() and "无法推导涨跌停价" in record.getMessage()
         for record in caplog.records
     )
+
+
+def test_explicit_instrument_price_limit_on_with_missing_rule_still_errors() -> None:
+    """显式开启涨跌停但缺规则时仍按 price_limit_missing='error' 报错.
+
+    回归: 不能把"有效值 False"(显式开启但比例缺失) 误判为品种级显式关闭。
+    """
+    config = BacktestConfig(
+        strategy_config=StrategyConfig(initial_cash=100_000.0),
+        instruments_config=[
+            InstrumentConfig(
+                symbol=SYMBOL,
+                asset_type="STOCK",
+                board="other",
+                enforce_price_limit=True,
+            )
+        ],
+    )
+    with pytest.raises(ValueError, match=SYMBOL):
+        _run(
+            config=config,
+            market_rules=MarketRulesConfig(price_limit_missing="error"),
+        )
+
+
+def test_explicit_instrument_validation_on_does_not_warn_noop(caplog: Any) -> None:
+    """显式开启校验开关不触发"品种级关闭被忽略"告警."""
+    config = BacktestConfig(
+        strategy_config=StrategyConfig(initial_cash=100_000.0),
+        instruments_config=[
+            InstrumentConfig(
+                symbol=SYMBOL,
+                asset_type="STOCK",
+                board="other",
+                enforce_price_limit=True,
+            )
+        ],
+    )
+    with caplog.at_level(logging.WARNING):
+        _run(
+            config=config,
+            market_rules=MarketRulesConfig(
+                enforce_price_limit=True, price_limit_missing="allow"
+            ),
+        )
+    assert not any("已显式关闭" in record.getMessage() for record in caplog.records)
+
+
+def test_per_instrument_price_limit_off_warning_states_effective_scope(
+    caplog: Any,
+) -> None:
+    """涨跌停品种级关闭告警说明其已在推导/缺列处理生效, 仅撮合层待第三期."""
+    config = BacktestConfig(
+        strategy_config=StrategyConfig(initial_cash=100_000.0),
+        instruments_config=[
+            InstrumentConfig(
+                symbol=SYMBOL,
+                asset_type="STOCK",
+                enforce_price_limit=False,
+            )
+        ],
+    )
+    with caplog.at_level(logging.WARNING):
+        _run(config=config, market_rules=MarketRulesConfig(enforce_price_limit=True))
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if "已显式关闭" in record.getMessage()
+    ]
+    assert messages
+    assert "规则推导与缺列处理" in messages[0]
+    assert "第三期" in messages[0]
 
 
 def test_explicit_instrument_price_limit_off_suppresses_derived_limits() -> None:

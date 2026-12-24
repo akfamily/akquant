@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, field, fields, is_dataclass
 from datetime import date, datetime
 from enum import Enum
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple
@@ -212,6 +212,7 @@ class InstrumentSpec:
     sources: Mapping[str, str]
     rule_ids: Mapping[str, str]
     rule_version: str
+    explicit_switches: Mapping[str, bool] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         """导出为可序列化字典."""
@@ -224,6 +225,9 @@ class InstrumentSpec:
             "sources": {str(k): str(v) for k, v in self.sources.items()},
             "rule_ids": {str(k): str(v) for k, v in self.rule_ids.items()},
             "rule_version": self.rule_version,
+            "explicit_switches": {
+                str(k): bool(v) for k, v in self.explicit_switches.items()
+            },
         }
 
     @classmethod
@@ -297,4 +301,8 @@ class InstrumentSpec:
                 str(k): str(v) for k, v in (payload.get("rule_ids") or {}).items()
             },
             rule_version=str(payload.get("rule_version", "")),
+            explicit_switches={
+                str(k): bool(v)
+                for k, v in (payload.get("explicit_switches") or {}).items()
+            },
         )

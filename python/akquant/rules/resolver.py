@@ -656,6 +656,14 @@ def resolve_instrument_spec(
     if asset == "OPTION" and "option_margin_model" not in option_payload:
         option_payload["option_margin_model"] = "CHINA_SINGLE_LEG"
     option_spec = option_payload or None
+    explicit_switches: Dict[str, bool] = {}
+    for switch_key, raw_switch in (
+        ("tick_size", enforce_tick_size),
+        ("lot_size", enforce_lot_size),
+        ("price_limit", enforce_price_limit),
+    ):
+        if raw_switch is not UNSET and raw_switch is not None:
+            explicit_switches[switch_key] = bool(raw_switch)
 
     spec = InstrumentSpec(
         identity=InstrumentIdentity(
@@ -701,6 +709,7 @@ def resolve_instrument_spec(
         rule_version=(
             price_limit_table.version if price_limit_table is not None else "none"
         ),
+        explicit_switches=explicit_switches,
     )
     return spec
 
