@@ -38,6 +38,12 @@ from .resolver import (
     validate_price_limit_pct,
 )
 from .state import resolve_trade_state, trade_state_reject_reason
+from .tables.cn_futures import (
+    CNFuturesRules,
+    FuturesFeeRule,
+    FuturesInstrumentTemplate,
+    FuturesValidationRule,
+)
 from .tables.cn_stock import (
     CNStockPriceLimitTable,
     CNStockRules,
@@ -48,11 +54,15 @@ __all__ = [
     "UNSET",
     "BUILTIN_BROKER_PROFILES",
     "BrokerProfile",
+    "CNFuturesRules",
     "CNStockPriceLimitTable",
     "CNStockRules",
     "ContractSpec",
     "CostSpec",
     "ExecutionPolicy",
+    "FuturesFeeRule",
+    "FuturesInstrumentTemplate",
+    "FuturesValidationRule",
     "InstrumentIdentity",
     "InstrumentRule",
     "InstrumentRuleResolver",

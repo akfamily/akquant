@@ -139,10 +139,11 @@ if __name__ == "__main__":
     # 螺纹钢：乘数 10，保证金 10%
     from akquant import (
         BacktestConfig,
-        ChinaFuturesConfig,
-        ChinaFuturesInstrumentTemplateConfig,
-        ChinaFuturesValidationConfig,
+        CNFuturesRules,
+        FuturesInstrumentTemplate,
+        FuturesValidationRule,
         InstrumentConfig,
+        MarketRulesConfig,
         StrategyConfig,
     )
 
@@ -158,26 +159,30 @@ if __name__ == "__main__":
     config = BacktestConfig(
         strategy_config=StrategyConfig(initial_cash=500_000, commission_rate=0.0001),
         instruments_config=[rb_config],
-        china_futures=ChinaFuturesConfig(
-            instrument_templates_by_symbol_prefix=[
-                ChinaFuturesInstrumentTemplateConfig(
-                    symbol_prefix="RB",
-                    multiplier=10.0,
-                    margin_ratio=0.1,
-                    tick_size=1.0,
-                    lot_size=1.0,
-                    commission_rate=0.0001,
-                    enforce_tick_size=False,
-                    enforce_lot_size=True,
-                )
-            ],
-            validation_by_symbol_prefix=[
-                ChinaFuturesValidationConfig(
-                    symbol_prefix="RB",
-                    enforce_tick_size=False,
-                    enforce_lot_size=True,
-                )
-            ],
+        market_rules=MarketRulesConfig(
+            rule_tables=(
+                CNFuturesRules(
+                    instrument_templates_by_symbol_prefix=(
+                        FuturesInstrumentTemplate(
+                            symbol_prefix="RB",
+                            multiplier=10.0,
+                            margin_ratio=0.1,
+                            tick_size=1.0,
+                            lot_size=1.0,
+                            commission_rate=0.0001,
+                            enforce_tick_size=False,
+                            enforce_lot_size=True,
+                        ),
+                    ),
+                    validation_by_symbol_prefix=(
+                        FuturesValidationRule(
+                            symbol_prefix="RB",
+                            enforce_tick_size=False,
+                            enforce_lot_size=True,
+                        ),
+                    ),
+                ),
+            ),
         ),
     )
 

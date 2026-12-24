@@ -868,6 +868,10 @@ class StrategyConfig:
             "enforce_price_limit=..., price_limit_mode=..., limit_up_key=..., "
             "limit_down_key=..., slippage_price_bounds=...)"
         ),
+        "china_futures": lambda _v: (
+            "请改用 market_rules=MarketRulesConfig(rule_tables=[CNFuturesRules(...)])，"
+            "模板/前缀费率/前缀校验都放到 CNFuturesRules 里"
+        ),
     }
 )
 @dataclass
@@ -921,7 +925,6 @@ class BacktestConfig:
     instruments_config: Optional[
         Union[List[InstrumentConfig], Dict[str, InstrumentConfig]]
     ] = None  # Detailed props (Overrides defaults)
-    china_futures: Optional[ChinaFuturesConfig] = None
     china_options: Optional[ChinaOptionsConfig] = None
     market_rules: Optional[Any] = None  # MarketRulesConfig, 避免循环导入用 Any
     broker_profile: Optional[Union[str, Any]] = None  # str | BrokerProfile

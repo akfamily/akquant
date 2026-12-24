@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any, Mapping, Optional, Tuple
+from typing import Any, Dict, Mapping, Optional, Tuple
 
 from ..market import infer_board
 from ..models import InstrumentRule
@@ -107,3 +107,35 @@ class CNStockRules:
         if board == "bse":
             return InstrumentRule(min_quantity=100, quantity_step=1)
         return InstrumentRule(min_quantity=100, quantity_step=100)
+
+    def to_dict(self) -> Dict[str, Any]:
+        """序列化为 checkpoint / 审计用字典."""
+        return {
+            "type": "cn_stock",
+            "version": self.version,
+            "overrides": {
+                str(sym): {
+                    "min_quantity": rule.min_quantity,
+                    "quantity_step": rule.quantity_step,
+                    "sell_odd_lot_exempt": bool(rule.sell_odd_lot_exempt),
+                }
+                for sym, rule in self.overrides.items()
+            },
+        }
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any]) -> "CNStockRules":
+        """从 ``to_dict`` 结果重建规则表."""
+        raw = payload.get("overrides") or {}
+        overrides = {
+            str(sym): InstrumentRule(
+                min_quantity=item.get("min_quantity"),
+                quantity_step=item.get("quantity_step"),
+                sell_odd_lot_exempt=bool(item.get("sell_odd_lot_exempt", True)),
+            )
+            for sym, item in raw.items()
+        }
+        return cls(
+            overrides=overrides,
+            version=str(payload.get("version", CN_STOCK_PRICE_LIMIT_TABLE_VERSION)),
+        )

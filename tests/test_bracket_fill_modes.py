@@ -999,7 +999,6 @@ def _run_futures_script(
                 symbol=_FUT, asset_type="FUTURES", multiplier=10.0, margin_ratio=0.1
             )
         ],
-        china_futures=aq.ChinaFuturesConfig(),
     )
     return aq.run_backtest(
         data={_FUT: _daily(prices or _HOLD)},
@@ -1604,7 +1603,6 @@ def _run_futures_ohlc(script: Dict[int, List[Any]], frame: pd.DataFrame) -> Any:
                 symbol=_FUT, asset_type="FUTURES", multiplier=10.0, margin_ratio=0.1
             )
         ],
-        china_futures=aq.ChinaFuturesConfig(),
     )
     return aq.run_backtest(
         data={_FUT: frame},

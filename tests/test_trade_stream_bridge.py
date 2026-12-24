@@ -11,7 +11,6 @@ import pandas as pd
 from akquant import (
     BacktestConfig,
     Bar,
-    ChinaFuturesConfig,
     InstrumentConfig,
     Strategy,
     StrategyConfig,
@@ -331,7 +330,6 @@ def _run_close_variant_events(
                 margin_ratio=0.1,
             )
         ],
-        china_futures=ChinaFuturesConfig(),
     )
     run_backtest(
         strategy=_ExplicitCloseStrategy,

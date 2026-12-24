@@ -17,7 +17,6 @@ from akquant import (
     AssetType,
     BacktestConfig,
     Bar,
-    ChinaFuturesConfig,
     Instrument,
     InstrumentConfig,
     PreTradeOrder,
@@ -66,7 +65,6 @@ def _futures_config() -> BacktestConfig:
                 symbol=FUT, asset_type="FUTURES", multiplier=10.0, margin_ratio=0.1
             )
         ],
-        china_futures=ChinaFuturesConfig(),
     )
 
 

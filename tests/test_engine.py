@@ -4454,10 +4454,7 @@ def test_run_backtest_china_futures_validation_prefix_override() -> None:
                 tick_size=0.2,
             )
         ],
-        china_futures=akquant.ChinaFuturesConfig(
-            enforce_lot_size=True,
-            enforce_tick_size=True,
-        ),
+        market_rules=akquant.MarketRulesConfig(rule_tables=(akquant.CNFuturesRules(),)),
     )
     result_reject = akquant.run_backtest(
         data=bars,
@@ -4483,15 +4480,17 @@ def test_run_backtest_china_futures_validation_prefix_override() -> None:
                 tick_size=0.2,
             )
         ],
-        china_futures=akquant.ChinaFuturesConfig(
-            enforce_lot_size=True,
-            enforce_tick_size=True,
-            validation_by_symbol_prefix=[
-                akquant.ChinaFuturesValidationConfig(
-                    symbol_prefix="RB",
-                    enforce_lot_size=False,
-                )
-            ],
+        market_rules=akquant.MarketRulesConfig(
+            rule_tables=(
+                akquant.CNFuturesRules(
+                    validation_by_symbol_prefix=(
+                        akquant.FuturesValidationRule(
+                            symbol_prefix="RB",
+                            enforce_lot_size=False,
+                        ),
+                    ),
+                ),
+            )
         ),
     )
     result_accept = akquant.run_backtest(
@@ -4532,16 +4531,20 @@ def test_run_backtest_china_futures_instrument_template_multiplier() -> None:
             stamp_tax_rate=0.0,
             transfer_fee_rate=0.0,
         ),
-        china_futures=akquant.ChinaFuturesConfig(
-            instrument_templates_by_symbol_prefix=[
-                akquant.ChinaFuturesInstrumentTemplateConfig(
-                    symbol_prefix="RB",
-                    multiplier=10.0,
-                    margin_ratio=0.1,
-                    tick_size=0.2,
-                    lot_size=1.0,
-                )
-            ],
+        market_rules=akquant.MarketRulesConfig(
+            rule_tables=(
+                akquant.CNFuturesRules(
+                    instrument_templates_by_symbol_prefix=(
+                        akquant.FuturesInstrumentTemplate(
+                            symbol_prefix="RB",
+                            multiplier=10.0,
+                            margin_ratio=0.1,
+                            tick_size=0.2,
+                            lot_size=1.0,
+                        ),
+                    ),
+                ),
+            )
         ),
     )
     result = akquant.run_backtest(
@@ -4585,16 +4588,20 @@ def test_run_backtest_instrument_lot_size_explicit_one_overrides_template() -> N
                 lot_size=1,
             )
         ],
-        china_futures=akquant.ChinaFuturesConfig(
-            instrument_templates_by_symbol_prefix=[
-                akquant.ChinaFuturesInstrumentTemplateConfig(
-                    symbol_prefix="RB",
-                    multiplier=10.0,
-                    margin_ratio=0.1,
-                    tick_size=0.2,
-                    lot_size=5.0,
-                )
-            ],
+        market_rules=akquant.MarketRulesConfig(
+            rule_tables=(
+                akquant.CNFuturesRules(
+                    instrument_templates_by_symbol_prefix=(
+                        akquant.FuturesInstrumentTemplate(
+                            symbol_prefix="RB",
+                            multiplier=10.0,
+                            margin_ratio=0.1,
+                            tick_size=0.2,
+                            lot_size=5.0,
+                        ),
+                    ),
+                ),
+            )
         ),
     )
     result = akquant.run_backtest(
@@ -4636,16 +4643,20 @@ def test_run_backtest_china_futures_template_commission_prefix() -> None:
             stamp_tax_rate=0.0,
             transfer_fee_rate=0.0,
         ),
-        china_futures=akquant.ChinaFuturesConfig(
-            instrument_templates_by_symbol_prefix=[
-                akquant.ChinaFuturesInstrumentTemplateConfig(
-                    symbol_prefix="RB",
-                    multiplier=10.0,
-                    margin_ratio=0.1,
-                    tick_size=0.2,
-                    lot_size=1.0,
-                )
-            ],
+        market_rules=akquant.MarketRulesConfig(
+            rule_tables=(
+                akquant.CNFuturesRules(
+                    instrument_templates_by_symbol_prefix=(
+                        akquant.FuturesInstrumentTemplate(
+                            symbol_prefix="RB",
+                            multiplier=10.0,
+                            margin_ratio=0.1,
+                            tick_size=0.2,
+                            lot_size=1.0,
+                        ),
+                    ),
+                ),
+            )
         ),
     )
     high_fee_config = akquant.BacktestConfig(
@@ -4656,17 +4667,21 @@ def test_run_backtest_china_futures_template_commission_prefix() -> None:
             stamp_tax_rate=0.0,
             transfer_fee_rate=0.0,
         ),
-        china_futures=akquant.ChinaFuturesConfig(
-            instrument_templates_by_symbol_prefix=[
-                akquant.ChinaFuturesInstrumentTemplateConfig(
-                    symbol_prefix="RB",
-                    multiplier=10.0,
-                    margin_ratio=0.1,
-                    tick_size=0.2,
-                    lot_size=1.0,
-                    commission_rate=0.001,
-                )
-            ],
+        market_rules=akquant.MarketRulesConfig(
+            rule_tables=(
+                akquant.CNFuturesRules(
+                    instrument_templates_by_symbol_prefix=(
+                        akquant.FuturesInstrumentTemplate(
+                            symbol_prefix="RB",
+                            multiplier=10.0,
+                            margin_ratio=0.1,
+                            tick_size=0.2,
+                            lot_size=1.0,
+                            commission_rate=0.001,
+                        ),
+                    ),
+                ),
+            )
         ),
     )
     result_base = akquant.run_backtest(
@@ -4706,17 +4721,21 @@ def test_run_backtest_china_futures_rejects_duplicate_template_prefix() -> None:
             show_progress=False,
             config=akquant.BacktestConfig(
                 strategy_config=akquant.StrategyConfig(),
-                china_futures=akquant.ChinaFuturesConfig(
-                    instrument_templates_by_symbol_prefix=[
-                        akquant.ChinaFuturesInstrumentTemplateConfig(
-                            symbol_prefix="RB",
-                            multiplier=10.0,
+                market_rules=akquant.MarketRulesConfig(
+                    rule_tables=(
+                        akquant.CNFuturesRules(
+                            instrument_templates_by_symbol_prefix=(
+                                akquant.FuturesInstrumentTemplate(
+                                    symbol_prefix="RB",
+                                    multiplier=10.0,
+                                ),
+                                akquant.FuturesInstrumentTemplate(
+                                    symbol_prefix="rb",
+                                    multiplier=20.0,
+                                ),
+                            )
                         ),
-                        akquant.ChinaFuturesInstrumentTemplateConfig(
-                            symbol_prefix="rb",
-                            multiplier=20.0,
-                        ),
-                    ]
+                    )
                 ),
             ),
         )
@@ -4733,13 +4752,17 @@ def test_run_backtest_china_futures_rejects_negative_template_multiplier() -> No
             show_progress=False,
             config=akquant.BacktestConfig(
                 strategy_config=akquant.StrategyConfig(),
-                china_futures=akquant.ChinaFuturesConfig(
-                    instrument_templates_by_symbol_prefix=[
-                        akquant.ChinaFuturesInstrumentTemplateConfig(
-                            symbol_prefix="RB",
-                            multiplier=-1.0,
-                        )
-                    ]
+                market_rules=akquant.MarketRulesConfig(
+                    rule_tables=(
+                        akquant.CNFuturesRules(
+                            instrument_templates_by_symbol_prefix=(
+                                akquant.FuturesInstrumentTemplate(
+                                    symbol_prefix="RB",
+                                    multiplier=-1.0,
+                                ),
+                            )
+                        ),
+                    )
                 ),
             ),
         )
@@ -4868,31 +4891,11 @@ def test_china_options_config_rejects_duplicate_prefix() -> None:
 
 
 def test_china_futures_validation_config_requires_at_least_one_switch() -> None:
-    """Validation config should fail if both switches are omitted."""
+    """Validation rule should fail if both switches are omitted."""
     with pytest.raises(
         ValueError, match="must set enforce_tick_size or enforce_lot_size"
     ):
-        akquant.ChinaFuturesValidationConfig(symbol_prefix="RB")
-
-
-def test_china_futures_session_profile_removed_gives_migration_error() -> None:
-    """session_profile 已删除，任何取值都给出带 sessions= 的迁移报错."""
-    with pytest.raises(TypeError, match="sessions="):
-        akquant.ChinaFuturesConfig(
-            session_profile="CN_FUTURES_UNKNOWN"  # type: ignore[call-arg]
-        )
-
-
-def test_china_futures_session_profile_error_keeps_cffex_preset_name() -> None:
-    """迁移报错带上原 session_profile 的模板名，便于直接改用 sessions=."""
-    with pytest.raises(TypeError, match="CN_FUTURES_CFFEX_STOCK_INDEX_DAY"):
-        akquant.ChinaFuturesConfig(
-            session_profile="CN_FUTURES_CFFEX_STOCK_INDEX_DAY"  # type: ignore[call-arg]
-        )
-    with pytest.raises(TypeError, match="CN_FUTURES_CFFEX_BOND_DAY"):
-        akquant.ChinaFuturesConfig(
-            session_profile="CN_FUTURES_CFFEX_BOND_DAY"  # type: ignore[call-arg]
-        )
+        akquant.FuturesValidationRule(symbol_prefix="RB")
 
 
 def test_run_grid_search_parallel_accepts_fill_policy() -> None:
@@ -5266,9 +5269,8 @@ def test_run_backtest_futures_validation_rejection_bridges_rust_warning(
                         tick_size=0.2,
                     )
                 ],
-                china_futures=akquant.ChinaFuturesConfig(
-                    enforce_lot_size=True,
-                    enforce_tick_size=True,
+                market_rules=akquant.MarketRulesConfig(
+                    rule_tables=(akquant.CNFuturesRules(),)
                 ),
             ),
         )

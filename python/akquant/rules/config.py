@@ -260,7 +260,7 @@ class MarketRulesConfig:
         if rule_tables is None:
             raw_tables = payload.get("rule_tables") or ()
             if raw_tables:
-                from .tables import rule_table_from_dict  # type: ignore[attr-defined]
+                from .tables import rule_table_from_dict
 
                 rule_tables = tuple(rule_table_from_dict(item) for item in raw_tables)
             else:

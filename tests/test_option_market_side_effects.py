@@ -66,7 +66,7 @@ def _option_conf() -> akquant.InstrumentConfig:
 
 def _future_fee(
     instruments: list[akquant.InstrumentConfig],
-    china_futures: Any = None,
+    market_rules: Any = None,
     **strategy_kwargs: Any,
 ) -> float:
     data = {FUT: _bars(FUT, 4000.0)}
@@ -77,7 +77,7 @@ def _future_fee(
             initial_cash=10_000_000.0, **strategy_kwargs
         ),
         instruments_config=instruments,
-        china_futures=china_futures,
+        market_rules=market_rules,
     )
     result = akquant.run_backtest(
         data=data,
@@ -102,18 +102,22 @@ def test_futures_fee_unchanged_when_option_instrument_added() -> None:
 
 def test_futures_per_instrument_override_beats_global_and_prefix_rule() -> None:
     """按品种覆盖(InstrumentConfig.commission_rate)同时压过全局费率和前缀规则."""
-    china_futures = akquant.ChinaFuturesConfig(
-        fee_by_symbol_prefix=[
-            akquant.ChinaFuturesFeeConfig(symbol_prefix="RB", commission_rate=0.0005)
-        ],
+    market_rules = akquant.MarketRulesConfig(
+        rule_tables=(
+            akquant.CNFuturesRules(
+                fee_by_symbol_prefix=(
+                    akquant.FuturesFeeRule(symbol_prefix="RB", commission_rate=0.0005),
+                ),
+            ),
+        )
     )
     # 基线: 不设按品种覆盖时, 前缀规则生效 (40000 × 0.0005 = 20)
     assert _future_fee(
-        [_future_conf()], china_futures=china_futures, commission_rate=0.001
+        [_future_conf()], market_rules=market_rules, commission_rate=0.001
     ) == pytest.approx(20.0)
     # 按品种覆盖: 40000 × 0.0002 = 8
     assert _future_fee(
         [_future_conf(commission_rate=0.0002)],
-        china_futures=china_futures,
+        market_rules=market_rules,
         commission_rate=0.001,
     ) == pytest.approx(8.0)

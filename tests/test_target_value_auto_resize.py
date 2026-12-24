@@ -321,7 +321,6 @@ def _run_futures(action: Action) -> Any:
                 margin_ratio=0.1,
             )
         ],
-        china_futures=aq.ChinaFuturesConfig(),
     )
     return aq.run_backtest(
         data={_FUT: _daily([10.0] * 4)},
@@ -381,7 +380,6 @@ def test_futures_rebalance_at_target_weight_places_no_order() -> None:
                 margin_ratio=0.1,
             )
         ],
-        china_futures=aq.ChinaFuturesConfig(),
     )
     result = aq.run_backtest(
         data={_FUT: _daily([10.0] * 5)},
@@ -430,7 +428,6 @@ def test_futures_rebalance_tolerance_compares_notional_value() -> None:
                 margin_ratio=0.1,
             )
         ],
-        china_futures=aq.ChinaFuturesConfig(),
     )
     result = aq.run_backtest(
         data={_FUT: _daily([10.0, 10.0, 10.4, 10.4, 10.4, 10.4])},

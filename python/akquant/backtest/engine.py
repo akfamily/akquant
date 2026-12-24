@@ -45,8 +45,6 @@ from ..akquant import (
 from ..analyzer_plugin import AnalyzerManager, AnalyzerPlugin
 from ..config import (
     BacktestConfig,
-    ChinaFuturesConfig,
-    ChinaFuturesInstrumentTemplateConfig,
     ChinaOptionsConfig,
     ChinaStockConfig,
     RiskConfig,
@@ -74,7 +72,9 @@ from ..pre_trade import PreTradeCheck, validate_pre_trade_checks
 from ..risk import apply_risk_config
 from ..rules import (
     BrokerProfile,
+    CNFuturesRules,
     MarketRulesConfig,
+    find_rule_table,
     resolve_broker_profile,
 )
 from ..rules.market import resolve_board, resolve_market
@@ -3500,18 +3500,18 @@ def _apply_option_market_rules(
 def _apply_futures_global_fee_policy(
     engine: Any,
     *,
-    china_futures_config: Optional[ChinaFuturesConfig],
+    futures_rules: Optional[CNFuturesRules],
     has_futures_instruments: bool,
     commission_policy: CommissionPolicy,
     logger: logging.Logger,
 ) -> None:
-    """ChinaMarket 下未配置 ``china_futures`` 时, 把全局费率下发到期货.
+    """ChinaMarket 下未配置 ``CNFuturesRules`` 时, 把全局费率下发到期货.
 
     市场模型与 T+1 解耦后, 期货默认也走 ChinaMarket(与股票/基金同一市场配置)。
-    ChinaMarket 的期货费率只支持按成交额百分比; 没有 ``ChinaFuturesConfig`` 时
+    ChinaMarket 的期货费率只支持按成交额百分比; 没有 ``CNFuturesRules`` 时
     用全局 ``commission_policy`` 的百分比费率, 否则沿用 ``FuturesConfig`` 缺省。
     """
-    if not has_futures_instruments or china_futures_config is not None:
+    if not has_futures_instruments or futures_rules is not None:
         return
     if commission_policy["type"] == "percent":
         engine.set_futures_fee_rules(float(commission_policy["value"]))
@@ -3520,7 +3520,7 @@ def _apply_futures_global_fee_policy(
             "ChinaMarket futures fees only support a percent rate; "
             "commission_policy type %r cannot be applied to futures, "
             "which fall back to the default futures rate. Configure "
-            "ChinaFuturesConfig.fee_by_symbol_prefix or "
+            "CNFuturesRules.fee_by_symbol_prefix or "
             "InstrumentConfig.commission_rate for futures explicitly.",
             commission_policy["type"],
         )
@@ -4775,6 +4775,7 @@ def run_backtest(
     checked_pre_trade_checks = validate_pre_trade_checks(pre_trade_checks)
     _reject_removed_run_args(kwargs, "run_backtest")
     resolved_market_rules = _resolve_market_rules_arg(market_rules, config)
+    futures_rules = find_rule_table(resolved_market_rules, CNFuturesRules)
     market_rule_resolver = MarketRulesResolver(resolved_market_rules)
     if resolved_market_rules.enforce_price_limit:
         explicit_pct_by_symbol: Dict[str, Optional[float]] = {}
@@ -5584,9 +5585,9 @@ def run_backtest(
         [
             tpl.symbol_prefix
             for tpl in (
-                (config.china_futures.instrument_templates_by_symbol_prefix or [])
-                if config is not None and config.china_futures is not None
-                else []
+                futures_rules.instrument_templates_by_symbol_prefix
+                if futures_rules is not None
+                else ()
             )
         ],
     )
@@ -6556,13 +6557,11 @@ def run_backtest(
         setattr(current_strategy, "_default_fill_policy", dict(default_fill_policy))
 
     # 4.1 市场规则配置
-    china_futures_config: Optional[ChinaFuturesConfig] = None
     china_options_config: Optional[ChinaOptionsConfig] = None
     has_futures_instruments = False
     has_options_instruments = False
     has_non_futures_instruments = False
     if config is not None:
-        china_futures_config = config.china_futures
         china_options_config = config.china_options
         if config.instruments_config:
             if isinstance(config.instruments_config, list):
@@ -6603,8 +6602,8 @@ def run_backtest(
             has_options_instruments = default_asset_name == "option"
     if (
         not has_futures_instruments
-        and china_futures_config
-        and china_futures_config.instrument_templates_by_symbol_prefix
+        and futures_rules is not None
+        and futures_rules.instrument_templates_by_symbol_prefix
     ):
         has_futures_instruments = True
 
@@ -6636,11 +6635,8 @@ def run_backtest(
             )
         else:
             engine.use_simple_market(commission_rate)
-    elif china_futures_config and has_futures_instruments:
-        if (
-            not china_futures_config.use_china_futures_market
-            or has_non_futures_instruments
-        ):
+    elif futures_rules and has_futures_instruments:
+        if not futures_rules.use_china_futures_market or has_non_futures_instruments:
             engine.use_china_market()
         else:
             engine.use_china_futures_market()
@@ -6709,7 +6705,7 @@ def run_backtest(
     if market_model_is_china:
         _apply_futures_global_fee_policy(
             engine,
-            china_futures_config=china_futures_config,
+            futures_rules=futures_rules,
             has_futures_instruments=has_futures_instruments,
             commission_policy=commission_policy,
             logger=logger,
@@ -6725,82 +6721,51 @@ def run_backtest(
             log_strategy_id=effective_strategy_id,
         )
 
-    if china_futures_config and has_futures_instruments:
-        template_validation_by_prefix: Dict[
-            str, Tuple[Optional[bool], Optional[bool]]
-        ] = {}
-        template_fee_by_prefix: Dict[str, float] = {}
-        if china_futures_config.instrument_templates_by_symbol_prefix:
-            for template in china_futures_config.instrument_templates_by_symbol_prefix:
-                prefix = template.symbol_prefix.strip().upper()
-                if not prefix:
-                    continue
-                if template.commission_rate is not None:
-                    template_fee_by_prefix[prefix] = float(template.commission_rate)
-                if (
-                    template.enforce_tick_size is not None
-                    or template.enforce_lot_size is not None
-                ):
-                    template_validation_by_prefix[prefix] = (
-                        template.enforce_tick_size,
-                        template.enforce_lot_size,
-                    )
-
+    if futures_rules is not None and has_futures_instruments:
         if hasattr(engine, "set_futures_validation_options"):
             cast(Any, engine).set_futures_validation_options(
-                bool(china_futures_config.enforce_tick_size),
-                bool(china_futures_config.enforce_lot_size),
+                bool(
+                    resolved_market_rules.enforce_tick_size
+                    and futures_rules.enforce_tick_size
+                ),
+                bool(
+                    resolved_market_rules.enforce_lot_size
+                    and futures_rules.enforce_lot_size
+                ),
             )
         else:
             logger.warning(
                 "set_futures_validation_options is not available "
                 "in current engine binary"
             )
-        merged_validation_by_prefix = dict(template_validation_by_prefix)
-        if china_futures_config.validation_by_symbol_prefix:
-            for validation_rule in china_futures_config.validation_by_symbol_prefix:
-                prefix = validation_rule.symbol_prefix.strip().upper()
-                if not prefix:
-                    continue
-                merged_validation_by_prefix[prefix] = (
-                    validation_rule.enforce_tick_size,
-                    validation_rule.enforce_lot_size,
+        for (
+            prefix,
+            (tick_opt, lot_opt),
+        ) in futures_rules.validation_rules_by_prefix().items():
+            if hasattr(engine, "set_futures_validation_options_by_prefix"):
+                cast(Any, engine).set_futures_validation_options_by_prefix(
+                    prefix, tick_opt, lot_opt
                 )
-        if merged_validation_by_prefix:
-            for prefix, (tick_opt, lot_opt) in merged_validation_by_prefix.items():
-                if hasattr(engine, "set_futures_validation_options_by_prefix"):
-                    cast(Any, engine).set_futures_validation_options_by_prefix(
-                        prefix,
-                        tick_opt,
-                        lot_opt,
-                    )
-                else:
-                    logger.warning(
-                        "set_futures_validation_options_by_prefix is not available "
-                        "in current engine binary"
-                    )
-                    break
-
-        merged_fee_by_prefix = dict(template_fee_by_prefix)
-        if china_futures_config.fee_by_symbol_prefix:
-            for fee_rule in china_futures_config.fee_by_symbol_prefix:
-                prefix = fee_rule.symbol_prefix.strip().upper()
-                if not prefix:
-                    continue
-                merged_fee_by_prefix[prefix] = float(fee_rule.commission_rate)
-        if merged_fee_by_prefix:
-            for prefix, commission_rate_value in merged_fee_by_prefix.items():
-                if hasattr(engine, "set_futures_fee_rules_by_prefix"):
-                    cast(Any, engine).set_futures_fee_rules_by_prefix(
-                        prefix,
-                        commission_rate_value,
-                    )
-                else:
-                    logger.warning(
-                        "set_futures_fee_rules_by_prefix is not available "
-                        "in current engine binary"
-                    )
-                    break
+            else:
+                logger.warning(
+                    "set_futures_validation_options_by_prefix is not available "
+                    "in current engine binary"
+                )
+                break
+        for (
+            prefix,
+            commission_rate_value,
+        ) in futures_rules.fee_rules_by_prefix().items():
+            if hasattr(engine, "set_futures_fee_rules_by_prefix"):
+                cast(Any, engine).set_futures_fee_rules_by_prefix(
+                    prefix, commission_rate_value
+                )
+            else:
+                logger.warning(
+                    "set_futures_fee_rules_by_prefix is not available "
+                    "in current engine binary"
+                )
+                break
 
     # Apply Risk Config
 
@@ -6954,26 +6919,6 @@ def run_backtest(
             raise ValueError(f"Unsupported settlement_type: {val}")
         raise TypeError("settlement_type must be SettlementType or str")
 
-    def _match_futures_template(
-        symbol: str,
-    ) -> Optional[ChinaFuturesInstrumentTemplateConfig]:
-        if (
-            china_futures_config is None
-            or not china_futures_config.instrument_templates_by_symbol_prefix
-        ):
-            return None
-        symbol_upper = symbol.upper()
-        best_template: Optional[ChinaFuturesInstrumentTemplateConfig] = None
-        best_len = 0
-        for tpl in china_futures_config.instrument_templates_by_symbol_prefix:
-            prefix = tpl.symbol_prefix.strip().upper()
-            if not prefix:
-                continue
-            if symbol_upper.startswith(prefix) and len(prefix) > best_len:
-                best_template = tpl
-                best_len = len(prefix)
-        return best_template
-
     instrument_snapshots: Dict[str, InstrumentSnapshot] = {}
     instrument_specs: Dict[str, InstrumentSpec] = {}
     # 规则表按首个交易日查生效规则: 优先显式 start_time, 否则已加载数据最早时间戳
@@ -7088,14 +7033,31 @@ def run_backtest(
                 settlement_type=default_settlement_type,
                 settlement_price=default_settlement_price,
             )
+            futures_match = (
+                futures_rules.match_template(sym) if futures_rules is not None else None
+            )
             spec = resolver.resolve(
                 sym,
-                default_asset_type,
-                tick_size=default_tick_size,
+                "FUTURES" if futures_match is not None else default_asset_type,
+                tick_size=(
+                    UNSET
+                    if futures_match is not None and futures_match.tick_size is not None
+                    else default_tick_size
+                ),
                 default_lot_size=fallback_lot_size,
                 default_lot_source=fallback_lot_source,
-                multiplier=default_multiplier,
-                margin_ratio=default_margin_ratio,
+                multiplier=(
+                    UNSET
+                    if futures_match is not None
+                    and futures_match.multiplier is not None
+                    else default_multiplier
+                ),
+                margin_ratio=(
+                    UNSET
+                    if futures_match is not None
+                    and futures_match.margin_ratio is not None
+                    else default_margin_ratio
+                ),
                 trading_date=run_trading_date,
                 contract_source=RuleSource.FRAMEWORK_DEFAULT.value,
                 **option_overrides,
@@ -7499,6 +7461,7 @@ def run_from_checkpoint(
     on_event: Optional[Callable[[BacktestStreamEvent], None]] = None,
     indicator_recorder: Optional[IndicatorSink] = None,
     config: Optional[BacktestConfig] = None,
+    market_rules: Optional[MarketRulesConfig] = None,
     sessions: Optional[SessionsArg] = None,
     trading_calendar: Optional[Iterable[Any]] = None,
     run_info: Optional[Mapping[str, Any]] = None,
@@ -7537,6 +7500,8 @@ def run_from_checkpoint(
         或存档来自 ``simulate_ticks=True`` 的回测时报 ``ValueError``
     :param pre_trade_checks: 下单前检查，与 ``run_backtest`` 同义。存档里不保存：
         续跑时需重新传入，不传则续跑段没有检查
+    :param market_rules: 运行级市场规则配置 ``MarketRulesConfig``；不传时沿用
+        ``config.market_rules``，其次存档里的已解析配置
     :param board_rules: 已删除，传非 ``None`` 抛 ``TypeError``；请改用
         ``market_rules=MarketRulesConfig(state_provider=...,
         rule_tables=[CNStockRules()])``
@@ -7556,9 +7521,11 @@ def run_from_checkpoint(
             "run_from_checkpoint.board_rules 已删除："
             + _REMOVED_RUN_ARGS["board_rules"]
         )
+    _reject_removed_run_args(kwargs, "run_from_checkpoint")
     frozen_run_info = freeze_run_info(run_info)
     checked_pre_trade_checks = validate_pre_trade_checks(pre_trade_checks)
-    resume_board_rule_resolver = MarketRulesResolver(MarketRulesConfig())
+    resume_market_rules = _resolve_market_rules_arg(market_rules, config)
+    resume_market_rule_resolver = MarketRulesResolver(resume_market_rules)
 
     logger = get_logger("backtest")
     if not has_configured_handler(logger.name, namespace_only=True):
@@ -8816,7 +8783,7 @@ def run_from_checkpoint(
                     else None
                 ),
                 sell_odd_lot_exempt=_sell_odd_lot_exempt_for(
-                    resume_board_rule_resolver, sym
+                    resume_market_rule_resolver, sym
                 ),
             )
             logger.info(
@@ -9043,7 +9010,7 @@ def run_from_checkpoint(
             ),
             static_attrs=dict(static_attrs),
             sell_odd_lot_exempt=_sell_odd_lot_exempt_for(
-                resume_board_rule_resolver, sym
+                resume_market_rule_resolver, sym
             ),
         )
         logger.info(f"Re-registered configured instrument for checkpoint resume: {sym}")
@@ -9052,9 +9019,9 @@ def run_from_checkpoint(
     merged_instrument_snapshots.update(warm_start_instrument_snapshots)
     for current_strategy in all_strategy_instances:
         current_strategy._set_instrument_snapshots(merged_instrument_snapshots)
-        current_strategy._board_rules_resolver = resume_board_rule_resolver
-        current_strategy._market_rules_resolver = resume_board_rule_resolver
-        current_strategy._market_rules_config = MarketRulesConfig()
+        current_strategy._board_rules_resolver = resume_market_rule_resolver
+        current_strategy._market_rules_resolver = resume_market_rule_resolver
+        current_strategy._market_rules_config = resume_market_rules
 
     # 2.6 Re-configure Market Model
     # Engine restoration might lose market model config if not in State.
@@ -9129,7 +9096,7 @@ def run_from_checkpoint(
     # _apply_option_market_rules 选 China/Simple。必须在 set_stock_fee_policy 之前,
     # use_china_market() 会重置股票费率。
     china_options_config = config.china_options if config is not None else None
-    china_futures_config = config.china_futures if config is not None else None
+    resume_futures_rules = find_rule_table(resume_market_rules, CNFuturesRules)
     # 判定来源: 本段 instruments_config + 合约快照(第一段登记、从 checkpoint 恢复的
     # existing_instrument_snapshots, 以及本段新建的 warm_start_instrument_snapshots,
     # 含 instruments= 预构建合约)。二者在上方 2.5 节已构建完成。快照 asset_type 为
@@ -9152,6 +9119,9 @@ def run_from_checkpoint(
     has_futures_instruments = (
         "FUTURES" in snapshot_asset_types or "futures" in configured_asset_names
     )
+    has_non_futures_instruments = any(
+        asset and asset != "FUTURES" for asset in snapshot_asset_types
+    ) or any(name != "futures" for name in configured_asset_names)
     has_simple_only_instruments = any(
         asset in {"CRYPTO", "FOREX"} for asset in snapshot_asset_types
     )
@@ -9169,9 +9139,16 @@ def run_from_checkpoint(
                 else 0.0
             )
             engine.use_simple_market(commission)
-    elif has_options_instruments and not (
-        china_futures_config and has_futures_instruments
-    ):
+    elif resume_futures_rules and has_futures_instruments:
+        if (
+            not resume_futures_rules.use_china_futures_market
+            or has_non_futures_instruments
+        ):
+            engine.use_china_market()
+        else:
+            engine.use_china_futures_market()
+        market_model_is_china = True
+    elif has_options_instruments:
         market_model_is_china = _apply_option_market_rules(
             engine,
             china_options_config=china_options_config,
@@ -9228,18 +9205,18 @@ def run_from_checkpoint(
     if resume_zero_volume_orders == "keep_intraday":
         cast(Any, engine).set_keep_orders_on_zero_volume(True)
     # 股票/基金撮合开关(tick 校验、涨跌停拦截、滑点边界)引擎状态不保留, 续跑须重新
-    # 下发: 本次传入的 config.market_rules 优先, 否则沿用存档; Task 8 完整重写。
-    resume_market_rules: Optional[MarketRulesConfig] = None
-    if config is not None and config.market_rules is not None:
-        if not isinstance(config.market_rules, MarketRulesConfig):
-            raise TypeError("config.market_rules must be a MarketRulesConfig")
-        resume_market_rules = config.market_rules
-    elif isinstance(restored_backtest_config.get("market_rules"), dict):
+    # 下发: 本次传入的 market_rules / config.market_rules 优先, 否则沿用存档;
+    # Task 8 完整重写。
+    if (
+        market_rules is None
+        and (config is None or config.market_rules is None)
+        and isinstance(restored_backtest_config.get("market_rules"), dict)
+    ):
         resume_market_rules = MarketRulesConfig.from_policy_dict(
             restored_backtest_config["market_rules"]
         )
-    if resume_market_rules is None:
-        resume_market_rules = MarketRulesConfig()
+        resume_market_rule_resolver = MarketRulesResolver(resume_market_rules)
+    resume_futures_rules = find_rule_table(resume_market_rules, CNFuturesRules)
     _apply_market_rules_config(engine, resume_market_rules)
     _apply_fund_fee_rules(
         engine,
@@ -9251,11 +9228,57 @@ def run_from_checkpoint(
     if market_model_is_china:
         _apply_futures_global_fee_policy(
             engine,
-            china_futures_config=china_futures_config,
+            futures_rules=resume_futures_rules,
             has_futures_instruments=has_futures_instruments,
             commission_policy=resolved_commission_policy,
             logger=logger,
         )
+
+    if resume_futures_rules is not None and has_futures_instruments:
+        if hasattr(engine, "set_futures_validation_options"):
+            cast(Any, engine).set_futures_validation_options(
+                bool(
+                    resume_market_rules.enforce_tick_size
+                    and resume_futures_rules.enforce_tick_size
+                ),
+                bool(
+                    resume_market_rules.enforce_lot_size
+                    and resume_futures_rules.enforce_lot_size
+                ),
+            )
+        else:
+            logger.warning(
+                "set_futures_validation_options is not available "
+                "in current engine binary"
+            )
+        for (
+            prefix,
+            (tick_opt, lot_opt),
+        ) in resume_futures_rules.validation_rules_by_prefix().items():
+            if hasattr(engine, "set_futures_validation_options_by_prefix"):
+                cast(Any, engine).set_futures_validation_options_by_prefix(
+                    prefix, tick_opt, lot_opt
+                )
+            else:
+                logger.warning(
+                    "set_futures_validation_options_by_prefix is not available "
+                    "in current engine binary"
+                )
+                break
+        for (
+            prefix,
+            commission_rate_value,
+        ) in resume_futures_rules.fee_rules_by_prefix().items():
+            if hasattr(engine, "set_futures_fee_rules_by_prefix"):
+                cast(Any, engine).set_futures_fee_rules_by_prefix(
+                    prefix, commission_rate_value
+                )
+            else:
+                logger.warning(
+                    "set_futures_fee_rules_by_prefix is not available "
+                    "in current engine binary"
+                )
+                break
 
     if has_options_instruments:
         _apply_option_fee_rules(engine, china_options_config, logger)

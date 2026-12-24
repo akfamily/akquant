@@ -103,12 +103,16 @@ def test_futures_template_does_not_override_explicit_multiplier() -> None:
                 symbol="RB2401", asset_type="FUTURES", multiplier=1.0, margin_ratio=0.1
             )
         ],
-        china_futures=akquant.ChinaFuturesConfig(
-            instrument_templates_by_symbol_prefix=[
-                akquant.ChinaFuturesInstrumentTemplateConfig(
-                    symbol_prefix="RB", multiplier=10.0
-                )
-            ],
+        market_rules=akquant.MarketRulesConfig(
+            rule_tables=(
+                akquant.CNFuturesRules(
+                    instrument_templates_by_symbol_prefix=(
+                        akquant.FuturesInstrumentTemplate(
+                            symbol_prefix="RB", multiplier=10.0
+                        ),
+                    ),
+                ),
+            ),
         ),
     )
     akquant.run_backtest(
