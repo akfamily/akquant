@@ -240,7 +240,7 @@ def run_from_checkpoint(
 
 `run_info` 与 `run_backtest` 同义，但存档里不保存：续跑以本次传入的为准，不传则策略读到空映射，不会沿用存档前那次运行的值。
 
-`market_rules` / `broker_profile` 的优先级为：显式参数 > `config.market_rules` / `config.broker_profile` > checkpoint 存档里的已解析配置 > 规则表/默认。checkpoint schema 已升级到 v2（`CHECKPOINT_SCHEMA_VERSION = 2`），存档写入 `schema_version`、`instrument_specs`、`market_rules` 与 `broker_profile`；旧版本存档不兼容，读取时抛 `ValueError`，请用旧版本读取或重新运行生成。`save_checkpoint(engine, strategy, path, config=result)` 必须传 `config=result`（或含 `instrument_rules` 的 `resolved_config` 字典），否则抛 `ValueError`。
+`market_rules` / `broker_profile` 的优先级为：显式参数 > `config.market_rules` / `config.broker_profile` > checkpoint 存档里的已解析配置 > 规则表/默认。checkpoint schema 已升级到 v3（`CHECKPOINT_SCHEMA_VERSION = 3`），存档写入 `schema_version`、`instrument_specs`、`market_rules` 与 `broker_profile`，引擎状态字节带 `AKQS` 魔数与 u32 小端版本头；v2 及更早的旧版本存档不兼容，读取时抛 `ValueError`，请用旧版本读取或重新运行生成。`save_checkpoint(engine, strategy, path, config=result)` 必须传 `config=result`（或含 `instrument_rules` 的 `resolved_config` 字典），否则抛 `ValueError`。
 
 `pre_trade_checks`（[下单前检查](#pre-trade-checks)）与 `run_backtest` 同义，存档里同样不保存：续跑时需重新传入，不传则续跑段没有检查。
 
@@ -620,9 +620,9 @@ class InstrumentConfig:
 
 `InstrumentConfig` 是**纯覆盖对象**：所有可选字段缺省为 `UNSET`（`akquant.rules.UNSET`），构造期只校验显式传入的值；品种预设与框架默认值留到解析期由 `InstrumentRuleResolver` 展开（`product_preset` 记录展开前的预设名，不再有 `defaulted_fields`）。
 
-`sellable_after_days` 按品种声明买入后需等待的交易日数：`0` 为 T+0（当日可卖），`1` 为 T+1（下一交易日可卖），只允许这两个值；`FUTURES` / `OPTION` 设 `1` 会在构造 `InstrumentConfig` 时报 `ValueError`（设 `0` 允许），`STOCK` / `FUND` 支持 T+1。不设置（`None`）时沿用运行级默认（`run_backtest(default_sellable_after_days=...)` > 市场/资产类别默认：CN 市场（显式 `market="CN"`、`.SH`/`.SZ`/`.BJ` 后缀，或中国时区兜底） STOCK/FUND 为 T+1，HK/US/OTHER 与期货/期权为 T+0）。`market` 为可选市场归属（`"CN"` / `"HK"` / `"US"` / `"OTHER"`），优先级：显式 `market` > 代码后缀 > 时区兜底；它决定默认交易制度，不等同于交易所。`board` 为可选板块覆盖，取值 `"main"` / `"star"` / `"chinext"` / `"bse"` / `"fund"` / `"bond"` / `"other"`；不传时按 A 股代码前缀推断（如 `688`/`689` 为 `star`、`300`/`301` 为 `chinext`、`920` 与 4/8 开头 6 位代码为 `bse`、`600`/`601`/`603`/`605`/`000`/`001`/`002`/`003` 为 `main`）。`price_limit_pct` 为涨跌幅限制比例覆盖，取值 `[0, 1)`（如主板 `0.10`、科创板/创业板注册制后 `0.20`）；显式 `0` 表示关闭该品种涨跌停，不传时按首个交易日与板块查规则表；优先级为显式 `price_limit_pct` > 当日 `TradeState.price_limit_pct` > 生效日期板块规则表。`enforce_tick_size` / `enforce_lot_size` / `enforce_price_limit` 是品种级校验开关：第二期只有显式 `enforce_price_limit=False` 在涨跌停推导与缺列处理中生效，按品种关闭撮合校验需等第三期（运行级 `MarketRulesConfig.enforce_*` 与期货前缀 `FuturesValidationRule` 当前已生效）；全局开启时显式关闭品种级开关会在运行期打一条 warning。审计里的 `trading.validation` 记录解析后的目标值。`run_backtest` / `run_from_checkpoint` 解析后的规则写入 `resolved_config["instrument_rules"]`（按品种记录完整规格：`identity` / `contract` / `trading` / `cost` / `execution` / `sources` / `rule_ids` / `rule_version` / `explicit_switches`，见 [Runtime Config 指南](../advanced/runtime_config.md)），续跑默认沿用；策略侧可通过 `self.get_instrument(symbol).sellable_after_days` 读取。`SimpleMarket` 与 `ChinaMarket` 共用同一套冻结/解冻结算。
+`sellable_after_days` 按品种声明买入后需等待的交易日数：`0` 为 T+0（当日可卖），`1` 为 T+1（下一交易日可卖），只允许这两个值；`FUTURES` / `OPTION` 设 `1` 会在构造 `InstrumentConfig` 时报 `ValueError`（设 `0` 允许），`STOCK` / `FUND` 支持 T+1。不设置（`None`）时沿用运行级默认（`run_backtest(default_sellable_after_days=...)` > 市场/资产类别默认：CN 市场（显式 `market="CN"`、`.SH`/`.SZ`/`.BJ` 后缀，或中国时区兜底） STOCK/FUND 为 T+1，HK/US/OTHER 与期货/期权为 T+0）。`market` 为可选市场归属（`"CN"` / `"HK"` / `"US"` / `"OTHER"`），优先级：显式 `market` > 代码后缀 > 时区兜底；它决定默认交易制度，不等同于交易所。`board` 为可选板块覆盖，取值 `"main"` / `"star"` / `"chinext"` / `"bse"` / `"fund"` / `"bond"` / `"other"`；不传时按 A 股代码前缀推断（如 `688`/`689` 为 `star`、`300`/`301` 为 `chinext`、`920` 与 4/8 开头 6 位代码为 `bse`、`600`/`601`/`603`/`605`/`000`/`001`/`002`/`003` 为 `main`）。`price_limit_pct` 为涨跌幅限制比例覆盖，取值 `[0, 1)`（如主板 `0.10`、科创板/创业板注册制后 `0.20`）；显式 `0` 表示关闭该品种涨跌停，不传时按首个交易日与板块查规则表；优先级为显式 `price_limit_pct` > 当日 `TradeState.price_limit_pct` > 生效日期板块规则表。`enforce_tick_size` / `enforce_lot_size` / `enforce_price_limit` 是品种级校验开关，解析后写入 `trading.validation` 并随 `Instrument` 下发到撮合层（回测、续跑与实盘 paper 均按品种生效）；运行级 `MarketRulesConfig.enforce_*` 是上限，全局关闭时品种级开关不能单独打开。显式 `enforce_price_limit=False` 还会抑制涨跌停推导、缺列处理与撮合层拦截。期货校验开关优先级为：显式 `InstrumentConfig` > 期货模板 / 前缀 `FuturesValidationRule` > `CNFuturesRules.enforce_*` 表级默认 > `True`。`trading.validation.price_limit` 表示“该品种允许执行涨跌停拦截”：`price_limit_pct=None`（如无内置比例的基金）仍可按行情自带的 `limit_up` / `limit_down` 列拦截，只有显式或当日状态的 `price_limit_pct=0` 才关闭拦截。审计里的 `trading.validation` 记录解析后的有效开关。`run_backtest` / `run_from_checkpoint` 解析后的规则写入 `resolved_config["instrument_rules"]`（按品种记录完整规格：`identity` / `contract` / `trading` / `cost` / `execution` / `sources` / `rule_ids` / `rule_version` / `explicit_switches`，见 [Runtime Config 指南](../advanced/runtime_config.md)），续跑默认沿用；策略侧可通过 `self.get_instrument(symbol).sellable_after_days` 读取。`SimpleMarket` 与 `ChinaMarket` 共用同一套冻结/解冻结算。
 
-`commission_rate` / `min_commission` / `stamp_tax_rate` / `transfer_fee_rate` 在 `run_backtest` 与 `run_from_checkpoint` 中按标的覆盖市场费率（ChinaMarket 下股票/基金四项全部生效、期货只认 `commission_rate`；SimpleMarket 下四项对所有资产生效）。ChinaMarket 下期权按张计费不受这些字段影响；但显式 `use_china_market=False` 走 SimpleMarket 时，覆盖同样作用于期权。`slippage` 字段已接入撮合，优先级：订单级 `slippage=` > 品种级 `InstrumentConfig.slippage` > 策略级 `strategy_slippage` > 全局 `StrategyConfig.slippage`；`run_from_checkpoint` 续跑同样按此优先级生效。`run_from_checkpoint` 续跑段的规则优先级为：显式新配置（`market_rules` / `broker_profile` / `config`）> checkpoint 存档规则（`instrument_specs`、`market_rules`、`broker_profile`）> 规则表/默认；显式传入的新 `broker_profile` 会覆盖存档模板并重新解析全局费率/滑点/量限与品种成本，不重传配置时存档里的品种级费用覆盖与滑点仍会重新下发到引擎。期权按张费率（`CNOptionsRules`）、期货前缀模板/费率/校验（`CNFuturesRules`）与按品种费用 / 滑点覆盖都会随存档重新下发（交易时段 `sessions` / `trading_calendar` 同样随存档保存，续跑不传时沿用）。已知限制：若第二阶段调用完全不传 `instruments`，第一阶段仅由数据键重新登记的期权会被判定为 STOCK。checkpoint schema 为 v2，旧存档读取时抛 `ValueError`。
+`commission_rate` / `min_commission` / `stamp_tax_rate` / `transfer_fee_rate` 在 `run_backtest` 与 `run_from_checkpoint` 中按标的覆盖市场费率（ChinaMarket 下股票/基金四项全部生效、期货只认 `commission_rate`；SimpleMarket 下四项对所有资产生效）。ChinaMarket 下期权按张计费不受这些字段影响；但显式 `use_china_market=False` 走 SimpleMarket 时，覆盖同样作用于期权。`slippage` 字段已接入撮合，优先级：订单级 `slippage=` > 品种级 `InstrumentConfig.slippage` > 策略级 `strategy_slippage` > 全局 `StrategyConfig.slippage`；`run_from_checkpoint` 续跑同样按此优先级生效。`run_from_checkpoint` 续跑段的规则优先级为：显式新配置（`market_rules` / `broker_profile` / `config`）> checkpoint 存档规则（`instrument_specs`、`market_rules`、`broker_profile`）> 规则表/默认；显式传入的新 `broker_profile` 会覆盖存档模板并重新解析全局费率/滑点/量限与品种成本，不重传配置时存档里的品种级费用覆盖与滑点仍会重新下发到引擎。期权按张费率（`CNOptionsRules`）、期货前缀模板/费率/校验（`CNFuturesRules`）与按品种费用 / 滑点覆盖都会随存档重新下发（交易时段 `sessions` / `trading_calendar` 同样随存档保存，续跑不传时沿用）。已知限制：若第二阶段调用完全不传 `instruments`，第一阶段仅由数据键重新登记的期权会被判定为 STOCK。checkpoint schema 为 v3，旧存档（v2 及更早）读取时抛 `ValueError`，提示用旧版本读取或重新生成。
 
 常用枚举（均可在 `akquant` 顶层直接访问）：
 
@@ -907,7 +907,7 @@ config = BacktestConfig(
 )
 ```
 
-`enforce_tick_size` 缺省开启，非对齐委托价（如 `tick_size=0.01` 却传 `2.8314`）在回测撮合与实盘报单前都会被**拒单**而非静默取整——目的是让回测与实盘口径一致。需要自动对齐请用 `Strategy.round_to_tick()`，详见 [tick size 对齐指南](../advanced/tick_size_alignment.md)。第二期实际生效的关闭粒度：运行级 `MarketRulesConfig.enforce_*` 直接控制撮合；期货前缀 `FuturesValidationRule`（`CNFuturesRules.validation_by_symbol_prefix`）已下发到引擎；`InstrumentConfig.enforce_tick_size` / `enforce_lot_size` / `enforce_price_limit` 目前写入解析结果与审计（`trading.validation` 为解析后的目标值），其中显式 `enforce_price_limit=False` 在涨跌停推导与缺列处理中生效，按品种下发到撮合要等第三期；全局开启时显式关闭品种级开关会打一条 warning。
+`enforce_tick_size` 缺省开启，非对齐委托价（如 `tick_size=0.01` 却传 `2.8314`）在回测撮合与实盘报单前都会被**拒单**而非静默取整——目的是让回测与实盘口径一致。需要自动对齐请用 `Strategy.round_to_tick()`，详见 [tick size 对齐指南](../advanced/tick_size_alignment.md)。关闭粒度：运行级 `MarketRulesConfig.enforce_*` 是总开关与上限，全局关闭时品种级开关不能单独打开；期货前缀 `FuturesValidationRule`（`CNFuturesRules.validation_by_symbol_prefix`）与 `CNFuturesRules.enforce_*` 表级默认折入品种解析；`InstrumentConfig.enforce_tick_size` / `enforce_lot_size` / `enforce_price_limit` 解析后随 `Instrument` 下发到撮合层按品种生效（回测、续跑与实盘 paper 一致），全局开启时显式关闭该品种即不校验对应项。显式 `enforce_price_limit=False` 同时抑制涨跌停推导、缺列处理与撮合层拦截。
 
 `enforce_price_limit` 缺省开启。开启后，行情 DataFrame 里的 `limit_up` / `limit_down` 数值列（列名可配置）作为每根 bar 的涨跌停价；缺列时回测按前收盘价与涨跌停比例推导（见 [Runtime Config 指南](../advanced/runtime_config.md)），各来源都推不出比例时按 `price_limit_missing` 处理：
 
@@ -1715,8 +1715,6 @@ run_live(strategy_cls=MyStrategy, ..., state_store="state/my_strategy.json")
 *   `set_stock_fee_policy(type, value, stamp_tax, transfer_fee, min_commission)`: 设置股票佣金模式与费率。
 *   `set_futures_fee_rules(commission_rate)`: 设置期货费率。
 *   `set_futures_fee_rules_by_prefix(symbol_prefix, commission_rate)`: 设置期货品种前缀费率。
-*   `set_futures_validation_options(enforce_tick_size, enforce_lot_size)`: 设置期货撮合前校验开关。
-*   `set_futures_validation_options_by_prefix(symbol_prefix, enforce_tick_size, enforce_lot_size)`: 设置期货品种前缀校验开关。
 *   `set_fund_fee_rules(...)`: 设置基金费率。
 *   `set_option_fee_rules(commission_per_contract, exchange_fee_per_contract, clearing_fee_per_contract, exercise_fee_per_contract, sell_open_exempt)`: 设置期权费率（元/张）。
 *   `set_options_fee_rules_by_prefix(symbol_prefix, commission_per_contract, exchange_fee_per_contract, clearing_fee_per_contract, exercise_fee_per_contract, sell_open_exempt)`: 设置期权品种前缀费率。
@@ -1889,6 +1887,38 @@ run_live(
     而不是静默缺失某一侧通道。
 
 ## 4. 交易对象 (Trading Objects)
+
+### `akquant.Instrument`
+
+交易标的合约定义（回测底层与 `run_live(instruments=[...])` 使用；多数场景由 `InstrumentConfig` 解析生成）。
+
+```python
+Instrument(
+    symbol="600000.SH",
+    asset_type=AssetType.Stock,
+    multiplier=1.0,
+    margin_ratio=1.0,
+    tick_size=0.01,
+    lot_size=100,
+    ...
+    market=None,                 # "CN" / "HK" / "US" / "OTHER"
+    board=None,                  # "main" / "star" / "chinext" / "bse" / "fund" / "bond" / "other"
+    enforce_tick_size=None,      # None 表示 True
+    enforce_lot_size=None,       # None 表示 True
+    enforce_price_limit=None,    # None 表示 True
+)
+```
+
+只读属性：
+
+*   `board`：板块；构造时去除首尾空白并转小写，空串视为 `None`。
+*   `enforce_tick_size` / `enforce_lot_size` / `enforce_price_limit`：撮合层实际读取的品种级校验开关（默认均为 `True`）；构造参数传 `None` 等同 `True`，显式 `False` 表示关闭该品种对应校验（仍受运行级 `MarketRulesConfig.enforce_*` 上限约束）。
+*   其余常用只读属性：`symbol` / `asset_type` / `multiplier` / `margin_ratio` / `tick_size` / `lot_size` / `min_quantity` / `quantity_step` / `sellable_after_days` / `sellable_after_days_explicit` / `market`。
+
+方法：
+
+*   `with_sellable_after_days(sellable_after_days) -> Instrument`：返回带已解析 T+N 规则的副本（不修改原对象，仅股票/基金生效）。
+*   `with_validation_flags(tick_size, lot_size, price_limit, board) -> Instrument`：返回带已解析校验开关与板块的副本（不修改原对象）；`board` 可传 `None`，与构造函数同样归一化，空白视为 `None`。
 
 ### `akquant.Order`
 

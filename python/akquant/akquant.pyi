@@ -1580,6 +1580,10 @@ class Instrument:
     :ivar multiplier: 合约乘数
     :ivar margin_ratio: 保证金比率
     :ivar tick_size: 最小变动价位
+    :ivar board: 板块
+    :ivar enforce_tick_size: 是否执行最小变动价位校验
+    :ivar enforce_lot_size: 是否执行最小交易单位校验
+    :ivar enforce_price_limit: 是否执行涨跌停校验
     """
 
     asset_type: akquant.AssetType

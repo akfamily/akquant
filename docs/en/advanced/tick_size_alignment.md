@@ -62,11 +62,11 @@ or set `InstrumentConfig.price_limit_pct` explicitly to model convertible-bond l
 
 ## Disabling validation
 
-Tick validation is on by default; the master switch is `MarketRulesConfig.enforce_tick_size`. Setting it to `False` disables validation globally. Granularity actually enforced today:
+Tick validation is on by default; the master switch is `MarketRulesConfig.enforce_tick_size`. Setting it to `False` disables validation globally. Granularity:
 
-- Run-level `MarketRulesConfig.enforce_tick_size=False`: immediately disables tick validation for stocks/funds and futures;
-- Futures prefix rule `FuturesValidationRule(enforce_tick_size=False)` (`CNFuturesRules.validation_by_symbol_prefix`): already dispatched to the engine and disables validation per product prefix (`CNFuturesRules.enforce_tick_size` is bounded by the master switch too);
-- Per-instrument `InstrumentConfig.enforce_tick_size=False`: in phase 2 it only populates the resolved spec and audit (`trading.validation` holds resolved target values); dispatching it per instrument into matching waits for phase 3. Explicitly disabling it while the global switch is on logs a runtime warning saying so. The same applies to per-instrument `enforce_lot_size` / `enforce_price_limit`; explicit `enforce_price_limit=False` already takes effect in price-limit derivation and missing-column handling (see the [Runtime Config Guide](runtime_config.md)).
+- Run-level `MarketRulesConfig.enforce_tick_size=False`: immediately disables tick validation for every instrument; per-instrument switches cannot turn it back on;
+- Futures prefix rule `FuturesValidationRule(enforce_tick_size=False)` (`CNFuturesRules.validation_by_symbol_prefix`): disables validation per product prefix (`CNFuturesRules.enforce_tick_size` is a table-level default, bounded by the master switch too);
+- Per-instrument `InstrumentConfig.enforce_tick_size=False` (or a prebuilt `Instrument(enforce_tick_size=False)`): written onto the `Instrument` and enforced per instrument in the matching layer for backtests, checkpoint resume and live paper matching; with the global switch on, disabling it for an instrument skips tick validation for that instrument. The same applies to per-instrument `enforce_lot_size` / `enforce_price_limit`; explicit `enforce_price_limit=False` also suppresses price-limit derivation and missing-column handling (see the [Runtime Config Guide](runtime_config.md)).
 
 ```python
 from akquant import BacktestConfig, MarketRulesConfig, StrategyConfig
@@ -93,4 +93,4 @@ market_rules = MarketRulesConfig(
 )
 ```
 
-Not recommended: the broker or exchange will reject the order later, where it is more expensive to diagnose.
+Not recommended: the broker or exchange will reject the order later, where it is more expensive to diagnose. Local paper / replay matching reads the per-instrument switches described above; the broker-side gateway check `_validate_price_tick` still has no separate off switch and only skips when the instrument is unregistered or `tick_size <= 0`.

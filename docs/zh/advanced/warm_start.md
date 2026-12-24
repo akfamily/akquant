@@ -32,7 +32,7 @@ print(f"Snapshot saved to {checkpoint_file}")
 
 使用 `run_from_checkpoint` 函数从快照恢复，并传入第二阶段的数据。
 
-**注意**：快照保存动态状态（Portfolio, Orders, Strategy Attributes）与已解析的配置（`instrument_specs`、`market_rules`、`broker_profile`、费率与风控配置），续跑时按“显式新配置 > 存档配置 > 默认”恢复合并；`MarketModel` 对象本身不随存档保存（费率等已解析配置从 `resolved_config` 恢复），`pre_trade_checks`、策略运行期参数等仍需在 `run_from_checkpoint` 重新传入。
+**注意**：快照保存动态状态（Portfolio, Orders, Strategy Attributes）与已解析的配置（`instrument_specs`、`market_rules`、`broker_profile`、费率与风控配置），续跑时按“显式新配置 > 存档配置 > 默认”恢复合并；`MarketModel` 对象本身不随存档保存（费率等已解析配置从 `resolved_config` 恢复），`pre_trade_checks`、策略运行期参数等仍需在 `run_from_checkpoint` 重新传入。checkpoint schema 当前为 v3（`CHECKPOINT_SCHEMA_VERSION = 3`），v2 及更早或缺少版本头的旧存档读取时抛 `ValueError` 并提示用旧版本 AKQuant 读取或重新运行生成。
 
 ```python
 import akquant as aq

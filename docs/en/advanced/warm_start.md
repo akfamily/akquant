@@ -33,7 +33,7 @@ print(f"Snapshot saved to {checkpoint_file}")
 
 Use `run_from_checkpoint` with the snapshot path and phase-2 data.
 
-Important: snapshots store dynamic runtime state (`Portfolio`, `Orders`, strategy attributes) and the resolved configuration (`instrument_specs`, `market_rules`, `broker_profile`, fees and risk settings); on resume they are restored and merged with priority "explicit new config > checkpoint config > defaults". The `MarketModel` object itself is not persisted (resolved fee settings are restored from `resolved_config`), and runtime parameters such as `pre_trade_checks` must still be passed again to `run_from_checkpoint`.
+Important: snapshots store dynamic runtime state (`Portfolio`, `Orders`, strategy attributes) and the resolved configuration (`instrument_specs`, `market_rules`, `broker_profile`, fees and risk settings); on resume they are restored and merged with priority "explicit new config > checkpoint config > defaults". The `MarketModel` object itself is not persisted (resolved fee settings are restored from `resolved_config`), and runtime parameters such as `pre_trade_checks` must still be passed again to `run_from_checkpoint`. The checkpoint schema is currently v3 (`CHECKPOINT_SCHEMA_VERSION = 3`); v2-or-earlier (or headerless) checkpoints raise `ValueError` on read, telling you to use an older AKQuant or rerun to regenerate.
 
 ```python
 import akquant as aq
