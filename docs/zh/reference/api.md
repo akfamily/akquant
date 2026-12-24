@@ -98,6 +98,7 @@ def run_backtest(
     run_info: Optional[Mapping[str, Any]] = None,
     pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
     market_rules: Optional[MarketRulesConfig] = None,
+    window_preload: Optional[Union[Mapping[str, Any], Callable[[List[str], str, int], Any]]] = None,
     stop_flag: Optional[StopFlag] = None,
     **kwargs: Any,
 ) -> BacktestResult
@@ -888,7 +889,7 @@ BacktestConfig (回测场景)
 | 涨跌停价列名 | `MarketRulesConfig.limit_up_key` / `limit_down_key` | `"limit_up"` / `"limit_down"` | 行情 DataFrame 里自定义数值列的列名，随 bar 进入 `Bar.extra` |
 | 涨跌停比例缺失 | `MarketRulesConfig.price_limit_missing` | `"warn"` | CN 品种既无涨跌停列也推不出比例时：`"allow"` 静默放行，`"warn"` 告警并放行，`"error"` 抛 `ValueError` |
 | 含滑点成交价的边界 | `MarketRulesConfig.slippage_price_bounds` | `"limit_only"` | `"limit_only"` 只受涨跌停板约束，窄幅 bar 上滑点可以把成交价推出当根最高、最低价（视为冲击成本）；`"bar_hl"` 把成交价钳在当根 `[最低价, 最高价]` 内，一字 bar 上滑点为零。只作用于股票/基金的 bar 撮合 |
-| 交易日状态 | `MarketRulesConfig.state_provider` / `state_provider_strict` | `None` / `False` | `fn(symbol, timestamp) -> TradeState | None`；返回 `None` 且严格模式时视为不可交易 |
+| 交易日状态 | `MarketRulesConfig.state_provider` / `state_provider_strict` | `None` / `False` | `fn(symbol, timestamp) -> TradeState \| None`；返回 `None` 且严格模式时视为不可交易 |
 | 规则表 | `MarketRulesConfig.rule_tables` | `()` | 可选 `CNStockRules()` / `CNFuturesRules(...)` / `CNOptionsRules(...)` 或自定义表 |
 | 涨跌停规则表 | `MarketRulesConfig.price_limit_table` | `CNStockPriceLimitTable()` | 按板块与生效日期查涨跌幅比例，可替换 |
 
@@ -1007,7 +1008,7 @@ option = InstrumentConfig(
 cb = InstrumentConfig(symbol="113050.SH", asset_type="CONVERTIBLE_BOND")
 ```
 
-`multiplier`、`margin_ratio`、`tick_size` 的缺省值为 `None`，在 `__post_init__` 中按"预设 → 1.0（`tick_size` 为按资产类型的缺省值）"填充。
+`multiplier`、`margin_ratio`、`tick_size` 等字段缺省为 `UNSET`，只记录显式传入的值；预设与按资产类型的缺省值在解析期展开（见 `resolved_config["instrument_rules"]`）。
 
 期货 vs 期权配置能力对照：
 

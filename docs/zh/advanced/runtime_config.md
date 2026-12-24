@@ -253,7 +253,7 @@ result = run_backtest(
 | `price_limit_missing` | `"warn"` | CN 品种既无涨跌停列也推不出比例时：`"allow"` 静默放行，`"warn"` 告警并放行，`"error"` 抛 `ValueError` |
 | `limit_up_key` / `limit_down_key` | `"limit_up"` / `"limit_down"` | 行情 DataFrame 里涨跌停价列的列名，随 bar 进入 `Bar.extra` |
 | `slippage_price_bounds` | `"limit_only"` | `"limit_only"` 只受涨跌停板约束；`"bar_hl"` 把含滑点成交价钳在当根 `[最低价, 最高价]` 内 |
-| `state_provider` | `None` | `fn(symbol, timestamp) -> TradeState | None`，按交易日提供停牌、风险警示等状态 |
+| `state_provider` | `None` | `fn(symbol, timestamp) -> TradeState \| None`，按交易日提供停牌、风险警示等状态 |
 | `state_provider_strict` | `False` | `state_provider` 返回 `None`（或未配置）时是否视为不可交易 |
 | `rule_tables` | `()` | 规则表元组；内置可选 `CNStockRules()`、`CNFuturesRules(...)`、`CNOptionsRules(...)`，也可传自定义表（实现 `resolve_rule(symbol, timestamp)` 与/或 `resolve_trade_state(symbol, timestamp)`） |
 | `price_limit_table` | `CNStockPriceLimitTable()` | 按板块与生效日期查涨跌幅比例的规则表，可替换为自定义表 |

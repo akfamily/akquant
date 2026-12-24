@@ -252,7 +252,7 @@ If you already have broker-confirmed live parameters, prefer explicit values suc
 | `price_limit_missing` | `"warn"` | When a CN instrument has neither limit columns nor a derivable ratio: `"allow"` passes silently, `"warn"` logs a warning and passes, `"error"` raises `ValueError` |
 | `limit_up_key` / `limit_down_key` | `"limit_up"` / `"limit_down"` | Column names of the per-bar price limits in the market data frame; numeric extra columns reach the engine through `Bar.extra` |
 | `slippage_price_bounds` | `"limit_only"` | `"limit_only"` bounds the slipped fill price only by the price limits; `"bar_hl"` clamps it into the bar's `[low, high]` |
-| `state_provider` | `None` | `fn(symbol, timestamp) -> TradeState | None` providing per-trading-day state such as suspensions or risk warnings |
+| `state_provider` | `None` | `fn(symbol, timestamp) -> TradeState \| None` providing per-trading-day state such as suspensions or risk warnings |
 | `state_provider_strict` | `False` | Whether a `None` from `state_provider` (or no provider configured) means non-tradeable |
 | `rule_tables` | `()` | Tuple of rule tables; built-ins are `CNStockRules()`, `CNFuturesRules(...)`, `CNOptionsRules(...)`; custom tables implementing `resolve_rule(symbol, timestamp)` and/or `resolve_trade_state(symbol, timestamp)` are accepted too |
 | `price_limit_table` | `CNStockPriceLimitTable()` | Board/effective-date price-limit table; replaceable with a custom table |

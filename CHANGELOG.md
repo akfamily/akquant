@@ -119,7 +119,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
           stamp_tax_rate=0.0005,
           transfer_fee_rate=0.00001,
           min_commission=5.0,
-          slippage=0.01,
+          slippage={"type": "percent", "value": 0.0002},
           volume_limit_pct=0.25,
           lot_size=100,
       ),

@@ -98,6 +98,7 @@ def run_backtest(
     run_info: Optional[Mapping[str, Any]] = None,
     pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
     market_rules: Optional[MarketRulesConfig] = None,
+    window_preload: Optional[Union[Mapping[str, Any], Callable[[List[str], str, int], Any]]] = None,
     stop_flag: Optional[StopFlag] = None,
     **kwargs: Any,
 ) -> BacktestResult

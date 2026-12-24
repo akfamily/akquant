@@ -62,8 +62,31 @@ or set `InstrumentConfig.price_limit_pct` explicitly to model convertible-bond l
 
 ## Disabling validation
 
-`MarketRulesConfig(enforce_tick_size=False)` disables validation for stocks/funds (and globally),
-and `MarketRulesConfig(rule_tables=(CNFuturesRules(validation_by_symbol_prefix=(
-FuturesValidationRule(symbol_prefix="rb", enforce_tick_size=False),)),))` overrides it for a futures
-product prefix. Not recommended: the broker or exchange will reject the order later, where it is more
-expensive to diagnose.
+Tick validation is on by default; the master switch is `MarketRulesConfig.enforce_tick_size`. Setting it to `False` disables validation globally, while with it left on you can disable per instrument via `InstrumentConfig.enforce_tick_size=False` or per futures prefix via `FuturesValidationRule(enforce_tick_size=False)` (`CNFuturesRules.enforce_tick_size` is bounded by the master switch too):
+
+```python
+from akquant import BacktestConfig, MarketRulesConfig, StrategyConfig
+
+config = BacktestConfig(
+    strategy_config=StrategyConfig(initial_cash=100000.0),
+    market_rules=MarketRulesConfig(enforce_tick_size=False),  # disable tick validation globally
+)
+```
+
+To disable only one futures product prefix:
+
+```python
+from akquant import CNFuturesRules, FuturesValidationRule, MarketRulesConfig
+
+market_rules = MarketRulesConfig(
+    rule_tables=(
+        CNFuturesRules(
+            validation_by_symbol_prefix=(
+                FuturesValidationRule(symbol_prefix="rb", enforce_tick_size=False),
+            ),
+        ),
+    ),
+)
+```
+
+Not recommended: the broker or exchange will reject the order later, where it is more expensive to diagnose.

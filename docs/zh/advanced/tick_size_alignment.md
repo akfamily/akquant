@@ -134,22 +134,34 @@ class MyStrategy(Strategy):
 
 ## 5. 关闭校验
 
-Tick 校验默认开启，两条独立开关（分别对应股票/基金与期货撮合器）：
+Tick 校验默认开启，总开关是 `MarketRulesConfig.enforce_tick_size`；设为 `False` 时全局关闭，保持开启时仍可用 `InstrumentConfig.enforce_tick_size=False` 按品种关闭，或用期货前缀规则 `FuturesValidationRule(enforce_tick_size=False)` 按前缀关闭（`CNFuturesRules.enforce_tick_size` 同样受总开关约束）：
 
 ```python
 from akquant import BacktestConfig, MarketRulesConfig, StrategyConfig, run_backtest
 
 config = BacktestConfig(
     strategy_config=StrategyConfig(initial_cash=100000.0),
-    market_rules=MarketRulesConfig(enforce_tick_size=False),  # 关闭股票/基金的 tick 校验
+    market_rules=MarketRulesConfig(enforce_tick_size=False),  # 关闭全局 tick 校验
 )
 ```
 
-期货侧对应 `MarketRulesConfig(rule_tables=(CNFuturesRules(
-validation_by_symbol_prefix=(FuturesValidationRule(symbol_prefix="rb",
-enforce_tick_size=False),)),))`（可整体或按品种前缀覆盖）；也可直接用
-`MarketRulesConfig(enforce_tick_size=False)` 关闭全局校验。实盘侧目前没有单独的关闭开关——`_validate_price_tick`
-只有在标的未登记或 `tick_size <= 0` 时才会跳过校验。
+只关闭某个期货品种前缀：
+
+```python
+from akquant import CNFuturesRules, FuturesValidationRule, MarketRulesConfig
+
+market_rules = MarketRulesConfig(
+    rule_tables=(
+        CNFuturesRules(
+            validation_by_symbol_prefix=(
+                FuturesValidationRule(symbol_prefix="rb", enforce_tick_size=False),
+            ),
+        ),
+    ),
+)
+```
+
+实盘侧目前没有单独的关闭开关——`_validate_price_tick` 只有在标的未登记或 `tick_size <= 0` 时才会跳过校验。
 
 **不建议关闭**，因为：
 
