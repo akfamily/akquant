@@ -419,6 +419,61 @@ def gen_cn_multi_board_price_limit_data() -> None:
     save_parquet_with_hash(df, "cn_multi_board_price_limit.parquet")
 
 
+def gen_multi_market_multi_fee_data() -> None:
+    """多市场(CN/HK/US)多费率: 三标的各 2 个交易日 × 3 根日内 bar.
+
+    每标的每日 3 根 bar（10:00、14:00、14:30），买卖分属不同 bar，NextOpen 下
+    不会同批撮合，从而绕开同批 reduce-first（先卖后买）排序，能够区分 CN(T+1)
+    与 HK/US(T+0) 的当日可卖差异。每根 bar 的 high > low 以保证 simulate_ticks
+    能生成模拟 tick。
+    """
+    days = ["2024-01-02", "2024-01-03"]
+    times = ["10:00", "14:00", "14:30"]
+    rows = {
+        "600000.SH": [
+            (10.00, 10.20, 9.90, 10.10),
+            (10.10, 10.30, 10.00, 10.20),
+            (10.20, 10.40, 10.10, 10.30),
+            (10.30, 10.50, 10.20, 10.40),
+            (10.40, 10.60, 10.30, 10.50),
+            (10.50, 10.70, 10.40, 10.60),
+        ],
+        "00700.HK": [
+            (300.00, 302.00, 298.00, 301.00),
+            (301.00, 304.00, 300.00, 303.00),
+            (303.00, 306.00, 302.00, 305.00),
+            (305.00, 308.00, 304.00, 307.00),
+            (307.00, 310.00, 306.00, 309.00),
+            (309.00, 312.00, 308.00, 311.00),
+        ],
+        "AAPL.US": [
+            (150.00, 151.00, 149.00, 150.50),
+            (150.50, 152.00, 150.00, 151.50),
+            (151.50, 153.00, 151.00, 152.50),
+            (152.50, 154.00, 152.00, 153.50),
+            (153.50, 155.00, 153.00, 154.50),
+            (154.50, 156.00, 154.00, 155.50),
+        ],
+    }
+    stamps = [pd.Timestamp(f"{day} {clock}") for day in days for clock in times]
+    data = []
+    for symbol, bars in rows.items():
+        for ts, (o, h, low, c) in zip(stamps, bars):
+            data.append(
+                {
+                    "timestamp": ts,
+                    "open": o,
+                    "high": h,
+                    "low": low,
+                    "close": c,
+                    "volume": 100_000,
+                    "symbol": symbol,
+                }
+            )
+    df = pd.DataFrame(data).sort_values(["timestamp", "symbol"]).reset_index(drop=True)
+    save_parquet_with_hash(df, "multi_market_multi_fee.parquet")
+
+
 if __name__ == "__main__":
     gen_stock_data()
     gen_future_data()
@@ -429,3 +484,4 @@ if __name__ == "__main__":
     gen_stock_daily_close_stamp_data()
     gen_stock_stamp_tax_schedule_data()
     gen_cn_multi_board_price_limit_data()
+    gen_multi_market_multi_fee_data()

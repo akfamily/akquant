@@ -29,6 +29,7 @@ sys.path.append(str(Path(__file__).parent / "strategies"))
 from cn_multi_board_price_limit import CnMultiBoardPriceLimitStrategy  # noqa: E402
 from futures_margin import FutureMarginStrategy  # noqa: E402
 from futures_night_weekend import FuturesNightWeekendStrategy  # noqa: E402
+from multi_market_multi_fee import MultiMarketMultiFeeStrategy  # noqa: E402
 from option_basic import OptionBasicStrategy  # noqa: E402
 from order_cancel import OrderCancelStrategy  # noqa: E402
 from stock_minute_auction import StockMinuteAuctionStrategy  # noqa: E402
@@ -78,7 +79,7 @@ def futures_night_weekend_config() -> Dict[str, Any]:
     }
 
 
-# 九个 golden 场景: (test_name, strategy_cls, data_file, config)。基线比对、流式一致性、
+# 十个 golden 场景: (test_name, strategy_cls, data_file, config)。基线比对、流式一致性、
 # simulate_ticks 不变量三个套件共用这一份, 不各自抄配置。
 # 其中的配置对象(dict、InstrumentConfig)在套件间共用, 必须当作只读, 不得原地修改。
 _SCENARIOS: List[Tuple[str, Any, str, Dict[str, Any]]] = [
@@ -221,6 +222,49 @@ _SCENARIOS: List[Tuple[str, Any, str, Dict[str, Any]]] = [
             "min_commission": 5.0,
             "stamp_tax_rate": 0.001,
             "transfer_fee_rate": 0.00002,
+        },
+    ),
+    # 多市场多费率: CN(T+1) / HK(T+0) / US(T+0), 各标的显式费率与最小佣金.
+    # 每标的每日 3 根日内 bar(10:00/14:00/14:30): 10:00 买单在 14:00 开盘成交,
+    # 14:00 卖单在 14:30 开盘成交; day0 CN 卖单因 T+1 被拒, HK/US 同日成交.
+    (
+        "multi_market_multi_fee",
+        MultiMarketMultiFeeStrategy,
+        "multi_market_multi_fee.parquet",
+        {
+            "lot_size": 1,
+            "commission_rate": 0.0,
+            "min_commission": 0.0,
+            "stamp_tax_rate": 0.0,
+            "transfer_fee_rate": 0.0,
+            "instruments_config": [
+                InstrumentConfig(
+                    symbol="600000.SH",
+                    asset_type="STOCK",
+                    tick_size=0.01,
+                    lot_size=100,
+                    commission_rate=0.0003,
+                    min_commission=5.0,
+                    stamp_tax_rate=0.001,
+                    transfer_fee_rate=0.00002,
+                ),
+                InstrumentConfig(
+                    symbol="00700.HK",
+                    asset_type="STOCK",
+                    tick_size=0.01,
+                    lot_size=100,
+                    commission_rate=0.001,
+                    min_commission=10.0,
+                ),
+                InstrumentConfig(
+                    symbol="AAPL.US",
+                    asset_type="STOCK",
+                    tick_size=0.01,
+                    lot_size=1,
+                    commission_rate=0.005,
+                    min_commission=1.0,
+                ),
+            ],
         },
     ),
 ]
