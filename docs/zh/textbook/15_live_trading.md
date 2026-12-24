@@ -357,7 +357,7 @@ akquant.configure_logging(
 ```python
 import akquant as aq
 # 保存当前引擎状态和策略变量
-aq.save_checkpoint(engine, strategy, "strategy_checkpoint.pkl")
+aq.save_checkpoint(engine, strategy, "strategy_checkpoint.pkl", config=result)
 ```
 
 **2. 恢复运行 (Restore)**

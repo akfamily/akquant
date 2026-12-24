@@ -90,13 +90,14 @@ def run_backtest(
     analyzer_plugins: Optional[Sequence[AnalyzerPlugin]] = None,
     on_event: Optional[Callable[[BacktestStreamEvent], None]] = None,
     indicator_recorder: Optional[IndicatorSink] = None,
-    broker_profile: Optional[str] = None,
+    broker_profile: Optional[Union[str, BrokerProfile]] = None,
     fill_policy: Optional[FillMode] = None,
     strict_strategy_params: bool = True,
     simulate_ticks: bool = False,
     zero_volume_orders: Literal["reject", "keep_intraday"] = "reject",
     run_info: Optional[Mapping[str, Any]] = None,
     pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
+    market_rules: Optional[MarketRulesConfig] = None,
     stop_flag: Optional[StopFlag] = None,
     **kwargs: Any,
 ) -> BacktestResult
@@ -218,6 +219,8 @@ def run_from_checkpoint(
     on_event: Optional[Callable[[BacktestStreamEvent], None]] = None,
     indicator_recorder: Optional[IndicatorSink] = None,
     config: Optional[BacktestConfig] = None,
+    market_rules: Optional[MarketRulesConfig] = None,
+    broker_profile: Optional[Union[str, BrokerProfile]] = None,
     sessions: Optional[SessionsArg] = None,
     trading_calendar: Optional[Iterable[Any]] = None,
     run_info: Optional[Mapping[str, Any]] = None,
@@ -235,6 +238,8 @@ def run_from_checkpoint(
 `run_from_checkpoint` 不接受 `simulate_ticks`：模拟 tick 不支持存档续跑。传入这个参数（无论真假），或存档来自 `simulate_ticks=True` 的回测时，报 `ValueError`。
 
 `run_info` 与 `run_backtest` 同义，但存档里不保存：续跑以本次传入的为准，不传则策略读到空映射，不会沿用存档前那次运行的值。
+
+`market_rules` / `broker_profile` 的优先级为：显式参数 > `config.market_rules` / `config.broker_profile` > checkpoint 存档里的已解析配置 > 规则表/默认。checkpoint schema 已升级到 v2（`CHECKPOINT_SCHEMA_VERSION = 2`），存档写入 `schema_version`、`instrument_specs`、`market_rules` 与 `broker_profile`；旧版本存档不兼容，读取时抛 `ValueError`，请用旧版本读取或重新运行生成。`save_checkpoint(engine, strategy, path, config=result)` 必须传 `config=result`（或含 `instrument_rules` 的 `resolved_config` 字典），否则抛 `ValueError`。
 
 `pre_trade_checks`（[下单前检查](#pre-trade-checks)）与 `run_backtest` 同义，存档里同样不保存：续跑时需重新传入，不传则续跑段没有检查。
 
@@ -254,7 +259,7 @@ def run_from_checkpoint(
     *   `{"type": "fixed", "value": 3.0}`: 每次成交固定收取 3 元。
     *   `{"type": "per_unit", "value": 0.01}`: 按成交数量线性收费，即 `fill_quantity * 0.01`。
     *   若显式提供，优先级高于 `commission_rate`；`commission_rate` 仍保留为兼容入口。
-*   **费率作用范围**：`commission_policy` / `commission_rate` / `transfer_fee_rate` / `min_commission` 同时作用于股票与基金（ETF）；股票、基金、期货、期权默认走 ChinaMarket，此时 `stamp_tax_rate` 只在股票卖出时收取，基金不收印花税；只有 Crypto/Forex 走 SimpleMarket 时所有资产共用一份费率。期货、期权的费率另有配置（`china_futures` / `china_options`）。按品种不同费率用 `InstrumentConfig.commission_rate` 等字段覆盖。
+*   **费率作用范围**：`commission_policy` / `commission_rate` / `transfer_fee_rate` / `min_commission` 同时作用于股票与基金（ETF）；股票、基金、期货、期权默认走 ChinaMarket，此时 `stamp_tax_rate` 只在股票卖出时收取，基金不收印花税；只有 Crypto/Forex 走 SimpleMarket 时所有资产共用一份费率。期货、期权的费率另有配置（`market_rules=MarketRulesConfig(rule_tables=(CNFuturesRules(...),))` / `(...(CNOptionsRules(...),))`）。按品种不同费率用 `InstrumentConfig.commission_rate` 等字段覆盖。
 *   `stamp_tax_schedule`: 印花税时间表 `[(生效日, 税率), ...]`，默认 `None`。按每笔成交的成交日（回测时区下的日期）取生效日不晚于它的最后一项，早于第一项的取第一项；生效日可写 `"YYYY-MM-DD"`、`date` 或 `pd.Timestamp`，顺序不限。A 股用 `aq.CN_STOCK_STAMP_TAX_SCHEDULE`（2008-09-19 起 0.1%、2023-08-28 起 0.05%，卖出单边），三个 A 股 `broker_profile` 模板默认带它。优先级：显式时间表 > 显式 `stamp_tax_rate`（全程固定、不查表）> 模板的时间表；`stamp_tax_rate` 与 `stamp_tax_schedule` 同时传会报错。使用时间表时策略读到的 `self.stamp_tax_rate` 是最新一档。`InstrumentConfig.stamp_tax_rate` 按品种覆盖的仍是固定税率。`run_from_checkpoint` 续跑沿用存档里的时间表，也可以重新传。
 *   legacy 价格基准参数：已移除。
 *   legacy 时序参数：已移除。
@@ -272,7 +277,7 @@ def run_from_checkpoint(
     *   当传入策略不接受的参数时会立即抛错；
     *   推荐保持默认值，避免参数错配被静默忽略导致回测结果偏差。
 *   `freq`: 数据周期，默认 `None`。`data` 为含 `Tick` 的列表时是 tick 聚合周期（只支持整数分钟，如 `"1min"`），把 tick 合成 bar 并同时触发 `on_bar`；bar 数据（DataFrame、`List[Bar]`、catalog）也可传，用来声明 bar 周期并填 bar 的区间起点（`interval_start = 时间戳 − 周期`），写法为“正整数 + 单位”，单位 `min` / `h` / `d`（或 `day`），如 `"1min"`、`"5min"`、`"1h"`、`"1d"`。周、月、季、年线写成 `"1w"`、`"1mon"`、`"1q"`、`"1y"`（单位 `w` / `mon` / `q` / `y`，也接受全称 `week` / `month` / `quarter` / `year`，大小写不敏感，可带倍数如 `"2w"`；月不能写成 `m` / `M`，以免与分钟混淆）：这些周期长度不固定，每根 bar 的区间是“同一品种上一根 bar 的时间戳到本根时间戳”，该品种第一根取名义长度（周 7 天、月 31 天、季 92 天、年 366 天）；整周停牌等缺根时区间相应变长。打在 15:00 的周、月线传了这些写法后按连续竞价撮合（市价单按下一根开盘价成交、挂单按最高最低价比对、`is_market_open()` 为真、`simulate_ticks` 每根生成四个模拟 tick）；不传时引擎同样识别并补“时间戳−24h”的区间（时段连续竞价、撮合与显式传周期一致），并告警一次。基础数据是周、月、季、年线时不支持再用 `subscribe_bars` / `I(freq=...)` 声明窗口周期（报错）。`run_from_checkpoint` 续跑时，续接数据带上存档前最后一根 bar 才能按它取区间，否则续接段每个品种的第一根退回名义长度。只有日期（本地 0 点）的日线不需要传，会自动改写到交易日收盘时刻；打在 15:00 等非 0 点时刻的日线不传 `freq` 时，引擎识别后按“时间戳−24h”补区间，撮合与 `freq="1d"` 一致并告警一次；识别不了的数据（单根、混有本地 0 点或盘中时刻的行等）仍按“时间戳前 1ns”判时段（15:00 即 14:59:59.999…，收盘集合竞价），订单排到下一根 bar。策略的 `self.freq` 即该值。
-*   `sessions`: 代码前缀 → 时段模板名或自定义时段表（`"default"` 为全局默认），默认 `None`。不传时中国时区按资产类型取默认（股票/基金 `CN_STOCK`、期货 `CN_FUTURES_DAY`、期权 `CN_OPTION`，其他资产 `ALWAYS_OPEN`），其他时区全天连续（`ALWAYS_OPEN`）。可选模板见 `aq.SessionResolver.templates()`；自定义时段表写法见下文 `BacktestConfig.china_futures` 一节的时段说明。
+*   `sessions`: 代码前缀 → 时段模板名或自定义时段表（`"default"` 为全局默认），默认 `None`。不传时中国时区按资产类型取默认（股票/基金 `CN_STOCK`、期货 `CN_FUTURES_DAY`、期权 `CN_OPTION`，其他资产 `ALWAYS_OPEN`），其他时区全天连续（`ALWAYS_OPEN`）。可选模板见 `aq.SessionResolver.templates()`；自定义时段表写法见下文「配置系统详解」中的时段说明与[第 7 章](../textbook/07_futures.md)。
 *   `trading_calendar`: 交易日列表（`date` / 字符串 / `Timestamp`），默认 `None`。不传时：中国时区用内置的交易所日历（沪深及期货交易所的休市安排，随版本更新，覆盖范围见 `SessionResolver.builtin_calendar_range()`），节假日不算交易日；回测还会把数据里出现过行情的日期并入交易日。超出内置日历范围的日期、以及非中国时区的自定义时段表，回测以数据为准（所有标的都没有行情的工作日不算交易日），实盘按工作日推算并告警一次。`ALWAYS_OPEN` 每天都算。传了日历时以它为准，数据时刻超出所传日历覆盖范围时报 `ValueError`。
 *   `default_sellable_after_days`: 运行级默认 T+N 规则（0=T+0，1=T+1），仅作用于未在 `InstrumentConfig.sellable_after_days` 上显式配置的 STOCK/FUND；不传时按市场解析：CN 市场（显式 `market="CN"`、`.SH`/`.SZ`/`.BJ` 后缀，或中国时区兜底） STOCK/FUND 默认 T+1，HK/US/OTHER 与期货/期权默认 T+0。它只是默认值，不会改变市场模型（股票/基金/期货/期权默认 ChinaMarket，Crypto/Forex 走 SimpleMarket）。
 *   `slippage`: 全局滑点 (默认 `None`，即不加滑点)。必须写成策略字典，例如 `{"type": "percent", "value": 0.0001}` 代表 1bp (0.01%) 的百分比滑点，`{"type": "fixed", "value": 0.2}` 代表固定价差，`{"type": "ticks", "value": 1}` 代表 1 个最小变动价位（按每个成交标的自己的 `tick_size` 换算，股票与 ETF 混合的组合里各按各的价位，不要求 `tick_size` 相同）。滑点单边生效：买入加价、卖出减价，一买一卖的成本是两倍。滑点后的成交价不按 `tick_size` 取整；卖出价不低于 1 个 `tick_size`（成交基准价本身更低时不低于基准价），避免滑点大于价格时出现 0 或负的成交价。不再接受裸数字（含 `0`），传入会抛 `TypeError`。要关掉滑点（包括覆盖 `broker_profile` 模板里的滑点）传 `{"type": "zero"}`；不传或传 `None` 表示不覆盖，设了 `broker_profile` 时沿用模板的滑点，否则不加滑点。
@@ -312,7 +317,8 @@ def run_from_checkpoint(
 *   T+1 范围说明：`default_sellable_after_days` 是运行级全局默认值；按品种的规则用 `InstrumentConfig.sellable_after_days`（0=T+0，1=T+1）覆盖，优先级：显式品种配置 > `run_backtest(default_sellable_after_days=...)` > 市场/资产类别默认（CN 市场（显式 `market="CN"`、`.SH`/`.SZ`/`.BJ` 后缀，或中国时区兜底） STOCK/FUND 为 T+1，其余 T+0）。仍不支持按 `strategy_id` 分层配置。`run_backtest` 的结果在 `resolved_config["instrument_rules"]` 中给出每个品种解析后的完整规格与来源（结构见 [Runtime Config 指南](../advanced/runtime_config.md)）。
 *   `analyzer_plugins`: 可选 Analyzer 插件列表。插件接收 `on_start/on_bar/on_trade/on_finish` 生命周期回调，结果汇总到 `result.analyzer_outputs`。
 *   `on_event`: 可选事件回调。不传时内部使用 no-op 回调并保持阻塞返回语义；传入时可实时消费事件。
-*   `broker_profile`: 可选 broker 参数模板，用于快速注入费率/滑点/最小手数/T+1 等默认值，显式参数优先（滑点同理：要覆盖模板里的滑点须显式传 `slippage={"type": "zero"}` 或其他策略字典，不传或传 `None` 时模板滑点生效）。内置模板：`cn_stock_standard`、`cn_stock_t1_low_fee`、`cn_stock_sim_high_slippage`。
+*   `broker_profile`: 可选券商成本/执行模板，用于快速注入费率/滑点/最小手数/每手数量等默认值，显式参数优先（滑点同理：要覆盖模板里的滑点须显式传 `slippage={"type": "zero"}` 或其他策略字典，不传或传 `None` 时模板滑点生效）。内置模板名：`cn_stock_standard`、`cn_stock_t1_low_fee`、`cn_stock_sim_high_slippage`；也可传 `BrokerProfile(...)` 对象。模板不含交易制度规则（T+1 按市场/资产类别解析），也不再接受字典模板（传字典抛 `TypeError`）。
+*   `market_rules`: 运行级市场规则配置 `MarketRulesConfig`（`enforce_tick_size` / `enforce_lot_size` / `enforce_price_limit` / `price_limit_mode` / `price_limit_missing` / `limit_up_key` / `limit_down_key` / `slippage_price_bounds` / `state_provider` / `state_provider_strict` / `rule_tables` / `price_limit_table`），详见下文 `akquant.MarketRulesConfig` 与 [Runtime Config 指南](../advanced/runtime_config.md)。
 
 **fill_policy 推荐示例（主路径）：**
 
@@ -509,8 +515,8 @@ class BacktestConfig:
     end_time: Optional[str] = None
     instruments: Optional[List[str]] = None
     instruments_config: Optional[Union[List[InstrumentConfig], Dict[str, InstrumentConfig]]] = None
-    china_futures: Optional[ChinaFuturesConfig] = None
-    china_options: Optional[ChinaOptionsConfig] = None
+    market_rules: Optional[MarketRulesConfig] = None
+    broker_profile: Optional[Union[str, BrokerProfile]] = None
     benchmark: Optional[str] = None
     timezone: str = "Asia/Shanghai"
     show_progress: bool = True
@@ -572,54 +578,50 @@ class StrategyConfig:
 @dataclass
 class InstrumentConfig:
     symbol: str
-    asset_type: Union[
-        Literal["STOCK", "FUTURES", "FUND", "OPTION"],
-        Literal["ETF_OPTION", "CONVERTIBLE_BOND"],  # 品种预设, 展开为 OPTION / FUND
-        InstrumentAssetTypeEnum
-    ] = InstrumentAssetTypeEnum.STOCK
-    multiplier: float = None   # 合约乘数; 缺省按预设或 1.0 填充
-    margin_ratio: float = None # 保证金率 (0.1 表示 10% 保证金); 缺省按预设或 1.0 填充
-    tick_size: Optional[float] = None  # 最小变动价位; 缺省按预设或资产类型填充
-    lot_size: Optional[int] = None
+    asset_type: Any = UNSET   # "STOCK"/"FUTURES"/"FUND"/"OPTION" 或预设 "ETF_OPTION"/"CONVERTIBLE_BOND"
+    multiplier: Any = UNSET
+    margin_ratio: Any = UNSET
+    tick_size: Any = UNSET
+    lot_size: Any = UNSET
+    min_quantity: Any = UNSET
+    quantity_step: Any = UNSET
 
     # 费率与执行 (资产专用, 覆盖全局; ChinaMarket 下期权按张计费不受影响)
-    commission_rate: Optional[float] = None
-    min_commission: Optional[float] = None
-    stamp_tax_rate: Optional[float] = None
-    transfer_fee_rate: Optional[float] = None
-    slippage: Optional[Dict[str, Any]] = None
+    commission_rate: Any = UNSET
+    min_commission: Any = UNSET
+    stamp_tax_rate: Any = UNSET
+    transfer_fee_rate: Any = UNSET
+    slippage: Any = UNSET
 
     # 期权相关
-    option_type: Optional[
-        Union[Literal["CALL", "PUT"], InstrumentOptionTypeEnum]
-    ] = None
+    option_type: Optional[InstrumentOptionTypeInput] = None
     strike_price: Optional[float] = None
     expiry_date: Optional[Union[int, date, datetime]] = None
     underlying_symbol: Optional[str] = None
-    option_margin_model: Optional[InstrumentOptionMarginModelEnum] = None
+    option_margin_model: Optional[InstrumentOptionMarginModelInput] = None
     implied_volatility: Optional[float] = None
     reference_volatility: Optional[float] = None
-    settlement_type: Optional[
-        Union[
-            Literal["cash", "settlement_price", "force_close"],
-            InstrumentSettlementTypeEnum
-        ]
-    ] = None
+    settlement_type: Optional[InstrumentSettlementTypeInput] = None
     settlement_price: Optional[float] = None  # 期权: 到期日标的结算价
-    sellable_after_days: Optional[int] = None
-    market: Optional[str] = None
-    board: Optional[str] = None
-    price_limit_pct: Optional[float] = None
+    sellable_after_days: Any = UNSET
+    market: Any = UNSET
+    board: Any = UNSET
+    price_limit_pct: Any = UNSET
+    enforce_tick_size: Any = UNSET
+    enforce_lot_size: Any = UNSET
+    enforce_price_limit: Any = UNSET
+    session_template: Any = UNSET
     static_attrs: Dict[str, Union[str, int, float, bool]] = field(default_factory=dict)
 
     # 以下由 __post_init__ 填写, 不可传入
     product_preset: Optional[str]      # 展开前的品种预设名, 未用预设时为 None
-    defaulted_fields: FrozenSet[str]   # 由缺省值填充的字段名
 ```
+
+`InstrumentConfig` 是**纯覆盖对象**：所有可选字段缺省为 `UNSET`（`akquant.rules.UNSET`），构造期只校验显式传入的值；品种预设与框架默认值留到解析期由 `InstrumentRuleResolver` 展开（`product_preset` 记录展开前的预设名，不再有 `defaulted_fields`）。
 
 `sellable_after_days` 按品种声明买入后需等待的交易日数：`0` 为 T+0（当日可卖），`1` 为 T+1（下一交易日可卖），只允许这两个值；`FUTURES` / `OPTION` 设 `1` 会在构造 `InstrumentConfig` 时报 `ValueError`（设 `0` 允许），`STOCK` / `FUND` 支持 T+1。不设置（`None`）时沿用运行级默认（`run_backtest(default_sellable_after_days=...)` > 市场/资产类别默认：CN 市场（显式 `market="CN"`、`.SH`/`.SZ`/`.BJ` 后缀，或中国时区兜底） STOCK/FUND 为 T+1，HK/US/OTHER 与期货/期权为 T+0）。`market` 为可选市场归属（`"CN"` / `"HK"` / `"US"` / `"OTHER"`），优先级：显式 `market` > 代码后缀 > 时区兜底；它决定默认交易制度，不等同于交易所。`board` 为可选板块覆盖，取值 `"main"` / `"star"` / `"chinext"` / `"bse"` / `"fund"` / `"bond"` / `"other"`；不传时按 A 股代码前缀推断（如 `688`/`689` 为 `star`、`300`/`301` 为 `chinext`、`920` 与 4/8 开头 6 位代码为 `bse`、`600`/`601`/`603`/`605`/`000`/`001`/`002`/`003` 为 `main`）。`price_limit_pct` 为涨跌幅限制比例覆盖，取值 `[0, 1)`（如主板 `0.10`、科创板/创业板注册制后 `0.20`）；显式 `0` 表示关闭该品种涨跌停，不传时按首个交易日与板块查规则表；优先级为显式 `price_limit_pct` > 当日 `TradeState.price_limit_pct` > 生效日期板块规则表。`run_backtest` / `run_from_checkpoint` 解析后的规则写入 `resolved_config["instrument_rules"]`（按品种记录完整规格：`identity` / `contract` / `trading` / `cost` / `execution` / `sources` / `rule_ids` / `rule_version`，见 [Runtime Config 指南](../advanced/runtime_config.md)），续跑默认沿用；策略侧可通过 `self.get_instrument(symbol).sellable_after_days` 读取。`SimpleMarket` 与 `ChinaMarket` 共用同一套冻结/解冻结算。
 
-`commission_rate` / `min_commission` / `stamp_tax_rate` / `transfer_fee_rate` 在 `run_backtest` 与 `run_from_checkpoint` 中按标的覆盖市场费率（ChinaMarket 下股票/基金四项全部生效、期货只认 `commission_rate`；SimpleMarket 下四项对所有资产生效）。ChinaMarket 下期权按张计费不受这些字段影响；但显式 `use_china_market=False` 走 SimpleMarket 时，覆盖同样作用于期权。`slippage` 字段已接入撮合，优先级：订单级 `slippage=` > 品种级 `InstrumentConfig.slippage` > 策略级 `strategy_slippage` > 全局 `StrategyConfig.slippage`；`run_from_checkpoint` 续跑同样按此优先级生效。`run_from_checkpoint` 续跑段现在会补齐期权市场规则（`china_options` 配置下发、行权结算费）与按品种费用 / 滑点覆盖；已知限制：若第二阶段调用完全不传 `instruments`，第一阶段仅由数据键重新登记的期权会被判定为 STOCK；期货市场规则（`ChinaFuturesConfig`、期货前缀费率规则）续跑时仍不会重新下发（交易时段 `sessions` / `trading_calendar` 随存档保存，续跑不传时沿用）；续跑会沿用存档 `instrument_rules["instruments"]` 中每个品种的 `sellable_after_days`；存档无此字段时按市场/资产类别默认解析，旧 `t_plus_one` 字段不再读取。
+`commission_rate` / `min_commission` / `stamp_tax_rate` / `transfer_fee_rate` 在 `run_backtest` 与 `run_from_checkpoint` 中按标的覆盖市场费率（ChinaMarket 下股票/基金四项全部生效、期货只认 `commission_rate`；SimpleMarket 下四项对所有资产生效）。ChinaMarket 下期权按张计费不受这些字段影响；但显式 `use_china_market=False` 走 SimpleMarket 时，覆盖同样作用于期权。`slippage` 字段已接入撮合，优先级：订单级 `slippage=` > 品种级 `InstrumentConfig.slippage` > 策略级 `strategy_slippage` > 全局 `StrategyConfig.slippage`；`run_from_checkpoint` 续跑同样按此优先级生效。`run_from_checkpoint` 续跑段的规则优先级为：显式新配置（`market_rules` / `broker_profile` / `config`）> checkpoint 存档规则（`instrument_specs`、`market_rules`、`broker_profile`）> 规则表/默认；期权按张费率（`CNOptionsRules`）、期货前缀模板/费率/校验（`CNFuturesRules`）与按品种费用 / 滑点覆盖都会随存档重新下发（交易时段 `sessions` / `trading_calendar` 同样随存档保存，续跑不传时沿用）。已知限制：若第二阶段调用完全不传 `instruments`，第一阶段仅由数据键重新登记的期权会被判定为 STOCK。checkpoint schema 为 v2，旧存档读取时抛 `ValueError`。
 
 常用枚举（均可在 `akquant` 顶层直接访问）：
 
@@ -670,6 +672,147 @@ class InstrumentSnapshot:
 *   建议在策略中通过 `get_instrument` / `get_instrument_config` / `get_instrument_field` 访问。
 *   **回测与实盘的字段覆盖不同**：回测快照由 `InstrumentConfig` 灌入，字段齐全；实盘（`run_live`）只接 `Instrument` 对象，快照取自它可回读的 `symbol` / `asset_type` / `multiplier` / `margin_ratio` / `tick_size` / `lot_size` / `option_margin_model` / `option_type` / `strike_price` / `expiry_date` / `underlying_symbol` / `implied_volatility` / `reference_volatility`，`settlement_type` / `settlement_price` / `static_attrs` 在实盘快照里仍为 `None`（或空 dict）。期权策略若依赖这几项，需自行通过策略参数或 `context` 传入。
 
+### `akquant.MarketRulesConfig`
+
+运行级市场规则配置（`run_backtest(market_rules=...)` / `BacktestConfig.market_rules` / `run_live` / `run_from_checkpoint`）。不承载具体品种数值，只提供开关、提供者与规则表入口。
+
+```python
+@dataclass(frozen=True)
+class MarketRulesConfig:
+    enforce_tick_size: bool = True
+    enforce_lot_size: bool = True
+    enforce_price_limit: bool = True
+    price_limit_mode: str = "strict"          # "strict" | "one_word"
+    price_limit_missing: str = "warn"         # "allow" | "warn" | "error"
+    limit_up_key: str = "limit_up"
+    limit_down_key: str = "limit_down"
+    slippage_price_bounds: str = "limit_only" # "limit_only" | "bar_hl"
+    state_provider: Any = None                # fn(symbol, timestamp) -> TradeState | None
+    state_provider_strict: bool = False
+    rule_tables: Tuple[Any, ...] = ()         # CNStockRules / CNFuturesRules / CNOptionsRules / 自定义
+    price_limit_table: Any = CNStockPriceLimitTable()
+```
+
+非法枚举值、空列名、不可调用的 `state_provider`、非 bool 开关在构造时抛 `ValueError`。`rule_tables` 缺省为空（不开启分板块数量规则）。`policy_dict()` / `to_dict()` 输出可序列化策略（不含 `state_provider`），`from_policy_dict(payload, state_provider=..., rule_tables=...)` 用于续跑重建。
+
+### `akquant.BrokerProfile`
+
+券商/成本模板（`broker_profile=BrokerProfile(...)` 或内置模板名），只提供成本与执行默认值，不影响市场制度规则。
+
+```python
+@dataclass(frozen=True)
+class BrokerProfile:
+    name: str
+    commission_rate: Optional[float] = None
+    stamp_tax_rate: Optional[float] = None
+    transfer_fee_rate: Optional[float] = None
+    stamp_tax_schedule: Tuple[Tuple[str, float], ...] = ()
+    min_commission: Optional[float] = None
+    slippage: Optional[Mapping[str, Any]] = None
+    volume_limit_pct: Optional[float] = None
+    lot_size: Optional[int] = None
+```
+
+内置模板：`cn_stock_standard`、`cn_stock_t1_low_fee`、`cn_stock_sim_high_slippage`（`BUILTIN_BROKER_PROFILES`）。`broker_profile` 不再接受字典（抛 `TypeError`），旧名 `cn_stock_miniqmt` 抛 `ValueError` 并提示改名为 `cn_stock_standard`。
+
+### `akquant.CNStockRules`
+
+A 股分板块申报数量规则表（不含每日状态），放入 `MarketRulesConfig.rule_tables`：
+
+```python
+@dataclass(frozen=True)
+class CNStockRules:
+    price_limit_table: CNStockPriceLimitTable = CNStockPriceLimitTable()
+    overrides: Mapping[str, InstrumentRule] = {}
+    version: str = "2026-12-24"
+
+    def resolve_rule(self, symbol: str, timestamp: Any = None) -> Optional[InstrumentRule]: ...
+```
+
+默认：沪深主板/创业板最低 100 股、步长 100；科创板（688/689）最低 200 股、步长 1；北交所（920 及旧 4/8 开头）最低 100 股、步长 1。`overrides` 按代码覆盖。`to_dict()` / `from_dict()` 用于存档。
+
+### `akquant.CNFuturesRules`
+
+中国期货规则表（品种前缀模板、费率与校验开关），放入 `MarketRulesConfig.rule_tables`：
+
+```python
+@dataclass(frozen=True)
+class CNFuturesRules:
+    instrument_templates_by_symbol_prefix: Tuple[FuturesInstrumentTemplate, ...] = ()
+    fee_by_symbol_prefix: Tuple[FuturesFeeRule, ...] = ()
+    validation_by_symbol_prefix: Tuple[FuturesValidationRule, ...] = ()
+    enforce_tick_size: bool = True
+    enforce_lot_size: bool = True
+    use_china_futures_market: bool = True
+    version: str = "2026-12-24"
+```
+
+前缀按最长匹配合并模板、费率与校验开关；同一列表内前缀重复抛 `ValueError`。运行级 `MarketRulesConfig.enforce_*` 关闭时，品种级/前缀开关不能单独打开。
+
+- `FuturesInstrumentTemplate(symbol_prefix, multiplier=None, margin_ratio=None, tick_size=None, lot_size=None, commission_rate=None, enforce_tick_size=None, enforce_lot_size=None)`：前缀模板；数值须为正，`commission_rate >= 0`，`symbol_prefix` 去空格大写且非空。
+- `FuturesFeeRule(symbol_prefix, commission_rate)`：按成交额百分比的品种前缀费率。
+- `FuturesValidationRule(symbol_prefix, enforce_tick_size=None, enforce_lot_size=None)`：至少设置一个开关。
+
+### `akquant.CNOptionsRules`
+
+中国期权费率表（按张计费），放入 `MarketRulesConfig.rule_tables`：
+
+```python
+@dataclass(frozen=True)
+class CNOptionsRules:
+    commission_per_contract: float = 5.0
+    exchange_fee_per_contract: float = 1.3
+    clearing_fee_per_contract: float = 0.3
+    exercise_fee_per_contract: float = 0.6
+    sell_open_exempt: bool = True
+    fee_by_symbol_prefix: Tuple[OptionsFeeRule, ...] = ()
+    use_china_market: bool = True
+    version: str = "2026-12-24"
+
+@dataclass(frozen=True)
+class OptionsFeeRule:
+    symbol_prefix: str
+    commission_per_contract: float
+    exchange_fee_per_contract: float = 1.3
+    clearing_fee_per_contract: float = 0.3
+    exercise_fee_per_contract: float = 0.6
+    sell_open_exempt: bool = True
+```
+
+前缀按最长匹配覆盖全局费率；重复前缀抛 `ValueError`，非 `OptionsFeeRule` 元素抛 `TypeError`。
+
+### `akquant.MarketRulesResolver`
+
+组合 `MarketRulesConfig` 的每日状态与数量规则表的解析器（`akquant.rules.MarketRulesResolver` 导出）：
+
+```python
+class MarketRulesResolver:
+    def __init__(self, market_rules: MarketRulesConfig) -> None: ...
+    def resolve_trade_state(self, symbol: str, timestamp: Any = None) -> Optional[TradeState]: ...
+    def resolve_rule(self, symbol: str, timestamp: Any = None) -> Optional[InstrumentRule]: ...
+```
+
+`resolve_trade_state` 先调用 `state_provider`，再依次询问规则表的 `resolve_trade_state` / `resolve_rule().trade_state`；`state_provider_strict=True` 时缺失状态视为不可交易。`resolve_rule` 返回合并了当日交易状态的数量规则，均无结果返回 `None`。
+
+### 已删除的旧配置类（迁移说明）
+
+`ChinaStockConfig`、`ChinaFuturesConfig`、`ChinaFuturesInstrumentTemplateConfig`、`ChinaFuturesFeeConfig`、`ChinaFuturesValidationConfig`、`ChinaOptionsConfig`、`ChinaOptionsFeeConfig` 已删除，从 `akquant` / `akquant.config` 访问时抛 `TypeError` 并给出迁移提示；`BacktestConfig.china_stock` / `china_futures` / `china_options` 与 `run_backtest` / `run_from_checkpoint` / `run_live` 的 `board_rules` 参数传入同样报 `TypeError`。`Strategy.board_rules`、`order_rules.CNStockBoardRules` 与 `order_rules.resolve_board_rules` 已直接删除，无兼容别名（访问抛 `AttributeError` / 导入抛 `ImportError`）。迁移对照：
+
+| 旧 | 新 |
+|---|---|
+| `ChinaStockConfig(...)` | `MarketRulesConfig(...)` |
+| `ChinaFuturesConfig(...)` | `MarketRulesConfig(rule_tables=(CNFuturesRules(...),))` |
+| `ChinaFuturesInstrumentTemplateConfig(...)` | `FuturesInstrumentTemplate(...)` |
+| `ChinaFuturesFeeConfig(...)` | `FuturesFeeRule(...)` |
+| `ChinaFuturesValidationConfig(...)` | `FuturesValidationRule(...)` |
+| `ChinaOptionsConfig(...)` | `MarketRulesConfig(rule_tables=(CNOptionsRules(...),))` |
+| `ChinaOptionsFeeConfig(...)` | `OptionsFeeRule(...)` |
+| `board_rules="cn_stock"` | `MarketRulesConfig(rule_tables=(CNStockRules(),))` |
+| `CNStockBoardRules(state_provider=fn, strict=True)` | `MarketRulesConfig(state_provider=fn, state_provider_strict=True)` |
+| `broker_profile={...}` | `BrokerProfile(name=..., ...)` |
+
+详见 [Runtime Config 指南](../advanced/runtime_config.md) 第 15 节。
+
 ### 配置系统详解 (Configuration System)
 
 AKQuant 提供了灵活的配置系统，允许用户通过多种方式设置回测参数。
@@ -692,20 +835,22 @@ BacktestConfig (回测场景)
     └── commission_rate (资产专用佣金，覆盖 StrategyConfig)
 ```
 
-中国期货扩展配置位于 `BacktestConfig.china_futures`，用于管理前缀级规则：
+期货与期权的规则表经 `MarketRulesConfig.rule_tables` 传入（`run_backtest(market_rules=...)` 或 `BacktestConfig.market_rules`）：
 
-- `instrument_templates_by_symbol_prefix`: 品种模板（乘数/保证金/tick/手数/费率）
-- `fee_by_symbol_prefix`: 品种费率覆盖
-- `validation_by_symbol_prefix`: 品种撮合校验开关覆盖
-- 交易时段已不在 `ChinaFuturesConfig` 配置：`enforce_sessions` / `session_profile` / `sessions` 与 `ChinaFuturesSessionConfig`、`ChinaOptionsConfig.sessions`、`ChinaOptionsSessionConfig` 均已删除（传入会报带迁移方法的错误），改用 `run_backtest(sessions=...)`，如 `sessions={"rb": "CN_FUTURES_NIGHT_23"}`；不受时段约束用 `sessions={"default": "ALWAYS_OPEN"}`
+- `CNFuturesRules(...)`：`instrument_templates_by_symbol_prefix`（品种模板：乘数/保证金/tick/手数/费率，条目为 `FuturesInstrumentTemplate`）、`fee_by_symbol_prefix`（品种费率覆盖，条目为 `FuturesFeeRule`）、`validation_by_symbol_prefix`（品种撮合校验开关覆盖，条目为 `FuturesValidationRule`），以及全局 `enforce_tick_size` / `enforce_lot_size` / `use_china_futures_market`
+- `CNOptionsRules(...)`：期权按张费率与 `fee_by_symbol_prefix`（条目为 `OptionsFeeRule`），见下文
+- `CNStockRules()`：A 股分板块申报数量规则（主板/创业板 100 股起、步长 100；科创板 200 股起、步长 1；北交所 100 股起、步长 1）；`rule_tables` 缺省为空，不开启数量规则
+- 自定义规则表：实现 `resolve_rule(symbol, timestamp)` 与/或 `resolve_trade_state(symbol, timestamp)`
+- 交易时段不在规则表中配置，改用 `run_backtest(sessions=...)`，如 `sessions={"rb": "CN_FUTURES_NIGHT_23"}`；不受时段约束用 `sessions={"default": "ALWAYS_OPEN"}`
   - `sessions` 的值可以是模板名，也可以是自定义时段表（段序列 `(start, end, session[, anchor])`，如 `[("21:00", "02:30", "continuous"), ("09:00", "15:00", "continuous")]`）。规则：段外即闭市，不写 `closed`；未写第 4 项时 `start >= "18:00"` 的段锚定前一交易日（夜盘），可用 `"prev"` / `"day"` 显式指定；`end <= start` 表示跨午夜，只允许夜盘段；时刻须为严格两位的 `HH:MM`；同一锚定内及夜盘展开后与当日段之间不得重叠；键按代码前缀匹配（更长前缀优先，如 `shfe.au`），去空格、转小写后不得重复；自定义表未配 `trading_calendar` 时缺省日历为工作日。详见[第 7 章「AKQuant 中国期货配置速览」](../textbook/07_futures.md)
   - 期权未被 `sessions` 前缀匹配时，若其 `underlying_symbol` 是已登记的期货，跟随该期货的时段表；否则用 `CN_OPTION`
 
-配置对象采用“构造即校验”：
+规则表与 `BrokerProfile` 采用“构造即校验”：
 
 - `symbol_prefix` 为空会直接报错
 - 模板数值范围非法（如 `multiplier <= 0`）会直接报错
 - 同一列表内前缀重复会报错并标注冲突项索引
+- `BrokerProfile` 的费率/最小佣金为负、`volume_limit_pct` 超出 `[0, 1]`、`lot_size <= 0`、`name` 为空会直接报错
 
 #### 2. 参数优先级 (Priority)
 
@@ -722,42 +867,48 @@ BacktestConfig (回测场景)
 3.  **默认值 (Defaults)**:
     *   如果上述两者都未提供，则使用系统默认值。
 
-中国期货扩展（`BacktestConfig.china_futures`）推荐使用以下优先级口径：
+期货规则表（`CNFuturesRules`）推荐使用以下优先级口径：
 
 | 配置项 | 高优先级 | 中优先级 | 默认值 |
 |---|---|---|---|
 | 合约参数（乘数/保证金/tick/手数） | `InstrumentConfig` 显式字段 | `instrument_templates_by_symbol_prefix` | `run_backtest` 默认参数 |
 | 品种费率 | `fee_by_symbol_prefix` | 模板 `commission_rate` | `StrategyConfig.commission_policy` 或 `StrategyConfig.commission_rate` |
-| 品种校验开关 | `validation_by_symbol_prefix` | 模板 `enforce_tick_size / enforce_lot_size` | 全局 `ChinaFuturesConfig.enforce_*` |
+| 品种校验开关 | `validation_by_symbol_prefix` | 模板 `enforce_tick_size / enforce_lot_size` | 全局 `CNFuturesRules.enforce_*`，并受 `MarketRulesConfig.enforce_*` 总开关约束（总开关关闭时不能单独打开） |
 | 交易时段 | `run_backtest(sessions=...)` 按品种前缀指定 | 资产类型默认时段表 | `CN_STOCK` / `CN_FUTURES_DAY` / `CN_OPTION` / `ALWAYS_OPEN` |
-| 市场路由 | `use_china_futures_market=False` 或混合资产回落 | `use_china_futures_market=True` 且纯期货 | `use_simple_market` |
+| 市场路由 | `CNFuturesRules.use_china_futures_market=False` 或混合资产回落 | `CNFuturesRules.use_china_futures_market=True` 且纯期货 | `use_simple_market` |
 
-中国股票扩展（`BacktestConfig.china_stock`）的撮合校验开关。配置随存档保存，`run_from_checkpoint` 续跑自动沿用；续跑时传入的 `config.china_stock` 优先：
+运行级市场规则 `MarketRulesConfig`（`run_backtest(market_rules=...)` / `BacktestConfig.market_rules`）。配置随存档保存，`run_from_checkpoint` 续跑自动沿用；续跑时显式传入的 `market_rules` / `config.market_rules` 优先：
 
 | 配置项 | 字段 | 默认值 | 说明 |
 |---|---|---|---|
-| 委托价 tick 对齐校验 | `ChinaStockConfig.enforce_tick_size` | `True` | 关掉后股票/基金的非对齐委托价不再被撮合拒单。与 `ChinaFuturesConfig.enforce_tick_size` 对称 |
-| 涨跌停撮合拦截 | `ChinaStockConfig.enforce_price_limit` | `False` | 开启后按行情里的涨跌停价拦截撮合，见下文 |
-| 涨跌停口径 | `ChinaStockConfig.price_limit_mode` | `"strict"` | `"strict"` 触板即拦（RQAlpha 口径）；`"one_word"` 只在整根 bar 贴板时才拦 |
-| 涨跌停价列名 | `ChinaStockConfig.limit_up_key` / `limit_down_key` | `"limit_up"` / `"limit_down"` | 行情 DataFrame 里自定义数值列的列名，随 bar 进入 `Bar.extra` |
-| 含滑点成交价的边界 | `ChinaStockConfig.slippage_price_bounds` | `"limit_only"` | `"limit_only"` 只受涨跌停板约束，窄幅 bar 上滑点可以把成交价推出当根最高、最低价（视为冲击成本）；`"bar_hl"` 把成交价钳在当根 `[最低价, 最高价]` 内，一字 bar 上滑点为零。只作用于股票/基金的 bar 撮合 |
+| 委托价 tick 对齐校验 | `MarketRulesConfig.enforce_tick_size` | `True` | 总开关；关掉后股票/基金的非对齐委托价不再被撮合拒单，也约束 `CNFuturesRules.enforce_tick_size` 与品种级开关 |
+| 数量规则校验 | `MarketRulesConfig.enforce_lot_size` | `True` | 总开关；约束手数、最低量、步长校验 |
+| 涨跌停撮合拦截 | `MarketRulesConfig.enforce_price_limit` | `True` | 开启后按行情里的涨跌停价拦截撮合，见下文 |
+| 涨跌停口径 | `MarketRulesConfig.price_limit_mode` | `"strict"` | `"strict"` 触板即拦（RQAlpha 口径）；`"one_word"` 只在整根 bar 贴板时才拦 |
+| 涨跌停价列名 | `MarketRulesConfig.limit_up_key` / `limit_down_key` | `"limit_up"` / `"limit_down"` | 行情 DataFrame 里自定义数值列的列名，随 bar 进入 `Bar.extra` |
+| 涨跌停比例缺失 | `MarketRulesConfig.price_limit_missing` | `"warn"` | CN 品种既无涨跌停列也推不出比例时：`"allow"` 静默放行，`"warn"` 告警并放行，`"error"` 抛 `ValueError` |
+| 含滑点成交价的边界 | `MarketRulesConfig.slippage_price_bounds` | `"limit_only"` | `"limit_only"` 只受涨跌停板约束，窄幅 bar 上滑点可以把成交价推出当根最高、最低价（视为冲击成本）；`"bar_hl"` 把成交价钳在当根 `[最低价, 最高价]` 内，一字 bar 上滑点为零。只作用于股票/基金的 bar 撮合 |
+| 交易日状态 | `MarketRulesConfig.state_provider` / `state_provider_strict` | `None` / `False` | `fn(symbol, timestamp) -> TradeState | None`；返回 `None` 且严格模式时视为不可交易 |
+| 规则表 | `MarketRulesConfig.rule_tables` | `()` | 可选 `CNStockRules()` / `CNFuturesRules(...)` / `CNOptionsRules(...)` 或自定义表 |
+| 涨跌停规则表 | `MarketRulesConfig.price_limit_table` | `CNStockPriceLimitTable()` | 按板块与生效日期查涨跌幅比例，可替换 |
 
 ```python
-from akquant import BacktestConfig, ChinaStockConfig, StrategyConfig
+from akquant import BacktestConfig, MarketRulesConfig, StrategyConfig
 
 config = BacktestConfig(
     strategy_config=StrategyConfig(initial_cash=100000.0),
-    china_stock=ChinaStockConfig(
+    market_rules=MarketRulesConfig(
         enforce_tick_size=False,       # 关闭 tick 校验
-        enforce_price_limit=True,      # 开启涨跌停拦截
+        enforce_price_limit=True,      # 涨跌停拦截（缺省开启）
         price_limit_mode="strict",
+        price_limit_missing="warn",
     ),
 )
 ```
 
 `enforce_tick_size` 缺省开启，非对齐委托价（如 `tick_size=0.01` 却传 `2.8314`）在回测撮合与实盘报单前都会被**拒单**而非静默取整——目的是让回测与实盘口径一致。需要自动对齐请用 `Strategy.round_to_tick()`，详见 [tick size 对齐指南](../advanced/tick_size_alignment.md)。
 
-`enforce_price_limit` 缺省关闭（不改变已有回测结果）。开启后，行情 DataFrame 里的 `limit_up` / `limit_down` 数值列（列名可配置）作为每根 bar 的涨跌停价：
+`enforce_price_limit` 缺省开启。开启后，行情 DataFrame 里的 `limit_up` / `limit_down` 数值列（列名可配置）作为每根 bar 的涨跌停价；缺列时回测按前收盘价与涨跌停比例推导（见 [Runtime Config 指南](../advanced/runtime_config.md)），各来源都推不出比例时按 `price_limit_missing` 处理：
 
 * 买单成交价达到涨停价、卖单达到跌停价时，本根 bar 不成交；成交价先被钳制到 `[跌停价, 涨停价]`，滑点不会产生板外成交价。
 * 命中时不拒单、不成交：`Day` 单继续挂着等后续 bar，`IOC` / `FOK` 当根撤销。
@@ -778,7 +929,7 @@ df["limit_down"] = close * 0.90
 *   同级规则冲突时，以显式规则覆盖模板规则。
 *   撮合校验路径按更具体前缀优先（更长匹配优先）。
 
-中国期权扩展配置位于 `BacktestConfig.china_options`（`ChinaOptionsConfig`），用于管理中国期权费率。缺省值取沪深 ETF 期权现行口径，单位均为元/张：
+中国期权费率通过规则表 `CNOptionsRules(...)` 配置（`market_rules=MarketRulesConfig(rule_tables=(CNOptionsRules(...),))` 或 `BacktestConfig.market_rules`）。缺省值取沪深 ETF 期权现行口径，单位均为元/张：
 
 | 字段 | 缺省值 | 说明 |
 |---|---|---|
@@ -787,12 +938,27 @@ df["limit_down"] = close * 0.90
 | `clearing_fee_per_contract` | `0.3` | 中国结算交易结算费，双向收取 |
 | `exercise_fee_per_contract` | `0.6` | 行权结算费，到期时只向实值被行权的多头收取 |
 | `sell_open_exempt` | `True` | 卖出开仓（含备兑开仓）免收经手费与结算费；交易所恢复收费时设为 `False` |
-| `fee_by_symbol_prefix` | `None` | `ChinaOptionsFeeConfig` 列表，按品种前缀覆盖上面五项（字段同名同缺省，`commission_per_contract` 必填） |
+| `fee_by_symbol_prefix` | `()` | `OptionsFeeRule` 元组，按品种前缀覆盖上面五项（字段同名同缺省，`commission_per_contract` 必填） |
 | `use_china_market` | `True` | 是否使用 ChinaMarket；只有显式设为 `False` 才走 SimpleMarket（此时期权按成交额百分比计费，行权结算费为 0） |
+
+```python
+from akquant import CNOptionsRules, MarketRulesConfig, OptionsFeeRule
+
+market_rules = MarketRulesConfig(
+    rule_tables=(
+        CNOptionsRules(
+            commission_per_contract=5.0,
+            fee_by_symbol_prefix=(
+                OptionsFeeRule(symbol_prefix="1000", commission_per_contract=3.0),
+            ),
+        ),
+    )
+)
+```
 
 以上缺省值只适用于沪深 ETF 期权；商品期货期权 / 股指期权（如 RB、MO、IO 等）费率与减免规则不同，请用 `fee_by_symbol_prefix` 显式设置费率与 `sell_open_exempt`。
 
-只要回测里有期权合约，**默认就使用 ChinaMarket**（不再需要配置 `china_options`）。副作用：同一回测里的 ETF 等基金改按 ChinaMarket 的 FUND 费率计费；同一回测里的期货沿用用户设置的百分比佣金率，非百分比佣金策略无法应用到 ChinaMarket 期货（回退为期货缺省费率并打一条 warning）。
+只要回测里有期权合约，**默认就使用 ChinaMarket**（不再需要额外配置）。副作用：同一回测里的 ETF 等基金改按 ChinaMarket 的 FUND 费率计费；同一回测里的期货沿用用户设置的百分比佣金率，非百分比佣金策略无法应用到 ChinaMarket 期货（回退为期货缺省费率并打一条 warning）。
 
 卖单按"成交前持仓"拆成两段计费：先平掉多头的部分照收全部费用，超出多头的部分视为卖出开仓，`sell_open_exempt=True` 时只收佣金。`position_effect="auto"` 下，一笔穿越零持仓的卖单会被拆成一笔平仓单和一笔开仓单。行权结算费计入到期事件 `ExpiryEvent.fee` 并从到期现金流中扣除（`cash_flow` 为毛额，账户实收 `cash_flow - fee`），**计入** `trade_metrics.total_commission`。
 
@@ -802,10 +968,10 @@ df["limit_down"] = close * 0.90
 
 | 配置项 | 高优先级 | 中优先级 | 默认值 |
 |---|---|---|---|
-| 期权费率（按张） | `fee_by_symbol_prefix` | `ChinaOptionsConfig` 全局字段 | 上表缺省值 |
+| 期权费率（按张） | `fee_by_symbol_prefix` | `CNOptionsRules` 全局字段 | 上表缺省值 |
 | 市场路由 | `use_china_market=False` 时 SimpleMarket | — | 有期权合约即 ChinaMarket |
 
-品种预设：`InstrumentConfig.asset_type` 除四个基础类型外，还可以写品种预设名，在 `__post_init__` 中展开，显式传入的字段一律优先；展开后原始预设名保存在 `InstrumentConfig.product_preset`，由缺省值填充的字段名记在 `defaulted_fields`。
+品种预设：`InstrumentConfig.asset_type` 除四个基础类型外，还可以写品种预设名；构造期只记录 `InstrumentConfig.product_preset`，预设与框架默认值在解析期展开，显式传入的字段一律优先。
 
 | 字段 | `ETF_OPTION` | `CONVERTIBLE_BOND` |
 |---|---|---|
@@ -845,7 +1011,7 @@ cb = InstrumentConfig(symbol="113050.SH", asset_type="CONVERTIBLE_BOND")
 
 期货 vs 期权配置能力对照：
 
-| 能力维度 | 中国期货（`china_futures`） | 中国期权（`china_options`） |
+| 能力维度 | 中国期货（`CNFuturesRules`） | 中国期权（`CNOptionsRules`） |
 |---|---|---|
 | 路由开关 | `use_china_futures_market` | `use_china_market` |
 | 全局费率 | `StrategyConfig.commission_policy` / `StrategyConfig.commission_rate` 或模板费率 | `commission_per_contract` 等四项按张费用 |
@@ -866,7 +1032,7 @@ cb = InstrumentConfig(symbol="113050.SH", asset_type="CONVERTIBLE_BOND")
 
 股票侧说明：
 
-*   当前股票没有按代码前缀的模板层（不像期货的 `china_futures` 前缀模板）。
+*   当前股票没有按代码前缀的模板层（不像期货的 `CNFuturesRules` 前缀模板）。
 *   生产场景建议优先用 `InstrumentConfig` 精确配置重点股票，再用 `StrategyConfig` 作为全局兜底。
 
 #### 3. 风控配置合并 (Risk Config Merging)
@@ -1436,7 +1602,7 @@ run_live(
 
 *   `timezone`：IANA 时区名，默认 `"Asia/Shanghai"`，传 `None` 等同默认值，非法时区名抛 `ValueError`。与 `run_backtest(timezone=)` 同义：引擎按它划分交易日、计算日终结算时刻与 Day 单过期、选默认时段表（非中国时区全天连续）；`preload_history` / replay 的 DataFrame 里不带时区的时间按它本地化；策略的 `self.timezone` 同步为该值。
 *   **须与交易所时区一致**：接中国市场（如 `klinedata` 行情、`middleware` 交易）时保持默认，不要改成本机或服务器所在时区，否则交易日、日终结算与 Day 单过期会按该时区划分，与交易所实际不符。
-*   `sessions` / `trading_calendar`：与 `run_backtest` 同义（模板名或自定义时段表），写法见上文 `BacktestConfig.china_futures` 一节的时段说明与[第 7 章](../textbook/07_futures.md)。
+*   `sessions` / `trading_calendar`：与 `run_backtest` 同义（模板名或自定义时段表），写法见上文「配置系统详解」中的时段说明与[第 7 章](../textbook/07_futures.md)。
 *   **按时段撮合只在 paper/replay**：模拟撮合下，时段为闭市、休市或集合竞价时订单排队，不按连续竞价成交。`broker_live` 下订单直接报到柜台、不按时段排队，时段表只决定 `ctx.session`、`is_market_open()`、交易日划分与日终结算、交易日钩子的时刻。期货不传 `sessions` 时按 `CN_FUTURES_DAY` 日盘时段，夜盘行情的时段判为闭市（paper 下订单排到日盘才撮合），有夜盘的品种必须传 `sessions=`（如 `{"rb": "CN_FUTURES_NIGHT_23"}`）。
 *   **实盘的交易日历**：实盘不传 `trading_calendar=` 时用内置交易所日历，节假日不开日、不结算；内置日历随版本更新，启动时若 30 天内到期（或已过期）会告警一次，届时请升级 AKQuant 或传入 `trading_calendar=`。非中国时区的自定义时段表没有内置日历，长期运行必须传，否则按工作日推算、节假日照常开日结算（启动时告警一次）。行情源报告交易日（如 CTP 的 `TradingDay`）时，只能在所涉交易日开日前修正缺省日历。live_server 0.12.0 起，klinedata 会话自动从行情服务取沪深交易日历传入（行情服务以 jwt 模式部署时需要 `X-QMF-Session`，live_server 不带，取不到日历，退回内置交易所日历）。**`broker="replay"` 回放走实盘入口，不按数据修正日历**：回放数据落在休市日（周末、节假日，如手工造的从 2024-01-01 起的数据）时当天全天闭市，订单不成交；请把数据放在真实交易日，或用 `trading_calendar=` 把这些日期列为交易日。
 *   `day_close_delay`：`float`，默认 `60.0`（秒），取值 0～86400，越界或非有限值抛 `ValueError`，非数字抛 `TypeError`。实盘日终结算（Day 单过期、T+1 解冻、收盘快照）与 `on_after_trading` 在“会话收盘 + `day_close_delay`”触发，收盘快照仍记在收盘时刻；按交易日历登记，当日没有任何行情也会结算。回测不受影响（收盘时刻结算）。

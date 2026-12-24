@@ -53,10 +53,17 @@ InstrumentConfig(symbol="113050.SH", asset_type="CONVERTIBLE_BOND")
 ```
 
 This models trading and fees only (T+0, lot of 10, no stamp duty). Conversion, put, call and first-day
-suspension are not modeled, and AKQuant has no price-limit (limit up/down) mechanism.
+suspension are not modeled. Price-limit interception (`MarketRulesConfig(enforce_price_limit=True)`,
+on by default) only reads `limit_up` / `limit_down` columns or derives ratios from the built-in
+A-share stock board table; convertible bonds are not in that table, so the exchange's ±20% band
+(first day ±57.3%/±44.5%) is not applied automatically — with no limit columns the order passes (with
+a warning under the default `price_limit_missing="warn"`). Supply `limit_up` / `limit_down` columns
+or set `InstrumentConfig.price_limit_pct` explicitly to model convertible-bond limits.
 
 ## Disabling validation
 
-`ChinaStockConfig(enforce_tick_size=False)` for stocks/funds and
-`ChinaFuturesValidationConfig(symbol_prefix=..., enforce_tick_size=False)` for futures. Not recommended:
-the broker or exchange will reject the order later, where it is more expensive to diagnose.
+`MarketRulesConfig(enforce_tick_size=False)` disables validation for stocks/funds (and globally),
+and `MarketRulesConfig(rule_tables=(CNFuturesRules(validation_by_symbol_prefix=(
+FuturesValidationRule(symbol_prefix="rb", enforce_tick_size=False),)),))` overrides it for a futures
+product prefix. Not recommended: the broker or exchange will reject the order later, where it is more
+expensive to diagnose.

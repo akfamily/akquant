@@ -232,28 +232,111 @@ result = run_backtest(
 
 If you already have broker-confirmed live parameters, prefer explicit values such as `commission_rate`, `slippage`, and `lot_size` as your final baseline.
 
-## 12. A-Share Board Rules and Trading State
+## 12. `MarketRulesConfig` and `BrokerProfile`
 
-Pass `board_rules="cn_stock"` to `run_backtest`, `run_live`, or `run_from_checkpoint` to apply exchange-board order-quantity rules:
+`run_backtest`, `run_from_checkpoint`, and `run_live` all accept two run-level configuration parameters:
 
-- Main board / ChiNext: minimum 100 shares, step 100
-- STAR Market (`688` / `689`): minimum 200 shares, step 1
-- Beijing Stock Exchange (`920`, and legacy 6-digit codes starting with `4` / `8`): minimum 100 shares, step 1
+- `market_rules=MarketRulesConfig(...)`: market rules (tick/quantity validation switches, price-limit interception, daily trade state, rule tables);
+- `broker_profile=...`: broker cost/execution template (built-in template name or a `BrokerProfile` object).
 
-Reducing sells (`auto` / `close`) are exempt from the minimum buy quantity, and an odd-lot sell may sell the entire odd-lot remainder when the remaining position becomes zero or a round lot (e.g. holding 179 shares may sell 79, 100, or 179); if the closable position is unknown the order is left to the broker. Explicit opening sells (`position_effect="open"` / `short`) follow the strict buy-side minimum and step checks. A custom rule object implementing `resolve_rule(symbol, timestamp)` or `CNStockBoardRules(overrides=..., state_provider=..., strict=...)` can be passed instead; explicit `InstrumentConfig.min_quantity` / `quantity_step` take precedence over the preset. Rejected orders are counted under the `Quantity Rule` category.
+`BacktestConfig` exposes the same `market_rules` and `broker_profile` fields; an explicit function argument takes precedence over the value on `config`. `broker_profile` accepts only a built-in template name or a `BrokerProfile` object — passing a dict raises `TypeError`.
 
-For per-trading-day state such as suspensions, pass a `state_provider(symbol, timestamp) -> TradeState | None`. Returning `TradeState(tradeable=False, reason=...)` rejects new orders for that day in pre-trade checks (classified as `Trade State`); returning `None` allows orders unless `strict=True`. The framework does not bundle historical ST or suspension schedules.
+### 12.1 `MarketRulesConfig`
 
-When `ChinaStockConfig(enforce_price_limit=True)` is enabled and the input data (DataFrame or `{symbol: DataFrame}`) lacks `limit_up` / `limit_down` columns, `run_backtest` derives them (`round(prev_close x (1 +/- pct))`, rounded to `tick_size`) and only fills missing cells; it does not require `board_rules`. Previous-close priority: `prev_close` / `pre_close` data columns > last bar close of the previous trading day > previous row close for daily bars (a missing `prev_close` falls back per row). Ratio priority: explicit `InstrumentConfig.price_limit_pct` > the day's `TradeState.price_limit_pct` > the effective-date board rule table (board inferred from the symbol prefix when omitted); explicit `price_limit_pct=0` disables limits for that instrument, and when no source provides a ratio the cells stay missing and matching is allowed. This derivation is backtest-only: `run_live` does not derive limit columns, and `List[Bar]` input is not covered.
+| Field | Default | Description |
+|---|---|---|
+| `enforce_tick_size` | `True` | Master switch for tick-alignment validation |
+| `enforce_lot_size` | `True` | Master switch for quantity (lot, minimum quantity, step) validation |
+| `enforce_price_limit` | `True` | Master switch for price-limit matching interception |
+| `price_limit_mode` | `"strict"` | `"strict"` blocks on any touch of the limit (RQAlpha semantics); `"one_word"` blocks only when the whole bar sits at the limit |
+| `price_limit_missing` | `"warn"` | When a CN instrument has neither limit columns nor a derivable ratio: `"allow"` passes silently, `"warn"` logs a warning and passes, `"error"` raises `ValueError` |
+| `limit_up_key` / `limit_down_key` | `"limit_up"` / `"limit_down"` | Column names of the per-bar price limits in the market data frame; numeric extra columns reach the engine through `Bar.extra` |
+| `slippage_price_bounds` | `"limit_only"` | `"limit_only"` bounds the slipped fill price only by the price limits; `"bar_hl"` clamps it into the bar's `[low, high]` |
+| `state_provider` | `None` | `fn(symbol, timestamp) -> TradeState | None` providing per-trading-day state such as suspensions or risk warnings |
+| `state_provider_strict` | `False` | Whether a `None` from `state_provider` (or no provider configured) means non-tradeable |
+| `rule_tables` | `()` | Tuple of rule tables; built-ins are `CNStockRules()`, `CNFuturesRules(...)`, `CNOptionsRules(...)`; custom tables implementing `resolve_rule(symbol, timestamp)` and/or `resolve_trade_state(symbol, timestamp)` are accepted too |
+| `price_limit_table` | `CNStockPriceLimitTable()` | Board/effective-date price-limit table; replaceable with a custom table |
 
-## 13. Per-Instrument Trading Rules Audit (`instrument_rules`)
+Notes:
 
-`run_backtest` / `run_from_checkpoint` write each instrument's resolved rules to `result.resolved_config["instrument_rules"]`, which contains `default_sellable_after_days`, `default_source`, and `instruments` (keyed by symbol). Each entry in `instruments` records the full resolved spec:
+- `rule_tables` is empty by default: **no** board-level order-quantity rules are enabled and quantity validation falls back to whole-lot divisibility; add `CNStockRules()` explicitly to enable board minimums and steps.
+- Futures prefix templates, prefix fees and prefix validation switches live in `CNFuturesRules(...)` (fields `instrument_templates_by_symbol_prefix`, `fee_by_symbol_prefix`, `validation_by_symbol_prefix`, plus global `enforce_tick_size` / `enforce_lot_size` / `use_china_futures_market`).
+- Options per-contract fees live in `CNOptionsRules(...)` (`commission_per_contract` and the other three fees, `fee_by_symbol_prefix`, `sell_open_exempt`, `use_china_market`); prefix overrides are `OptionsFeeRule(...)` entries.
+- The global `enforce_*` switches are upper bounds: when a global switch is off, a per-instrument switch cannot turn it back on; when on, `InstrumentConfig.enforce_*` can disable it per instrument.
+
+### 12.2 `BrokerProfile`
+
+| Field | Description |
+|---|---|
+| `name` | Template name (required, non-empty string) |
+| `commission_rate` | Commission rate |
+| `stamp_tax_rate` | Stamp tax rate (fixed value, sell side only) |
+| `transfer_fee_rate` | Transfer fee rate |
+| `stamp_tax_schedule` | Stamp tax schedule `((effective_date, rate), ...)`; when given together with `stamp_tax_rate`, the schedule wins |
+| `min_commission` | Minimum commission per order |
+| `slippage` | Slippage policy dict, same format as `run_backtest(slippage=...)` |
+| `volume_limit_pct` | Volume limit ratio |
+| `lot_size` | Shares per lot |
+
+A template carries cost and execution defaults only, not market rules; explicit arguments take precedence over template values. Build a custom template with `BrokerProfile(name="my_broker", commission_rate=0.0002, ...)`.
+
+### 12.3 Common Combination
+
+```python
+from akquant import (
+    CNStockRules,
+    MarketRulesConfig,
+    run_backtest,
+)
+
+result = run_backtest(
+    data=data,
+    strategy=MyStrategy,
+    symbols="688001.SH",
+    market_rules=MarketRulesConfig(
+        rule_tables=(CNStockRules(),),
+        enforce_price_limit=True,
+        price_limit_missing="error",
+    ),
+    broker_profile="cn_stock_standard",
+)
+```
+
+## 13. A-Share Board Quantity Rules, Trade State and Price-Limit Interception
+
+> **Board quantity rules**: `broker_profile`'s `lot_size=100` only expresses "100 shares per lot". To apply board-specific minimum buy quantities and steps, pass `market_rules=MarketRulesConfig(rule_tables=(CNStockRules(),))` to `run_backtest` / `run_live` / `run_from_checkpoint`: main board and ChiNext start at 100 shares with step 100; STAR Market (`688` / `689`) starts at 200 shares with step 1; BSE (`920` and legacy codes starting with `4` / `8`) starts at 100 shares with step 1. The default `rule_tables=()` does not enable quantity rules; add `CNStockRules()` explicitly. Explicit `InstrumentConfig.min_quantity` / `quantity_step` take precedence over the rule table. Reducing sells (`auto` / `close`) are exempt from the minimum buy quantity, and an odd-lot sell may sell the entire odd-lot remainder when the remaining position becomes zero or a round lot (e.g. holding 179 shares may sell 79, 100, or 179); if the closable position is unknown the order is left to the broker. Explicit opening sells (`position_effect="open"` / `short`) follow the strict buy-side minimum and step checks. Without a rule table and with no quantity fields set, the old whole-lot `lot_size` divisibility check remains. Rejected orders are counted under the `Quantity Rule` category.
+
+> **Per-trading-day trade state**: Suspensions, risk warnings and similar states come from the data side. Pass `MarketRulesConfig(state_provider=fn)` where `fn(symbol, timestamp) -> TradeState | None` (`timestamp` is the market time at order submission, or `None`). Returning `TradeState(tradeable=False, reason=...)` rejects new orders for that day in pre-trade checks (classified as `Trade State`); returning `None` allows orders unless `state_provider_strict=True`. The framework does not bundle historical ST or suspension schedules. `run_backtest`, `run_live` and `run_from_checkpoint(market_rules=...)` all enforce the same protocol.
+
+> **Price-limit linkage**: `MarketRulesConfig(enforce_price_limit=True)` is enabled by default. When the input data (DataFrame or `{symbol: DataFrame}`) lacks `limit_up` / `limit_down` columns, `run_backtest` derives them (`round(prev_close x (1 +/- pct))`, rounded to `tick_size`) and only fills missing cells; it does not require `CNStockRules` in `rule_tables`. Previous-close priority: `prev_close` / `pre_close` data columns > last bar close of the previous trading day > previous row close for daily bars (a missing `prev_close` falls back per row). Ratio priority: explicit `InstrumentConfig.price_limit_pct` > the day's `TradeState.price_limit_pct` > the effective-date board rule table (board inferred from the symbol prefix when omitted); explicit `price_limit_pct=0` disables limits for that instrument. When no source provides a ratio, `price_limit_missing` decides: `"allow"` passes silently, `"warn"` (default) logs one warning and passes, `"error"` raises `ValueError`. You can also precompute the limit columns yourself. This derivation is backtest-only: `run_live` does not derive limit columns, and `List[Bar]` input is not covered. When the global `enforce_price_limit` is off, a per-instrument switch cannot turn it back on.
+
+## 14. Per-Instrument Trading Rules Audit (`instrument_rules`)
+
+`run_backtest` / `run_from_checkpoint` write each instrument's resolved rules to `result.resolved_config["instrument_rules"]`, which contains `default_sellable_after_days`, `default_source`, and `instruments` (keyed by symbol). Each `instruments[symbol]` entry is a full `InstrumentSpec.to_dict()`:
 
 - `identity`: market, exchange, board and other identity fields;
-- `contract`: tick size, lot size, multiplier and other contract specs;
+- `contract`: tick size, lot size, minimum quantity, step, multiplier and other contract specs;
 - `trading`: T+N, price-limit ratio, margin ratio and validation flags;
 - `cost` / `execution`: cost and execution preferences;
 - `sources` / `rule_ids` / `rule_version`: per-field source, matched rule IDs and rule-table version.
 
 `price_limit_pct` source priority: explicit instrument config > daily trade state > effective-date rule table > none.
+
+`resolved_config` also stores `market_rules` (`MarketRulesConfig.policy_dict()`) and `broker_profile` (`BrokerProfile.to_dict()`). On resume the rule priority is: **explicit new config > checkpoint-saved rules > rule tables/defaults**. The checkpoint schema is now v2 and does not accept older checkpoints (reading one raises `ValueError`); read old checkpoints with the old version or rerun the backtest to regenerate.
+
+## 15. Migrating from Old Configs
+
+| Old | New |
+|---|---|
+| `ChinaStockConfig(...)` | `MarketRulesConfig(...)` |
+| `ChinaFuturesConfig(...)` | `MarketRulesConfig(rule_tables=(CNFuturesRules(...),))` |
+| `ChinaFuturesInstrumentTemplateConfig(...)` | `FuturesInstrumentTemplate(...)` |
+| `ChinaFuturesFeeConfig(...)` | `FuturesFeeRule(...)` |
+| `ChinaFuturesValidationConfig(...)` | `FuturesValidationRule(...)` |
+| `ChinaOptionsConfig(...)` | `MarketRulesConfig(rule_tables=(CNOptionsRules(...),))` |
+| `ChinaOptionsFeeConfig(...)` | `OptionsFeeRule(...)` |
+| `board_rules="cn_stock"` | `MarketRulesConfig(rule_tables=(CNStockRules(),))` |
+| `CNStockBoardRules(state_provider=fn, strict=True)` | `MarketRulesConfig(state_provider=fn, state_provider_strict=True)` |
+| `broker_profile={...}` dict | `BrokerProfile(name=..., ...)` object |
+
+The old config classes (`ChinaStockConfig`, etc.) and parameters (`BacktestConfig.china_stock` / `china_futures` / `china_options`, the `board_rules` argument of `run_backtest` / `run_from_checkpoint` / `run_live`) have been removed; passing or accessing them raises `TypeError` with a migration hint. `Strategy.board_rules`, `order_rules.CNStockBoardRules` and `order_rules.resolve_board_rules` are deleted outright with no compatibility alias.

@@ -51,7 +51,7 @@ price = self.get_history(20, symbol).mean() * 1.02   # 例如 2.8314
 self.buy(symbol, 100, price=price)                   # 被拒单
 ```
 
-AKQuant 对 `stock` / `fund` 缺省开启校验（`ChinaStockConfig.enforce_tick_size=True`），**回测撮合与实盘报单前都会拒单**而不是静默取整。这是有意的设计：若框架悄悄替你取整，回测与实盘会出现「同一笔单一边成交、一边被拒」的分裂，而拒单是显性的、你能立刻看到并处理。
+AKQuant 对 `stock` / `fund` 缺省开启校验（`MarketRulesConfig.enforce_tick_size=True`），**回测撮合与实盘报单前都会拒单**而不是静默取整。这是有意的设计：若框架悄悄替你取整，回测与实盘会出现「同一笔单一边成交、一边被拒」的分裂，而拒单是显性的、你能立刻看到并处理。
 
 正确写法是显式对齐，用 `Strategy.round_to_tick()`：
 
@@ -158,7 +158,7 @@ self.buy(symbol, 100, price=price)
 
 > **实现说明**：当前版本的 `AKQuant` 默认撮合逻辑**不会内置一套覆盖不同板块、ST 状态与历史时期变化的动态涨跌停规则表**。如果你的数据源已经计算好了 `limit_up`、`limit_down`、`can_buy`、`can_sell` 等字段，可以通过 `Bar.extra` 一并传入，用这些字段辅助策略判断，或在自定义撮合/执行扩展中消费这些字段。
 
-> **涨跌停拦截（#504）**：通过 `ChinaStockConfig(enforce_price_limit=True)` 显式开启（默认关闭），读取行情中的 `limit_up` / `limit_down` 自定义列（列名可配置）：买单成交价触及涨停、卖单触及跌停时当根 bar 不成交，订单继续挂着（受 TIF 约束）；该方向涨跌停价缺失时放行。`price_limit_mode="strict"`（缺省）触板即拦，`"one_word"` 仅整根 bar 贴板时拦。该机制不推断 ST 状态与历史规则，也不模拟排队位置，需要数据侧按交易日提供上下限。详见 API 文档的股票撮合增强配置。
+> **涨跌停拦截（#504）**：由 `MarketRulesConfig(enforce_price_limit=True)` 控制（缺省开启），读取行情中的 `limit_up` / `limit_down` 自定义列（列名可配置）：买单成交价触及涨停、卖单触及跌停时当根 bar 不成交，订单继续挂着（受 TIF 约束）；该方向涨跌停价缺失时放行。`price_limit_mode="strict"`（缺省）触板即拦，`"one_word"` 仅整根 bar 贴板时拦。行情缺涨跌停列时，回测按前收盘价与生效日期板块规则表推导上下限，推不出比例时由 `price_limit_missing` 决定放行、告警或报错；不模拟排队位置。详见 API 文档与 [Runtime Config 指南](../advanced/runtime_config.md)。
 
 ## 6.4 交易成本模型 (Transaction Cost Model)
 

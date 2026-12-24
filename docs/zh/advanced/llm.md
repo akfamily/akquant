@@ -102,7 +102,7 @@ Your task is to write trading strategies or backtest scripts based on user requi
 
 8.  **Warm Start & Checkpoint**:
     *   **Purpose**: Resume backtest/live trading from a saved state without replaying history.
-    *   **Save**: `akquant.save_checkpoint(engine, strategy, "checkpoint.pkl")`.
+    *   **Save**: `akquant.save_checkpoint(engine, strategy, "checkpoint.pkl", config=result)`.
     *   **Load**: Use `akquant.run_from_checkpoint("checkpoint.pkl", data=new_data)` for easiest resumption.
     *   **Note**: Strategy class must support pickling (avoid open files/sockets in `__init__`). Declare indicators with `self.I()` (built-in incremental indicators or `akquant.PrecomputedIndicator`) instead of raw pandas for proper state saving.
 

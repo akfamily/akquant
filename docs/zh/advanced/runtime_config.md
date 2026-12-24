@@ -218,11 +218,6 @@ result = run_backtest(
 >
 > 0.3.74 起 `cn_stock_t1_low_fee` 的 `volume_limit_pct=0.25` 才真正生效（此前因默认值判断被跳过）；`cn_stock_standard`（0.2）与 `cn_stock_sim_high_slippage`（0.1）被截断的成交量也改为按 `lot_size` 向下取整到整手。
 
-> **分板块申报数量**：`broker_profile` 的 `lot_size=100` 只表达“100 股一手”。如需按板块区分最低买入量与递增单位，可在 `run_backtest` 传 `board_rules="cn_stock"`：沪深主板、创业板 100 股起、步长 100；科创板（688/689）200 股起、步长 1；北交所 100 股起、步长 1。也可在 `InstrumentConfig` 上直接设置 `min_quantity` / `quantity_step`（显式配置优先于预设）。减仓卖出（`auto` / `close`）不受最低买入量约束；零股卖出可一次卖出全部零股余额，使剩余持仓为 0 或整手（如持仓 179 股可卖 79 股、100 股或 179 股），可用持仓未知时交给柜台裁决。显式开仓卖单（`position_effect="open"` / `short`）与买入同一严格口径校验最低量与步长。不传 `board_rules` 且未设置数量字段时保持旧的 `lot_size` 整除校验。
-
-> **按交易日的交易状态**：停牌、风险警示等随交易日变化的状态由数据侧提供。传入 `CNStockBoardRules(state_provider=fn)`，其中 `fn(symbol, timestamp) -> TradeState`（`timestamp` 为下单时的行情时间，无则 `None`），返回 `TradeState(tradeable=False, reason=...)` 时该日新申报在预检阶段被拒单并归类为 `Trade State`；返回 `None` 时非严格模式放行，`strict=True` 视为不可交易。框架不内置历史 ST 名录或停复牌时间表。`run_backtest`、`run_live` 与续跑 `run_from_checkpoint(board_rules=...)` 均按同一协议校验。
-
-> **与涨跌停拦截联动**：开启 `ChinaStockConfig(enforce_price_limit=True)` 且行情（DataFrame 或 `{symbol: DataFrame}` 输入）缺少 `limit_up` / `limit_down` 列时，`run_backtest` 会推导涨跌停价（`round(prev_close × (1 ± pct))`，按 `tick_size` 四舍五入）并只填补缺失单元格，已有值不覆盖，不要求 `board_rules` 作为前置条件。前收盘价优先级：行情 `prev_close` / `pre_close` 列 > 上一交易日最后一根 bar 收盘价 > 日线上一行收盘价（某行 `prev_close` 缺失时逐行回落）。比例优先级：显式 `InstrumentConfig.price_limit_pct` > 当日 `TradeState.price_limit_pct` > 按生效日期查板块规则表（板块缺省时按代码前缀推断）；显式 `price_limit_pct=0` 关闭该品种涨跌停，各来源都未给出比例时保持缺失、撮合放行。也可以自行预先算好上下限列传入。缺列推导只在回测侧对 DataFrame 或 `{symbol: DataFrame}` 输入生效：`run_live` 不推导涨跌停列，`List[Bar]` 输入也不在推导范围内。
 
 快速示例：
 
@@ -238,14 +233,111 @@ result = run_backtest(
 
 如果你已有明确的券商实盘参数，建议直接显式传入 `commission_rate`、`slippage`、`lot_size` 等字段，作为最终基线。
 
-## 12. 品种级交易规则审计（instrument_rules）
+## 12. MarketRulesConfig 与 BrokerProfile
 
-`run_backtest` / `run_from_checkpoint` 把每个品种解析后的规则写入 `result.resolved_config["instrument_rules"]`，由 `default_sellable_after_days`、`default_source` 与 `instruments`（按代码索引）组成。`instruments` 按品种记录解析后的完整规格：
+`run_backtest`、`run_from_checkpoint` 与 `run_live` 都接受两个运行级配置参数：
+
+- `market_rules=MarketRulesConfig(...)`：市场制度规则（tick/数量校验开关、涨跌停拦截、交易日状态、规则表）；
+- `broker_profile=...`：券商成本/执行模板（内置模板名或 `BrokerProfile` 对象）。
+
+`BacktestConfig` 上也有同名的 `market_rules` 与 `broker_profile` 字段，显式函数参数优先于 `config` 上的值。`broker_profile` 只接受内置模板名或 `BrokerProfile` 对象，传字典会抛 `TypeError`。
+
+### 12.1 `MarketRulesConfig`
+
+| 字段 | 缺省值 | 说明 |
+|---|---|---|
+| `enforce_tick_size` | `True` | 委托价 tick 对齐校验总开关 |
+| `enforce_lot_size` | `True` | 数量（手数、最低量、步长）校验总开关 |
+| `enforce_price_limit` | `True` | 涨跌停撮合拦截总开关 |
+| `price_limit_mode` | `"strict"` | `"strict"` 触板即拦（RQAlpha 口径）；`"one_word"` 只在整根 bar 贴板时才拦 |
+| `price_limit_missing` | `"warn"` | CN 品种既无涨跌停列也推不出比例时：`"allow"` 静默放行，`"warn"` 告警并放行，`"error"` 抛 `ValueError` |
+| `limit_up_key` / `limit_down_key` | `"limit_up"` / `"limit_down"` | 行情 DataFrame 里涨跌停价列的列名，随 bar 进入 `Bar.extra` |
+| `slippage_price_bounds` | `"limit_only"` | `"limit_only"` 只受涨跌停板约束；`"bar_hl"` 把含滑点成交价钳在当根 `[最低价, 最高价]` 内 |
+| `state_provider` | `None` | `fn(symbol, timestamp) -> TradeState | None`，按交易日提供停牌、风险警示等状态 |
+| `state_provider_strict` | `False` | `state_provider` 返回 `None`（或未配置）时是否视为不可交易 |
+| `rule_tables` | `()` | 规则表元组；内置可选 `CNStockRules()`、`CNFuturesRules(...)`、`CNOptionsRules(...)`，也可传自定义表（实现 `resolve_rule(symbol, timestamp)` 与/或 `resolve_trade_state(symbol, timestamp)`） |
+| `price_limit_table` | `CNStockPriceLimitTable()` | 按板块与生效日期查涨跌幅比例的规则表，可替换为自定义表 |
+
+说明：
+
+- `rule_tables` 缺省为空：**不开启**分板块申报数量规则，数量校验回落到 `lot_size` 整除；需要分板块最低量与步长时显式加入 `CNStockRules()`。
+- 期货品种前缀模板、前缀费率与前缀校验开关都放在 `CNFuturesRules(...)`（字段 `instrument_templates_by_symbol_prefix`、`fee_by_symbol_prefix`、`validation_by_symbol_prefix`，以及全局 `enforce_tick_size` / `enforce_lot_size` / `use_china_futures_market`）。
+- 期权按张费率放在 `CNOptionsRules(...)`（`commission_per_contract` 等四项费用、`fee_by_symbol_prefix`、`sell_open_exempt`、`use_china_market`），前缀覆盖条目为 `OptionsFeeRule(...)`。
+- 全局 `enforce_*` 开关是上限：全局关闭时品种级开关不能单独打开；全局开启时可用 `InstrumentConfig.enforce_*` 按品种关闭。
+
+### 12.2 `BrokerProfile`
+
+| 字段 | 说明 |
+|---|---|
+| `name` | 模板名（必填，非空字符串） |
+| `commission_rate` | 佣金率 |
+| `stamp_tax_rate` | 印花税率（固定值，卖出单边） |
+| `transfer_fee_rate` | 过户费率 |
+| `stamp_tax_schedule` | 印花税时间表 `((生效日, 税率), ...)`；与 `stamp_tax_rate` 同时给出时以时间表为准 |
+| `min_commission` | 单笔最低佣金 |
+| `slippage` | 滑点策略字典，写法同 `run_backtest(slippage=...)` |
+| `volume_limit_pct` | 成交量限制比例 |
+| `lot_size` | 每手数量 |
+
+模板只提供成本与执行默认值，不携带交易制度规则；显式参数优先于模板值。自定义模板可直接构造 `BrokerProfile(name="my_broker", commission_rate=0.0002, ...)` 传入。
+
+### 12.3 常用组合
+
+```python
+from akquant import (
+    CNStockRules,
+    MarketRulesConfig,
+    run_backtest,
+)
+
+result = run_backtest(
+    data=data,
+    strategy=MyStrategy,
+    symbols="688001.SH",
+    market_rules=MarketRulesConfig(
+        rule_tables=(CNStockRules(),),
+        enforce_price_limit=True,
+        price_limit_missing="error",
+    ),
+    broker_profile="cn_stock_standard",
+)
+```
+
+## 13. A 股分板块数量规则、交易状态与涨跌停拦截
+
+> **分板块申报数量**：`broker_profile` 的 `lot_size=100` 只表达“100 股一手”。如需按板块区分最低买入量与递增单位，在 `run_backtest` / `run_live` / `run_from_checkpoint` 传 `market_rules=MarketRulesConfig(rule_tables=(CNStockRules(),))`：沪深主板、创业板 100 股起、步长 100；科创板（688/689）200 股起、步长 1；北交所（920 及旧 4/8 开头）100 股起、步长 1。默认 `rule_tables=()` 不开启数量规则，需要显式加入 `CNStockRules()`。也可在 `InstrumentConfig` 上直接设置 `min_quantity` / `quantity_step`（显式配置优先于规则表）。减仓卖出（`auto` / `close`）不受最低买入量约束；零股卖出可一次卖出全部零股余额，使剩余持仓为 0 或整手（如持仓 179 股可卖 79 股、100 股或 179 股），可用持仓未知时交给柜台裁决。显式开仓卖单（`position_effect="open"` / `short`）与买入同一严格口径校验最低量与步长。不启用规则表且未设置数量字段时保持旧的 `lot_size` 整除校验。
+
+> **按交易日的交易状态**：停牌、风险警示等随交易日变化的状态由数据侧提供。传入 `MarketRulesConfig(state_provider=fn)`，其中 `fn(symbol, timestamp) -> TradeState`（`timestamp` 为下单时的行情时间，无则 `None`），返回 `TradeState(tradeable=False, reason=...)` 时该日新申报在预检阶段被拒单并归类为 `Trade State`；返回 `None` 时非严格模式放行，`state_provider_strict=True` 视为不可交易。框架不内置历史 ST 名录或停复牌时间表。`run_backtest`、`run_live` 与续跑 `run_from_checkpoint(market_rules=...)` 均按同一协议校验。
+
+> **与涨跌停拦截联动**：`MarketRulesConfig(enforce_price_limit=True)` 缺省开启。行情（DataFrame 或 `{symbol: DataFrame}` 输入）缺少 `limit_up` / `limit_down` 列时，`run_backtest` 会推导涨跌停价（`round(prev_close × (1 ± pct))`，按 `tick_size` 四舍五入）并只填补缺失单元格，已有值不覆盖，不要求 `rule_tables` 含 `CNStockRules`。前收盘价优先级：行情 `prev_close` / `pre_close` 列 > 上一交易日最后一根 bar 收盘价 > 日线上一行收盘价（某行 `prev_close` 缺失时逐行回落）。比例优先级：显式 `InstrumentConfig.price_limit_pct` > 当日 `TradeState.price_limit_pct` > 按生效日期查板块规则表（板块缺省时按代码前缀推断）；显式 `price_limit_pct=0` 关闭该品种涨跌停。各来源都未给出比例时按 `price_limit_missing` 处理：`"allow"` 静默放行，`"warn"`（缺省）告警一次并放行，`"error"` 抛 `ValueError`。也可以自行预先算好上下限列传入。缺列推导只在回测侧对 DataFrame 或 `{symbol: DataFrame}` 输入生效：`run_live` 不推导涨跌停列，`List[Bar]` 输入也不在推导范围内。全局 `enforce_price_limit` 关闭时品种级开关不能单独打开。
+
+## 14. 品种级交易规则审计（instrument_rules）
+
+`run_backtest` / `run_from_checkpoint` 把每个品种解析后的规则写入 `result.resolved_config["instrument_rules"]`，由 `default_sellable_after_days`、`default_source` 与 `instruments`（按代码索引）组成。`instruments[symbol]` 是完整 `InstrumentSpec.to_dict()`：
 
 - `identity`：市场、交易所、板块等身份字段；
-- `contract`：tick、lot、乘数等合约规格；
+- `contract`：tick、lot、最低量、步长、乘数等合约规格；
 - `trading`：T+N、涨跌停比例、保证金、校验开关；
 - `cost` / `execution`：成本与执行偏好；
 - `sources` / `rule_ids` / `rule_version`：每个字段的来源、命中的规则与规则表版本。
 
 `price_limit_pct` 的来源优先级为：显式品种配置 > 每日交易状态 > 生效日期规则表 > 无。
+
+`resolved_config` 同时保存 `market_rules`（`MarketRulesConfig.policy_dict()`）与 `broker_profile`（`BrokerProfile.to_dict()`）。续跑时规则优先级为：**显式新配置 > checkpoint 存档规则 > 规则表/默认**。checkpoint schema 已升级到 v2，不兼容旧存档（读取时抛 `ValueError`），旧存档请用旧版本读取或重新运行生成。
+
+## 15. 从旧配置迁移
+
+| 旧写法 | 新写法 |
+|---|---|
+| `ChinaStockConfig(...)` | `MarketRulesConfig(...)` |
+| `ChinaFuturesConfig(...)` | `MarketRulesConfig(rule_tables=(CNFuturesRules(...),))` |
+| `ChinaFuturesInstrumentTemplateConfig(...)` | `FuturesInstrumentTemplate(...)` |
+| `ChinaFuturesFeeConfig(...)` | `FuturesFeeRule(...)` |
+| `ChinaFuturesValidationConfig(...)` | `FuturesValidationRule(...)` |
+| `ChinaOptionsConfig(...)` | `MarketRulesConfig(rule_tables=(CNOptionsRules(...),))` |
+| `ChinaOptionsFeeConfig(...)` | `OptionsFeeRule(...)` |
+| `board_rules="cn_stock"` | `MarketRulesConfig(rule_tables=(CNStockRules(),))` |
+| `CNStockBoardRules(state_provider=fn, strict=True)` | `MarketRulesConfig(state_provider=fn, state_provider_strict=True)` |
+| `broker_profile={...}` 字典 | `BrokerProfile(name=..., ...)` 对象 |
+
+旧配置类（`ChinaStockConfig` 等）与旧参数（`BacktestConfig.china_stock` / `china_futures` / `china_options`，`run_backtest` / `run_from_checkpoint` / `run_live` 的 `board_rules`）均已删除，传入或访问会在入口处抛 `TypeError` 并给出迁移提示；`Strategy.board_rules`、`order_rules.CNStockBoardRules` / `resolve_board_rules` 已直接删除，无兼容别名。

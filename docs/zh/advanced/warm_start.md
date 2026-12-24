@@ -24,7 +24,7 @@ result1 = run_backtest(data=data_phase1, strategy=MyStrategy, ...)
 
 # 保存快照到文件
 checkpoint_file = "checkpoint_phase1.pkl"
-save_checkpoint(result1.engine, result1.strategy, checkpoint_file)
+save_checkpoint(result1.engine, result1.strategy, checkpoint_file, config=result1)
 print(f"Snapshot saved to {checkpoint_file}")
 ```
 
@@ -163,7 +163,7 @@ class MyStrategy(Strategy):
         self.sma = self.I(factory=partial(_make_sma, 10), name="sma", source="close")
 
 # ... 运行 Phase 1 ...
-save_checkpoint(engine, strategy, "checkpoint.pkl")
+save_checkpoint(engine, strategy, "checkpoint.pkl", config=result)
 
 # ... 运行 Phase 2 ...
 run_from_checkpoint("checkpoint.pkl", data_new, ...)
@@ -178,7 +178,7 @@ run_from_checkpoint("checkpoint.pkl", data_new, ...)
 import akquant as aq
 
 r1 = aq.run_backtest(data=phase1, strategy=MyStrategy, symbols="X", initial_cash=1e6)
-aq.save_checkpoint(r1.engine, r1.strategy, "ckpt.pkl")
+aq.save_checkpoint(r1.engine, r1.strategy, "ckpt.pkl", config=r1)
 r2 = aq.run_from_checkpoint("ckpt.pkl", data=phase2, symbols="X")
 
 merged = aq.merge_results(r1, r2)
