@@ -79,15 +79,6 @@ pub trait ExecutionClient: Send + Sync {
     ) {
     }
 
-    fn set_futures_validation_options(
-        &mut self,
-        _enforce_tick_size: bool,
-        _enforce_lot_size: bool,
-    ) {
-    }
-
-    fn set_stock_validation_options(&mut self, _enforce_tick_size: bool) {}
-
     /// 股票/基金 bar 撮合时是否把含滑点的成交价钳在当根 `[最低价, 最高价]` 内
     /// (仅回测有效)。
     fn set_stock_slippage_price_bounds(&mut self, _clamp_to_bar: bool) {}
@@ -100,14 +91,6 @@ pub trait ExecutionClient: Send + Sync {
         _mode: &str,
         _limit_up_key: &str,
         _limit_down_key: &str,
-    ) {
-    }
-
-    fn set_futures_validation_options_by_prefix(
-        &mut self,
-        _symbol_prefix: String,
-        _enforce_tick_size: Option<bool>,
-        _enforce_lot_size: Option<bool>,
     ) {
     }
 

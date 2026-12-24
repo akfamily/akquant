@@ -5,61 +5,14 @@ use crate::execution::validation::{is_multiple, reject_order, validate_tick_size
 use crate::model::Order;
 use rust_decimal::Decimal;
 
-pub struct FuturesMatcher {
-    default_enforce_tick_size: bool,
-    default_enforce_lot_size: bool,
-    validation_by_prefix: Vec<(String, Option<bool>, Option<bool>)>,
-}
+pub struct FuturesMatcher;
 
 impl FuturesMatcher {
-    pub fn new(enforce_tick_size: bool, enforce_lot_size: bool) -> Self {
-        Self {
-            default_enforce_tick_size: enforce_tick_size,
-            default_enforce_lot_size: enforce_lot_size,
-            validation_by_prefix: Vec::new(),
-        }
-    }
-
-    pub fn with_prefix_rules(
-        enforce_tick_size: bool,
-        enforce_lot_size: bool,
-        validation_by_prefix: Vec<(String, Option<bool>, Option<bool>)>,
-    ) -> Self {
-        Self {
-            default_enforce_tick_size: enforce_tick_size,
-            default_enforce_lot_size: enforce_lot_size,
-            validation_by_prefix,
-        }
-    }
-
-    fn validation_flags_for_symbol(&self, symbol: &str) -> (bool, bool) {
-        let mut enforce_tick_size = self.default_enforce_tick_size;
-        let mut enforce_lot_size = self.default_enforce_lot_size;
-        let mut best_match_len = 0usize;
-        let symbol_upper = symbol.to_uppercase();
-        for (prefix, tick_opt, lot_opt) in &self.validation_by_prefix {
-            let normalized = prefix.trim().to_uppercase();
-            if normalized.is_empty() {
-                continue;
-            }
-            if symbol_upper.starts_with(&normalized) && normalized.len() > best_match_len {
-                if let Some(tick) = tick_opt {
-                    enforce_tick_size = *tick;
-                }
-                if let Some(lot) = lot_opt {
-                    enforce_lot_size = *lot;
-                }
-                best_match_len = normalized.len();
-            }
-        }
-        (enforce_tick_size, enforce_lot_size)
-    }
-
     fn validate_order(&self, order: &mut Order, ctx: &MatchContext) -> Option<Event> {
-        let (enforce_tick_size, enforce_lot_size) =
-            self.validation_flags_for_symbol(ctx.instrument.symbol());
+        let validation = ctx.instrument.validation();
         let lot_size = ctx.instrument.lot_size();
-        if enforce_lot_size && lot_size > Decimal::ZERO && !is_multiple(order.quantity, lot_size) {
+        if validation.lot_size && lot_size > Decimal::ZERO && !is_multiple(order.quantity, lot_size)
+        {
             return reject_order(
                 order,
                 ctx,
@@ -71,11 +24,10 @@ impl FuturesMatcher {
             );
         }
 
-        let tick_size = ctx.instrument.tick_size();
-        if !enforce_tick_size {
+        if !validation.tick_size {
             return None;
         }
-        if let Some(reason) = validate_tick_size(order, tick_size) {
+        if let Some(reason) = validate_tick_size(order, ctx.instrument.tick_size()) {
             return reject_order(order, ctx, reason, "futures");
         }
         None
@@ -93,43 +45,21 @@ impl ExecutionMatcher for FuturesMatcher {
 
 impl Default for FuturesMatcher {
     fn default() -> Self {
-        Self::new(true, true)
+        Self
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
     use crate::model::{
-        AssetType, ExecutionPolicyCore, Instrument, OrderRole, OrderSide, OrderStatus, OrderType,
-        TimeInForce,
+        ExecutionPolicyCore, Instrument, OrderRole, OrderSide, OrderStatus, OrderType, TimeInForce,
     };
     use rust_decimal::prelude::FromStr;
     use rust_decimal_macros::dec;
 
     fn create_futures_instrument() -> Instrument {
-        Instrument {
-            core: InstrumentCore {
-                symbol: "RB2310".to_string(),
-                asset_type: AssetType::Futures,
-                market: None,
-                board: None,
-                multiplier: dec!(10),
-                margin_ratio: dec!(0.1),
-                tick_size: dec!(0.2),
-                lot_size: Decimal::ONE,
-                min_quantity: None,
-                quantity_step: None,
-                sellable_after_days: Some(0),
-                validation: ValidationFlags::default(),
-            },
-            kind: InstrumentKind::Futures {
-                expiry_date: None,
-                settlement_type: None,
-                settlement_price: None,
-            },
-        }
+        crate::model::instrument::test_support::futures("RB2310")
     }
 
     fn create_order(side: OrderSide) -> Order {
@@ -302,10 +232,11 @@ mod tests {
 
     #[test]
     fn test_futures_can_disable_tick_validation() {
-        let matcher = FuturesMatcher::new(false, true);
+        let matcher = FuturesMatcher::default();
         let mut order = create_order(OrderSide::Buy);
         order.price = Some(dec!(3500.1));
-        let instrument = create_futures_instrument();
+        let mut instrument = create_futures_instrument();
+        instrument.core.validation.tick_size = false;
         let tick = crate::model::Tick {
             timestamp: 100,
             price: dec!(3500.0),
@@ -321,10 +252,11 @@ mod tests {
 
     #[test]
     fn test_futures_can_disable_lot_validation() {
-        let matcher = FuturesMatcher::new(true, false);
+        let matcher = FuturesMatcher::default();
         let mut order = create_order(OrderSide::Sell);
         order.quantity = Decimal::from_str("1.5").unwrap();
-        let instrument = create_futures_instrument();
+        let mut instrument = create_futures_instrument();
+        instrument.core.validation.lot_size = false;
         let bar = crate::model::Bar {
             timestamp: 100,
             symbol: "RB2310".to_string(),
@@ -344,16 +276,14 @@ mod tests {
     }
 
     #[test]
-    fn test_futures_prefix_rules_override_default_validation() {
-        let matcher = FuturesMatcher::with_prefix_rules(
-            true,
-            true,
-            vec![("RB".to_string(), Some(false), Some(false))],
-        );
+    fn test_futures_per_instrument_flags_override_validation() {
+        let matcher = FuturesMatcher::default();
         let mut order = create_order(OrderSide::Sell);
         order.quantity = Decimal::from_str("1.5").unwrap();
         order.price = Some(dec!(3500.1));
-        let instrument = create_futures_instrument();
+        let mut instrument = create_futures_instrument();
+        instrument.core.validation.tick_size = false;
+        instrument.core.validation.lot_size = false;
         let bar = crate::model::Bar {
             timestamp: 100,
             symbol: "RB2310".to_string(),

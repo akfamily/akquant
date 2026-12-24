@@ -121,13 +121,9 @@ pub struct SimulatedExecutionClient {
     has_custom_matcher: bool,
     // Matchers
     matchers: HashMap<AssetType, Box<dyn ExecutionMatcher>>,
-    stock_enforce_tick_size: bool,
     stock_price_limit: StockPriceLimitConfig,
     /// 股票/基金 bar 撮合时把含滑点的成交价钳在当根 `[最低价, 最高价]` 内。
     stock_clamp_slippage_to_bar: bool,
-    futures_enforce_tick_size: bool,
-    futures_enforce_lot_size: bool,
-    futures_validation_by_prefix: Vec<(String, Option<bool>, Option<bool>)>,
     slice_tracking_timestamp: Option<i64>,
     attempted_same_cycle_order_ids: HashSet<String>,
     deferred_same_cycle_order_ids: HashSet<String>,
@@ -236,28 +232,6 @@ impl SimulatedExecutionClient {
         )
     }
 
-    fn rebuild_futures_matcher(&mut self) {
-        self.matchers.insert(
-            AssetType::Futures,
-            Box::new(futures::FuturesMatcher::with_prefix_rules(
-                self.futures_enforce_tick_size,
-                self.futures_enforce_lot_size,
-                self.futures_validation_by_prefix.clone(),
-            )),
-        );
-    }
-
-    fn rebuild_stock_matcher(&mut self) {
-        self.matchers.insert(
-            AssetType::Stock,
-            Box::new(stock::StockMatcher::new(self.stock_enforce_tick_size)),
-        );
-        self.matchers.insert(
-            AssetType::Fund,
-            Box::new(stock::StockMatcher::new(self.stock_enforce_tick_size)),
-        );
-    }
-
     /// 由 bar 的自定义字段构造本根 bar 的涨跌停价。
     ///
     /// 未启用、或该 bar 没带涨跌停列时返回 `None`(放行)。
@@ -297,11 +271,7 @@ impl SimulatedExecutionClient {
         matchers.insert(AssetType::Fund, Box::new(stock::StockMatcher::default())); // Fund uses StockMatcher
         matchers.insert(
             AssetType::Futures,
-            Box::new(futures::FuturesMatcher::with_prefix_rules(
-                true,
-                true,
-                Vec::new(),
-            )),
+            Box::new(futures::FuturesMatcher::default()),
         );
         matchers.insert(AssetType::Option, Box::new(option::OptionMatcher));
         matchers.insert(AssetType::Crypto, Box::new(crypto::CryptoMatcher));
@@ -316,12 +286,8 @@ impl SimulatedExecutionClient {
             symbol_orders: HashMap::new(),
             has_custom_matcher: false,
             matchers,
-            stock_enforce_tick_size: true,
             stock_price_limit: StockPriceLimitConfig::default(),
             stock_clamp_slippage_to_bar: false,
-            futures_enforce_tick_size: true,
-            futures_enforce_lot_size: true,
-            futures_validation_by_prefix: Vec::new(),
             slice_tracking_timestamp: None,
             attempted_same_cycle_order_ids: HashSet::new(),
             created_off_bar_ids: HashSet::new(),
@@ -859,14 +825,16 @@ impl SimulatedExecutionClient {
                             last_price: ctx.last_prices.get(&order.symbol).copied(),
                             simulated_ticks: self.simulated_ticks
                                 && matches!(event, Event::Tick(_)),
-                            // 涨跌停拦截属于 A 股规则: 只作用于股票/基金,
-                            // 期货、期权等即便行情带同名列也不拦。
+                            // 涨跌停拦截属于 A 股规则: 只作用于股票/基金, 且须品种级
+                            // validation.price_limit 为真; 期货、期权等即便行情带同名列
+                            // 也不拦。
                             price_limit: match event {
                                 Event::Bar(bar)
-                                    if matches!(
-                                        instrument.asset_type(),
-                                        AssetType::Stock | AssetType::Fund
-                                    ) =>
+                                    if instrument.validation().price_limit
+                                        && matches!(
+                                            instrument.asset_type(),
+                                            AssetType::Stock | AssetType::Fund
+                                        ) =>
                                 {
                                     Self::price_limit_spec(&self.stock_price_limit, bar)
                                 }
@@ -1394,17 +1362,6 @@ impl ExecutionClient for SimulatedExecutionClient {
         self.has_custom_matcher = true;
     }
 
-    fn set_futures_validation_options(&mut self, enforce_tick_size: bool, enforce_lot_size: bool) {
-        self.futures_enforce_tick_size = enforce_tick_size;
-        self.futures_enforce_lot_size = enforce_lot_size;
-        self.rebuild_futures_matcher();
-    }
-
-    fn set_stock_validation_options(&mut self, enforce_tick_size: bool) {
-        self.stock_enforce_tick_size = enforce_tick_size;
-        self.rebuild_stock_matcher();
-    }
-
     fn set_stock_slippage_price_bounds(&mut self, clamp_to_bar: bool) {
         self.stock_clamp_slippage_to_bar = clamp_to_bar;
     }
@@ -1438,35 +1395,6 @@ impl ExecutionClient for SimulatedExecutionClient {
             limit_up_key: key_or_default(limit_up_key, "limit_up"),
             limit_down_key: key_or_default(limit_down_key, "limit_down"),
         };
-    }
-
-    fn set_futures_validation_options_by_prefix(
-        &mut self,
-        symbol_prefix: String,
-        enforce_tick_size: Option<bool>,
-        enforce_lot_size: Option<bool>,
-    ) {
-        let normalized = symbol_prefix.trim().to_uppercase();
-        if normalized.is_empty() {
-            return;
-        }
-        let mut updated = false;
-        for (prefix, tick_opt, lot_opt) in &mut self.futures_validation_by_prefix {
-            if prefix == &normalized {
-                *tick_opt = enforce_tick_size;
-                *lot_opt = enforce_lot_size;
-                updated = true;
-                break;
-            }
-        }
-        if !updated {
-            self.futures_validation_by_prefix.push((
-                normalized,
-                enforce_tick_size,
-                enforce_lot_size,
-            ));
-        }
-        self.rebuild_futures_matcher();
     }
 
     fn on_order(&mut self, order: Order) {
@@ -1666,56 +1594,20 @@ mod tests {
     use std::collections::HashMap;
 
     fn create_test_instruments() -> HashMap<String, Instrument> {
-        use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
-
         let mut map = HashMap::new();
-        let aapl = Instrument {
-            core: InstrumentCore {
-                symbol: "AAPL".to_string(),
-                asset_type: AssetType::Stock,
-                market: None,
-                board: None,
-                multiplier: Decimal::ONE,
-                margin_ratio: Decimal::ONE,
-                tick_size: Decimal::new(1, 2),
-                lot_size: Decimal::from(100),
-                min_quantity: None,
-                quantity_step: None,
-                sellable_after_days: Some(1),
-                validation: ValidationFlags::default(),
-            },
-            kind: InstrumentKind::Stock {
-                expiry_date: None,
-            },
-        };
-        map.insert("AAPL".to_string(), aapl);
+        map.insert(
+            "AAPL".to_string(),
+            crate::model::instrument::test_support::stock("AAPL"),
+        );
         map
     }
 
     fn create_two_stock_instruments() -> HashMap<String, Instrument> {
-        use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
-
         let mut map = create_test_instruments();
-        let msft = Instrument {
-            core: InstrumentCore {
-                symbol: "MSFT".to_string(),
-                asset_type: AssetType::Stock,
-                market: None,
-                board: None,
-                multiplier: Decimal::ONE,
-                margin_ratio: Decimal::ONE,
-                tick_size: Decimal::new(1, 2),
-                lot_size: Decimal::from(100),
-                min_quantity: None,
-                quantity_step: None,
-                sellable_after_days: Some(1),
-                validation: ValidationFlags::default(),
-            },
-            kind: InstrumentKind::Stock {
-                expiry_date: None,
-            },
-        };
-        map.insert("MSFT".to_string(), msft);
+        map.insert(
+            "MSFT".to_string(),
+            crate::model::instrument::test_support::stock("MSFT"),
+        );
         map
     }
 
@@ -3742,5 +3634,89 @@ mod tests {
                 .reject_reason
                 .contains("Insufficient available position")
         );
+    }
+
+    /// 在「600000.SH」的一根 bar 上撮合 100 股、限价 `price` 的买单,
+    /// 已启用 strict 口径的涨跌停拦截。
+    fn run_limit_buy_on_bar(
+        instruments: &HashMap<String, Instrument>,
+        bar: Bar,
+        price: Decimal,
+    ) -> (SimulatedExecutionClient, Vec<Event>) {
+        let mut sim = SimulatedExecutionClient::new();
+        sim.set_stock_price_limit_options(true, "strict", "limit_up", "limit_down");
+        let order = create_test_order(
+            "600000.SH",
+            crate::model::OrderSide::Buy,
+            crate::model::OrderType::Limit,
+            Decimal::from(100),
+            Some(price),
+        );
+        sim.on_order(order);
+
+        let portfolio = crate::portfolio::Portfolio {
+            cash: Decimal::from(100_000),
+            positions: HashMap::new().into(),
+            available_positions: HashMap::new().into(),
+        };
+        let last_prices = HashMap::new();
+        let risk_manager = crate::risk::RiskManager::new();
+        let trade_tracker = crate::analysis::TradeTracker::new();
+        let market_model = crate::market::MarketConfig::China(crate::market::ChinaMarketConfig {
+            stock: Some(crate::market::stock::StockConfig::default()),
+            ..Default::default()
+        })
+        .create_model();
+        let ctx = crate::context::EngineContext {
+            instruments,
+            portfolio: &portfolio,
+            last_prices: &last_prices,
+            trade_tracker: &trade_tracker,
+            market_model: market_model.as_ref(),
+            execution_policy_core: ExecutionPolicyCore::default(),
+            bar_index: 0,
+            current_time: 0,
+            session: TradingSession::Continuous,
+            active_orders: &[],
+            risk_config: &risk_manager.config,
+            timezone_name: None,
+            timezone_offset: 0,
+            trading_day: None,
+            sessions: crate::context::SessionView::continuous(),
+        };
+        let events = sim.on_event(&Event::Bar(bar), &ctx);
+        (sim, events)
+    }
+
+    #[test]
+    fn test_price_limit_requires_instrument_validation_flag() {
+        // 涨跌停拦截只在品种级 validation.price_limit 为真时生效: 同一根一字涨停
+        // bar 上, 开关开着买单不成交, 关掉则正常成交。
+        use rust_decimal_macros::dec;
+
+        let mut bar = create_test_bar("600000.SH", dec!(11.0), dec!(11.0), dec!(11.0), dec!(11.0));
+        bar.extra.insert("limit_up".to_string(), 11.0);
+        bar.extra.insert("limit_down".to_string(), 9.0);
+
+        let mut blocked = crate::model::instrument::test_support::stock("600000.SH");
+        blocked.core.validation.price_limit = true;
+        let mut blocked_instruments = HashMap::new();
+        blocked_instruments.insert("600000.SH".to_string(), blocked);
+        let (sim, events) = run_limit_buy_on_bar(&blocked_instruments, bar.clone(), dec!(11.0));
+        assert!(events.is_empty(), "{events:?}");
+        let order = sim.orders.values().next().expect("被板拦住, 订单应仍挂着");
+        assert_ne!(order.status, OrderStatus::Filled);
+        assert_eq!(order.status, OrderStatus::Submitted);
+        assert_eq!(order.filled_quantity, Decimal::ZERO);
+
+        let mut relaxed = crate::model::instrument::test_support::stock("600000.SH");
+        relaxed.core.validation.price_limit = false;
+        let mut relaxed_instruments = HashMap::new();
+        relaxed_instruments.insert("600000.SH".to_string(), relaxed);
+        let (sim, events) = run_limit_buy_on_bar(&relaxed_instruments, bar, dec!(11.0));
+        let (order, trade) = single_report(&events);
+        assert_eq!(order.status, OrderStatus::Filled);
+        assert_eq!(trade.map(|t| t.quantity), Some(Decimal::from(100)));
+        assert!(sim.orders.is_empty());
     }
 }

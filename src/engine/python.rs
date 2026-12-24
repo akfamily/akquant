@@ -1570,30 +1570,6 @@ impl Engine {
             .set_futures_fee_rules_by_prefix(symbol_prefix, commission_rate);
     }
 
-    fn set_futures_validation_options(&mut self, enforce_tick_size: bool, enforce_lot_size: bool) {
-        self.execution_model
-            .set_futures_validation_options(enforce_tick_size, enforce_lot_size);
-    }
-
-    fn set_futures_validation_options_by_prefix(
-        &mut self,
-        symbol_prefix: String,
-        enforce_tick_size: Option<bool>,
-        enforce_lot_size: Option<bool>,
-    ) {
-        self.execution_model
-            .set_futures_validation_options_by_prefix(
-                symbol_prefix,
-                enforce_tick_size,
-                enforce_lot_size,
-            );
-    }
-
-    fn set_stock_validation_options(&mut self, enforce_tick_size: bool) {
-        self.execution_model
-            .set_stock_validation_options(enforce_tick_size);
-    }
-
     /// 设置股票/基金含滑点成交价的边界
     ///
     /// :param clamp_to_bar: 为真时 bar 撮合的成交价钳在当根 ``[最低价, 最高价]`` 内
