@@ -3526,6 +3526,67 @@ def _apply_futures_global_fee_policy(
         )
 
 
+def _apply_futures_rules_config(
+    engine: Any,
+    futures_rules: Optional[CNFuturesRules],
+    market_rules: MarketRulesConfig,
+    has_futures_instruments: bool,
+    logger: logging.Logger,
+) -> None:
+    """把期货规则表的校验开关与前缀校验/费率下发给引擎(run_backtest 与续跑共用).
+
+    前缀规则在引擎侧是覆盖默认值而非 AND；运行级 ``MarketRulesConfig.enforce_*``
+    关闭时, 品种级前缀开关不能单独打开, 因此下发前先与运行级开关做 AND 掩码。
+    ``CNFuturesRules.enforce_*`` 属于规则表默认值, 前缀规则可按旧语义覆盖它。
+    """
+    if futures_rules is None or not has_futures_instruments:
+        return
+    if hasattr(engine, "set_futures_validation_options"):
+        cast(Any, engine).set_futures_validation_options(
+            bool(market_rules.enforce_tick_size and futures_rules.enforce_tick_size),
+            bool(market_rules.enforce_lot_size and futures_rules.enforce_lot_size),
+        )
+    else:
+        logger.warning(
+            "set_futures_validation_options is not available in current engine binary"
+        )
+    for prefix, (
+        tick_opt,
+        lot_opt,
+    ) in futures_rules.validation_rules_by_prefix().items():
+        masked_tick = (
+            bool(tick_opt) and bool(market_rules.enforce_tick_size)
+            if tick_opt is not None
+            else None
+        )
+        masked_lot = (
+            bool(lot_opt) and bool(market_rules.enforce_lot_size)
+            if lot_opt is not None
+            else None
+        )
+        if hasattr(engine, "set_futures_validation_options_by_prefix"):
+            cast(Any, engine).set_futures_validation_options_by_prefix(
+                prefix, masked_tick, masked_lot
+            )
+        else:
+            logger.warning(
+                "set_futures_validation_options_by_prefix is not available "
+                "in current engine binary"
+            )
+            break
+    for prefix, commission_rate_value in futures_rules.fee_rules_by_prefix().items():
+        if hasattr(engine, "set_futures_fee_rules_by_prefix"):
+            cast(Any, engine).set_futures_fee_rules_by_prefix(
+                prefix, commission_rate_value
+            )
+        else:
+            logger.warning(
+                "set_futures_fee_rules_by_prefix is not available "
+                "in current engine binary"
+            )
+            break
+
+
 def _apply_option_fee_rules(
     engine: Any,
     china_options_config: Optional[ChinaOptionsConfig],
@@ -6721,51 +6782,13 @@ def run_backtest(
             log_strategy_id=effective_strategy_id,
         )
 
-    if futures_rules is not None and has_futures_instruments:
-        if hasattr(engine, "set_futures_validation_options"):
-            cast(Any, engine).set_futures_validation_options(
-                bool(
-                    resolved_market_rules.enforce_tick_size
-                    and futures_rules.enforce_tick_size
-                ),
-                bool(
-                    resolved_market_rules.enforce_lot_size
-                    and futures_rules.enforce_lot_size
-                ),
-            )
-        else:
-            logger.warning(
-                "set_futures_validation_options is not available "
-                "in current engine binary"
-            )
-        for (
-            prefix,
-            (tick_opt, lot_opt),
-        ) in futures_rules.validation_rules_by_prefix().items():
-            if hasattr(engine, "set_futures_validation_options_by_prefix"):
-                cast(Any, engine).set_futures_validation_options_by_prefix(
-                    prefix, tick_opt, lot_opt
-                )
-            else:
-                logger.warning(
-                    "set_futures_validation_options_by_prefix is not available "
-                    "in current engine binary"
-                )
-                break
-        for (
-            prefix,
-            commission_rate_value,
-        ) in futures_rules.fee_rules_by_prefix().items():
-            if hasattr(engine, "set_futures_fee_rules_by_prefix"):
-                cast(Any, engine).set_futures_fee_rules_by_prefix(
-                    prefix, commission_rate_value
-                )
-            else:
-                logger.warning(
-                    "set_futures_fee_rules_by_prefix is not available "
-                    "in current engine binary"
-                )
-                break
+    _apply_futures_rules_config(
+        engine,
+        futures_rules=futures_rules,
+        market_rules=resolved_market_rules,
+        has_futures_instruments=has_futures_instruments,
+        logger=logger,
+    )
 
     # Apply Risk Config
 
@@ -9234,51 +9257,13 @@ def run_from_checkpoint(
             logger=logger,
         )
 
-    if resume_futures_rules is not None and has_futures_instruments:
-        if hasattr(engine, "set_futures_validation_options"):
-            cast(Any, engine).set_futures_validation_options(
-                bool(
-                    resume_market_rules.enforce_tick_size
-                    and resume_futures_rules.enforce_tick_size
-                ),
-                bool(
-                    resume_market_rules.enforce_lot_size
-                    and resume_futures_rules.enforce_lot_size
-                ),
-            )
-        else:
-            logger.warning(
-                "set_futures_validation_options is not available "
-                "in current engine binary"
-            )
-        for (
-            prefix,
-            (tick_opt, lot_opt),
-        ) in resume_futures_rules.validation_rules_by_prefix().items():
-            if hasattr(engine, "set_futures_validation_options_by_prefix"):
-                cast(Any, engine).set_futures_validation_options_by_prefix(
-                    prefix, tick_opt, lot_opt
-                )
-            else:
-                logger.warning(
-                    "set_futures_validation_options_by_prefix is not available "
-                    "in current engine binary"
-                )
-                break
-        for (
-            prefix,
-            commission_rate_value,
-        ) in resume_futures_rules.fee_rules_by_prefix().items():
-            if hasattr(engine, "set_futures_fee_rules_by_prefix"):
-                cast(Any, engine).set_futures_fee_rules_by_prefix(
-                    prefix, commission_rate_value
-                )
-            else:
-                logger.warning(
-                    "set_futures_fee_rules_by_prefix is not available "
-                    "in current engine binary"
-                )
-                break
+    _apply_futures_rules_config(
+        engine,
+        futures_rules=resume_futures_rules,
+        market_rules=resume_market_rules,
+        has_futures_instruments=has_futures_instruments,
+        logger=logger,
+    )
 
     if has_options_instruments:
         _apply_option_fee_rules(engine, china_options_config, logger)

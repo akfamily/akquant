@@ -170,14 +170,16 @@ class CNFuturesRules:
     version: str = CN_FUTURES_RULES_VERSION
 
     def __post_init__(self) -> None:
-        """校验各列表内前缀不重复."""
+        """强制转元组并校验各列表内前缀不重复."""
         for name in (
             "instrument_templates_by_symbol_prefix",
             "fee_by_symbol_prefix",
             "validation_by_symbol_prefix",
         ):
+            items = tuple(getattr(self, name))
+            object.__setattr__(self, name, items)
             seen: Dict[str, int] = {}
-            for idx, item in enumerate(getattr(self, name)):
+            for idx, item in enumerate(items):
                 if item.symbol_prefix in seen:
                     raise ValueError(
                         f"{name}[{idx}] duplicates symbol_prefix "
@@ -196,10 +198,17 @@ class CNFuturesRules:
             return None
         base = template
         if base is None:
-            anchor = validation if validation is not None else fee
-            if anchor is None:
+            # 模板不存在时取校验/费率规则中前缀更长者(等长优先校验)作为 anchor,
+            # 保持"最长前缀"语义; 两者都未命中时前面已返回 None。
+            if validation is not None and (
+                fee is None or len(validation.symbol_prefix) >= len(fee.symbol_prefix)
+            ):
+                anchor_prefix = validation.symbol_prefix
+            elif fee is not None:
+                anchor_prefix = fee.symbol_prefix
+            else:
                 return None
-            base = FuturesInstrumentTemplate(symbol_prefix=anchor.symbol_prefix)
+            base = FuturesInstrumentTemplate(symbol_prefix=anchor_prefix)
         updates: Dict[str, Any] = {}
         if fee is not None:
             updates["commission_rate"] = float(fee.commission_rate)

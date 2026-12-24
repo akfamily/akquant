@@ -43,10 +43,82 @@ def test_template_longest_prefix_merges_fee_and_validation() -> None:
     assert merged.commission_rate == 0.0005
     assert merged.enforce_tick_size is None
     assert merged.enforce_lot_size is False
-    assert rules.fee_rules_by_prefix() == {"R": 0.0, "RB": 0.0005} or (
-        rules.fee_rules_by_prefix()["RB"] == 0.0005
-    )
+    assert rules.fee_rules_by_prefix() == {"RB": 0.0005}
     assert rules.match_template("CU2401") is None
+
+
+def test_match_template_without_template_uses_longest_prefix_anchor() -> None:
+    """模板不存在时 anchor 取校验/费率中前缀更长者."""
+    fee_longer = CNFuturesRules(
+        fee_by_symbol_prefix=(
+            FuturesFeeRule(symbol_prefix="RB24", commission_rate=0.0005),
+        ),
+        validation_by_symbol_prefix=(
+            FuturesValidationRule(symbol_prefix="RB", enforce_lot_size=False),
+        ),
+    )
+    merged = fee_longer.match_template("RB2401")
+    assert merged is not None
+    assert merged.symbol_prefix == "RB24"
+    assert merged.commission_rate == 0.0005
+    assert merged.enforce_lot_size is False
+
+    validation_longer = CNFuturesRules(
+        fee_by_symbol_prefix=(
+            FuturesFeeRule(symbol_prefix="RB", commission_rate=0.0005),
+        ),
+        validation_by_symbol_prefix=(
+            FuturesValidationRule(symbol_prefix="RB24", enforce_lot_size=False),
+        ),
+    )
+    merged_validation = validation_longer.match_template("RB2401")
+    assert merged_validation is not None
+    assert merged_validation.symbol_prefix == "RB24"
+
+
+def test_rule_lists_coerced_to_tuple_from_generator() -> None:
+    """传入生成器时先转元组, 避免被校验消费空后字段为空."""
+    rules = CNFuturesRules(
+        fee_by_symbol_prefix=(
+            item
+            for item in (FuturesFeeRule(symbol_prefix="RB", commission_rate=0.0005),)
+        ),  # type: ignore[arg-type]
+        validation_by_symbol_prefix=(
+            item
+            for item in (
+                FuturesValidationRule(symbol_prefix="RB", enforce_lot_size=False),
+            )
+        ),  # type: ignore[arg-type]
+    )
+    assert isinstance(rules.fee_by_symbol_prefix, tuple)
+    assert isinstance(rules.validation_by_symbol_prefix, tuple)
+    assert rules.fee_rules_by_prefix() == {"RB": 0.0005}
+    merged = rules.match_template("RB2401")
+    assert merged is not None
+    assert merged.enforce_lot_size is False
+
+
+def test_cn_stock_rules_roundtrip_preserves_overrides() -> None:
+    """CNStockRules 经 rule_table_from_dict 与 policy_dict 往返保留 overrides."""
+    from akquant.rules import CNStockRules, InstrumentRule
+    from akquant.rules.tables import rule_table_from_dict
+
+    override = InstrumentRule(
+        min_quantity=200, quantity_step=100, sell_odd_lot_exempt=False
+    )
+    rules = CNStockRules(overrides={"600000.SH": override})
+    restored = rule_table_from_dict(rules.to_dict())
+    assert isinstance(restored, CNStockRules)
+    assert restored.version == rules.version
+    assert restored.overrides == rules.overrides
+    assert restored.resolve_rule("600000.SH") == override
+    config_restored = MarketRulesConfig.from_policy_dict(
+        MarketRulesConfig(rule_tables=(rules,)).policy_dict()
+    )
+    assert len(config_restored.rule_tables) == 1
+    table = config_restored.rule_tables[0]
+    assert isinstance(table, CNStockRules)
+    assert table.overrides == rules.overrides
 
 
 def test_duplicate_prefix_rejected() -> None:
@@ -225,3 +297,70 @@ def test_removed_china_futures_kwarg_raises_type_error() -> None:
             strategy_config=StrategyConfig(),
             china_futures=object(),  # type: ignore[call-arg]
         )
+
+
+def _buy_future_strategy(limit_price: float) -> Strategy:
+    class _BuyFutureAtPrice(Strategy):
+        def on_bar(self, bar: Bar) -> None:
+            if self._bar_count == 1:
+                self.buy(bar.symbol, 1, price=limit_price)
+
+    return _BuyFutureAtPrice()
+
+
+def _run_futures_limit(market_rules: MarketRulesConfig, price: float) -> Any:
+    config = BacktestConfig(
+        strategy_config=StrategyConfig(initial_cash=10_000_000.0),
+        instruments_config=[
+            InstrumentConfig(
+                symbol="RB2401",
+                asset_type="FUTURES",
+                margin_ratio=0.1,
+                lot_size=1,
+            )
+        ],
+        market_rules=market_rules,
+    )
+    return run_backtest(
+        data=_futures_bars(price),
+        strategy=_buy_future_strategy(price),
+        config=config,
+        fill_policy=CurrentClose(),
+        show_progress=False,
+    )
+
+
+def _tick_mask_rules(enforce_tick_size: bool) -> MarketRulesConfig:
+    return MarketRulesConfig(
+        enforce_tick_size=enforce_tick_size,
+        rule_tables=(
+            CNFuturesRules(
+                instrument_templates_by_symbol_prefix=(
+                    FuturesInstrumentTemplate(
+                        symbol_prefix="RB",
+                        multiplier=10.0,
+                        tick_size=1.0,
+                        enforce_tick_size=True,
+                    ),
+                ),
+            ),
+        ),
+    )
+
+
+def test_run_level_disable_tick_size_masks_prefix_true() -> None:
+    """运行级 enforce_tick_size=False 时前缀 True 被掩码, 非 tick 价格可成交."""
+    result = _run_futures_limit(_tick_mask_rules(False), price=4000.5)
+    assert not result.executions_df.empty
+    spec = result.resolved_config["instrument_rules"]["instruments"]["RB2401"]
+    assert spec["trading"]["validation"]["tick_size"] is False
+
+
+def test_run_level_enable_tick_size_rejects_misaligned_price() -> None:
+    """运行级 enforce_tick_size=True 时前缀校验开启, 非 tick 价格被拒单."""
+    result = _run_futures_limit(_tick_mask_rules(True), price=4000.5)
+    assert result.executions_df.empty
+    reject_reasons = result.orders_df["reject_reason"].fillna("").astype(str).tolist()
+    assert any("tick size" in reason for reason in reject_reasons)
+    spec = result.resolved_config["instrument_rules"]["instruments"]["RB2401"]
+    assert spec["trading"]["validation"]["tick_size"] is True

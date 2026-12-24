@@ -4890,7 +4890,7 @@ def test_china_options_config_rejects_duplicate_prefix() -> None:
         )
 
 
-def test_china_futures_validation_config_requires_at_least_one_switch() -> None:
+def test_futures_validation_rule_requires_at_least_one_switch() -> None:
     """Validation rule should fail if both switches are omitted."""
     with pytest.raises(
         ValueError, match="must set enforce_tick_size or enforce_lot_size"
