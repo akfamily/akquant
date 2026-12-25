@@ -1,10 +1,9 @@
-import copy
 import datetime as dt_module
 import logging
 import os
 import sys
 import warnings
-from dataclasses import asdict, dataclass, fields
+from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import (
     TYPE_CHECKING,
@@ -24,7 +23,6 @@ from typing import (
     cast,
 )
 
-import numpy as np
 import pandas as pd
 from pydantic import ValidationError
 
@@ -35,9 +33,7 @@ from ..akquant import (
     DataFeed,
     Engine,
     Instrument,
-    OptionMarginModel,
     SessionResolver,
-    SettlementType,
     StopFlag,
     Tick,
 )
@@ -82,16 +78,11 @@ from ..rules.tables.cn_stock import CNStockPriceLimitTable
 from ..schema import COLUMN_ALIASES
 from ..sessions_config import (
     SessionsArg,
-    SessionsMap,
     normalize_sessions,
     normalize_trading_calendar,
     parse_asset_type_name,
 )
 from ..strategy import (
-    InstrumentAssetTypeName,
-    InstrumentOptionMarginModelName,
-    InstrumentOptionTypeName,
-    InstrumentSettlementMode,
     InstrumentSnapshot,
     Strategy,
     StrategyConfigurationError,
@@ -99,9 +90,6 @@ from ..strategy import (
     ensure_run_info_untampered,
     instantiate_strategy,
     reconcile_strategy_id,
-)
-from ..strategy import (
-    _legacy_init_arg_names as _legacy_init_arg_names_impl,
 )
 from ..strategy_framework_hooks import (
     _strategy_overrides_callback,
@@ -129,7 +117,15 @@ from ..trading_rules import (
 )
 from ..utils.inspector import infer_warmup_period
 from ..window_preload import apply_window_preload
-from . import _date_rewrite, _instrument_helpers, _price_limits, _rule_dispatch
+from . import (
+    _date_rewrite,
+    _instrument_helpers,
+    _option_helpers,
+    _price_limits,
+    _rule_dispatch,
+    _session_helpers,
+    _strategy_args,
+)
 from ._rule_dispatch import (
     CommissionPolicy,
     FillPolicy,
@@ -223,9 +219,50 @@ _extract_strategy_log_context = _rule_dispatch._extract_strategy_log_context
 _build_backtest_log_extra = _rule_dispatch._build_backtest_log_extra
 _CHECKPOINT_DISPATCH_FIELDS = _rule_dispatch._CHECKPOINT_DISPATCH_FIELDS
 _CHECKPOINT_EXPLICIT_SOURCES = _rule_dispatch._CHECKPOINT_EXPLICIT_SOURCES
+_normalize_symbols_argument = _strategy_args._normalize_symbols_argument
+_resolve_effective_symbols = _strategy_args._resolve_effective_symbols
+_merge_symbol_whitelist_sources = _strategy_args._merge_symbol_whitelist_sources
+_strategy_param_field_names = _strategy_args._strategy_param_field_names
+_strategy_own_init_arg_names = _strategy_args._strategy_own_init_arg_names
+_accepts_strategy_kwarg = _strategy_args._accepts_strategy_kwarg
+_ENGINE_KWARG_NAMES = _strategy_args._ENGINE_KWARG_NAMES
+_MISPLACED_KWARG_HINTS = _strategy_args._MISPLACED_KWARG_HINTS
+_misplaced_kwarg_hint = _strategy_args._misplaced_kwarg_hint
+_split_strategy_kwargs = _strategy_args._split_strategy_kwargs
+_reject_unusable_kwargs = _strategy_args._reject_unusable_kwargs
+_ASSET_TYPE_ENUMS = _option_helpers._ASSET_TYPE_ENUMS
+_parse_asset_type_enum = _option_helpers._parse_asset_type_enum
+_normalize_expiry_date_yyyymmdd = _option_helpers._normalize_expiry_date_yyyymmdd
+_asset_type_to_upper_name = _option_helpers._asset_type_to_upper_name
+_option_type_to_upper_name = _option_helpers._option_type_to_upper_name
+_option_margin_model_to_upper_name = _option_helpers._option_margin_model_to_upper_name
+_settlement_type_to_upper_name = _option_helpers._settlement_type_to_upper_name
+_parse_option_type = _option_helpers._parse_option_type
+_parse_option_margin_model = _option_helpers._parse_option_margin_model
+_parse_settlement_type = _option_helpers._parse_settlement_type
+_normalize_option_for_spec = _option_helpers._normalize_option_for_spec
+_PRESTART_LOGGER = _session_helpers._PRESTART_LOGGER
+_merge_saved_session_config = _session_helpers._merge_saved_session_config
+_merge_risk_config = _session_helpers._merge_risk_config
+_attach_prestart_account_view = _session_helpers._attach_prestart_account_view
+_build_prestart_view_engine = _session_helpers._build_prestart_view_engine
+_risk_config_snapshot = _session_helpers._risk_config_snapshot
+_restore_risk_config = _session_helpers._restore_risk_config
+_resolve_resume_timezone = _session_helpers._resolve_resume_timezone
+_resolve_resume_risk_config = _session_helpers._resolve_resume_risk_config
+_saved_session_asset_types = _session_helpers._saved_session_asset_types
+_saved_session_underlyings = _session_helpers._saved_session_underlyings
+_build_session_underlying_of = _session_helpers._build_session_underlying_of
+_build_session_asset_type_of = _session_helpers._build_session_asset_type_of
+_sorted_event_index = _session_helpers._sorted_event_index
+_ONE_MINUTE_NS = _session_helpers._ONE_MINUTE_NS
+_DAY_DATA_MIN_MINUTE = _session_helpers._DAY_DATA_MIN_MINUTE
+_calendar_adjustments_from_data = _session_helpers._calendar_adjustments_from_data
+_build_session_trading_days = _session_helpers._build_session_trading_days
+
 
 _collect_cross_section_entries_impl = collect_cross_section_timer_entries
-DEFAULT_TIMEZONE = "Asia/Shanghai"
+DEFAULT_TIMEZONE = _session_helpers.DEFAULT_TIMEZONE
 _LEGACY_FILL_POLICY_DICT_MSG = (
     "fill_policy no longer accepts a dict. Use a FillMode object instead:\n"
     '  {"price_basis": "open"}                                   -> NextOpen()\n'
@@ -444,473 +481,6 @@ def _raise_if_legacy_execution_policy_used(
 
 # 已搬入 akquant.sessions_config；保留旧私有名供本模块与既有调用方使用。
 _normalize_trading_calendar = normalize_trading_calendar
-
-
-def _merge_saved_session_config(
-    engine: Any,
-    sessions: Optional[SessionsMap],
-    trading_calendar: Optional[List[dt_module.date]],
-    logger: Any,
-) -> Tuple[Optional[SessionsMap], Optional[List[dt_module.date]]]:
-    """续跑的时段配置：未传的一项沿用存档；传入且与存档不一致时以传入为准并告警一次."""
-    saved_sessions, saved_calendar = engine.session_config
-    differs: List[str] = []
-    if sessions is None:
-        sessions = saved_sessions
-    elif sessions != saved_sessions:
-        differs.append("sessions")
-    if trading_calendar is None:
-        trading_calendar = saved_calendar
-    elif list(trading_calendar) != list(saved_calendar or []):
-        differs.append("trading_calendar")
-    if differs:
-        logger.warning(
-            "run_from_checkpoint 传入的 %s 与存档不一致，以本次传入为准"
-            "（续跑段的交易日划分、收盘结算时刻可能与存档前不同）",
-            "、".join(differs),
-        )
-    return sessions, trading_calendar
-
-
-def _merge_risk_config(
-    base: Optional[RiskConfig],
-    risk_config: Optional[Union[Dict[str, Any], RiskConfig]],
-    logger: Any,
-    log_extra: Dict[str, Any],
-) -> Optional[RiskConfig]:
-    """在 ``base`` 上叠加 ``risk_config``（对象取非 None 字段，dict 按键覆盖）.
-
-    ``base`` 会被原地修改（与历史行为一致）；``base`` 为 None 且有覆盖时从
-    ``RiskConfig()`` 起步。
-    """
-    current = base
-    if risk_config:
-        if current is None:
-            current = RiskConfig()
-        if isinstance(risk_config, RiskConfig):
-            for field in risk_config.__dataclass_fields__:
-                val = getattr(risk_config, field)
-                if val is not None:
-                    setattr(current, field, val)
-        elif isinstance(risk_config, dict):
-            for k, v in risk_config.items():
-                if hasattr(current, k):
-                    setattr(current, k, v)
-                else:
-                    logger.warning("Unknown risk config key: %s", k, extra=log_extra)
-    return current
-
-
-# 生成开跑前账户视图时合并风控配置用: 未知键的告警留给正式那次合并去报。
-_PRESTART_LOGGER = logging.getLogger("akquant.backtest.prestart")
-_PRESTART_LOGGER.addHandler(logging.NullHandler())
-_PRESTART_LOGGER.propagate = False
-
-
-def _attach_prestart_account_view(strategies: Sequence[Any], engine: Any) -> None:
-    """把开跑前的账户视图挂到各策略上, 供 ``on_start`` / ``on_resume`` 读账户.
-
-    这两个回调早于第一个行情事件, 策略上还没有引擎上下文。视图由引擎按此刻的
-    资金与持仓生成, 只用于读取; 第一个行情事件到来后读数改走引擎绑定的上下文。
-
-    :param strategies: 主策略与各槽位策略
-    :param engine: 已设好资金(恢复时已还原持仓)的引擎; 没有该方法的替身引擎跳过
-    """
-    build = getattr(engine, "prestart_context", None)
-    if not callable(build):
-        return
-    view = build()
-    for strategy in strategies:
-        strategy._framework_prestart_ctx = view
-
-
-def _build_prestart_view_engine(
-    initial_cash: float,
-    config: Optional[BacktestConfig],
-    risk_config: Optional[Union[Dict[str, Any], RiskConfig]],
-) -> Engine:
-    """建一个只带初始资金与风控配置的引擎, 专供生成开跑前的账户视图.
-
-    全新回测里 ``on_start`` 早于正式引擎的创建(数据加载要先拿到 ``on_start``
-    里的订阅), 所以单独建一个。风控配置决定账户类型与可买资金的安全垫, 按与
-    正式引擎相同的规则合并; 合并在副本上做, 不动调用方传入的配置对象。
-
-    :param initial_cash: 初始资金
-    :param config: 回测配置
-    :param risk_config: 入口传入的风控配置
-    :return: 只用于生成视图的引擎
-    """
-    engine = Engine()
-    engine.set_cash(float(initial_cash))
-    base: Optional[RiskConfig] = None
-    if config and config.strategy_config and config.strategy_config.risk:
-        base = copy.deepcopy(config.strategy_config.risk)
-    merged = _merge_risk_config(base, risk_config, _PRESTART_LOGGER, {})
-    if merged:
-        apply_risk_config(engine, merged)
-    return engine
-
-
-def _risk_config_snapshot(
-    risk_config: Optional[RiskConfig],
-) -> Optional[Dict[str, Any]]:
-    """已应用风控配置的可序列化快照；未配置风控时为 None."""
-    if risk_config is None:
-        return None
-    return asdict(risk_config)
-
-
-def _restore_risk_config(saved: Any) -> Optional[RiskConfig]:
-    """用存档快照重建 ``RiskConfig``；快照缺失或不是 dict 时为 None（旧存档）."""
-    if not isinstance(saved, dict):
-        return None
-    known = {f.name for f in fields(RiskConfig)}
-    return RiskConfig(**{k: v for k, v in saved.items() if k in known})
-
-
-def _resolve_resume_timezone(
-    explicit: Any, saved_config: Dict[str, Any], logger: Any
-) -> str:
-    """续跑的时区：未传沿用存档；传入且与存档不一致时以传入为准并告警一次."""
-    saved = saved_config.get("timezone")
-    saved_name = str(saved) if saved else None
-    if not explicit:
-        return saved_name or DEFAULT_TIMEZONE
-    name = str(explicit)
-    if saved_name is not None and name != saved_name:
-        logger.warning(
-            "run_from_checkpoint 传入的 timezone=%r 与存档的 %r 不一致，以本次传入为准"
-            "（续跑段的交易日划分、默认时段表与收盘结算时刻可能与存档前不同；"
-            "要沿用存档请不传 timezone）",
-            name,
-            saved_name,
-        )
-    return name
-
-
-def _resolve_resume_risk_config(
-    config: Optional[BacktestConfig],
-    risk_config: Optional[Union[Dict[str, Any], RiskConfig]],
-    saved_config: Dict[str, Any],
-    logger: Any,
-    log_extra: Dict[str, Any],
-) -> Optional[RiskConfig]:
-    """续跑的风控配置.
-
-    - 给了 ``config.strategy_config.risk`` 时以它为底，叠加规则同
-      :func:`run_backtest`；
-    - 否则 ``risk_config`` 为 ``RiskConfig`` 对象时整体替换存档（与存档无关）；
-    - 否则 ``risk_config`` 为 dict 时按键叠加在存档快照上（未给的键沿用存档）；
-    - 都没给时用存档快照；存档也没有（旧存档或存档时未传 ``config=``）时为
-      None，保持引擎默认。
-
-    结果与存档不一致时告警一次。
-    """
-    saved_dict = saved_config.get("risk_config")
-    base: Optional[RiskConfig] = None
-    if config and config.strategy_config and config.strategy_config.risk:
-        base = config.strategy_config.risk
-    elif not isinstance(risk_config, RiskConfig):
-        base = _restore_risk_config(saved_dict)
-    resolved = _merge_risk_config(base, risk_config, logger, log_extra)
-    if (
-        isinstance(saved_dict, dict)
-        and resolved is not None
-        and _risk_config_snapshot(resolved)
-        != _risk_config_snapshot(_restore_risk_config(saved_dict))
-    ):
-        logger.warning(
-            "run_from_checkpoint 传入的风控配置（risk_config/config）与存档不一致，"
-            "以本次传入为准（账户模式、融资融券利率、强平开关等可能与存档前不同；"
-            "要沿用存档请不传 risk_config）",
-            extra=log_extra,
-        )
-    return resolved
-
-
-def _saved_session_asset_types(strategy_instance: Any) -> Dict[str, Any]:
-    """存档策略里已登记合约的资产类型（取自 ``_instrument_snapshots``）.
-
-    无法识别的资产类型记为 None，解析器按全天连续处理，与引擎对非股票/基金/
-    期货/期权合约的处理一致。
-    """
-    names = {
-        "stock": AssetType.Stock,
-        "futures": AssetType.Futures,
-        "fund": AssetType.Fund,
-        "option": AssetType.Option,
-    }
-    out: Dict[str, Any] = {}
-    snapshots = getattr(strategy_instance, "_instrument_snapshots", None) or {}
-    for sym, snap in dict(snapshots).items():
-        try:
-            out[str(sym)] = names[
-                _parse_asset_type_name(getattr(snap, "asset_type", None))
-            ]
-        except (KeyError, ValueError, TypeError):
-            out[str(sym)] = None
-    return out
-
-
-def _saved_session_underlyings(strategy_instance: Any) -> Dict[str, Optional[str]]:
-    """存档策略里已登记合约的标的代码（取自 ``_instrument_snapshots``，无则 None）."""
-    out: Dict[str, Optional[str]] = {}
-    snapshots = getattr(strategy_instance, "_instrument_snapshots", None) or {}
-    for sym, snap in dict(snapshots).items():
-        raw = getattr(snap, "underlying_symbol", None)
-        out[str(sym)] = None if raw is None else str(raw)
-    return out
-
-
-def _build_session_underlying_of(
-    prebuilt_instruments: Dict[str, Any],
-    inst_conf_map: Dict[str, Any],
-) -> Callable[[str], Optional[str]]:
-    """按与合约构建一致的来源解析标的代码：预构建合约 > 合约配置；都没有为 None.
-
-    走默认参数构建的合约不带标的代码（与引擎一致）。
-    """
-
-    def underlying_of(symbol: str) -> Optional[str]:
-        if symbol in prebuilt_instruments:
-            raw = getattr(prebuilt_instruments[symbol], "underlying_symbol", None)
-        else:
-            conf = inst_conf_map.get(symbol)
-            raw = None if conf is None else getattr(conf, "underlying_symbol", None)
-        return None if raw is None else str(raw)
-
-    return underlying_of
-
-
-def _build_session_asset_type_of(
-    prebuilt_instruments: Dict[str, Any],
-    inst_conf_map: Dict[str, Any],
-    default_asset_type: Any,
-    futures_prefixes: Sequence[str],
-) -> Callable[[str], Any]:
-    """按与合约构建一致的优先级解析资产类型.
-
-    优先级：预构建合约 > 合约配置 > 期货品种模板 > 默认。无法识别的资产类型回退
-    到默认资产类型(默认本身无法识别时回退股票), 只告警一次——静默返回 None
-    会让解析器按"全天连续"取收盘时刻, 把日线改写到 23:59:59.999999999。
-    """
-    names = {
-        "stock": AssetType.Stock,
-        "futures": AssetType.Futures,
-        "fund": AssetType.Fund,
-        "option": AssetType.Option,
-    }
-    warned = False
-
-    def parse(value: Any) -> Optional[Any]:
-        if isinstance(value, AssetType):
-            return value
-        try:
-            return names[_parse_asset_type_name(value)]
-        except ValueError:
-            return None
-
-    fallback = parse(default_asset_type)
-    if fallback is None:
-        fallback = AssetType.Stock
-
-    def to_asset_type(value: Any, symbol: str) -> Any:
-        nonlocal warned
-        parsed = parse(value)
-        if parsed is not None:
-            return parsed
-        if not warned:
-            warned = True
-            get_logger("backtest").warning(
-                "标的 %s 的资产类型 %r 无法识别, 改写只有日期的数据时按 %s "
-                "取交易时段(后续同类情况不再提示)",
-                symbol,
-                value,
-                fallback,
-            )
-        return fallback
-
-    prefixes = [p.strip().upper() for p in futures_prefixes if p and p.strip()]
-
-    def asset_type_of(symbol: str) -> Any:
-        if symbol in prebuilt_instruments:
-            return to_asset_type(
-                getattr(prebuilt_instruments[symbol], "asset_type", None), symbol
-            )
-        conf = inst_conf_map.get(symbol)
-        if conf is not None:
-            raw_asset = _effective_asset_type(conf)
-            if raw_asset is None or raw_asset is UNSET:
-                return fallback
-            return to_asset_type(raw_asset, symbol)
-        upper = symbol.upper()
-        if any(upper.startswith(p) for p in prefixes):
-            return AssetType.Futures
-        return to_asset_type(default_asset_type, symbol)
-
-    return asset_type_of
-
-
-def _sorted_event_index(
-    data_map: Dict[str, pd.DataFrame],
-) -> Optional[Tuple[np.ndarray, np.ndarray]]:
-    """全部标的的 bar 时间戳（UTC 纳秒，升序）及对应标的；没有可用数据时为 None.
-
-    指标数据表的索引已带时区；无时区的按 UTC 纳秒解释（与 Bar 时间戳同口径）。
-    """
-    frames = {
-        str(symbol): df
-        for symbol, df in data_map.items()
-        if not df.empty and isinstance(df.index, pd.DatetimeIndex)
-    }
-    if not frames:
-        return None
-
-    big_index = pd.concat(frames, names=["symbol"]).index
-    stamps = cast(pd.DatetimeIndex, big_index.get_level_values(-1))
-    if stamps.tz is None:
-        stamps = stamps.tz_localize("UTC")
-    # pandas datetime64 可能不是纳秒精度（如来自 polars 的 us），统一到 ns 再取整数。
-    utc_index = cast(
-        pd.DatetimeIndex, stamps.tz_convert("UTC").astype("datetime64[ns, UTC]")
-    )
-    valid = ~np.asarray(utc_index.isna(), dtype=bool)
-    ns = pd.Series(utc_index[valid], copy=False).astype("int64").to_numpy()
-    symbols = big_index.get_level_values(0).astype(str)[valid]
-    if len(ns) == 0:
-        return None
-
-    order = np.argsort(ns, kind="stable")
-    return ns[order], np.asarray(symbols)[order]
-
-
-_ONE_MINUTE_NS = 60_000_000_000
-#: 本地时刻不早于它的 bar 才算“当日有行情”：夜盘跨过午夜的部分（最晚到 02:30）
-#: 属于下一交易日，不能据此把自然日当成交易日。
-_DAY_DATA_MIN_MINUTE = 6 * 60
-
-
-def _calendar_adjustments_from_data(
-    ns: np.ndarray, resolver: Any, timezone: str
-) -> Optional[Tuple[List[dt_module.date], List[dt_module.date]]]:
-    """未传 ``trading_calendar`` 时，按数据里出现过行情的日期修正缺省日历.
-
-    “当日有行情”指有 bar 的本地时刻不早于 06:00（只有日期的数据此前已改写到当日
-    收盘时刻）。返回 ``(补入的交易日, 剔除的交易日)``：
-
-    - 有行情、缺省日历却不是交易日的日期一律补入（以数据为准）；
-    - 数据首尾之间、所有标的都没有行情的交易日，只在缺省日历靠“周一至周五”推算
-      的范围里剔除（非中国时区的自定义时段表，或超出内置交易所日历覆盖范围）。
-      内置交易所日历覆盖的日期不剔除：个别标的停牌时那天仍是交易日。
-
-    在用时段表全是 ALWAYS_OPEN（每天都算交易日）或没有日间行情时返回 None。
-    ``ns`` 为升序的 UTC 纳秒时间戳。
-    """
-    if len(ns) == 0 or bool(getattr(resolver, "uses_all_days_fallback", False)):
-        return None
-    minutes = ns // _ONE_MINUTE_NS
-    keep = np.empty(len(minutes), dtype=bool)
-    keep[0] = True
-    np.not_equal(minutes[1:], minutes[:-1], out=keep[1:])
-    local = pd.DatetimeIndex(
-        (minutes[keep] * _ONE_MINUTE_NS).view("datetime64[ns]"), tz="UTC"
-    ).tz_convert(timezone)
-    daytime = (local.hour * 60 + local.minute) >= _DAY_DATA_MIN_MINUTE
-    present = sorted(set(local[daytime].date))
-    if not present:
-        return None
-    added = [day for day in present if not resolver.is_session_day(day)]
-    removed: List[dt_module.date] = []
-    first, last = present[0], present[-1]
-    covered = getattr(resolver, "builtin_calendar_covers", None)
-    if covered is None or not (covered(first) and covered(last)):
-        have = set(present)
-        day = first
-        while day < last:
-            day += dt_module.timedelta(days=1)
-            if (
-                day not in have
-                and resolver.is_session_day(day)
-                and not (covered is not None and covered(day))
-            ):
-                removed.append(day)
-    return added, removed
-
-
-def _build_session_trading_days(
-    data_map: Dict[str, pd.DataFrame],
-    resolver: Any,
-    timezone: str,
-    event_index: Optional[Tuple[np.ndarray, np.ndarray]] = None,
-) -> Tuple[List[pd.Timestamp], Dict[str, int]]:
-    """数据覆盖范围内的日历交易日，以及按交易日的截面时刻.
-
-    交易日取会话日历上首个到最后一个数据交易日之间的全部交易日（本地 0 点的
-    带时区 ``Timestamp``，含区间内无数据的交易日）。例外：会话日历是全日历兜底
-    （未传 ``trading_calendar``、在用时段表全是 ALWAYS_OPEN 这类每天都开的表，如
-    非中国时区的缺省）时每个自然日都算交易日，此时只取有数据的日子，免得美股等
-    周末无数据的市场在周六日触发定时任务。每根 bar 按会话交易日归属
-    （交易日 T 覆盖 ``(session_day_end(prev(T)), session_day_end(T)]``，夜盘归下一
-    交易日）。截面时刻为各品种在该交易日首根 bar 的最大时间戳，键为交易日 ISO
-    字符串。指标数据表的索引已带时区；无时区的按 UTC 纳秒解释（与 Bar 时间戳同
-    口径）。不在交易日历内的 bar 不参与。``timezone`` 为交易日列表的时区。
-    ``event_index`` 为已算好的 :func:`_sorted_event_index` 结果，不传时现算。
-    """
-    if event_index is None:
-        event_index = _sorted_event_index(data_map)
-    if event_index is None:
-        return [], {}
-    ns, symbols = event_index
-
-    def _trading_day(ts: int) -> Optional[dt_module.date]:
-        try:
-            return cast(dt_module.date, resolver.session_trading_day(int(ts)))
-        except ValueError:
-            return None
-
-    # 首尾可解析的 bar（交易日历未覆盖的 bar 不参与）。
-    lo = 0
-    first_day = _trading_day(int(ns[0]))
-    while first_day is None:
-        # 跳到下一个本地日期的首根 bar 再试，避免逐根重试。
-        next_idx = int(np.searchsorted(ns, int(ns[lo]) + 86_400_000_000_000))
-        if next_idx >= len(ns):
-            return [], {}
-        lo = next_idx
-        first_day = _trading_day(int(ns[lo]))
-    hi = len(ns) - 1
-    while hi > lo and _trading_day(int(ns[hi])) is None:
-        prev_idx = int(np.searchsorted(ns, int(ns[hi]) - 86_400_000_000_000)) - 1
-        hi = max(prev_idx, lo)
-    ns = ns[lo : hi + 1]
-    symbols = symbols[lo : hi + 1]
-
-    days: List[dt_module.date] = [first_day]
-    ends: List[int] = [int(resolver.session_day_end(first_day))]
-    last_ns = int(ns[-1])
-    while ends[-1] < last_ns:
-        try:
-            nxt = cast(dt_module.date, resolver.next_session_day(days[-1]))
-            end = int(resolver.session_day_end(nxt))
-        except ValueError:
-            break
-        days.append(nxt)
-        ends.append(end)
-
-    day_idx = np.searchsorted(np.asarray(ends, dtype=np.int64), ns, side="left")
-    keep = day_idx < len(days)
-    base = pd.DataFrame({"day": day_idx[keep], "sym": symbols[keep], "ns": ns[keep]})
-    cross = base.groupby(["day", "sym"], sort=False)["ns"].min().groupby("day").max()
-    cross_section: Dict[str, int] = {
-        days[int(k)].isoformat(): int(v)
-        for k, v in zip(cross.index.tolist(), cross.tolist())
-    }
-    if bool(getattr(resolver, "uses_all_days_fallback", False)):
-        with_data = np.unique(day_idx[keep])
-        days = [days[int(i)] for i in with_data]
-    # 整批本地化：逐日 pd.Timestamp(day).tz_localize 单次约 18 微秒
-    trading_days = list(pd.DatetimeIndex(days).tz_localize(timezone))
-    return trading_days, cross_section
 
 
 if TYPE_CHECKING:
@@ -1345,244 +915,6 @@ def _attach_notify_emitter(
         setattr(target, "_notify_emitter", emitter)
 
 
-def _normalize_symbols_argument(
-    symbols: Union[str, List[str], Tuple[str, ...], set[str]],
-    *,
-    api_name: str,
-) -> List[str]:
-    """Normalize symbols input."""
-    if isinstance(symbols, str):
-        normalized = [symbols]
-    elif isinstance(symbols, (list, tuple, set)):
-        normalized = [str(item) for item in symbols]
-    else:
-        raise TypeError("symbols must be str, list, tuple, or set")
-
-    cleaned: List[str] = []
-    seen: set[str] = set()
-    for item in normalized:
-        value = str(item).strip()
-        if not value:
-            raise ValueError("symbols cannot contain empty values")
-        if value in seen:
-            continue
-        seen.add(value)
-        cleaned.append(value)
-
-    # 传空集合(cleaned 为空)时不在此处报错: 调用方 _resolve_effective_symbols
-    # 紧接着会用 api_name 拼出更具体的中文报错(说明后果与两条可选修法), 这里
-    # 若先行抛出英文短消息("symbols cannot be empty"), 会让那条更有用的报错
-    # 永远拿不到执行机会(死代码)。空字符串等"非空集合但含空值"的情形仍在上面
-    # 的循环内单独报错, 不受此影响。
-    return cleaned
-
-
-def _resolve_effective_symbols(
-    *,
-    symbols: Union[str, List[str], Tuple[str, ...], set[str], None],
-    kwargs: Dict[str, Any],
-    api_name: str,
-) -> Tuple[Union[str, List[str], Tuple[str, ...], set[str]], List[str], bool]:
-    """解析 symbols 参数.
-
-    第三个返回值 `symbols_explicit` 表示用户是否**显式**传入了 `symbols`。
-    过滤只在显式传入时启用 —— 注意本函数在未传时会填入默认值
-    `"BENCHMARK"`, 若照它字面去过滤会把所有真实数据都滤掉。
-    """
-    if "symbol" in kwargs:
-        raise ValueError(
-            f"{api_name} no longer accepts `symbol`; please use `symbols` only"
-        )
-
-    if symbols is None and "symbols" in kwargs:
-        symbols = cast(
-            Union[str, List[str], Tuple[str, ...], set[str]],
-            kwargs.pop("symbols"),
-        )
-    elif "symbols" in kwargs:
-        kwargs.pop("symbols")
-    symbols_explicit = symbols is not None
-    if symbols is None:
-        symbols = "BENCHMARK"
-    effective_symbols = _normalize_symbols_argument(
-        symbols=symbols,
-        api_name=api_name,
-    )
-    if symbols_explicit and not effective_symbols:
-        raise ValueError(
-            f"{api_name} 的 symbols 不能为空: 传空集合会得到一个不放行任何标的的"
-            "空回测。要跑全部数据请省略 symbols(沿用「数据即订阅」), "
-            "要跑指定标的请至少给一个。"
-        )
-    return symbols, effective_symbols, symbols_explicit
-
-
-def _merge_symbol_whitelist_sources(
-    effective_symbols: List[str],
-    config: Any,
-    *strategy_instances: Any,
-) -> List[str]:
-    """合并 effective_symbols、config.instruments、各策略当前的 _subscriptions.
-
-    刻意从**已归一化**的 `effective_symbols`(`List[str]`)出发, 不接受
-    `_resolve_effective_symbols` 第一个返回值(原始 `symbols`, 可能是未归一的
-    `str`/`tuple`/`set`)——`set("600519")` 会把字符串拆成单字符集合
-    `{'6','0','0','5','1','9'}`, 这类误用曾使 subscribe() 白名单校验把
-    合法的自身标的都拦下来(见调用点注释)。
-
-    调用时机决定了合并范围: 在 on_start 之前调用只能看到 __init__ 里已完成的
-    subscribe; 在 on_start 之后调用能看到 on_start 里新增的 subscribe。两处
-    调用都复用这同一份逻辑, 避免分别手写而漂移出不一致的合并顺序。
-    """
-    merged: List[str] = list(effective_symbols)
-    if config and getattr(config, "instruments", None):
-        for s in config.instruments:
-            if s not in merged:
-                merged.append(s)
-    for strategy_instance in strategy_instances:
-        if hasattr(strategy_instance, "_subscriptions"):
-            for s in strategy_instance._subscriptions:
-                if s not in merged:
-                    merged.append(s)
-    return merged
-
-
-def _strategy_param_field_names(
-    strategy_input: Union[Type[Strategy], Strategy, Callable[[Any, Bar], None], None],
-) -> set[str]:
-    """Return the declared __param_model__ field names for a Strategy subclass.
-
-    任一 Strategy 子类都由 __init_subclass__/基类保证 __param_model__ 恒存在, 故
-    返回空集只意味着**该策略没有声明任何内联参数字段**(通常是仍在用已废弃的构造
-    函数签名写法), 不是「豁免校验」的信号——调用方应据此拒绝其全部 kwargs。
-    """
-    if isinstance(strategy_input, type) and issubclass(strategy_input, Strategy):
-        return set(strategy_input.__param_model__.model_fields)
-    return set()
-
-
-def _strategy_own_init_arg_names(
-    strategy_input: Union[Type[Strategy], Strategy, Callable[[Any, Bar], None], None],
-) -> List[str]:
-    """Return the named args of a Strategy subclass's own ``__init__``, if any.
-
-    只看该类自身命名空间里的 ``__init__``(不含继承而来的), 与
-    ``strategy.py`` 的 ``__init_subclass__`` 告警判据保持一致口径; 用于把
-    "该 key 是否出现在 __init__ 签名里但未迁移为内联字段"这一判断结果传给
-    ``unknown_param_message``——``params.py`` 不能反向导入 ``strategy.py``
-    (会成环), 故由本模块算好后传参。
-    """
-    if not (isinstance(strategy_input, type) and issubclass(strategy_input, Strategy)):
-        return []
-    own_init = vars(strategy_input).get("__init__")
-    if own_init is None:
-        return []
-    return _legacy_init_arg_names_impl(own_init)
-
-
-def _accepts_strategy_kwarg(
-    strategy_input: Union[Type[Strategy], Strategy, Callable[[Any, Bar], None], None],
-    kwarg_name: str,
-) -> bool:
-    """Return whether the strategy declares this kwarg as a __param_model__ field."""
-    return kwarg_name in _strategy_param_field_names(strategy_input)
-
-
-#: ``run_backtest`` 经 ``**kwargs`` 读取的引擎参数(签名里没有单列的那些)。这些键
-#: 归引擎, 不是策略参数: 既不当成"未知策略参数"报错, 也不注入策略(策略自己声明了
-#: 同名参数字段时除外)。新增一个经 ``kwargs`` 读取的引擎参数时要同步登记到这里。
-_ENGINE_KWARG_NAMES = frozenset(
-    {
-        "instruments",
-        "stamp_tax_schedule",
-        "zero_volume_orders",
-        "asset_type",
-        "multiplier",
-        "margin_ratio",
-        "tick_size",
-        "option_type",
-        "option_margin_model",
-        "strike_price",
-        "expiry_date",
-        "implied_volatility",
-        "reference_volatility",
-        "settlement_type",
-        "settlement_price",
-        "fund_commission",
-        "fund_transfer_fee",
-        "fund_min_commission",
-    }
-)
-
-#: 常被误当成 ``run_backtest`` 直接参数的名字 -> 正确的传法。
-_MISPLACED_KWARG_HINTS = {
-    "instruments_config": (
-        "instruments_config 不是 run_backtest 的直接参数, 请放进 "
-        "BacktestConfig(instruments_config=...) 后经 config= 传入"
-    ),
-}
-
-
-def _misplaced_kwarg_hint(keys: Sequence[str]) -> str:
-    """给出误传参数的正确传法(没有对应提示时返回空串)."""
-    hints = [_MISPLACED_KWARG_HINTS[k] for k in keys if k in _MISPLACED_KWARG_HINTS]
-    return "; " + "; ".join(hints) if hints else ""
-
-
-def _split_strategy_kwargs(
-    strategy_input: Union[Type[Strategy], Strategy, Callable[[Any, Bar], None], None],
-    strategy_kwargs: Dict[str, Any],
-) -> Tuple[Dict[str, Any], List[str]]:
-    """把 kwargs 拆成"策略接受的"与"无法识别的"两部分.
-
-    引擎参数(:data:`_ENGINE_KWARG_NAMES`)两边都不进, 除非策略类自己声明了同名
-    参数字段。策略类按 ``__param_model__`` 字段判断; 策略实例与函数式策略不再接受
-    外部参数, 剩下的键全部算无法识别。
-    """
-    if not isinstance(strategy_input, type) or not issubclass(strategy_input, Strategy):
-        unknown = sorted(k for k in strategy_kwargs if k not in _ENGINE_KWARG_NAMES)
-        return {}, unknown
-    field_names = _strategy_param_field_names(strategy_input)
-    accepted = {k: v for k, v in strategy_kwargs.items() if k in field_names}
-    unknown = sorted(
-        k
-        for k in strategy_kwargs
-        if k not in field_names and k not in _ENGINE_KWARG_NAMES
-    )
-    return accepted, unknown
-
-
-def _reject_unusable_kwargs(
-    strategy: Any,
-    strategy_kwargs: Dict[str, Any],
-    strict_strategy_params: bool,
-    logger: Any,
-) -> None:
-    """策略实例或函数式策略收到用不上的参数时报错(非严格模式下告警).
-
-    这两种写法没有"构造策略"这一步, 多余的参数既不是引擎参数也注入不了策略,
-    过去被静默丢弃: 参数名拼错、或把只能经 ``config`` 传入的配置直接传进来时,
-    回测照常跑完但配置没有生效。
-    """
-    _, unknown_keys = _split_strategy_kwargs(strategy, strategy_kwargs)
-    if not unknown_keys:
-        return
-    if isinstance(strategy, Strategy):
-        kind = "策略实例"
-        how = "策略参数请在构造实例时给出, 或改传策略类"
-    else:
-        kind = "函数式策略"
-        how = "要交给策略的值请放进 context={...}"
-    message = (
-        f"Unknown run_backtest argument(s): {', '.join(unknown_keys)}. 传入的是"
-        f"{kind}, 这些参数既不是引擎参数, 也无法作为策略参数注入; 请检查参数名"
-        f"拼写, {how}{_misplaced_kwarg_hint(unknown_keys)}"
-    )
-    if strict_strategy_params:
-        raise TypeError(message)
-    logger.warning("%s (已忽略这些参数)", message)
-
-
 def _resolve_broker_profile(profile: Any) -> Optional[BrokerProfile]:
     return resolve_broker_profile(profile)
 
@@ -1797,185 +1129,6 @@ def _apply_futures_rules_config(
 
 
 _parse_asset_type_name = parse_asset_type_name
-
-_ASSET_TYPE_ENUMS = {
-    "stock": AssetType.Stock,
-    "futures": AssetType.Futures,
-    "fund": AssetType.Fund,
-    "option": AssetType.Option,
-}
-
-
-def _parse_asset_type_enum(value: Any) -> AssetType:
-    """把字符串或 ``AssetType`` 解析成枚举；无法识别时报 ValueError."""
-    if isinstance(value, AssetType):
-        return value
-    return _ASSET_TYPE_ENUMS[parse_asset_type_name(value)]
-
-
-def _normalize_expiry_date_yyyymmdd(value: Any) -> Optional[int]:
-    if value is None:
-        return None
-    if isinstance(value, bool):
-        raise TypeError("expiry_date does not support bool")
-    if isinstance(value, int):
-        yyyymmdd = value
-    elif isinstance(value, pd.Timestamp):
-        if pd.isna(value):
-            raise ValueError("expiry_date timestamp is NaT")
-        yyyymmdd = int(value.strftime("%Y%m%d"))
-    elif isinstance(value, dt_module.datetime):
-        yyyymmdd = int(value.date().strftime("%Y%m%d"))
-    elif isinstance(value, dt_module.date):
-        yyyymmdd = int(value.strftime("%Y%m%d"))
-    elif isinstance(value, str):
-        raise TypeError(
-            "expiry_date no longer supports str, please use date/datetime/"
-            "Timestamp/int(YYYYMMDD)"
-        )
-    else:
-        raise TypeError(
-            "expiry_date must be date/datetime/pandas.Timestamp/int(YYYYMMDD)"
-        )
-    text = str(yyyymmdd)
-    if len(text) != 8 or not text.isdigit():
-        raise ValueError(f"expiry_date must be YYYYMMDD, got: {value}")
-    year = int(text[0:4])
-    month = int(text[4:6])
-    day = int(text[6:8])
-    dt_module.date(year, month, day)
-    return yyyymmdd
-
-
-def _asset_type_to_upper_name(
-    value: Union[str, AssetType],
-) -> InstrumentAssetTypeName:
-    parsed = _parse_asset_type_name(value)
-    if parsed == "futures":
-        return "FUTURES"
-    if parsed == "fund":
-        return "FUND"
-    if parsed == "option":
-        return "OPTION"
-    return "STOCK"
-
-
-def _option_type_to_upper_name(value: Any) -> Optional[InstrumentOptionTypeName]:
-    if value is None:
-        return None
-    text = str(value).upper()
-    if "CALL" in text:
-        return "CALL"
-    if "PUT" in text:
-        return "PUT"
-    raise ValueError(f"Unsupported option_type: {value}")
-
-
-def _option_margin_model_to_upper_name(
-    value: Any,
-) -> Optional[InstrumentOptionMarginModelName]:
-    if value is None:
-        return None
-    text = str(value).upper()
-    if "VOL" in text and "ADJUST" in text:
-        return "US_BROKER_SINGLE_LEG_VOL_ADJUSTED"
-    if "US" in text and "BROKER" in text:
-        return "US_BROKER_SINGLE_LEG"
-    if "CHINA" in text and "SINGLE" in text:
-        return "CHINA_SINGLE_LEG"
-    if "RATIO" in text:
-        return "RATIO"
-    raise ValueError(f"Unsupported option_margin_model: {value}")
-
-
-def _settlement_type_to_upper_name(value: Any) -> Optional[InstrumentSettlementMode]:
-    if value is None:
-        return None
-    text = str(value).upper()
-    if "FORCE" in text and "CLOSE" in text:
-        return "FORCE_CLOSE"
-    if "SETTLEMENT_PRICE" in text:
-        return "SETTLEMENT_PRICE"
-    if "CASH" in text:
-        return "CASH"
-    raise ValueError(f"Unsupported settlement_type: {value}")
-
-
-def _parse_option_type(val: Any) -> Any:
-    """解析 ``option_type``: 接受 ``OptionType`` 枚举或 CALL/PUT 字符串."""
-    if val is None:
-        return None
-    # OptionType might not be available in current binary
-    try:
-        from ..akquant import OptionType  # type: ignore
-
-        if isinstance(val, str):
-            normalized = val.strip().lower()
-            if normalized == "call":
-                return OptionType.Call
-            if normalized == "put":
-                return OptionType.Put
-            raise ValueError(f"Unsupported option_type: {val}")
-        if str(val).endswith(".Call"):
-            return OptionType.Call
-        if str(val).endswith(".Put"):
-            return OptionType.Put
-    except ImportError:
-        pass
-    if isinstance(val, str):
-        normalized = val.strip().upper()
-        if normalized == "CALL":
-            return "CALL"
-        if normalized == "PUT":
-            return "PUT"
-        raise ValueError(f"Unsupported option_type: {val}")
-    text = str(val)
-    if text.endswith(".Call"):
-        return "CALL"
-    if text.endswith(".Put"):
-        return "PUT"
-    return val
-
-
-def _parse_option_margin_model(val: Any) -> Any:
-    """解析 ``option_margin_model``: 返回 ``OptionMarginModel`` 枚举."""
-    if val is None:
-        return None
-    if isinstance(val, OptionMarginModel):
-        return val
-    if isinstance(val, str):
-        normalized = val.strip().upper()
-        if normalized == "RATIO":
-            return OptionMarginModel.Ratio
-        if normalized == "CHINA_SINGLE_LEG":
-            return OptionMarginModel.ChinaSingleLeg
-        if normalized == "US_BROKER_SINGLE_LEG":
-            return OptionMarginModel.USBrokerSingleLeg
-        if normalized == "US_BROKER_SINGLE_LEG_VOL_ADJUSTED":
-            return OptionMarginModel.USBrokerSingleLegVolAdjusted
-    raise ValueError(f"Unsupported option_margin_model: {val}")
-
-
-def _parse_settlement_type(
-    val: Any,
-) -> Tuple[Any, Optional[InstrumentSettlementMode]]:
-    """解析 ``settlement_type``: 返回 ``(SettlementType, 模式名)``."""
-    if val is None:
-        return None, None
-    if isinstance(val, SettlementType):
-        if val == SettlementType.Physical:
-            raise ValueError("Unsupported settlement_type: Physical")
-        return val, _settlement_type_to_upper_name(val)
-    if isinstance(val, str):
-        key = val.strip().lower()
-        if key in {"cash", "cash_last_price"}:
-            return SettlementType.Cash, "CASH"
-        if key in {"settlement_price", "cash_settlement_price"}:
-            return SettlementType.Cash, "SETTLEMENT_PRICE"
-        if key in {"force_close", "forceclose"}:
-            return SettlementType.ForceClose, "FORCE_CLOSE"
-        raise ValueError(f"Unsupported settlement_type: {val}")
-    raise TypeError("settlement_type must be SettlementType or str")
 
 
 def _is_data_feed_adapter(value: Any) -> bool:
@@ -2539,43 +1692,6 @@ def _sell_odd_lot_exempt_for(resolver: Any, symbol: str) -> bool:
     if rule is None:
         return True
     return bool(getattr(rule, "sell_odd_lot_exempt", True))
-
-
-def _normalize_option_for_spec(
-    *,
-    option_type: Any = UNSET,
-    option_margin_model: Any = UNSET,
-    strike_price: Any = UNSET,
-    expiry_date: Any = UNSET,
-    underlying_symbol: Any = UNSET,
-    implied_volatility: Any = UNSET,
-    reference_volatility: Any = UNSET,
-    settlement_type: Any = UNSET,
-    settlement_price: Any = UNSET,
-) -> Dict[str, Any]:
-    """把期权字段规范成可序列化、可被解析器接受的形态."""
-    payload: Dict[str, Any] = {}
-    if option_type is not UNSET and option_type is not None:
-        payload["option_type"] = _option_type_to_upper_name(option_type)
-    if option_margin_model is not UNSET and option_margin_model is not None:
-        payload["option_margin_model"] = _option_margin_model_to_upper_name(
-            option_margin_model
-        )
-    if strike_price is not UNSET and strike_price is not None:
-        payload["strike_price"] = float(strike_price)
-    if expiry_date is not UNSET and expiry_date is not None:
-        payload["expiry_date"] = _normalize_expiry_date_yyyymmdd(expiry_date)
-    if underlying_symbol is not UNSET and underlying_symbol is not None:
-        payload["underlying_symbol"] = str(underlying_symbol)
-    if implied_volatility is not UNSET and implied_volatility is not None:
-        payload["implied_volatility"] = float(implied_volatility)
-    if reference_volatility is not UNSET and reference_volatility is not None:
-        payload["reference_volatility"] = float(reference_volatility)
-    if settlement_type is not UNSET and settlement_type is not None:
-        payload["settlement_type"] = _settlement_type_to_upper_name(settlement_type)
-    if settlement_price is not UNSET and settlement_price is not None:
-        payload["settlement_price"] = float(settlement_price)
-    return payload
 
 
 def _resolve_config_spec(

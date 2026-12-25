@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **`engine.py` 辅助函数继续拆分内部模块**：会话/交易日历/续跑配置辅助移至 `backtest/_session_helpers.py`，期权与资产类型解析规范化移至 `backtest/_option_helpers.py`，symbols 归一化与策略参数拆分移至 `backtest/_strategy_args.py`；`engine.py` 保留原名导出，外部导入与行为不变。`engine.py` 约 7280 行降至约 6400 行。
+
 ## [0.4.35] - 2026-12-25
 
 ### Added
