@@ -114,12 +114,11 @@ def _commission(trade: Any) -> float:
 
 
 @pytest.mark.parametrize("asset_type", [AssetType.Stock, AssetType.Fund])
-def test_default_paper_fees_unchanged(asset_type: Any) -> None:
-    """不传参数时沿用原默认费率: 万三佣金 + 十万分之一过户费(买入无印花税)."""
+def test_default_paper_fees_are_zero(asset_type: Any) -> None:
+    """不传费率参数、不传 broker_profile: 默认零成本(与回测一致)."""
     trade = _run(asset_type).trades[0]
 
-    # 100_000 股 × 10 元 = 1e6: 佣金 300 + 过户费 10
-    assert _commission(trade) == pytest.approx(310.0)
+    assert _commission(trade) == pytest.approx(0.0)
 
 
 @pytest.mark.parametrize("asset_type", [AssetType.Stock, AssetType.Fund])
@@ -135,11 +134,11 @@ def test_explicit_fees_apply_to_stock_and_fund(asset_type: Any) -> None:
     assert _commission(trade) == pytest.approx(100.0)
 
 
-def test_partial_fees_keep_other_defaults() -> None:
-    """只传佣金率时, 过户费与最低佣金沿用默认值."""
+def test_partial_fees_leave_other_items_zero() -> None:
+    """只传佣金率时, 印花税、过户费与最低佣金仍为默认的 0."""
     trade = _run(commission_rate=0.0001).trades[0]
 
-    assert _commission(trade) == pytest.approx(110.0)
+    assert _commission(trade) == pytest.approx(100.0)
 
 
 def test_min_commission_applies() -> None:
@@ -302,16 +301,142 @@ def test_ticks_slippage_uses_each_instrument_tick_size() -> None:
     assert prices == pytest.approx({"PAPER_A": 10.01, "PAPER_B": 10.001})
 
 
-def test_partial_fees_keep_stamp_and_min_defaults() -> None:
-    """只传佣金率时, 印花税(卖出)与最低佣金也沿用默认值."""
+def test_partial_fees_do_not_apply_stamp_or_min_commission() -> None:
+    """只传佣金率时, 卖出印花税与最低佣金也保持默认的 0."""
     strat = _run(
         strategy=_make(sell_next_day=True),
         stamps=_DAY1 + _DAY2,
         commission_rate=0.0001,
     )
-    # 卖出 1e6: 佣金 100 + 默认印花税 500 + 默认过户费 10
-    assert _commission(strat.trades[1]) == pytest.approx(610.0)
+    # 卖出 1e6: 佣金 100, 无默认印花税与过户费
+    assert _commission(strat.trades[1]) == pytest.approx(100.0)
 
     tiny = _run(strategy=_make(qty=1), commission_rate=0.0001).trades[0]
-    # 1 股 × 10 元: 佣金按默认最低 5 元, 加过户费 0.0001
-    assert _commission(tiny) == pytest.approx(5.0001)
+    # 1 股 × 10 元: 无最低佣金
+    assert _commission(tiny) == pytest.approx(0.001)
+
+
+def test_broker_profile_applies_fees_and_slippage() -> None:
+    """Paper 会话的 broker_profile 模板费率、滑点与成交量限制生效."""
+    trade = _run(broker_profile="cn_stock_standard").trades[0]
+
+    # 模板滑点 0.0002(买入变差): 10 * (1 + 0.0002) = 10.002
+    assert float(trade.price) == pytest.approx(10.002)
+    # 佣金 0.0003 + 过户费 0.00001, 按含滑点的成交额计
+    notional = 100_000 * float(trade.price)
+    assert _commission(trade) == pytest.approx(notional * (0.0003 + 0.00001))
+
+
+def test_explicit_params_override_broker_profile() -> None:
+    """显式费率与滑点参数优先于 broker_profile 模板."""
+    trade = _run(
+        broker_profile="cn_stock_standard",
+        commission_rate=0.0001,
+        transfer_fee_rate=0.0,
+        min_commission=0.0,
+        slippage={"type": "zero"},
+    ).trades[0]
+
+    assert float(trade.price) == pytest.approx(10.0)
+    assert _commission(trade) == pytest.approx(100.0)
+
+
+def test_broker_profile_volume_limit_applies() -> None:
+    """模板里的成交量限制同样生效."""
+    strat = _run(
+        strategy=_make(qty=1000),
+        bar_volume=1000.0,
+        broker_profile="cn_stock_standard",
+    )
+
+    # 模板 volume_limit_pct=0.2: 成交 200 股
+    assert float(strat.trades[0].quantity) == pytest.approx(200.0)
+
+
+def test_broker_profile_stamp_tax_schedule_resolved_like_backtest() -> None:
+    """模板的印花税时间表按成交日查表; 显式固定税率会关掉查表."""
+    from datetime import date
+
+    from akquant.live._paper_execution import resolve_paper_execution_params
+
+    params = resolve_paper_execution_params(
+        trading_mode="paper",
+        instruments=[],
+        broker_profile="cn_stock_standard",
+    )
+    assert params.stamp_tax_schedule == (
+        (date(2008, 9, 19), 0.001),
+        (date(2023, 8, 28), 0.0005),
+    )
+    assert params.stamp_tax_rate == pytest.approx(0.0005)
+
+    override = resolve_paper_execution_params(
+        trading_mode="paper",
+        instruments=[],
+        broker_profile="cn_stock_standard",
+        stamp_tax_rate=0.001,
+    )
+    assert override.stamp_tax_schedule == ()
+    assert override.stamp_tax_rate == pytest.approx(0.001)
+
+
+def test_broker_profile_ignored_for_broker_live_params() -> None:
+    """broker_live 下传模板不报错, 也不把模板费率下发为 paper 参数."""
+    from akquant.live._paper_execution import resolve_paper_execution_params
+
+    params = resolve_paper_execution_params(
+        trading_mode="broker_live",
+        instruments=[],
+        broker_profile="cn_stock_standard",
+    )
+    assert params.commission_rate == 0.0
+    assert params.slippage is None
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {},
+        {"commission_rate": 0.0001, "transfer_fee_rate": 0.0, "min_commission": 0.0},
+        {"broker_profile": "cn_stock_standard"},
+    ],
+)
+def test_paper_and_backtest_fee_resolution_agree(kwargs: Dict[str, Any]) -> None:
+    """同一组费率参数/模板在 paper 与回测中产生相同的手续费与成交价."""
+    from akquant import CurrentClose, run_backtest
+
+    paper_trade = _run(
+        AssetType.Stock,
+        strategy=_make(qty=1000),
+        bar_volume=1e9,
+        **kwargs,
+    ).trades[0]
+    bars = _bars("PAPER_A", _DAY1, volume=1e9)[:1]
+    frame = pd.DataFrame(
+        {
+            "timestamp": [
+                pd.Timestamp(int(bar.timestamp), unit="ns", tz="UTC") for bar in bars
+            ],
+            "open": [bar.open for bar in bars],
+            "high": [bar.high for bar in bars],
+            "low": [bar.low for bar in bars],
+            "close": [bar.close for bar in bars],
+            "volume": [bar.volume for bar in bars],
+            "symbol": ["PAPER_A"] * len(bars),
+        }
+    )
+    strat = _BuyThenSell()
+    strat.qty = 1000
+    result = run_backtest(
+        data=frame,
+        strategy=strat,
+        symbols="PAPER_A",
+        initial_cash=10_000_000.0,
+        fill_policy=CurrentClose(),
+        show_progress=False,
+        **kwargs,
+    )
+    backtest_trade = result.executions[0]
+
+    assert _commission(paper_trade) == pytest.approx(float(backtest_trade.commission))
+    assert float(paper_trade.price) == pytest.approx(float(backtest_trade.price))

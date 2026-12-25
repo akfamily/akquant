@@ -12,7 +12,6 @@ use super::common::{
 };
 use super::config::RiskConfig;
 use super::futures::FuturesMarginRule;
-use super::option::OptionGreekRiskRule;
 use super::portfolio::{
     MaxDailyLossRule, MaxDrawdownRule, MaxLeverageRule, MaxPositionPercentRule,
     SectorConcentrationRule, StopLossRule,
@@ -185,12 +184,6 @@ impl RiskManager {
             .entry(AssetType::Futures)
             .or_default()
             .push(Box::new(FuturesMarginRule));
-
-        // Option rules
-        self.asset_rules
-            .entry(AssetType::Option)
-            .or_default()
-            .push(Box::new(OptionGreekRiskRule));
     }
 
     /// Whether `order`'s available-position verdict depends on state that only

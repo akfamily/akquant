@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..log import get_logger
+from .broker_models import is_terminal_order_status
 
 logger = get_logger("gateway.live")
 
@@ -18,7 +19,6 @@ _SHORT_DIRECTIONS = frozenset({"sell", "short"})
 
 
 _CLOSE_EFFECTS = frozenset({"close", "close_today", "close_yesterday"})
-_TERMINAL_STATUSES = frozenset({"filled", "cancelled", "rejected", "expired"})
 
 
 @dataclass
@@ -141,8 +141,7 @@ class BrokerStateCache:
 
     def release_pending_order(self, broker_order_id: str, status: Any) -> None:
         """委托进入终态(成交完/撤单/拒单/过期)时移除其剩余在途量."""
-        text = str(getattr(status, "name", None) or getattr(status, "value", status))
-        if text.split(".")[-1].strip().lower() in _TERMINAL_STATUSES:
+        if is_terminal_order_status(status):
             self._pending.pop(str(broker_order_id), None)
 
     def projected_position(self, symbol: str, reducing_only: bool) -> float:

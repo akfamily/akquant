@@ -4,7 +4,7 @@ import json
 from typing import Any, Iterable, Optional
 
 from .backtest import BacktestStreamEvent
-from .stream_schema import STREAM_SCHEMA_VERSION
+from .stream_schema import STREAM_SCHEMA_VERSION, normalize_stream_symbol
 
 
 def _to_int(value: Any, default: int = 0) -> int:
@@ -57,13 +57,6 @@ def _series_key(raw: Any, indicator_key: str) -> str:
     """取 series_key, 缺失或为空时回落到 indicator_key(兼容 1.4 事件)."""
     text = str(raw.get("series_key") or "").strip() if isinstance(raw, dict) else ""
     return text or indicator_key
-
-
-def _normalize_symbol(value: Any) -> Optional[str]:
-    """Normalize unknown or empty symbols into None."""
-    if value in (None, "", "_unknown"):
-        return None
-    return str(value)
 
 
 def _timestamp_ms(payload: Any, timestamp_ns: int) -> int:
@@ -125,7 +118,7 @@ def to_indicator_message(event: BacktestStreamEvent) -> Optional[dict[str, Any]]
         return None
 
     payload = event.get("payload", {})
-    symbol = _normalize_symbol(event.get("symbol"))
+    symbol = normalize_stream_symbol(event.get("symbol"))
 
     base_message: dict[str, Any] = {
         "channel": "indicator",
@@ -153,7 +146,7 @@ def to_indicator_message(event: BacktestStreamEvent) -> Optional[dict[str, Any]]
             "display_name": str(payload.get("display_name", "")),
             "pane": _to_int(payload.get("pane", 0)),
             "render_type": str(payload.get("render_type", "")),
-            "symbol": _normalize_symbol(payload.get("symbol")),
+            "symbol": normalize_stream_symbol(payload.get("symbol")),
             "timestamp": timestamp_ns,
             # ``timestamp_ms`` mirrors ``timestamp`` for frontend charting
             # libraries that expect epoch milliseconds, matching the DataFrame
@@ -228,7 +221,7 @@ def to_indicator_message(event: BacktestStreamEvent) -> Optional[dict[str, Any]]
     timestamp_ns = _to_int(payload.get("timestamp", 0))
     base_message["snapshot"] = {
         "owner_strategy_id": snapshot_owner,
-        "symbol": _normalize_symbol(payload.get("symbol")),
+        "symbol": normalize_stream_symbol(payload.get("symbol")),
         "timestamp": timestamp_ns,
         # Milliseconds alongside the nanosecond value, so a snapshot can be fed
         # straight to a chart library. Items share the snapshot timestamp.
@@ -276,7 +269,7 @@ def to_drawing_message(event: BacktestStreamEvent) -> Optional[dict[str, Any]]:
         "run_id": str(event.get("run_id", "")),
         "seq": _to_int(event.get("seq", 0)),
         "ts": _to_int(event.get("ts", 0)),
-        "symbol": _normalize_symbol(event.get("symbol")),
+        "symbol": normalize_stream_symbol(event.get("symbol")),
         "level": str(event.get("level", "info")),
         "schema_version": STREAM_SCHEMA_VERSION,
         "op": op,

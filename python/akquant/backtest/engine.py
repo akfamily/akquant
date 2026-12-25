@@ -2,10 +2,9 @@ import copy
 import datetime as dt_module
 import logging
 import os
-import re
 import sys
 import warnings
-from dataclasses import asdict, dataclass, fields, replace
+from dataclasses import asdict, dataclass, fields
 from types import SimpleNamespace
 from typing import (
     TYPE_CHECKING,
@@ -41,31 +40,30 @@ from ..akquant import (
     SettlementType,
     StopFlag,
     Tick,
-    TradingSession,
 )
 from ..analyzer_plugin import AnalyzerManager, AnalyzerPlugin
 from ..config import (
+    DEFAULT_INITIAL_CASH,
     BacktestConfig,
     RiskConfig,
     StrategyConfig,
-    bare_slippage_error,
 )
 from ..data import ParquetDataCatalog
-from ..feed_adapter import DEFAULT_INPUT_TIMEZONE, DataFeedAdapter, FeedSlice
+from ..feed_adapter import DataFeedAdapter, FeedSlice
 from ..indicator_recording import (
     IndicatorRecorder,
     IndicatorSink,
     declare_plotted_indicators,
 )
 from ..indicator_script import Indicator, merge_indicators_into_slots
-from ..log import build_log_extra, get_logger, has_configured_handler, register_logger
+from ..log import get_logger, has_configured_handler, register_logger
 from ..normalize import (
     coerce_to_pandas,
     dataframe_to_arrays,
     resolve_columns,
     to_indicator_frame,
 )
-from ..order_rules import MarketRulesResolver, derive_price_limits
+from ..order_rules import MarketRulesResolver
 from ..params import unknown_param_message
 from ..pre_trade import PreTradeCheck, validate_pre_trade_checks
 from ..risk import apply_risk_config
@@ -77,9 +75,7 @@ from ..rules import (
     find_rule_table,
     resolve_broker_profile,
 )
-from ..rules.market import resolve_board, resolve_market
-from ..rules.models import UNSET, InstrumentSpec, RuleSource, ValidationFlags
-from ..rules.presets import expand_product_preset
+from ..rules.models import UNSET, InstrumentSpec, RuleSource
 from ..rules.resolver import InstrumentRuleResolver
 from ..rules.snapshot import instrument_snapshot_from_spec
 from ..rules.tables.cn_stock import CNStockPriceLimitTable
@@ -133,6 +129,13 @@ from ..trading_rules import (
 )
 from ..utils.inspector import infer_warmup_period
 from ..window_preload import apply_window_preload
+from . import _date_rewrite, _instrument_helpers, _price_limits, _rule_dispatch
+from ._rule_dispatch import (
+    CommissionPolicy,
+    FillPolicy,
+    SlippageInput,
+    SlippagePolicy,
+)
 from .fill_mode import FillMode
 from .result import BacktestResult
 from .tick_input import (
@@ -140,6 +143,86 @@ from .tick_input import (
     normalize_market_input,
     parse_freq_to_interval_min,
 )
+
+_index_to_local_trading_days = _date_rewrite._index_to_local_trading_days
+_parse_runtime_boundary_timestamp = _date_rewrite._parse_runtime_boundary_timestamp
+_boundary_timestamp_to_utc_ns = _date_rewrite._boundary_timestamp_to_utc_ns
+_filter_datetime_index_frame_by_runtime_window = (
+    _date_rewrite._filter_datetime_index_frame_by_runtime_window
+)
+_EPOCH_DATE = _date_rewrite._EPOCH_DATE
+_UNITS_PER_DAY = _date_rewrite._UNITS_PER_DAY
+_local_wall_units = _date_rewrite._local_wall_units
+_is_local_midnight = _date_rewrite._is_local_midnight
+_local_midnight_only = _date_rewrite._local_midnight_only
+_aware_first_not_local_midnight = _date_rewrite._aware_first_not_local_midnight
+_activate_session_symbols = _date_rewrite._activate_session_symbols
+_next_local_midnights_ns = _date_rewrite._next_local_midnights_ns
+_date_only_close_ns = _date_rewrite._date_only_close_ns
+_DateOnlyRewriter = _date_rewrite._DateOnlyRewriter
+_INTERVAL_UNKNOWN = _date_rewrite._INTERVAL_UNKNOWN
+_ONE_DAY_NS = _date_rewrite._ONE_DAY_NS
+_DAILY_GAP_MIN_NS = _date_rewrite._DAILY_GAP_MIN_NS
+_StampedDailyInferrer = _date_rewrite._StampedDailyInferrer
+_BarPeriod = _date_rewrite._BarPeriod
+_calendar_interval_starts = _date_rewrite._calendar_interval_starts
+_bar_interval_starts = _date_rewrite._bar_interval_starts
+_masked_interval_starts = _date_rewrite._masked_interval_starts
+_ensure_feed_sorted = _date_rewrite._ensure_feed_sorted
+_fill_feed_interval_starts = _date_rewrite._fill_feed_interval_starts
+_feed_event_index = _date_rewrite._feed_event_index
+_arrays_interval_starts = _date_rewrite._arrays_interval_starts
+_BAR_FREQ_PATTERN = _date_rewrite._BAR_FREQ_PATTERN
+_BAR_FREQ_UNITS = _date_rewrite._BAR_FREQ_UNITS
+_parse_bar_period = _date_rewrite._parse_bar_period
+_rewrite_date_only_utc = _date_rewrite._rewrite_date_only_utc
+_frame_time_source = _date_rewrite._frame_time_source
+_to_utc_index = _date_rewrite._to_utc_index
+_replace_frame_times = _date_rewrite._replace_frame_times
+_rewrite_date_only_frame = _date_rewrite._rewrite_date_only_frame
+_rewrite_date_only_multi_symbol_frame = (
+    _date_rewrite._rewrite_date_only_multi_symbol_frame
+)
+_with_interval_start = _date_rewrite._with_interval_start
+_rewrite_date_only_bars = _date_rewrite._rewrite_date_only_bars
+rewrite_date_only_bars_for_session = _date_rewrite.rewrite_date_only_bars_for_session
+_EXPLICIT_INSTRUMENT_SOURCES = _instrument_helpers._EXPLICIT_INSTRUMENT_SOURCES
+_EXPLICIT_OR_CHECKPOINT_SOURCES = _instrument_helpers._EXPLICIT_OR_CHECKPOINT_SOURCES
+_effective_asset_type = _instrument_helpers._effective_asset_type
+_default_tick_size_for_asset_type = (
+    _instrument_helpers._default_tick_size_for_asset_type
+)
+_handle_price_limit_missing = _price_limits._handle_price_limit_missing
+_symbols_with_limit_columns = _price_limits._symbols_with_limit_columns
+_frame_has_limit_values = _price_limits._frame_has_limit_values
+_tick_size_map_from_config = _price_limits._tick_size_map_from_config
+_derive_frame_price_limits = _price_limits._derive_frame_price_limits
+_fill_limit_columns = _price_limits._fill_limit_columns
+_maybe_derive_price_limit_columns = _price_limits._maybe_derive_price_limit_columns
+_normalize_commission_policy = _rule_dispatch._normalize_commission_policy
+_normalize_slippage_policy = _rule_dispatch._normalize_slippage_policy
+_normalize_stamp_tax_schedule = _rule_dispatch._normalize_stamp_tax_schedule
+_resolve_stamp_tax_schedule = _rule_dispatch._resolve_stamp_tax_schedule
+_resolve_stock_fee_rules = _rule_dispatch._resolve_stock_fee_rules
+_apply_strategy_config_overrides = _rule_dispatch._apply_strategy_config_overrides
+_validate_strategy_risk_inputs = _rule_dispatch._validate_strategy_risk_inputs
+_normalize_strategy_fill_policy_map = _rule_dispatch._normalize_strategy_fill_policy_map
+_normalize_strategy_slippage_map = _rule_dispatch._normalize_strategy_slippage_map
+_apply_fund_fee_rules = _rule_dispatch._apply_fund_fee_rules
+_apply_option_market_rules = _rule_dispatch._apply_option_market_rules
+_apply_futures_global_fee_policy = _rule_dispatch._apply_futures_global_fee_policy
+_apply_option_fee_rules = _rule_dispatch._apply_option_fee_rules
+_apply_instrument_overrides = _rule_dispatch._apply_instrument_overrides
+_normalize_strategy_commission_map = _rule_dispatch._normalize_strategy_commission_map
+_restored_checkpoint_source = _rule_dispatch._restored_checkpoint_source
+_apply_checkpoint_spec = _rule_dispatch._apply_checkpoint_spec
+_apply_strategy_risk_limits_to_engine = (
+    _rule_dispatch._apply_strategy_risk_limits_to_engine
+)
+_extract_strategy_log_context = _rule_dispatch._extract_strategy_log_context
+_build_backtest_log_extra = _rule_dispatch._build_backtest_log_extra
+_CHECKPOINT_DISPATCH_FIELDS = _rule_dispatch._CHECKPOINT_DISPATCH_FIELDS
+_CHECKPOINT_EXPLICIT_SOURCES = _rule_dispatch._CHECKPOINT_EXPLICIT_SOURCES
 
 _collect_cross_section_entries_impl = collect_cross_section_timer_entries
 DEFAULT_TIMEZONE = "Asia/Shanghai"
@@ -180,103 +263,12 @@ class BacktestStreamEvent(TypedDict):
     payload: Dict[str, str]
 
 
-class FillPolicy(TypedDict, total=False):
-    """Unified fill semantics for price basis and temporal policy."""
-
-    price_basis: str
-    temporal: str
-    bar_offset: int
-
-
-class SlippagePolicy(TypedDict, total=False):
-    """Per-order slippage semantics."""
-
-    type: str
-    value: float
-
-
-SlippageInput = Union[SlippagePolicy, Dict[str, Any], None]
-
-
-class CommissionPolicy(TypedDict, total=False):
-    """Per-order commission semantics."""
-
-    type: str
-    value: float
-
-
-def _normalize_commission_policy(
-    commission_policy: Optional[Dict[str, Any]],
-    *,
-    scope: str,
-) -> Optional[CommissionPolicy]:
-    if commission_policy is None:
-        return None
-    if not isinstance(commission_policy, dict):
-        raise TypeError(f"{scope} must be a dict when provided")
-    raw_type = str(commission_policy.get("type", "percent")).strip().lower()
-    if raw_type not in {"percent", "fixed", "per_unit"}:
-        raise ValueError(f"{scope}.type must be one of: percent, fixed, per_unit")
-    raw_value = commission_policy.get("value", 0.0)
-    try:
-        value = float(raw_value)
-    except (TypeError, ValueError):
-        raise ValueError(f"{scope}.value must be a number >= 0") from None
-    if value < 0:
-        raise ValueError(f"{scope}.value must be >= 0")
-    return {"type": raw_type, "value": value}
-
-
 def make_fill_policy(*args: object, **kwargs: object) -> "FillMode":
     """Raise TypeError; use FillMode objects (NextOpen(), CurrentClose(...)) instead."""
     raise TypeError(
         "make_fill_policy() has been removed. Use a FillMode object directly: "
         "NextOpen(), NextClose(), NextAverage(), NextHighLowMid(), "
         'CurrentClose(timer_fill_timing="immediate"|"deferred")'
-    )
-
-
-def _extract_strategy_log_context(
-    strategy: Any,
-) -> Tuple[Optional[str], Optional[str], Optional[str]]:
-    """Extract stable strategy identity fields for structured logs."""
-    strategy_id = str(getattr(strategy, "_owner_strategy_id", "") or "").strip() or None
-    symbol = None
-    current_bar = getattr(strategy, "current_bar", None)
-    current_tick = getattr(strategy, "current_tick", None)
-    if current_bar is not None:
-        symbol = str(getattr(current_bar, "symbol", "") or "").strip() or None
-    elif current_tick is not None:
-        symbol = str(getattr(current_tick, "symbol", "") or "").strip() or None
-    return strategy_id, strategy_id, symbol
-
-
-def _build_backtest_log_extra(
-    *,
-    phase: str,
-    strategy: Optional[Any] = None,
-    strategy_id: Optional[str] = None,
-    slot: Optional[str] = None,
-    symbol: Optional[str] = None,
-) -> dict[str, Any]:
-    """Build structured logging context for backtest/runtime log records."""
-    if strategy is not None:
-        (
-            strategy_id_from_strategy,
-            slot_from_strategy,
-            symbol_from_strategy,
-        ) = _extract_strategy_log_context(strategy)
-        if strategy_id is None:
-            strategy_id = strategy_id_from_strategy
-        if slot is None:
-            slot = slot_from_strategy
-        if symbol is None:
-            symbol = symbol_from_strategy
-    return build_log_extra(
-        phase=phase,
-        strategy_id=strategy_id,
-        slot=slot,
-        symbol=symbol,
     )
 
 
@@ -450,159 +442,8 @@ def _raise_if_legacy_execution_policy_used(
     )
 
 
-def _index_to_local_trading_days(
-    index: pd.DatetimeIndex, timezone: str
-) -> pd.DatetimeIndex:
-    local_index = index
-    if local_index.tz is None:
-        local_index = local_index.tz_localize("UTC")
-    return cast(pd.DatetimeIndex, local_index.tz_convert(timezone))
-
-
-def _parse_runtime_boundary_timestamp(
-    value: Union[str, Any, pd.Timestamp], timezone: str
-) -> pd.Timestamp:
-    """Interpret naive runtime boundaries in the configured strategy timezone."""
-    timestamp = pd.Timestamp(value)
-    if timestamp.tzinfo is None:
-        return cast(pd.Timestamp, timestamp.tz_localize(timezone))
-    return timestamp
-
-
-def _boundary_timestamp_to_utc_ns(
-    value: Union[str, Any, pd.Timestamp], timezone: str
-) -> int:
-    timestamp = _parse_runtime_boundary_timestamp(value, timezone)
-    return int(timestamp.tz_convert("UTC").value)
-
-
-def _filter_datetime_index_frame_by_runtime_window(
-    frame: pd.DataFrame,
-    start_time: Optional[Union[str, Any]],
-    end_time: Optional[Union[str, Any]],
-    timezone: str,
-) -> pd.DataFrame:
-    """Filter a datetime-indexed frame using runtime boundaries.
-
-    Naive frame indices and naive runtime boundaries are both interpreted in the
-    configured strategy timezone (default Asia/Shanghai).
-    """
-    if frame.empty or not isinstance(frame.index, pd.DatetimeIndex):
-        return frame
-    compare_index = frame.index
-    if compare_index.tz is None:
-        compare_index = compare_index.tz_localize(timezone or DEFAULT_INPUT_TIMEZONE)
-    mask = pd.Series(True, index=frame.index)
-    if start_time is not None:
-        start_ts = _parse_runtime_boundary_timestamp(start_time, timezone)
-        mask &= compare_index >= start_ts
-    if end_time is not None:
-        end_ts = _parse_runtime_boundary_timestamp(end_time, timezone)
-        mask &= compare_index <= end_ts
-    return cast(pd.DataFrame, frame.loc[mask.to_numpy()])
-
-
 # 已搬入 akquant.sessions_config；保留旧私有名供本模块与既有调用方使用。
 _normalize_trading_calendar = normalize_trading_calendar
-
-
-_EPOCH_DATE = dt_module.date(1970, 1, 1)
-_UNITS_PER_DAY = {
-    "s": 86_400,
-    "ms": 86_400_000,
-    "us": 86_400_000_000,
-    "ns": 86_400_000_000_000,
-}
-
-
-def _local_wall_units(index: pd.DatetimeIndex) -> Tuple[np.ndarray, int]:
-    """本地挂钟时间的整数值与每日单位数：带时区的索引去掉时区，naive 按字面值."""
-    if index.tz is not None:
-        index = index.tz_localize(None)
-    values = np.asarray(index.to_numpy())
-    unit = np.datetime_data(values.dtype)[0]
-    return values.view(np.int64), _UNITS_PER_DAY[unit]
-
-
-def _is_local_midnight(ts: Any) -> bool:
-    """单个时间戳是否为其所在时区的本地 0 点；NaT 为 False."""
-    if ts is pd.NaT or ts is None:
-        return False
-    wall = ts.tz_localize(None) if ts.tzinfo is not None else ts
-    return bool(wall == wall.normalize())
-
-
-def _local_midnight_only(index: pd.DatetimeIndex) -> bool:
-    """全部时间戳都是本地 0 点（只有日期的数据）.
-
-    ``index`` 须已转到引擎时区；naive 索引按其字面值判断。含 NaT 时返回 False。
-    首元素不是 0 点即返回（日内与 15:00 日线的常见情形）；按本地挂钟整数取模判断，
-    不调用 ``normalize``（当日 0 点因夏令时不存在时它会报错）。
-    """
-    if len(index) == 0 or not _is_local_midnight(index[0]) or index.hasnans:
-        return False
-    wall, per_day = _local_wall_units(index)
-    return bool((wall % per_day == 0).all())
-
-
-def _aware_first_not_local_midnight(raw: Any, timezone: str) -> bool:
-    """已带时区的时间来源：首元素为 NaT 或不是引擎时区本地 0 点时为真.
-
-    为真时 ``_local_midnight_only`` 必为 False，可跳过整列转换。naive 与非 datetime
-    来源返回 False（交给原路径：naive 按引擎时区本地化，夏令时跳变点会前移）。
-    """
-    if not isinstance(getattr(raw, "dtype", None), pd.DatetimeTZDtype):
-        return False
-    if len(raw) == 0:
-        return False
-    first = raw.iloc[0] if isinstance(raw, pd.Series) else raw[0]
-    if first is pd.NaT:
-        return True
-    return not _is_local_midnight(pd.Timestamp(first).tz_convert(timezone))
-
-
-def _activate_session_symbols(
-    resolver: Any,
-    symbols: Iterable[str],
-    asset_type_of: Callable[[str], Any],
-    known_asset_types: Optional[Dict[str, Any]] = None,
-    *,
-    underlying_of: Callable[[str], Optional[str]],
-    known_underlyings: Optional[Dict[str, Optional[str]]] = None,
-) -> Tuple[Any, ...]:
-    """把将注册为合约的标的设为解析器的在用标的，并下发期权→标的映射.
-
-    须与引擎 ``ensure_session_resolver`` 的在用集合（全部已登记合约）一致：只有日期
-    的数据改写到会话级收盘 ``session_day_end``，它取所有在用时段表收盘的最大值。
-    ``known_asset_types`` 给出已知资产类型的标的（如存档里已有的合约），其余按
-    ``asset_type_of`` 解析。
-
-    期权→标的映射口径同引擎：在用标的中资产类型为期权、标的代码非空的合约。
-    ``known_underlyings`` 与 ``known_asset_types`` 对应（存档合约的标的），其余按
-    ``underlying_of`` 解析。商品期权据此跟随标的期货的时段表，否则预检（带时刻
-    日线的识别、只有日期数据的改写）会按 CN_OPTION 判断，与引擎不一致。
-
-    返回本次在用配置的签名（标的、资产类型与期权→标的映射），供收盘缓存作键。
-    """
-    known = known_asset_types or {}
-    known_u = known_underlyings or {}
-    pairs: List[Tuple[str, Any]] = []
-    underlyings: Dict[str, str] = {}
-    for sym in dict.fromkeys(str(s) for s in symbols):
-        in_known = sym in known
-        asset_type = known[sym] if in_known else asset_type_of(sym)
-        pairs.append((sym, asset_type))
-        if asset_type != AssetType.Option:
-            continue
-        underlying = known_u.get(sym) if in_known else underlying_of(sym)
-        if underlying is not None and underlying.strip():
-            underlyings[sym] = underlying
-    resolver.set_option_underlyings(underlyings)
-    resolver.set_active(pairs)
-    return (
-        tuple((sym, str(asset_type)) for sym, asset_type in pairs),
-        tuple(sorted(underlyings.items())),
-    )
 
 
 def _merge_saved_session_config(
@@ -821,744 +662,6 @@ def _saved_session_underlyings(strategy_instance: Any) -> Dict[str, Optional[str
     return out
 
 
-def _next_local_midnights_ns(day_numbers: Sequence[int], timezone: str) -> np.ndarray:
-    """各日序号（距 1970-01-01 的天数）的次日本地 0 点（UTC 纳秒），整批换算.
-
-    逐日 ``pd.Timestamp(...).tz_localize`` 单次约 18 微秒，长区间日线回测里占到总
-    耗时的三成；整批换算每日约 0.1 微秒。次日 0 点因夏令时不存在时与逐日写法一样
-    抛 ``ValueError``。
-    """
-    naive = (np.asarray(day_numbers, dtype=np.int64) + 1).astype("datetime64[D]")
-    localized = pd.DatetimeIndex(naive).tz_localize(timezone)
-    return localized.as_unit("ns").astype(np.int64).to_numpy()
-
-
-def _date_only_close_ns(
-    resolver: Any,
-    day: dt_module.date,
-    timezone: str,
-    next_midnight: Optional[int] = None,
-) -> int:
-    """会话级收盘时刻（UTC 纳秒，同日所有标的相同）；落在次日 0 点时减 1ns.
-
-    同日所有标的改写到同一时刻，日线才在同一个切片里：按标的各自收盘改写时，
-    混合时段表（如股票 15:00 与国债期货 15:15）会把一天拆成两个切片。
-    ``next_midnight`` 为已算好的次日本地 0 点（UTC 纳秒），不传时现算。
-    """
-    end = int(resolver.session_day_end(day))
-    if next_midnight is None:
-        next_midnight = int(
-            pd.Timestamp(day + dt_module.timedelta(days=1)).tz_localize(timezone).value
-        )
-    return end - 1 if end == next_midnight else end
-
-
-class _DateOnlyRewriter:
-    """一次运行内只有日期数据的改写：会话级收盘时刻，遇非交易日日期告警一次.
-
-    收盘时刻跨标的共享缓存：会话级收盘只取决于日期与解析器的在用配置（在用标的及
-    其时段表、期权→标的映射），缓存按 ``在用配置编号 → {日序号: 收盘}`` 存放。在用
-    配置须经 :meth:`activate` 设置：签名不同的配置分到不同编号，改了在用标的不会
-    命中旧值（签名可能含上千个标的，只在设置时哈希一次，查缓存用整数编号）。
-    """
-
-    def __init__(
-        self,
-        resolver: Any,
-        timezone: str,
-        logger: Any,
-        *,
-        warn_non_session_day: bool = True,
-    ) -> None:
-        """绑定解析器、引擎时区与告警用 logger；在用标的经 :meth:`activate` 设置.
-
-        ``warn_non_session_day=False``：未传 ``trading_calendar`` 的回测里，数据出现
-        过行情的日期随后会并入交易日历（见 ``_calendar_adjustments_from_data``），
-        不存在“数据落在非交易日”的情况，不告警。
-        """
-        self.resolver = resolver
-        self.timezone = timezone
-        self._logger = logger
-        self._warned = not warn_non_session_day
-        self._active_ids: Dict[Any, int] = {}
-        self._active_id = -1  # 未经 activate：解析器按构造时的在用配置
-        self._close_cache: Dict[int, Dict[int, int]] = {}
-
-    def activate(
-        self,
-        symbols: Iterable[str],
-        asset_type_of: Callable[[str], Any],
-        known_asset_types: Optional[Dict[str, Any]] = None,
-        *,
-        underlying_of: Callable[[str], Optional[str]],
-        known_underlyings: Optional[Dict[str, Optional[str]]] = None,
-    ) -> None:
-        """设置解析器在用标的（同 ``_activate_session_symbols``）并更新缓存键."""
-        signature = _activate_session_symbols(
-            self.resolver,
-            symbols,
-            asset_type_of,
-            known_asset_types,
-            underlying_of=underlying_of,
-            known_underlyings=known_underlyings,
-        )
-        self._active_id = self._active_ids.setdefault(signature, len(self._active_ids))
-
-    def close_ns(self, day: dt_module.date) -> int:
-        """``day`` 的会话级收盘（UTC 纳秒）；``day`` 不是交易日时首次告警."""
-        return self._close_by_day_number((day - _EPOCH_DATE).days, day)
-
-    def close_ns_for_day_numbers(self, day_numbers: Sequence[int]) -> np.ndarray:
-        """按日序号（距 1970-01-01 的天数）批量求会话级收盘，顺序即求值顺序."""
-        numbers = [int(n) for n in day_numbers]
-        cache = self._close_cache.setdefault(self._active_id, {})
-        missing = [n for n in dict.fromkeys(numbers) if n not in cache]
-        midnights: Dict[int, int] = {}
-        if len(missing) > 1:
-            try:
-                midnights = dict(
-                    zip(
-                        missing,
-                        _next_local_midnights_ns(missing, self.timezone).tolist(),
-                    )
-                )
-            except ValueError:
-                # 某日的次日 0 点因夏令时不存在：退回逐日求值，在该日照常报错
-                midnights = {}
-        return np.array(
-            [
-                self._close_by_day_number(n, next_midnight=midnights.get(n))
-                for n in numbers
-            ],
-            dtype=np.int64,
-        )
-
-    def _close_by_day_number(
-        self,
-        number: int,
-        day: Optional[dt_module.date] = None,
-        next_midnight: Optional[int] = None,
-    ) -> int:
-        cache = self._close_cache.setdefault(self._active_id, {})
-        cached = cache.get(number)
-        if cached is not None:
-            return cached
-        if day is None:
-            day = _EPOCH_DATE + dt_module.timedelta(days=number)
-        if not self._warned and not self.resolver.is_session_day(day):
-            self._warned = True
-            self._logger.warning(
-                "只有日期的数据含非交易日 %s（按会话交易日历），该日数据改写到当日"
-                "收盘时刻后会归入下一交易日；请检查数据日期或 trading_calendar"
-                "（同类情况不再提示）",
-                day.isoformat(),
-            )
-        value = _date_only_close_ns(self.resolver, day, self.timezone, next_midnight)
-        cache[number] = value
-        return value
-
-
-_INTERVAL_UNKNOWN = np.iinfo(np.int64).min
-_ONE_DAY_NS = 86_400_000_000_000
-# 相邻 bar 间隔不小于该值才视为“像日线”（容忍夏令时等 1h 级偏差）
-_DAILY_GAP_MIN_NS = 20 * 3_600_000_000_000
-
-
-class _StampedDailyInferrer:
-    """识别打在非 0 点时刻、未声明 freq 的日线及更长周期 K 线，并为它们补 bar 区间.
-
-    判据：同一标的至少 2 根、相邻时间戳间隔不小于 20 小时、没有本地 0 点的行，且
-    出现过的每个时刻都不落在连续竞价（各根的时刻不必相同，如半日市提前收盘）。
-
-    这类数据没有 bar 区间，按“时间戳前 1ns”判时段；时刻落在收盘集合竞价等非连续
-    竞价时段时，这根 bar 会被判为该时段（``ctx.session``、``is_market_open()`` 随之
-    变化），并按该时段撮合：市价单按这根 bar 的收盘价而非开盘价成交。识别到后按与
-    只有日期数据相同的口径补区间起点（``时间戳 − 24h``），撮合与显式传 ``freq``
-    一致；一次运行只告警一次，建议调用方显式声明周期。
-    """
-
-    def __init__(
-        self,
-        resolver: Any,
-        timezone: str,
-        asset_type_of: Callable[[str], Any],
-        logger: Any,
-    ) -> None:
-        """绑定解析器（须已 set_active）、引擎时区、资产类型解析与 logger."""
-        self.resolver = resolver
-        self.timezone = timezone
-        self.asset_type_of = asset_type_of
-        self._logger = logger
-        self._warned = False
-
-    def starts_for(
-        self,
-        symbols: Any,
-        ts_ns: Any,
-        unknown: Any = None,
-        *,
-        symbol: Optional[str] = None,
-    ) -> Optional[np.ndarray]:
-        """按标的补带时刻日线的区间起点；没有任何命中时返回 None.
-
-        ``symbols`` 是逐行标的名，单标的数据传 None 并用 ``symbol`` 指定；``unknown``
-        是需要补区间的行掩码，缺省为全部行。命中的行填 ``时间戳 − 24h``，未命中的行
-        填 ``_INTERVAL_UNKNOWN``。
-        """
-        ts = np.asarray(ts_ns, dtype=np.int64)
-        count = len(ts)
-        if count == 0:
-            return None
-        mask = (
-            np.ones(count, dtype=bool)
-            if unknown is None
-            else np.asarray(unknown, dtype=bool)
-        )
-        if not bool(mask.any()):
-            return None
-        out = np.full(count, _INTERVAL_UNKNOWN, dtype=np.int64)
-        hit = False
-        for group_symbol, rows in self._groups(symbols, symbol, count):
-            rows = rows[mask[rows]]
-            if len(rows) < 2:
-                continue
-            starts = self._detect(group_symbol, ts[rows])
-            if starts is None:
-                continue
-            out[rows] = starts
-            hit = True
-        return out if hit else None
-
-    @staticmethod
-    def _groups(
-        symbols: Any, symbol: Optional[str], count: int
-    ) -> List[Tuple[Optional[str], np.ndarray]]:
-        """按标的切出行号；``symbols`` 为 None 时视为单序列."""
-        if symbols is None:
-            return [(symbol, np.arange(count))]
-        sym_arr = np.asarray(symbols, dtype=object)
-        if len(sym_arr) != count:
-            return []
-        codes, uniques = pd.factorize(sym_arr, sort=False)
-        # 一次稳定排序切出各标的的行号：逐标的做 codes == code 是 O(行数 × 标的数)
-        order = np.argsort(codes, kind="stable")
-        sorted_codes = codes[order]
-        bounds = np.flatnonzero(np.diff(sorted_codes)) + 1
-        groups: List[Tuple[Optional[str], np.ndarray]] = []
-        for rows in np.split(order, bounds):
-            code = int(codes[rows[0]])
-            groups.append((None if code < 0 else str(uniques[code]), rows))
-        return groups
-
-    def _detect(self, symbol: Optional[str], ts: np.ndarray) -> Optional[np.ndarray]:
-        """一组时间戳若像带时刻的日线，返回逐行 ``ts − 24h``；否则 None."""
-        if len(ts) < 2:
-            return None
-        ts = np.asarray(ts, dtype=np.int64)
-        if int(np.diff(np.sort(ts)).min()) < _DAILY_GAP_MIN_NS:
-            return None
-        local = (
-            pd.DatetimeIndex(ts.astype("datetime64[ns]"))
-            .tz_localize("UTC")
-            .tz_convert(self.timezone)
-        )
-        # 按本地挂钟整数取模求时刻，不调用 normalize（慢，且当日 0 点因夏令时
-        # 不存在时会报错）
-        wall, per_day = _local_wall_units(local)
-        tod = wall % per_day
-        # 各根的时刻不必相同（半日市提前收盘等）：相邻间隔已保证不是日内数据。
-        # 含本地 0 点的不补：0 点的 bar 归前一日，补 24h 会把它算到前一交易日。
-        times, first_rows = np.unique(tod, return_index=True)
-        if int(times[0]) == 0:
-            return None
-        # 每个时刻取首次出现的那根判时段，全部不在连续竞价才补：有时刻落在连续竞价
-        # 时，要么按时刻撮合本来就对（期货日盘 15:00），要么是稀疏的日内数据（一根
-        # 夜盘加一根盘中），补了会把它们的真实时段盖掉
-        asset_type = self.asset_type_of(str(symbol))
-        for row in first_rows.tolist():
-            try:
-                _, session = self.resolver.resolve_instant(
-                    str(symbol), int(ts[row]) - 1, asset_type
-                )
-            except Exception:
-                return None
-            if session == TradingSession.Continuous:
-                return None
-        hit = int(first_rows[0])
-        if not self._warned:
-            self._warned = True
-            self._logger.warning(
-                "标的 %s 的数据看起来是打在 %s%s的日线（或更长周期的 K 线），"
-                "但未传 freq：已按时间戳−24h 补 bar 区间，撮合与传 freq 一致"
-                '（建议显式传 freq="1d" 等声明周期；同类情况不再提示）',
-                symbol,
-                local[hit].strftime("%H:%M"),
-                " 等时刻" if len(times) > 1 else " ",
-            )
-        return ts - _ONE_DAY_NS
-
-
-@dataclass(frozen=True)
-class _BarPeriod:
-    """``freq`` 声明的 bar 周期.
-
-    ``calendar`` 为假时 ``ns`` 是固定长度，区间起点 = 时间戳 − ``ns``。为真时是
-    日历周期（周、月、季、年）：同一品种里区间起点取上一根的时间戳，``ns`` 只是
-    该品种第一根用的名义长度。
-    """
-
-    ns: int
-    calendar: bool = False
-
-
-def _calendar_interval_starts(
-    ts_ns: Any, symbols: Optional[Any], first_ns: int
-) -> np.ndarray:
-    """日历周期的区间起点：同品种里比本行早的最近一个时间戳，第一根取 ts − 名义长度.
-
-    “上一根”按品种分别取（``symbols`` 为 None 视为单一品种），按时间排序后取，与
-    行情源投递前按时间排序一致；同一品种同一时间戳的重复行照旧都保留，共用同一个
-    更早的时间戳作起点（起点必须早于终点）。
-    """
-    ts = np.asarray(ts_ns, dtype=np.int64)
-    n = len(ts)
-    if n == 0:
-        return ts.copy()
-    if symbols is None:
-        codes = np.zeros(n, dtype=np.int64)
-    else:
-        codes = pd.factorize(np.asarray(symbols, dtype=object), sort=False)[0]
-    order = np.lexsort((ts, codes))
-    sorted_ts = ts[order]
-    sorted_codes = codes[order]
-    new_run = np.ones(n, dtype=bool)
-    new_run[1:] = (sorted_codes[1:] != sorted_codes[:-1]) | (
-        sorted_ts[1:] != sorted_ts[:-1]
-    )
-    run_ts = sorted_ts[new_run]
-    run_codes = sorted_codes[new_run]
-    run_starts = run_ts - int(first_ns)
-    same_symbol = run_codes[1:] == run_codes[:-1]
-    run_starts[1:] = np.where(same_symbol, run_ts[:-1], run_starts[1:])
-    out = np.empty(n, dtype=np.int64)
-    out[order] = run_starts[np.cumsum(new_run) - 1]
-    return out
-
-
-def _bar_interval_starts(
-    ts_ns: np.ndarray,
-    *,
-    date_only: bool,
-    period: Optional[_BarPeriod],
-    symbols: Optional[Any] = None,
-    symbol: Optional[str] = None,
-    fixer: Optional[_StampedDailyInferrer] = None,
-) -> Optional[np.ndarray]:
-    """Bar 区间起点.
-
-    日历周期按同品种上一根取（只有日期的数据先已改写到收盘时刻）；只有日期的
-    数据取 24h 前，声明了固定周期取 ts−周期；都没有时交给带时刻日线的识别器补，
-    仍未知为 None。
-    """
-    if period is not None and period.calendar:
-        return _calendar_interval_starts(ts_ns, symbols, period.ns)
-    if date_only:
-        return ts_ns.astype(np.int64) - _ONE_DAY_NS
-    if period is not None:
-        return ts_ns.astype(np.int64) - int(period.ns)
-    if fixer is not None:
-        return fixer.starts_for(symbols, ts_ns, symbol=symbol)
-    return None
-
-
-def _masked_interval_starts(
-    ts_ns: np.ndarray,
-    rewritten: np.ndarray,
-    period: Optional[_BarPeriod],
-    symbols: Any,
-    fixer: Optional[_StampedDailyInferrer] = None,
-) -> Optional[np.ndarray]:
-    """多标的数据：被只有日期改写的行按日线取起点，其余行按声明周期（未声明则未知）.
-
-    日历周期不区分是否改写，全部行按同品种上一根取。未声明周期时，未知行交给
-    带时刻日线的识别器补区间。
-    """
-    ts_ns = np.asarray(ts_ns, dtype=np.int64)
-    if period is not None and period.calendar:
-        return _calendar_interval_starts(ts_ns, symbols, period.ns)
-    rest = _bar_interval_starts(ts_ns, date_only=False, period=period)
-    if not rewritten.any():
-        if rest is None and fixer is not None:
-            rest = fixer.starts_for(symbols, ts_ns)
-        return rest
-    daily = cast(np.ndarray, _bar_interval_starts(ts_ns, date_only=True, period=None))
-    if rest is None:
-        rest = np.full(len(ts_ns), _INTERVAL_UNKNOWN, dtype=np.int64)
-    masked = cast(np.ndarray, np.where(rewritten, daily, rest))
-    if fixer is not None:
-        unknown = masked == _INTERVAL_UNKNOWN
-        if bool(unknown.any()):
-            inferred = fixer.starts_for(symbols, ts_ns, unknown)
-            if inferred is not None:
-                masked = cast(
-                    np.ndarray,
-                    np.where(
-                        unknown & (inferred != _INTERVAL_UNKNOWN), inferred, masked
-                    ),
-                )
-    return masked
-
-
-def _ensure_feed_sorted(feed: Any, logger: Any) -> None:
-    """调用方自建的 ``DataFeed``：没按时间排序时排好并告警一次.
-
-    逐个标的装入后忘了 ``feed.sort()`` 时，K 线是“标的在前、时间在后”的顺序；
-    引擎按到达顺序处理事件，在这样的数据上时钟来回跳，结果不可信且明显变慢。
-    """
-    if feed.is_sorted():
-        return
-    logger.warning(
-        "传入的 DataFeed 没有按时间戳排序（常见于逐个标的 add_arrays / add_bars 后"
-        "没有调用 feed.sort()）：已自动按时间戳排序后回测，建议装完数据后显式调用 "
-        "feed.sort()"
-    )
-    feed.sort()
-
-
-def _fill_feed_interval_starts(
-    feed: Any,
-    fixer: _StampedDailyInferrer,
-    activate: Callable[[List[str]], None],
-) -> None:
-    """调用方自建的 ``DataFeed``：给区间未知的带时刻日线补区间起点.
-
-    feed 里的 K 线不经过 DataFrame 路径，这里从 feed 读出尚未投递的 K 线索引，交给
-    同一个识别器判断后写回；已带区间的行不动。``activate`` 用 feed 里的标的设置
-    解析器的在用标的。流式文件等无法枚举的 feed 不处理。
-    """
-    index = feed.pending_bar_index()
-    if index is None:
-        return
-    ts, codes, names, starts = index
-    unknown = np.asarray(starts, dtype=np.int64) == _INTERVAL_UNKNOWN
-    if not bool(unknown.any()):
-        return
-    activate([str(name) for name in names])
-    symbols = np.asarray(names, dtype=object)[np.asarray(codes, dtype=np.int64)]
-    inferred = fixer.starts_for(symbols, ts, unknown)
-    if inferred is not None:
-        feed.fill_interval_starts(inferred)
-
-
-def _feed_event_index(feed: Any) -> Optional[Tuple[np.ndarray, np.ndarray]]:
-    """``DataFeed`` 里尚未投递的 K 线：时间戳（UTC 纳秒，升序）及对应标的编号.
-
-    与 :func:`_sorted_event_index` 同形，供没有数据表的输入（调用方自建的
-    ``DataFeed``、含 Tick 的列表）推交易日与截面时刻；标的只用来分组，给编号即可。
-    流式文件等无法枚举的 feed、或里面没有 K 线时返回 None。
-    """
-    index = feed.pending_bar_index()
-    if index is None:
-        return None
-    ns = np.asarray(index[0], dtype=np.int64)
-    if len(ns) == 0:
-        return None
-    codes = np.asarray(index[1], dtype=np.int64)
-    if bool((ns[1:] < ns[:-1]).any()):
-        order = np.argsort(ns, kind="stable")
-        ns, codes = ns[order], codes[order]
-    return ns, codes
-
-
-def _arrays_interval_starts(
-    arrays: Tuple[Any, ...],
-    *,
-    date_only: bool,
-    period: Optional[_BarPeriod],
-    fixer: Optional[_StampedDailyInferrer] = None,
-) -> Optional[np.ndarray]:
-    """``dataframe_to_arrays`` 结果的区间起点列（时间戳在 ``arrays[0]``）."""
-    return _bar_interval_starts(
-        np.asarray(arrays[0], dtype=np.int64),
-        date_only=date_only,
-        period=period,
-        symbols=arrays[7],
-        symbol=arrays[6],
-        fixer=fixer,
-    )
-
-
-_BAR_FREQ_PATTERN = re.compile(
-    r"^\s*(\d*)\s*(min|h|day|d|week|w|month|mon|quarter|q|year|y)\s*$",
-    re.IGNORECASE,
-)
-_BAR_FREQ_UNITS: Dict[str, _BarPeriod] = {
-    "min": _BarPeriod(60 * 10**9),
-    "h": _BarPeriod(3600 * 10**9),
-    "d": _BarPeriod(_ONE_DAY_NS),
-    "day": _BarPeriod(_ONE_DAY_NS),
-    # 日历周期：ns 是该品种第一根的名义长度（取偏大的值）
-    "w": _BarPeriod(7 * _ONE_DAY_NS, calendar=True),
-    "week": _BarPeriod(7 * _ONE_DAY_NS, calendar=True),
-    "mon": _BarPeriod(31 * _ONE_DAY_NS, calendar=True),
-    "month": _BarPeriod(31 * _ONE_DAY_NS, calendar=True),
-    "q": _BarPeriod(92 * _ONE_DAY_NS, calendar=True),
-    "quarter": _BarPeriod(92 * _ONE_DAY_NS, calendar=True),
-    "y": _BarPeriod(366 * _ONE_DAY_NS, calendar=True),
-    "year": _BarPeriod(366 * _ONE_DAY_NS, calendar=True),
-}
-
-
-def _parse_bar_period(freq: Optional[str]) -> Optional[_BarPeriod]:
-    """``freq`` 声明的 bar 周期；未声明为 None.
-
-    与 tick 聚合用的 ``parse_freq_to_interval_min`` 不同，bar 周期可以是日与日历
-    周期：接受 ``Nmin`` / ``Nh`` / ``Nd`` / ``Nday``，以及 ``Nw`` / ``Nmon`` /
-    ``Nq`` / ``Ny``（全称 week / month / quarter / year 同样接受）。大小写不敏感，
-    省略 N 视为 1，如 ``"D"`` 即 1 天、``"1w"`` 即 1 周。月不用 ``m`` / ``M``。
-    """
-    if freq is None:
-        return None
-    match = _BAR_FREQ_PATTERN.match(str(freq))
-    value = int(match.group(1) or 1) if match else 0
-    if match is None or value <= 0:
-        raise ValueError(
-            f"freq={freq!r} 无法解析为 bar 周期。bar 数据的 freq 写成“正整数 + 单位”，"
-            "单位为 min（分钟）、h（小时）、d 或 day（日）、w（周）、mon（月）、"
-            "q（季）、y（年），周月季年也可写全称 week / month / quarter / year，"
-            "大小写不敏感，省略数字视为 1，如 '1min'、'5min'、"
-            "'1h'、'1d'、'D'、'1w'、'1mon'、'1q'、'1y'；月不能写成 m 或 M（与分钟"
-            "混淆）。秒级周期请先用 akquant.feed_adapter 的 resample() 重采样"
-        )
-    unit = _BAR_FREQ_UNITS[match.group(2).lower()]
-    return _BarPeriod(value * unit.ns, calendar=unit.calendar)
-
-
-def _rewrite_date_only_utc(
-    utc_times: pd.DatetimeIndex,
-    rewriter: _DateOnlyRewriter,
-) -> Optional[pd.DatetimeIndex]:
-    """一组 UTC 时间若全为引擎时区本地 0 点，返回改写到收盘时刻的新时间，否则 None."""
-    local = utc_times.tz_convert(rewriter.timezone)
-    if not _local_midnight_only(local):
-        return None
-    wall, per_day = _local_wall_units(local)
-    # 按首次出现顺序去重求值（非交易日告警的日期与逐行求值时相同），再按行回填
-    codes, day_numbers = pd.factorize(wall // per_day, sort=False)
-    closes = rewriter.close_ns_for_day_numbers(day_numbers.tolist())
-    return pd.DatetimeIndex(pd.to_datetime(closes[codes], unit="ns", utc=True))
-
-
-def _frame_time_source(df: pd.DataFrame) -> Optional[Tuple[Optional[str], Any]]:
-    """取 ``dataframe_to_arrays`` 实际读取的时间来源：(列名或 None 表示索引, 原始值)."""
-    col = resolve_columns(df).get("timestamp")
-    if col is not None:
-        return col, df[col]
-    if isinstance(df.index, pd.DatetimeIndex):
-        return None, df.index
-    return None
-
-
-def _to_utc_index(raw: Any, tz: Optional[str] = None) -> pd.DatetimeIndex:
-    """按行情数据口径转 UTC：naive 视为引擎时区 ``tz``（缺省上海）."""
-    idx = pd.DatetimeIndex(pd.to_datetime(raw, errors="coerce"))
-    if idx.tz is None:
-        idx = idx.tz_localize(
-            tz or DEFAULT_INPUT_TIMEZONE,
-            ambiguous="NaT",
-            nonexistent="shift_forward",
-        )
-    return cast(pd.DatetimeIndex, idx.tz_convert("UTC").as_unit("ns"))
-
-
-def _replace_frame_times(
-    df: pd.DataFrame, source_col: Optional[str], new_utc: pd.DatetimeIndex
-) -> pd.DataFrame:
-    """把时间来源列、``timestamp`` 列与 DatetimeIndex 按行位置替换为 ``new_utc``."""
-    out = df.copy()
-    targets = {c for c in (source_col, "timestamp") if c is not None}
-    for col in targets:
-        if col not in out.columns:
-            continue
-        if col != source_col and not pd.api.types.is_datetime64_any_dtype(out[col]):
-            continue
-        out[col] = new_utc
-    if isinstance(out.index, pd.DatetimeIndex):
-        out.index = new_utc
-    return out
-
-
-def _rewrite_date_only_frame(
-    df: pd.DataFrame, rewriter: _DateOnlyRewriter
-) -> Tuple[pd.DataFrame, bool]:
-    """单标的 DataFrame：全部时间为本地 0 点（只有日期）时改写到交易日收盘时刻.
-
-    返回 ``(新 DataFrame, 是否改写)``。
-    """
-    if df.empty:
-        return df, False
-    source = _frame_time_source(df)
-    if source is None:
-        return df, False
-    source_col, raw = source
-    if _aware_first_not_local_midnight(raw, rewriter.timezone):
-        return df, False
-    new_utc = _rewrite_date_only_utc(_to_utc_index(raw, rewriter.timezone), rewriter)
-    if new_utc is None:
-        return df, False
-    return _replace_frame_times(df, source_col, new_utc), True
-
-
-def _rewrite_date_only_multi_symbol_frame(
-    df: pd.DataFrame,
-    rewriter: _DateOnlyRewriter,
-) -> Tuple[pd.DataFrame, np.ndarray]:
-    """带 ``symbol`` 列的多标的 DataFrame：逐标的判断并改写，行顺序不变.
-
-    返回 ``(新 DataFrame, 按行位置的“已改写”布尔掩码)``。
-    """
-    rewritten = np.zeros(len(df), dtype=bool)
-    if df.empty or "symbol" not in df.columns:
-        return df, rewritten
-    source = _frame_time_source(df)
-    if source is None:
-        return df, rewritten
-    source_col, raw = source
-    utc = _to_utc_index(raw, rewriter.timezone)
-    merged = utc.tz_localize(None).to_numpy(copy=True)
-    # 按标的分组的行位置（首次出现顺序、组内升序）；逐标的整列比较是 O(行数×标的数)
-    codes, uniques = pd.factorize(df["symbol"].astype(str).to_numpy(), sort=False)
-    order = np.argsort(codes, kind="stable")
-    ends = np.cumsum(np.bincount(codes, minlength=len(uniques)))
-    for k in range(len(uniques)):
-        positions = order[(ends[k - 1] if k else 0) : ends[k]]
-        new_utc = _rewrite_date_only_utc(utc[positions], rewriter)
-        if new_utc is None:
-            continue
-        merged[positions] = new_utc.tz_localize(None).to_numpy()
-        rewritten[positions] = True
-    if not rewritten.any():
-        return df, rewritten
-    new_index = pd.DatetimeIndex(merged).tz_localize("UTC")
-    return _replace_frame_times(df, source_col, new_index), rewritten
-
-
-def _with_interval_start(old: Bar, timestamp: int, interval_start: int) -> Bar:
-    """复制 ``old``，换上新的时间戳与区间起点."""
-    return Bar(
-        timestamp,
-        old.open,
-        old.high,
-        old.low,
-        old.close,
-        old.volume,
-        old.symbol,
-        dict(old.extra),
-        old.freq,
-        interval_start,
-    )
-
-
-def _rewrite_date_only_bars(
-    bars: List[Bar],
-    rewriter: _DateOnlyRewriter,
-    period: Optional[_BarPeriod] = None,
-    fixer: Optional[_StampedDailyInferrer] = None,
-) -> List[Bar]:
-    """Bar 列表按标的分组：某标的全部 bar 为本地 0 点时改写该标的的时间戳.
-
-    同时填区间起点（用户自带的 ``interval_start`` 原样保留）：日历周期按同标的
-    上一根（改写后的）时间戳取；否则被改写的 bar 取改写后时间戳前 24h，未改写且
-    声明了周期 ``period`` 时取时间戳前一个周期；都没有时交给 ``fixer`` 识别固定
-    时刻日线并按 24h 补。
-    返回新列表；改动的 bar 是新建的副本，不修改调用方传入的对象。
-    """
-    by_symbol: Dict[str, List[int]] = {}
-    for pos, bar in enumerate(bars):
-        by_symbol.setdefault(str(bar.symbol), []).append(pos)
-    out = list(bars)
-    calendar = period is not None and period.calendar
-    for symbol, positions in by_symbol.items():
-        stamps = np.asarray(
-            [int(bars[pos].timestamp) for pos in positions], dtype=np.int64
-        )
-        utc = pd.DatetimeIndex(pd.to_datetime(stamps, unit="ns", utc=True))
-        new_utc = _rewrite_date_only_utc(utc, rewriter)
-        if new_utc is not None:
-            stamps = (
-                new_utc.tz_localize(None)
-                .to_numpy(dtype="datetime64[ns]")
-                .astype(np.int64)
-            )
-        rewritten = new_utc is not None
-        if calendar:
-            starts = _calendar_interval_starts(
-                stamps, None, cast(_BarPeriod, period).ns
-            )
-        elif rewritten:
-            starts = stamps - _ONE_DAY_NS
-        elif period is not None:
-            starts = stamps - int(period.ns)
-        else:
-            unknown = np.asarray(
-                [bars[pos].interval_start is None for pos in positions], dtype=bool
-            )
-            if fixer is None or not bool(unknown.any()):
-                continue
-            inferred = fixer.starts_for(None, stamps, unknown, symbol=symbol)
-            if inferred is None:
-                continue
-            starts = inferred
-        for pos, ts, start in zip(positions, stamps.tolist(), starts.tolist()):
-            old = bars[pos]
-            if old.interval_start is not None:
-                if rewritten:
-                    out[pos] = _with_interval_start(old, ts, int(old.interval_start))
-                continue
-            if int(start) == _INTERVAL_UNKNOWN:
-                continue
-            out[pos] = _with_interval_start(old, ts, int(start))
-    return out
-
-
-def rewrite_date_only_bars_for_session(
-    bars: List[Bar],
-    *,
-    instruments: Sequence[Any],
-    sessions: Optional[SessionsMap],
-    trading_calendar: Optional[List[dt_module.date]],
-    timezone: str,
-    logger: Any,
-) -> List[Bar]:
-    """按会话配置改写只有日期的 bar（实盘 replay 用，与回测同一实现）.
-
-    解析器按与引擎相同的配置构造（``sessions``、``trading_calendar``、
-    ``timezone``），在用标的为全部 ``instruments``（与引擎“全部已登记合约”一致）。
-    某标的全部 bar 为本地 0 点时改写到会话级收盘时刻、区间起点取 24h 前；其余
-    bar 原样返回。
-    """
-    if not bars:
-        return list(bars)
-    resolver = SessionResolver(
-        sessions=sessions, trading_calendar=trading_calendar, timezone=timezone
-    )
-    asset_types = {str(inst.symbol): inst.asset_type for inst in instruments}
-    underlyings = {
-        str(inst.symbol): getattr(inst, "underlying_symbol", None)
-        for inst in instruments
-    }
-    rewriter = _DateOnlyRewriter(resolver, timezone, logger)
-    rewriter.activate(
-        asset_types,
-        lambda sym: asset_types.get(sym),
-        underlying_of=lambda sym: underlyings.get(sym),
-    )
-    fixer = _StampedDailyInferrer(
-        resolver, timezone, lambda sym: asset_types.get(sym), logger
-    )
-    return _rewrite_date_only_bars(bars, rewriter, None, fixer)
-
-
 def _build_session_underlying_of(
     prebuilt_instruments: Dict[str, Any],
     inst_conf_map: Dict[str, Any],
@@ -1577,14 +680,6 @@ def _build_session_underlying_of(
         return None if raw is None else str(raw)
 
     return underlying_of
-
-
-def _effective_asset_type(conf: Any) -> Any:
-    """返回品种配置的有效资产类型（预设名展开为底层类型）."""
-    preset = getattr(conf, "product_preset", None)
-    if preset:
-        return expand_product_preset(str(preset)).get("asset_type", UNSET)
-    return getattr(conf, "asset_type", UNSET)
 
 
 def _build_session_asset_type_of(
@@ -2576,6 +1671,10 @@ _REMOVED_RUN_ARGS: Dict[str, str] = {
         "请改用 market_rules=MarketRulesConfig(state_provider=..., "
         "rule_tables=[CNStockRules()])"
     ),
+    "stamp_tax": (
+        "旧别名已删除，请改用 stamp_tax_rate（或 stamp_tax_schedule / broker_profile）"
+    ),
+    "transfer_fee": "旧别名已删除，请改用 transfer_fee_rate（或 broker_profile）",
 }
 
 
@@ -2661,683 +1760,6 @@ def _explicit_validation_switch_symbols_from_config(
     return symbols
 
 
-_CHECKPOINT_DISPATCH_FIELDS = frozenset(
-    {
-        "commission_rate",
-        "min_commission",
-        "stamp_tax_rate",
-        "transfer_fee_rate",
-        "stamp_tax_schedule",
-        "slippage",
-    }
-)
-_CHECKPOINT_EXPLICIT_SOURCES = frozenset(
-    {
-        RuleSource.INSTRUMENT_CONFIG.value,
-        RuleSource.INSTRUMENT_OBJECT.value,
-        RuleSource.CHECKPOINT.value,
-    }
-)
-
-
-def _restored_checkpoint_source(field_name: str, cp_source: Optional[str]) -> str:
-    """存档字段的来源标签：品种级显式成本/滑点仍标 checkpoint 以便续跑下发."""
-    if field_name in _CHECKPOINT_DISPATCH_FIELDS:
-        if cp_source in _CHECKPOINT_EXPLICIT_SOURCES:
-            return RuleSource.CHECKPOINT.value
-        return cp_source or RuleSource.CHECKPOINT.value
-    return RuleSource.CHECKPOINT.value
-
-
-def _apply_checkpoint_spec(
-    explicit_spec: Optional[InstrumentSpec],
-    checkpoint_spec: Optional[InstrumentSpec],
-    market_rules: MarketRulesConfig,
-    *,
-    keep_broker_profile: bool = False,
-    override_fields: Optional[set[str]] = None,
-) -> Optional[InstrumentSpec]:
-    """合并 checkpoint 规格：显式配置字段优先，其余字段用存档值并标 checkpoint."""
-    override_fields_set = set(override_fields or ())
-    if checkpoint_spec is None:
-        return explicit_spec
-    explicit_keep = {
-        RuleSource.INSTRUMENT_CONFIG.value,
-        RuleSource.INSTRUMENT_OBJECT.value,
-    }
-    if keep_broker_profile:
-        explicit_keep.add(RuleSource.BROKER_PROFILE.value)
-    if explicit_spec is None:
-        cp_sources = checkpoint_spec.sources
-        cp_validation = checkpoint_spec.trading.validation
-        cp_pct = checkpoint_spec.trading.price_limit_pct
-        cp_explicit_price_off = (
-            cp_sources.get("enforce_price_limit") in _EXPLICIT_OR_CHECKPOINT_SOURCES
-            and checkpoint_spec.explicit_switches.get("price_limit") is False
-        )
-        cp_explicit_tick_off = (
-            cp_sources.get("enforce_tick_size") in _EXPLICIT_OR_CHECKPOINT_SOURCES
-            and checkpoint_spec.explicit_switches.get("tick_size") is False
-        )
-        cp_explicit_lot_off = (
-            cp_sources.get("enforce_lot_size") in _EXPLICIT_OR_CHECKPOINT_SOURCES
-            and checkpoint_spec.explicit_switches.get("lot_size") is False
-        )
-        merged = replace(
-            checkpoint_spec,
-            trading=replace(
-                checkpoint_spec.trading,
-                validation=ValidationFlags(
-                    tick_size=(
-                        False
-                        if cp_explicit_tick_off
-                        else (
-                            cp_validation.tick_size
-                            if cp_sources.get("enforce_tick_size") in explicit_keep
-                            else bool(market_rules.enforce_tick_size)
-                        )
-                    ),
-                    lot_size=(
-                        False
-                        if cp_explicit_lot_off
-                        else (
-                            cp_validation.lot_size
-                            if cp_sources.get("enforce_lot_size") in explicit_keep
-                            else bool(market_rules.enforce_lot_size)
-                        )
-                    ),
-                    price_limit=bool(
-                        not cp_explicit_price_off
-                        and market_rules.enforce_price_limit
-                        and not (cp_pct is not None and cp_pct <= 0)
-                    ),
-                ),
-            ),
-            sources={
-                key: (
-                    value
-                    if key in ("identity", "board", "market", "asset_type")
-                    else _restored_checkpoint_source(key, value)
-                )
-                for key, value in cp_sources.items()
-            },
-        )
-    else:
-        sources = dict(explicit_spec.sources)
-        contract = explicit_spec.contract
-        trading = explicit_spec.trading
-        cost = explicit_spec.cost
-        execution = explicit_spec.execution
-        contract_updates: Dict[str, Any] = {}
-        trading_updates: Dict[str, Any] = {}
-        cost_updates: Dict[str, Any] = {}
-        execution_updates: Dict[str, Any] = {}
-        cp_contract = checkpoint_spec.contract
-        cp_trading = checkpoint_spec.trading
-        cp_cost = checkpoint_spec.cost
-        cp_execution = checkpoint_spec.execution
-        mapping = (
-            ("multiplier", contract_updates, cp_contract, "multiplier"),
-            ("tick_size", contract_updates, cp_contract, "tick_size"),
-            ("lot_size", contract_updates, cp_contract, "lot_size"),
-            ("min_quantity", contract_updates, cp_contract, "min_quantity"),
-            ("quantity_step", contract_updates, cp_contract, "quantity_step"),
-            ("sellable_after_days", trading_updates, cp_trading, "sellable_after_days"),
-            ("price_limit_pct", trading_updates, cp_trading, "price_limit_pct"),
-            ("margin_ratio", trading_updates, cp_trading, "margin_ratio"),
-            ("session_template", trading_updates, cp_trading, "session_template"),
-            ("commission_rate", cost_updates, cp_cost, "commission_rate"),
-            ("min_commission", cost_updates, cp_cost, "min_commission"),
-            ("stamp_tax_rate", cost_updates, cp_cost, "stamp_tax_rate"),
-            ("transfer_fee_rate", cost_updates, cp_cost, "transfer_fee_rate"),
-            ("stamp_tax_schedule", cost_updates, cp_cost, "stamp_tax_schedule"),
-            ("slippage", execution_updates, cp_execution, "slippage"),
-            ("volume_limit_pct", execution_updates, cp_execution, "volume_limit_pct"),
-            ("round_fill_price", execution_updates, cp_execution, "round_fill_price"),
-        )
-        for field_name, updates, cp_obj, attr in mapping:
-            if (
-                field_name in override_fields_set
-                or sources.get(field_name) in explicit_keep
-            ):
-                continue
-            cp_value = getattr(cp_obj, attr)
-            if field_name == "session_template" and cp_value is None:
-                continue
-            updates[attr] = cp_value
-            sources[field_name] = _restored_checkpoint_source(
-                field_name, checkpoint_spec.sources.get(field_name)
-            )
-        validation = trading.validation
-        new_pct = trading_updates.get("price_limit_pct", trading.price_limit_pct)
-        cp_explicit_pl_off = (
-            checkpoint_spec.sources.get("enforce_price_limit")
-            in _EXPLICIT_OR_CHECKPOINT_SOURCES
-            and checkpoint_spec.explicit_switches.get("price_limit") is False
-        )
-        cp_explicit_tick_off = (
-            checkpoint_spec.sources.get("enforce_tick_size")
-            in _EXPLICIT_OR_CHECKPOINT_SOURCES
-            and checkpoint_spec.explicit_switches.get("tick_size") is False
-        )
-        cp_explicit_lot_off = (
-            checkpoint_spec.sources.get("enforce_lot_size")
-            in _EXPLICIT_OR_CHECKPOINT_SOURCES
-            and checkpoint_spec.explicit_switches.get("lot_size") is False
-        )
-        current_pl_source = sources.get("enforce_price_limit")
-        current_pct_explicit = sources.get("price_limit_pct") in explicit_keep
-        explicit_pl_off = (
-            current_pl_source in explicit_keep
-            and explicit_spec.explicit_switches.get("price_limit") is False
-        ) or (
-            cp_explicit_pl_off
-            and current_pl_source not in explicit_keep
-            and not current_pct_explicit
-        )
-        switches = dict(explicit_spec.explicit_switches)
-        if (
-            cp_explicit_pl_off
-            and current_pl_source not in explicit_keep
-            and not current_pct_explicit
-        ):
-            # 二次续跑时仍要识别出“存档显式关闭”这一来源.
-            sources["enforce_price_limit"] = RuleSource.CHECKPOINT.value
-            switches["price_limit"] = False
-        current_tick_source = sources.get("enforce_tick_size")
-        current_lot_source = sources.get("enforce_lot_size")
-        restore_tick_off = (
-            cp_explicit_tick_off
-            and current_tick_source not in explicit_keep
-            and explicit_spec.explicit_switches.get("tick_size") is not True
-        )
-        restore_lot_off = (
-            cp_explicit_lot_off
-            and current_lot_source not in explicit_keep
-            and explicit_spec.explicit_switches.get("lot_size") is not True
-        )
-        if restore_tick_off:
-            # 二次续跑时仍要识别出“存档显式关闭”这一来源.
-            sources["enforce_tick_size"] = RuleSource.CHECKPOINT.value
-            switches["tick_size"] = False
-        if restore_lot_off:
-            sources["enforce_lot_size"] = RuleSource.CHECKPOINT.value
-            switches["lot_size"] = False
-        if "price_limit_pct" in trading_updates or cp_explicit_pl_off:
-            price_flag = bool(
-                not explicit_pl_off and not (new_pct is not None and new_pct <= 0)
-            )
-        else:
-            price_flag = validation.price_limit
-        # tick/lot 开关不直接取存档的生效值(否则存档保存时被全局关闭压掉的 False
-        # 无法被当前显式开关重开); 但存档的显式关闭(explicit_switches 为 False
-        # 且来源为显式/checkpoint)要恢复, 与 price_limit 对称。
-        trading_updates["validation"] = ValidationFlags(
-            tick_size=False if restore_tick_off else validation.tick_size,
-            lot_size=False if restore_lot_off else validation.lot_size,
-            price_limit=price_flag,
-        )
-        merged = replace(
-            explicit_spec,
-            contract=(
-                replace(contract, **contract_updates) if contract_updates else contract
-            ),
-            trading=(
-                replace(trading, **trading_updates) if trading_updates else trading
-            ),
-            cost=replace(cost, **cost_updates) if cost_updates else cost,
-            execution=(
-                replace(execution, **execution_updates)
-                if execution_updates
-                else execution
-            ),
-            sources=sources,
-            explicit_switches=switches,
-        )
-    # 全局开关关闭时品种级开关不能单独打开
-    merged_validation = merged.trading.validation
-    merged_pct = merged.trading.price_limit_pct
-    return replace(
-        merged,
-        trading=replace(
-            merged.trading,
-            validation=ValidationFlags(
-                tick_size=bool(
-                    market_rules.enforce_tick_size and merged_validation.tick_size
-                ),
-                lot_size=bool(
-                    market_rules.enforce_lot_size and merged_validation.lot_size
-                ),
-                price_limit=bool(
-                    market_rules.enforce_price_limit
-                    and merged_validation.price_limit
-                    and not (merged_pct is not None and merged_pct <= 0)
-                ),
-            ),
-        ),
-    )
-
-
-_EXPLICIT_INSTRUMENT_SOURCES = (
-    RuleSource.INSTRUMENT_CONFIG.value,
-    RuleSource.INSTRUMENT_OBJECT.value,
-)
-_EXPLICIT_OR_CHECKPOINT_SOURCES = (
-    *_EXPLICIT_INSTRUMENT_SOURCES,
-    RuleSource.CHECKPOINT.value,
-)
-
-
-def _handle_price_limit_missing(
-    market_rules: MarketRulesConfig,
-    specs: Mapping[str, InstrumentSpec],
-    logger: logging.Logger,
-    symbols_with_limit_columns: Optional[Iterable[str]] = None,
-) -> None:
-    """按 ``price_limit_missing`` 处理 CN 品种无涨跌停规则的情况."""
-    if not market_rules.enforce_price_limit:
-        return
-    if market_rules.price_limit_missing == "allow":
-        return
-    covered = set(symbols_with_limit_columns or ())
-    missing = sorted(
-        sym
-        for sym, spec in specs.items()
-        if spec.identity.market == "CN"
-        and spec.trading.price_limit_pct is None
-        and sym not in covered
-        and not (
-            spec.sources.get("enforce_price_limit") in _EXPLICIT_OR_CHECKPOINT_SOURCES
-            and spec.explicit_switches.get("price_limit") is False
-        )
-    )
-    if not missing:
-        return
-    if market_rules.price_limit_missing == "error":
-        raise ValueError(
-            "price_limit_missing='error' 但这些品种无法确定涨跌停比例: "
-            + ", ".join(missing)
-        )
-    for sym in missing:
-        logger.warning("品种 %s 无涨跌停规则且无法推导涨跌停价，撮合将放行该品种", sym)
-
-
-def _symbols_with_limit_columns(data: Any, up_key: str, down_key: str) -> set[str]:
-    """从 DataFrame / {symbol: DataFrame} 中找出已有非空涨跌停列的品种."""
-    result: set[str] = set()
-    if isinstance(data, pd.DataFrame):
-        cols = resolve_columns(data)
-        has_cols = up_key in data.columns or down_key in data.columns
-        if not has_cols:
-            return result
-        symbol_col = cols.get("symbol")
-        if symbol_col is not None:
-            for sym, group in data.groupby(symbol_col, sort=False):
-                if _frame_has_limit_values(group, up_key, down_key):
-                    result.add(str(sym))
-        return result
-    if isinstance(data, dict):
-        for sym, frame in data.items():
-            if isinstance(frame, pd.DataFrame) and _frame_has_limit_values(
-                frame, up_key, down_key
-            ):
-                result.add(str(sym))
-    return result
-
-
-def _frame_has_limit_values(frame: pd.DataFrame, up_key: str, down_key: str) -> bool:
-    for key in (up_key, down_key):
-        if key in frame.columns:
-            if pd.to_numeric(frame[key], errors="coerce").notna().any():
-                return True
-    return False
-
-
-def _tick_size_map_from_config(config: Any) -> Dict[str, float]:
-    """从配置的 ``instruments_config`` 提取各标的 ``tick_size``, 缺省 0.01."""
-    ticks: Dict[str, float] = {}
-    if config is None:
-        return ticks
-    items = getattr(config, "instruments_config", None) or []
-    if isinstance(items, dict):
-        items = list(items.values())
-    for inst in items:
-        sym = getattr(inst, "symbol", None)
-        if not sym:
-            continue
-        tick = getattr(inst, "tick_size", None)
-        if tick is not None and tick is not UNSET:
-            ticks[str(sym)] = float(tick)
-            continue
-        preset = getattr(inst, "product_preset", None)
-        if preset:
-            preset_tick = expand_product_preset(str(preset)).get("tick_size")
-            if preset_tick is not None:
-                ticks[str(sym)] = float(preset_tick)
-    return ticks
-
-
-def _derive_frame_price_limits(
-    frame: pd.DataFrame,
-    symbol: str,
-    resolver: Any,
-    tick_size: float,
-    *,
-    static_price_limit_pct: Optional[float] = None,
-    explicit_price_limit_pct: Optional[float] = None,
-    board: Optional[str] = None,
-    price_limit_table: Optional[Any] = None,
-    timezone: Optional[str] = None,
-) -> Optional[Tuple[List[Optional[float]], List[Optional[float]]]]:
-    """按单标的行情帧的收盘价推导逐行涨跌停价; 缺收盘价或时间列返回 ``None``.
-
-    带时区的时间戳先换算到 ``timezone``(交易所时区), 再按交易日推导前收盘;
-    naive 时间戳视为交易所本地时间, 原样使用。``explicit_price_limit_pct``
-    为品种显式比例（含 ``0``），优先于当日状态；``static_price_limit_pct``
-    保留旧的静态比例入口，两者都缺省时按板块与交易日查 ``price_limit_table``。
-    板块未显式给出时按代码前缀推断。
-    """
-    cols = resolve_columns(frame)
-    close_col = cols.get("close")
-    if close_col is None or frame.empty:
-        return None
-    if isinstance(frame.index, pd.DatetimeIndex):
-        timestamps: List[Any] = list(frame.index)
-    else:
-        ts_col = cols.get("timestamp")
-        if ts_col is None:
-            return None
-        timestamps = list(pd.to_datetime(frame[ts_col], errors="coerce"))
-    if timezone is not None:
-        normalized: List[Any] = []
-        for ts in timestamps:
-            stamp = pd.Timestamp(ts)
-            if stamp is not pd.NaT and stamp.tzinfo is not None:
-                stamp = stamp.tz_convert(timezone)
-            normalized.append(stamp)
-        timestamps = normalized
-    resolved_board = board
-    if resolved_board is None:
-        resolved_market, _ = resolve_market(None, symbol, timezone)
-        resolved_board, _ = resolve_board(None, symbol, resolved_market)
-    closes = [
-        float(v) if pd.notna(v) else None
-        for v in pd.to_numeric(frame[close_col], errors="coerce").tolist()
-    ]
-    prev_col = cols.get("prev_close") or cols.get("pre_close")
-    if prev_col is None:
-        lower_cols = {str(c).lower(): c for c in frame.columns}
-        prev_col = lower_cols.get("prev_close") or lower_cols.get("pre_close")
-    prev_closes: Optional[List[Optional[float]]] = None
-    if prev_col is not None:
-        prev_closes = [
-            float(v) if pd.notna(v) else None
-            for v in pd.to_numeric(frame[prev_col], errors="coerce").tolist()
-        ]
-
-    def _static_pct(ts: Any) -> Optional[float]:
-        if static_price_limit_pct is not None:
-            return static_price_limit_pct
-        if resolved_board is None or price_limit_table is None:
-            return None
-        stamp = pd.Timestamp(ts)
-        if pd.isna(stamp):
-            return None
-        day = stamp.date()
-        entry = price_limit_table.lookup(resolved_board, day)
-        return entry.pct if entry is not None else None
-
-    # 撮合用时间升序: 先排序计算前收盘, 再映射回原行序
-    order = sorted(range(len(timestamps)), key=lambda i: timestamps[i])
-    sorted_closes = [closes[i] for i in order]
-    sorted_ts = [timestamps[i] for i in order]
-    up_sorted, down_sorted = derive_price_limits(
-        sorted_closes,
-        sorted_ts,
-        resolver,
-        symbol,
-        tick_size=tick_size,
-        prev_closes=(
-            [prev_closes[i] for i in order] if prev_closes is not None else None
-        ),
-        explicit_price_limit_pct=explicit_price_limit_pct,
-        static_price_limit_pct=_static_pct,
-    )
-    up: List[Optional[float]] = [None] * len(timestamps)
-    down: List[Optional[float]] = [None] * len(timestamps)
-    for pos, original_index in enumerate(order):
-        up[original_index] = up_sorted[pos]
-        down[original_index] = down_sorted[pos]
-    return up, down
-
-
-def _fill_limit_columns(
-    frame: pd.DataFrame,
-    up: Sequence[Optional[float]],
-    down: Sequence[Optional[float]],
-    up_key: str,
-    down_key: str,
-) -> Optional[pd.DataFrame]:
-    """只填补缺失或为 NaN 的涨跌停价单元格; 没有可填内容时返回 ``None``."""
-    existing_up = frame[up_key] if up_key in frame.columns else None
-    existing_down = frame[down_key] if down_key in frame.columns else None
-
-    def _series(values: Sequence[Optional[float]], existing: Any) -> Any:
-        derived = pd.Series(list(values), index=frame.index, dtype="float64")
-        if existing is None:
-            return derived
-        existing_num = pd.to_numeric(existing, errors="coerce")
-        return derived.where(existing_num.isna(), existing_num)
-
-    new_up = _series(up, existing_up)
-    new_down = _series(down, existing_down)
-    if new_up.isna().all() and new_down.isna().all():
-        return None
-    result = frame.copy()
-    if up_key in result.columns and down_key in result.columns:
-        existing_up_num = pd.to_numeric(result[up_key], errors="coerce")
-        existing_down_num = pd.to_numeric(result[down_key], errors="coerce")
-        if (existing_up_num.notna() | new_up.isna()).all() and (
-            existing_down_num.notna() | new_down.isna()
-        ).all():
-            return None
-    if up_key not in result.columns or new_up.notna().any():
-        result[up_key] = new_up
-    if down_key not in result.columns or new_down.notna().any():
-        result[down_key] = new_down
-    return result
-
-
-def _maybe_derive_price_limit_columns(
-    data: Any,
-    resolver: Any,
-    market_rules: Optional[MarketRulesConfig],
-    symbols: Any,
-    config: Any,
-    *,
-    static_price_limit_by_symbol: Optional[Mapping[str, Optional[float]]] = None,
-    explicit_price_limit_by_symbol: Optional[Mapping[str, Optional[float]]] = None,
-    price_limit_table: Optional[Any] = None,
-    board_by_symbol: Optional[Mapping[str, Optional[str]]] = None,
-) -> Any:
-    """行情缺涨跌停列时, 按显式静态比例、板块规则表或当日状态推导并补齐.
-
-    仅在 ``MarketRulesConfig.enforce_price_limit=True`` 且输入是 DataFrame 或
-    ``{symbol: DataFrame}`` 时生效; 已有且非 NaN 的涨跌停单元格保持原值不变;
-    当日状态与静态比例都未给出 ``price_limit_pct`` 的行保持缺失(撮合层放行)。
-    ``explicit_price_limit_by_symbol`` 对应品种显式 ``InstrumentConfig.price_limit_pct``
-    （含 ``0``，优先于当日状态）；板块缺省时按代码前缀推断，tick 缺省按资产类型
-    取（基金/债券 0.001，其余 0.01）。
-    """
-    if market_rules is None or not market_rules.enforce_price_limit:
-        return data
-    up_key = market_rules.limit_up_key
-    down_key = market_rules.limit_down_key
-    table = price_limit_table or market_rules.price_limit_table
-    tick_map = _tick_size_map_from_config(config)
-    timezone = getattr(config, "timezone", None)
-    asset_types: Dict[str, Any] = {}
-    inst_items = getattr(config, "instruments_config", None) or []
-    if isinstance(inst_items, dict):
-        for inst_symbol, inst_conf in inst_items.items():
-            asset_value = _effective_asset_type(inst_conf)
-            if asset_value is not UNSET and asset_value is not None:
-                asset_types[str(inst_symbol)] = asset_value
-    else:
-        for inst_conf in inst_items:
-            inst_symbol = getattr(inst_conf, "symbol", None)
-            asset_value = _effective_asset_type(inst_conf)
-            if (
-                inst_symbol is not None
-                and asset_value is not UNSET
-                and asset_value is not None
-            ):
-                asset_types[str(inst_symbol)] = asset_value
-
-    def _tick_for(sym: str) -> float:
-        if sym in tick_map:
-            return tick_map[sym]
-        asset_type = asset_types.get(sym)
-        if asset_type is None:
-            resolved_market, _ = resolve_market(None, sym, timezone)
-            inferred_board, _ = resolve_board(None, sym, resolved_market)
-            asset_type = "FUND" if inferred_board in {"fund", "bond"} else "STOCK"
-        return _default_tick_size_for_asset_type(asset_type)
-
-    def _explicit_pct(sym: str) -> Optional[float]:
-        if explicit_price_limit_by_symbol is None:
-            return None
-        return explicit_price_limit_by_symbol.get(sym)
-
-    fallback_symbol = symbols if isinstance(symbols, str) else None
-    if isinstance(data, pd.DataFrame):
-        cols = resolve_columns(data)
-        symbol_col = cols.get("symbol")
-        if symbol_col is not None:
-            pieces: List[pd.DataFrame] = []
-            changed = False
-            for sym, group in data.groupby(symbol_col, sort=False):
-                sym_str = str(sym)
-                static_pct = (
-                    static_price_limit_by_symbol.get(sym_str)
-                    if static_price_limit_by_symbol is not None
-                    else None
-                )
-                board = (
-                    board_by_symbol.get(sym_str)
-                    if board_by_symbol is not None
-                    else None
-                )
-                derived = _derive_frame_price_limits(
-                    group,
-                    sym_str,
-                    resolver,
-                    _tick_for(sym_str),
-                    static_price_limit_pct=static_pct,
-                    explicit_price_limit_pct=_explicit_pct(sym_str),
-                    board=board,
-                    price_limit_table=table,
-                    timezone=timezone,
-                )
-                filled = None
-                if derived is not None:
-                    filled = _fill_limit_columns(
-                        group, derived[0], derived[1], up_key, down_key
-                    )
-                if filled is not None:
-                    pieces.append(filled)
-                    changed = True
-                else:
-                    pieces.append(group)
-            if not changed:
-                return data
-            return pd.concat(pieces).sort_index(kind="stable")
-        if fallback_symbol is None:
-            return data
-        static_pct = (
-            static_price_limit_by_symbol.get(fallback_symbol)
-            if static_price_limit_by_symbol is not None
-            else None
-        )
-        board = (
-            board_by_symbol.get(fallback_symbol)
-            if board_by_symbol is not None
-            else None
-        )
-        derived = _derive_frame_price_limits(
-            data,
-            fallback_symbol,
-            resolver,
-            _tick_for(fallback_symbol),
-            static_price_limit_pct=static_pct,
-            explicit_price_limit_pct=_explicit_pct(fallback_symbol),
-            board=board,
-            price_limit_table=table,
-            timezone=timezone,
-        )
-        if derived is None:
-            return data
-        filled = _fill_limit_columns(data, derived[0], derived[1], up_key, down_key)
-        return filled if filled is not None else data
-    if isinstance(data, dict):
-        changed = False
-        out: Dict[Any, Any] = {}
-        for sym, item in data.items():
-            if isinstance(item, pd.DataFrame):
-                sym_str = str(sym)
-                static_pct = (
-                    static_price_limit_by_symbol.get(sym_str)
-                    if static_price_limit_by_symbol is not None
-                    else None
-                )
-                board = (
-                    board_by_symbol.get(sym_str)
-                    if board_by_symbol is not None
-                    else None
-                )
-                derived = _derive_frame_price_limits(
-                    item,
-                    sym_str,
-                    resolver,
-                    _tick_for(sym_str),
-                    static_price_limit_pct=static_pct,
-                    explicit_price_limit_pct=_explicit_pct(sym_str),
-                    board=board,
-                    price_limit_table=table,
-                    timezone=timezone,
-                )
-                filled = None
-                if derived is not None:
-                    filled = _fill_limit_columns(
-                        item, derived[0], derived[1], up_key, down_key
-                    )
-                if filled is not None:
-                    out[sym] = filled
-                    changed = True
-                else:
-                    out[sym] = item
-            else:
-                out[sym] = item
-        if not changed:
-            return data
-        # Rust 侧 BarColumns 的 extra 列要求各标的列集合一致: 仅给能推导涨跌停
-        # 的品种补列会让其他品种(期货等)缺列, 排序时 extra 列长度错位。给缺列
-        # 的品种补全 NaN 列(0/NaN 在撮合侧按"无涨跌停"处理)。
-        for sym_key, item in list(out.items()):
-            if not isinstance(item, pd.DataFrame):
-                continue
-            if up_key in item.columns and down_key in item.columns:
-                continue
-            padded = item.copy()
-            if up_key not in padded.columns:
-                padded[up_key] = float("nan")
-            if down_key not in padded.columns:
-                padded[down_key] = float("nan")
-            out[sym_key] = padded
-        return out
-    return data
-
-
 def _resolve_zero_volume_orders(value: Any, saved: Any = None) -> str:
     """``zero_volume_orders`` 的生效值: 显式入参 > 存档(续跑) > ``"reject"``."""
     resolved = value if value is not None else (saved or "reject")
@@ -3346,551 +1768,6 @@ def _resolve_zero_volume_orders(value: Any, saved: Any = None) -> str:
             f"zero_volume_orders 须为 'reject' 或 'keep_intraday'，收到 {resolved!r}"
         )
     return str(resolved)
-
-
-def _normalize_stamp_tax_schedule(
-    schedule: Any,
-) -> List[Tuple[dt_module.date, float]]:
-    """把印花税时间表整理成按生效日升序的 ``(date, 税率)`` 列表.
-
-    每项是 ``(生效日, 税率)``; 生效日接受 ``"YYYY-MM-DD"`` 字符串、``date``、
-    ``datetime`` 或 ``pd.Timestamp``。生效日重复、税率为负或不是有限数时报错。
-    """
-    entries: List[Tuple[dt_module.date, float]] = []
-    try:
-        items = list(schedule)
-    except TypeError:
-        raise TypeError(
-            "stamp_tax_schedule 应为 (生效日, 税率) 的列表，如 "
-            '[("2008-09-19", 0.001), ("2023-08-28", 0.0005)]'
-        ) from None
-    for item in items:
-        try:
-            effective, rate = item
-            day = pd.Timestamp(effective).date()
-            value = float(rate)
-        except (TypeError, ValueError):
-            raise ValueError(
-                f"stamp_tax_schedule 的每一项应为 (生效日, 税率)，收到 {item!r}"
-            ) from None
-        if pd.isna(pd.Timestamp(effective)) or not np.isfinite(value) or value < 0:
-            raise ValueError(
-                f"stamp_tax_schedule 的生效日须为有效日期、税率须为非负有限数，"
-                f"收到 {item!r}"
-            )
-        entries.append((day, value))
-    days = [day for day, _ in entries]
-    if len(set(days)) != len(days):
-        raise ValueError("stamp_tax_schedule 里有重复的生效日")
-    return sorted(entries)
-
-
-def _resolve_stamp_tax_schedule(
-    schedule: Any,
-    *,
-    rate_explicit: bool,
-    broker_profile_values: Dict[str, Any],
-) -> List[Tuple[dt_module.date, float]]:
-    """决定本次回测用的印花税时间表; 返回空列表表示全程用固定税率.
-
-    优先级: 显式传入的时间表 > 显式传入的固定税率(不查表) > broker_profile 模板
-    的时间表。固定税率与时间表同时显式传入时报错(两者含义冲突)。
-    """
-    if schedule is not None:
-        if rate_explicit:
-            raise ValueError(
-                "stamp_tax_rate 与 stamp_tax_schedule 不能同时传：前者是全程固定"
-                "税率，后者按成交日查表，请只保留一个"
-            )
-        return _normalize_stamp_tax_schedule(schedule)
-    if rate_explicit:
-        return []
-    return _normalize_stamp_tax_schedule(
-        broker_profile_values.get("stamp_tax_schedule") or ()
-    )
-
-
-def _resolve_stock_fee_rules(
-    *,
-    commission_policy: Optional[CommissionPolicy],
-    commission_rate: Optional[float],
-    stamp_tax_rate: Optional[float],
-    transfer_fee_rate: Optional[float],
-    min_commission: Optional[float],
-    broker_profile_values: Dict[str, Any],
-    strategy_config: Optional[Any],
-) -> Tuple[CommissionPolicy, float, float, float]:
-    resolved_commission_policy = _normalize_commission_policy(
-        cast(Optional[Dict[str, Any]], commission_policy),
-        scope="commission_policy",
-    )
-    if resolved_commission_policy is None and commission_rate is not None:
-        resolved_commission_policy = {
-            "type": "percent",
-            "value": float(commission_rate),
-        }
-    resolved_stamp_tax_rate = stamp_tax_rate
-    resolved_transfer_fee_rate = transfer_fee_rate
-    resolved_min_commission = min_commission
-
-    if resolved_commission_policy is None:
-        profile_commission_rate = cast(
-            Optional[float], broker_profile_values.get("commission_rate")
-        )
-        if profile_commission_rate is not None:
-            resolved_commission_policy = {
-                "type": "percent",
-                "value": float(profile_commission_rate),
-            }
-    if resolved_stamp_tax_rate is None:
-        resolved_stamp_tax_rate = cast(
-            Optional[float], broker_profile_values.get("stamp_tax_rate")
-        )
-    if resolved_transfer_fee_rate is None:
-        resolved_transfer_fee_rate = cast(
-            Optional[float], broker_profile_values.get("transfer_fee_rate")
-        )
-    if resolved_min_commission is None:
-        resolved_min_commission = cast(
-            Optional[float], broker_profile_values.get("min_commission")
-        )
-
-    if strategy_config is not None:
-        if resolved_commission_policy is None:
-            resolved_commission_policy = _normalize_commission_policy(
-                cast(
-                    Optional[Dict[str, Any]],
-                    getattr(strategy_config, "commission_policy", None),
-                ),
-                scope="strategy_config.commission_policy",
-            )
-        if resolved_commission_policy is None:
-            config_commission_rate = cast(
-                Optional[float], getattr(strategy_config, "commission_rate", None)
-            )
-            if config_commission_rate is not None:
-                resolved_commission_policy = {
-                    "type": "percent",
-                    "value": float(config_commission_rate),
-                }
-        if resolved_stamp_tax_rate is None:
-            resolved_stamp_tax_rate = cast(
-                Optional[float], getattr(strategy_config, "stamp_tax_rate", None)
-            )
-        if resolved_transfer_fee_rate is None:
-            resolved_transfer_fee_rate = cast(
-                Optional[float], getattr(strategy_config, "transfer_fee_rate", None)
-            )
-        if resolved_min_commission is None:
-            resolved_min_commission = cast(
-                Optional[float], getattr(strategy_config, "min_commission", None)
-            )
-
-    if resolved_commission_policy is None:
-        resolved_commission_policy = {"type": "percent", "value": 0.0}
-
-    return (
-        resolved_commission_policy,
-        float(resolved_stamp_tax_rate if resolved_stamp_tax_rate is not None else 0.0),
-        float(resolved_transfer_fee_rate or 0.0),
-        float(resolved_min_commission or 0.0),
-    )
-
-
-def _apply_strategy_config_overrides(
-    *,
-    strategy_config: Optional[Any],
-    strategy_id: Optional[str],
-    strategies_by_slot: Optional[
-        Dict[str, Union[Type[Strategy], Strategy, Callable[[Any, Bar], None]]]
-    ],
-    strategy_max_order_value: Optional[Dict[str, float]],
-    strategy_max_order_size: Optional[Dict[str, float]],
-    strategy_max_position_size: Optional[Dict[str, float]],
-    strategy_max_daily_loss: Optional[Dict[str, float]],
-    strategy_max_drawdown: Optional[Dict[str, float]],
-    strategy_reduce_only_after_risk: Optional[Dict[str, bool]],
-    strategy_risk_cooldown_bars: Optional[Dict[str, int]],
-    strategy_priority: Optional[Dict[str, int]],
-    strategy_risk_budget: Optional[Dict[str, float]],
-    strategy_fill_policy: Optional[Dict[str, FillMode]],
-    strategy_slippage: Optional[Dict[str, SlippageInput]],
-    strategy_commission: Optional[Dict[str, CommissionPolicy]],
-    portfolio_risk_budget: Optional[float],
-    strategy_runtime_config: Optional[Union[StrategyRuntimeConfig, Dict[str, Any]]],
-    strategy_source: Optional[Union[str, bytes, os.PathLike[str]]],
-    strategy_loader: Optional[str],
-    strategy_loader_options: Optional[Dict[str, Any]],
-) -> Tuple[
-    Optional[str],
-    Optional[Dict[str, Union[Type[Strategy], Strategy, Callable[[Any, Bar], None]]]],
-    Optional[Dict[str, float]],
-    Optional[Dict[str, float]],
-    Optional[Dict[str, float]],
-    Optional[Dict[str, float]],
-    Optional[Dict[str, float]],
-    Optional[Dict[str, bool]],
-    Optional[Dict[str, int]],
-    Optional[Dict[str, int]],
-    Optional[Dict[str, float]],
-    Optional[Dict[str, FillMode]],
-    Optional[Dict[str, SlippageInput]],
-    Optional[Dict[str, CommissionPolicy]],
-    Optional[float],
-    Optional[Union[StrategyRuntimeConfig, Dict[str, Any]]],
-    Optional[Union[str, bytes, os.PathLike[str]]],
-    Optional[str],
-    Optional[Dict[str, Any]],
-]:
-    if strategy_config is None:
-        return (
-            strategy_id,
-            strategies_by_slot,
-            strategy_max_order_value,
-            strategy_max_order_size,
-            strategy_max_position_size,
-            strategy_max_daily_loss,
-            strategy_max_drawdown,
-            strategy_reduce_only_after_risk,
-            strategy_risk_cooldown_bars,
-            strategy_priority,
-            strategy_risk_budget,
-            strategy_fill_policy,
-            strategy_slippage,
-            strategy_commission,
-            portfolio_risk_budget,
-            strategy_runtime_config,
-            strategy_source,
-            strategy_loader,
-            strategy_loader_options,
-        )
-
-    if strategy_id is None:
-        strategy_id = cast(Optional[str], getattr(strategy_config, "strategy_id", None))
-    if strategies_by_slot is None:
-        strategies_by_slot = cast(
-            Optional[
-                Dict[str, Union[Type[Strategy], Strategy, Callable[[Any, Bar], None]]]
-            ],
-            getattr(strategy_config, "strategies_by_slot", None),
-        )
-    if strategy_max_order_value is None:
-        strategy_max_order_value = cast(
-            Optional[Dict[str, float]],
-            getattr(strategy_config, "strategy_max_order_value", None),
-        )
-    if strategy_max_order_size is None:
-        strategy_max_order_size = cast(
-            Optional[Dict[str, float]],
-            getattr(strategy_config, "strategy_max_order_size", None),
-        )
-    if strategy_max_position_size is None:
-        strategy_max_position_size = cast(
-            Optional[Dict[str, float]],
-            getattr(strategy_config, "strategy_max_position_size", None),
-        )
-    if strategy_max_daily_loss is None:
-        strategy_max_daily_loss = cast(
-            Optional[Dict[str, float]],
-            getattr(strategy_config, "strategy_max_daily_loss", None),
-        )
-    if strategy_max_drawdown is None:
-        strategy_max_drawdown = cast(
-            Optional[Dict[str, float]],
-            getattr(strategy_config, "strategy_max_drawdown", None),
-        )
-    if strategy_reduce_only_after_risk is None:
-        strategy_reduce_only_after_risk = cast(
-            Optional[Dict[str, bool]],
-            getattr(strategy_config, "strategy_reduce_only_after_risk", None),
-        )
-    if strategy_risk_cooldown_bars is None:
-        strategy_risk_cooldown_bars = cast(
-            Optional[Dict[str, int]],
-            getattr(strategy_config, "strategy_risk_cooldown_bars", None),
-        )
-    if strategy_priority is None:
-        strategy_priority = cast(
-            Optional[Dict[str, int]],
-            getattr(strategy_config, "strategy_priority", None),
-        )
-    if strategy_risk_budget is None:
-        strategy_risk_budget = cast(
-            Optional[Dict[str, float]],
-            getattr(strategy_config, "strategy_risk_budget", None),
-        )
-    if strategy_fill_policy is None:
-        strategy_fill_policy = cast(
-            Optional[Dict[str, FillMode]],
-            getattr(strategy_config, "strategy_fill_policy", None),
-        )
-    if strategy_slippage is None:
-        strategy_slippage = cast(
-            Optional[Dict[str, SlippageInput]],
-            getattr(strategy_config, "strategy_slippage", None),
-        )
-    if strategy_commission is None:
-        strategy_commission = cast(
-            Optional[Dict[str, CommissionPolicy]],
-            getattr(strategy_config, "strategy_commission", None),
-        )
-    if portfolio_risk_budget is None:
-        portfolio_risk_budget = cast(
-            Optional[float],
-            getattr(strategy_config, "portfolio_risk_budget", None),
-        )
-    if strategy_source is None:
-        strategy_source = cast(
-            Optional[Union[str, bytes, os.PathLike[str]]],
-            getattr(strategy_config, "strategy_source", None),
-        )
-    if strategy_loader is None:
-        strategy_loader = cast(
-            Optional[str],
-            getattr(strategy_config, "strategy_loader", None),
-        )
-    if strategy_loader_options is None:
-        strategy_loader_options = cast(
-            Optional[Dict[str, Any]],
-            getattr(strategy_config, "strategy_loader_options", None),
-        )
-
-    return (
-        strategy_id,
-        strategies_by_slot,
-        strategy_max_order_value,
-        strategy_max_order_size,
-        strategy_max_position_size,
-        strategy_max_daily_loss,
-        strategy_max_drawdown,
-        strategy_reduce_only_after_risk,
-        strategy_risk_cooldown_bars,
-        strategy_priority,
-        strategy_risk_budget,
-        strategy_fill_policy,
-        strategy_slippage,
-        strategy_commission,
-        portfolio_risk_budget,
-        strategy_runtime_config,
-        strategy_source,
-        strategy_loader,
-        strategy_loader_options,
-    )
-
-
-def _validate_strategy_risk_inputs(
-    *,
-    strategies_by_slot: Optional[
-        Dict[str, Union[Type[Strategy], Strategy, Callable[[Any, Bar], None]]]
-    ],
-    strategy_max_order_value: Optional[Dict[str, float]],
-    strategy_max_order_size: Optional[Dict[str, float]],
-    strategy_max_position_size: Optional[Dict[str, float]],
-    strategy_max_daily_loss: Optional[Dict[str, float]],
-    strategy_max_drawdown: Optional[Dict[str, float]],
-    strategy_reduce_only_after_risk: Optional[Dict[str, bool]],
-    strategy_risk_cooldown_bars: Optional[Dict[str, int]],
-    strategy_priority: Optional[Dict[str, int]],
-    strategy_risk_budget: Optional[Dict[str, float]],
-    portfolio_risk_budget: Optional[float],
-    risk_budget_mode: str,
-) -> Tuple[Optional[float], str]:
-    if strategies_by_slot is not None and not isinstance(strategies_by_slot, dict):
-        raise TypeError("strategies_by_slot must be a dict when provided")
-    if strategy_max_order_value is not None and not isinstance(
-        strategy_max_order_value, dict
-    ):
-        raise TypeError("strategy_max_order_value must be a dict when provided")
-    if strategy_max_order_size is not None and not isinstance(
-        strategy_max_order_size, dict
-    ):
-        raise TypeError("strategy_max_order_size must be a dict when provided")
-    if strategy_max_position_size is not None and not isinstance(
-        strategy_max_position_size, dict
-    ):
-        raise TypeError("strategy_max_position_size must be a dict when provided")
-    if strategy_max_daily_loss is not None and not isinstance(
-        strategy_max_daily_loss, dict
-    ):
-        raise TypeError("strategy_max_daily_loss must be a dict when provided")
-    if strategy_max_drawdown is not None and not isinstance(
-        strategy_max_drawdown, dict
-    ):
-        raise TypeError("strategy_max_drawdown must be a dict when provided")
-    if strategy_reduce_only_after_risk is not None and not isinstance(
-        strategy_reduce_only_after_risk, dict
-    ):
-        raise TypeError("strategy_reduce_only_after_risk must be a dict when provided")
-    if strategy_risk_cooldown_bars is not None and not isinstance(
-        strategy_risk_cooldown_bars, dict
-    ):
-        raise TypeError("strategy_risk_cooldown_bars must be a dict when provided")
-    if strategy_priority is not None and not isinstance(strategy_priority, dict):
-        raise TypeError("strategy_priority must be a dict when provided")
-    if strategy_risk_budget is not None and not isinstance(strategy_risk_budget, dict):
-        raise TypeError("strategy_risk_budget must be a dict when provided")
-    if portfolio_risk_budget is not None:
-        portfolio_risk_budget = float(portfolio_risk_budget)
-        if not pd.notna(portfolio_risk_budget) or portfolio_risk_budget < 0.0:
-            raise ValueError("portfolio_risk_budget must be >= 0")
-    normalized_mode = str(risk_budget_mode).strip().lower()
-    if normalized_mode not in {"order_notional", "trade_notional"}:
-        raise ValueError(
-            "risk_budget_mode must be 'order_notional' or 'trade_notional'"
-        )
-    return portfolio_risk_budget, normalized_mode
-
-
-def _normalize_strategy_fill_policy_map(
-    strategy_fill_policy: Optional[Dict[str, FillMode]],
-    configured_slot_ids: Sequence[str],
-    logger: logging.Logger,
-) -> Optional[Dict[str, FillPolicy]]:
-    if not strategy_fill_policy:
-        return None
-    if not isinstance(strategy_fill_policy, dict):
-        raise TypeError("strategy_fill_policy must be a dict when provided")
-    normalized: Dict[str, FillPolicy] = {}
-    for strategy_key, raw_policy in strategy_fill_policy.items():
-        strategy_key_str = str(strategy_key).strip()
-        if not strategy_key_str:
-            raise ValueError("strategy_fill_policy contains empty strategy id")
-        if not isinstance(raw_policy, FillMode):
-            raise TypeError(
-                f"strategy_fill_policy[{strategy_key_str}] must be a FillMode "
-                "(NextOpen(), CurrentClose(...), ...)"
-            )
-        price_basis, bar_offset, temporal = raw_policy._to_core()
-        normalized[strategy_key_str] = {
-            "price_basis": price_basis,
-            "bar_offset": int(bar_offset),
-            "temporal": temporal,
-        }
-    unknown_keys = sorted(set(normalized.keys()).difference(set(configured_slot_ids)))
-    if unknown_keys:
-        raise ValueError(
-            "strategy_fill_policy contains unknown strategy id(s): "
-            + ",".join(unknown_keys)
-        )
-    return normalized
-
-
-def _normalize_strategy_slippage_map(
-    strategy_slippage: Optional[Dict[str, SlippageInput]],
-    configured_slot_ids: Sequence[str],
-    logger: logging.Logger,
-) -> Optional[Dict[str, SlippagePolicy]]:
-    if not strategy_slippage:
-        return None
-    if not isinstance(strategy_slippage, dict):
-        raise TypeError("strategy_slippage must be a dict when provided")
-    normalized: Dict[str, SlippagePolicy] = {}
-    for strategy_key, raw_slippage in strategy_slippage.items():
-        strategy_key_str = str(strategy_key).strip()
-        if not strategy_key_str:
-            raise ValueError("strategy_slippage contains empty strategy id")
-        normalized[strategy_key_str] = _normalize_slippage_policy(
-            raw_slippage,
-            logger=logger,
-            scope=f"strategy_slippage[{strategy_key_str}]",
-        )
-    unknown_keys = sorted(set(normalized.keys()).difference(set(configured_slot_ids)))
-    if unknown_keys:
-        raise ValueError(
-            "strategy_slippage contains unknown strategy id(s): "
-            + ",".join(unknown_keys)
-        )
-    return normalized
-
-
-def _apply_fund_fee_rules(
-    engine: Any,
-    *,
-    commission_policy: CommissionPolicy,
-    transfer_fee_rate: float,
-    min_commission: float,
-    kwargs: Dict[str, Any],
-) -> None:
-    """全局费率同样作用于基金; ``fund_commission`` 系列参数单独给基金设置时优先.
-
-    只影响 ChinaMarket(SimpleMarket 所有资产共用一份费率, 引擎侧对其不做处理)。
-    印花税不作用于基金: 场内基金不收印花税, 基金配置的印花税保持 0。
-    此前基金一直按引擎默认(万三 + 过户费 + 最低 5 元)收费, 全局费率参数不生效。
-    """
-    if hasattr(engine, "set_fund_fee_policy"):
-        engine.set_fund_fee_policy(
-            commission_policy["type"],
-            float(commission_policy["value"]),
-            float(transfer_fee_rate),
-            float(min_commission),
-        )
-    if "fund_commission" in kwargs:
-        engine.set_fund_fee_rules(
-            kwargs["fund_commission"],
-            kwargs.get("fund_transfer_fee", 0.0),
-            kwargs.get("fund_min_commission", 0.0),
-        )
-
-
-def _apply_option_market_rules(
-    engine: Any,
-    *,
-    options_rules: Optional[CNOptionsRules],
-    has_futures_instruments: bool,
-    commission_policy: CommissionPolicy,
-    logger: logging.Logger,
-) -> bool:
-    """含期权标的(且未走期货市场)时的市场选择; 返回是否选了 ChinaMarket.
-
-    run_backtest 与 run_from_checkpoint 共用, 保证冷热启动口径一致。
-    """
-    # 同 run_backtest 的 commission_rate 推导(DEFAULT_COMMISSION_RATE = 0.0)。
-    commission_rate = (
-        float(commission_policy["value"])
-        if commission_policy["type"] == "percent"
-        else 0.0
-    )
-    # 期权按张计费、行权结算费都只在 ChinaMarket 里实现; SimpleMarket 会按成交额
-    # 百分比收期权费用, 口径完全不对。只有显式 use_china_market=False 才走 Simple。
-    if options_rules is None or options_rules.use_china_market:
-        engine.use_china_market()
-        return True
-    if hasattr(engine, "use_simple_market_policy"):
-        cast(Any, engine).use_simple_market_policy(
-            commission_policy["type"], float(commission_policy["value"])
-        )
-    else:
-        engine.use_simple_market(commission_rate)
-    return False
-
-
-def _apply_futures_global_fee_policy(
-    engine: Any,
-    *,
-    futures_rules: Optional[CNFuturesRules],
-    has_futures_instruments: bool,
-    commission_policy: CommissionPolicy,
-    logger: logging.Logger,
-) -> None:
-    """ChinaMarket 下未配置 ``CNFuturesRules`` 时, 把全局费率下发到期货.
-
-    市场模型与 T+1 解耦后, 期货默认也走 ChinaMarket(与股票/基金同一市场配置)。
-    ChinaMarket 的期货费率只支持按成交额百分比; 没有 ``CNFuturesRules`` 时
-    用全局 ``commission_policy`` 的百分比费率, 否则沿用 ``FuturesConfig`` 缺省。
-    """
-    if not has_futures_instruments or futures_rules is not None:
-        return
-    if commission_policy["type"] == "percent":
-        engine.set_futures_fee_rules(float(commission_policy["value"]))
-    else:
-        logger.warning(
-            "ChinaMarket futures fees only support a percent rate; "
-            "commission_policy type %r cannot be applied to futures, "
-            "which fall back to the default futures rate. Configure "
-            "CNFuturesRules.fee_by_symbol_prefix or "
-            "InstrumentConfig.commission_rate for futures explicitly.",
-            commission_policy["type"],
-        )
 
 
 def _apply_futures_rules_config(
@@ -3919,152 +1796,21 @@ def _apply_futures_rules_config(
             break
 
 
-def _apply_option_fee_rules(
-    engine: Any,
-    options_rules: Optional[CNOptionsRules],
-    logger: logging.Logger,
-    *,
-    log_strategy_id: Optional[str] = None,
-) -> None:
-    """下发全局期权费率与按品种前缀的期权费率规则(调用方保证含期权标的)."""
-    option_fees = options_rules or CNOptionsRules()
-    engine.set_option_fee_rules(
-        float(option_fees.commission_per_contract),
-        float(option_fees.exchange_fee_per_contract),
-        float(option_fees.clearing_fee_per_contract),
-        float(option_fees.exercise_fee_per_contract),
-        bool(option_fees.sell_open_exempt),
-    )
-    for option_fee_rule in option_fees.fee_by_symbol_prefix:
-        prefix = option_fee_rule.symbol_prefix.strip().upper()
-        if not prefix:
-            continue
-        if hasattr(engine, "set_options_fee_rules_by_prefix"):
-            cast(Any, engine).set_options_fee_rules_by_prefix(
-                prefix,
-                float(option_fee_rule.commission_per_contract),
-                float(option_fee_rule.exchange_fee_per_contract),
-                float(option_fee_rule.clearing_fee_per_contract),
-                float(option_fee_rule.exercise_fee_per_contract),
-                bool(option_fee_rule.sell_open_exempt),
-            )
-        else:
-            logger.warning(
-                "set_options_fee_rules_by_prefix is not available "
-                "in current engine binary",
-                extra=_build_backtest_log_extra(
-                    phase="risk",
-                    strategy_id=log_strategy_id,
-                    slot=log_strategy_id,
-                ),
-            )
-            break
-
-
-def _apply_instrument_overrides(
-    engine: Any,
-    strategies: Sequence[Any],
-    instrument_specs: Mapping[str, InstrumentSpec],
-    logger: logging.Logger,
-) -> None:
-    """按解析后的 InstrumentSpec 下发品种级费用覆盖与滑点映射."""
-    # InstrumentConfig 上的四个费用字段按品种覆盖市场费率。必须在市场选择与全局费率
-    # 设置之后调用(Rust 侧整体替换市场配置时会带上已有覆盖, 但先设全局再设覆盖更直观)。
-    # 品种级费用/滑点下发的来源: 显式配置与从存档继承的规格(续跑不重传配置
-    # 时 checkpoint 来源同样必须下发，否则审计生效但引擎丢失覆盖)。
-    dispatch_sources = (
-        RuleSource.INSTRUMENT_CONFIG.value,
-        RuleSource.CHECKPOINT.value,
-    )
-    for conf_symbol, spec in instrument_specs.items():
-        cost_sources = {
-            "commission_rate": spec.sources.get("commission_rate"),
-            "min_commission": spec.sources.get("min_commission"),
-            "stamp_tax_rate": spec.sources.get("stamp_tax_rate"),
-            "transfer_fee_rate": spec.sources.get("transfer_fee_rate"),
-        }
-        if any(source in dispatch_sources for source in cost_sources.values()):
-            engine.set_instrument_fee_override(
-                str(conf_symbol),
-                commission_rate=(
-                    float(spec.cost.commission_rate)
-                    if cost_sources["commission_rate"] in dispatch_sources
-                    else None
-                ),
-                min_commission=(
-                    float(spec.cost.min_commission)
-                    if cost_sources["min_commission"] in dispatch_sources
-                    else None
-                ),
-                stamp_tax_rate=(
-                    float(spec.cost.stamp_tax_rate)
-                    if cost_sources["stamp_tax_rate"] in dispatch_sources
-                    else None
-                ),
-                transfer_fee_rate=(
-                    float(spec.cost.transfer_fee_rate)
-                    if cost_sources["transfer_fee_rate"] in dispatch_sources
-                    else None
-                ),
-            )
-
-    # InstrumentConfig.slippage 按品种生效, 优先于策略级/全局滑点(见设计 A)。
-    instrument_slippage_map: Dict[str, Any] = {}
-    for conf_symbol, spec in instrument_specs.items():
-        if (
-            spec.sources.get("slippage") in dispatch_sources
-            and spec.execution.slippage is not None
-        ):
-            instrument_slippage_map[str(conf_symbol)] = _normalize_slippage_policy(
-                cast(Any, spec.execution.slippage),
-                logger=logger,
-                scope=f"InstrumentConfig[{conf_symbol}].slippage",
-            )
-    for current_strategy in strategies:
-        setattr(
-            current_strategy,
-            "_instrument_slippage_map",
-            dict(instrument_slippage_map) if instrument_slippage_map else None,
-        )
-
-
-def _normalize_strategy_commission_map(
-    strategy_commission: Optional[Dict[str, CommissionPolicy]],
-    configured_slot_ids: Sequence[str],
-) -> Optional[Dict[str, CommissionPolicy]]:
-    if not strategy_commission:
-        return None
-    if not isinstance(strategy_commission, dict):
-        raise TypeError("strategy_commission must be a dict when provided")
-    normalized: Dict[str, CommissionPolicy] = {}
-    for strategy_key, raw_commission in strategy_commission.items():
-        strategy_key_str = str(strategy_key).strip()
-        if not strategy_key_str:
-            raise ValueError("strategy_commission contains empty strategy id")
-        if not isinstance(raw_commission, dict):
-            raise TypeError(
-                f"strategy_commission[{strategy_key_str}] must be a dict "
-                "CommissionPolicy"
-            )
-        normalized_commission = _normalize_commission_policy(
-            cast(Dict[str, Any], raw_commission),
-            scope=f"strategy_commission[{strategy_key_str}]",
-        )
-        if normalized_commission is None:
-            raise ValueError(
-                f"strategy_commission[{strategy_key_str}] must not be empty"
-            )
-        normalized[strategy_key_str] = normalized_commission
-    unknown_keys = sorted(set(normalized.keys()).difference(set(configured_slot_ids)))
-    if unknown_keys:
-        raise ValueError(
-            "strategy_commission contains unknown strategy id(s): "
-            + ",".join(unknown_keys)
-        )
-    return normalized
-
-
 _parse_asset_type_name = parse_asset_type_name
+
+_ASSET_TYPE_ENUMS = {
+    "stock": AssetType.Stock,
+    "futures": AssetType.Futures,
+    "fund": AssetType.Fund,
+    "option": AssetType.Option,
+}
+
+
+def _parse_asset_type_enum(value: Any) -> AssetType:
+    """把字符串或 ``AssetType`` 解析成枚举；无法识别时报 ValueError."""
+    if isinstance(value, AssetType):
+        return value
+    return _ASSET_TYPE_ENUMS[parse_asset_type_name(value)]
 
 
 def _normalize_expiry_date_yyyymmdd(value: Any) -> Optional[int]:
@@ -4114,20 +1860,6 @@ def _asset_type_to_upper_name(
     return "STOCK"
 
 
-def _default_tick_size_for_asset_type(value: Any) -> float:
-    """按资产类型给出缺省最小变动价位.
-
-    基金/ETF/可转债(FUND)是 0.001, 其余(含类型未知/无法解析时)是 0.01——
-    与 Rust 侧 ``Instrument`` 的缺省规则保持一致(深交所交易规则 3.3.13 条)。
-    这里对无法解析的输入做兜底而不抛错, 因为调用方(尤其是 prebuilt 兜底路径)
-    可能传入形态不规范的值, 那种情况下退回股票缺省 0.01 比让快照构建整体失败更安全。
-    """
-    try:
-        return 0.001 if _parse_asset_type_name(value) == "fund" else 0.01
-    except (ValueError, TypeError):
-        return 0.01
-
-
 def _option_type_to_upper_name(value: Any) -> Optional[InstrumentOptionTypeName]:
     if value is None:
         return None
@@ -4167,6 +1899,83 @@ def _settlement_type_to_upper_name(value: Any) -> Optional[InstrumentSettlementM
     if "CASH" in text:
         return "CASH"
     raise ValueError(f"Unsupported settlement_type: {value}")
+
+
+def _parse_option_type(val: Any) -> Any:
+    """解析 ``option_type``: 接受 ``OptionType`` 枚举或 CALL/PUT 字符串."""
+    if val is None:
+        return None
+    # OptionType might not be available in current binary
+    try:
+        from ..akquant import OptionType  # type: ignore
+
+        if isinstance(val, str):
+            normalized = val.strip().lower()
+            if normalized == "call":
+                return OptionType.Call
+            if normalized == "put":
+                return OptionType.Put
+            raise ValueError(f"Unsupported option_type: {val}")
+        if str(val).endswith(".Call"):
+            return OptionType.Call
+        if str(val).endswith(".Put"):
+            return OptionType.Put
+    except ImportError:
+        pass
+    if isinstance(val, str):
+        normalized = val.strip().upper()
+        if normalized == "CALL":
+            return "CALL"
+        if normalized == "PUT":
+            return "PUT"
+        raise ValueError(f"Unsupported option_type: {val}")
+    text = str(val)
+    if text.endswith(".Call"):
+        return "CALL"
+    if text.endswith(".Put"):
+        return "PUT"
+    return val
+
+
+def _parse_option_margin_model(val: Any) -> Any:
+    """解析 ``option_margin_model``: 返回 ``OptionMarginModel`` 枚举."""
+    if val is None:
+        return None
+    if isinstance(val, OptionMarginModel):
+        return val
+    if isinstance(val, str):
+        normalized = val.strip().upper()
+        if normalized == "RATIO":
+            return OptionMarginModel.Ratio
+        if normalized == "CHINA_SINGLE_LEG":
+            return OptionMarginModel.ChinaSingleLeg
+        if normalized == "US_BROKER_SINGLE_LEG":
+            return OptionMarginModel.USBrokerSingleLeg
+        if normalized == "US_BROKER_SINGLE_LEG_VOL_ADJUSTED":
+            return OptionMarginModel.USBrokerSingleLegVolAdjusted
+    raise ValueError(f"Unsupported option_margin_model: {val}")
+
+
+def _parse_settlement_type(
+    val: Any,
+) -> Tuple[Any, Optional[InstrumentSettlementMode]]:
+    """解析 ``settlement_type``: 返回 ``(SettlementType, 模式名)``."""
+    if val is None:
+        return None, None
+    if isinstance(val, SettlementType):
+        if val == SettlementType.Physical:
+            raise ValueError("Unsupported settlement_type: Physical")
+        return val, _settlement_type_to_upper_name(val)
+    if isinstance(val, str):
+        key = val.strip().lower()
+        if key in {"cash", "cash_last_price"}:
+            return SettlementType.Cash, "CASH"
+        if key in {"settlement_price", "cash_settlement_price"}:
+            return SettlementType.Cash, "SETTLEMENT_PRICE"
+        if key in {"force_close", "forceclose"}:
+            return SettlementType.ForceClose, "FORCE_CLOSE"
+        raise ValueError(f"Unsupported settlement_type: {val}")
+    raise TypeError("settlement_type must be SettlementType or str")
 
 
 def _is_data_feed_adapter(value: Any) -> bool:
@@ -4675,40 +2484,6 @@ def _warn_unmatched_instrument_config(
     )
 
 
-def _normalize_slippage_policy(
-    slippage: SlippageInput,
-    *,
-    logger: Optional[logging.Logger] = None,
-    scope: str = "Global",
-) -> SlippagePolicy:
-    """校验并归一滑点配置.
-
-    ``ticks`` 原样保留, 由引擎按每个成交标的自己的 tick_size 换算(订单级在下单时
-    按该标的换算), 不要求组合内各标的 tick_size 相同。
-    """
-    if slippage is None:
-        return {"type": "zero", "value": 0.0}
-    if isinstance(slippage, (int, float)):
-        raise bare_slippage_error(scope, slippage)
-    if not isinstance(slippage, dict):
-        raise TypeError(f"{scope} slippage must be a dict when provided")
-    raw_type = str(slippage.get("type", "percent")).strip().lower()
-    raw_value = slippage.get("value", 0.0)
-    if raw_type == "zero":
-        return {"type": "zero", "value": 0.0}
-    try:
-        value = float(raw_value)
-    except (TypeError, ValueError):
-        raise ValueError(f"{scope} slippage.value must be a number >= 0") from None
-    if value < 0:
-        raise ValueError(f"{scope} slippage.value must be >= 0")
-    if raw_type in {"percent", "fixed", "ticks"}:
-        return {"type": raw_type, "value": value}
-    raise ValueError(
-        f"{scope} slippage.type must be one of: percent, fixed, ticks, zero"
-    )
-
-
 def _warn_on_tick_never_fired(
     strategies: Sequence[Any], logger: logging.Logger
 ) -> None:
@@ -5146,7 +2921,7 @@ def run_backtest(
 
     3. **Default Values (默认值)**:
        如果上述两者都未提供，则使用系统默认值。
-       例如: `initial_cash` 默认为 1,000,000。
+       例如: `initial_cash` 默认为 100,000。
     """
     if "_engine_mode" in kwargs:
         raise TypeError("_engine_mode is no longer supported")
@@ -5338,7 +3113,6 @@ def run_backtest(
     # 优先级: 参数 > Config > 默认值
 
     # Defaults
-    DEFAULT_INITIAL_CASH = float(getattr(StrategyConfig, "initial_cash", 100000.0))
     DEFAULT_COMMISSION_RATE = 0.0
     DEFAULT_SHOW_PROGRESS = True
     DEFAULT_HISTORY_DEPTH = 0
@@ -6619,226 +4393,22 @@ def run_backtest(
                 assigned_strategy = slot_strategy_instances.get(slot_id)
             if assigned_strategy is not None:
                 cast(Any, engine).set_strategy_for_slot(slot_index, assigned_strategy)
-    if strategy_priority and hasattr(engine, "set_strategy_priorities"):
-        normalized_strategy_priority: Dict[str, int] = {}
-        for strategy_key, raw_priority in strategy_priority.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError("strategy_priority contains empty strategy id")
-            priority_value = int(raw_priority)
-            normalized_strategy_priority[strategy_key_str] = priority_value
-        unknown_keys = sorted(
-            set(normalized_strategy_priority.keys()).difference(
-                set(configured_slot_ids)
-            )
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_priority contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_priorities(normalized_strategy_priority)
-    if strategy_risk_budget and hasattr(engine, "set_strategy_risk_budget_limits"):
-        normalized_strategy_risk_budget: Dict[str, float] = {}
-        for strategy_key, raw_budget in strategy_risk_budget.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError("strategy_risk_budget contains empty strategy id")
-            budget_value = float(raw_budget)
-            if not pd.notna(budget_value) or budget_value < 0.0:
-                raise ValueError(
-                    f"strategy_risk_budget for {strategy_key_str} must be >= 0"
-                )
-            normalized_strategy_risk_budget[strategy_key_str] = budget_value
-        unknown_keys = sorted(
-            set(normalized_strategy_risk_budget.keys()).difference(
-                set(configured_slot_ids)
-            )
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_risk_budget contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_risk_budget_limits(
-            normalized_strategy_risk_budget
-        )
-    if hasattr(engine, "set_portfolio_risk_budget_limit"):
-        cast(Any, engine).set_portfolio_risk_budget_limit(portfolio_risk_budget)
-    if hasattr(engine, "set_risk_budget_mode"):
-        cast(Any, engine).set_risk_budget_mode(risk_budget_mode)
-    if hasattr(engine, "set_risk_budget_reset_daily"):
-        cast(Any, engine).set_risk_budget_reset_daily(risk_budget_reset_daily)
-    if strategy_max_order_value and hasattr(
-        engine, "set_strategy_max_order_value_limits"
-    ):
-        normalized_limits: Dict[str, float] = {}
-        for strategy_key, raw_limit in strategy_max_order_value.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError("strategy_max_order_value contains empty strategy id")
-            limit_value = float(raw_limit)
-            if not pd.notna(limit_value) or limit_value < 0.0:
-                raise ValueError(
-                    f"strategy_max_order_value for {strategy_key_str} must be >= 0"
-                )
-            normalized_limits[strategy_key_str] = limit_value
-        unknown_keys = sorted(
-            set(normalized_limits.keys()).difference(set(configured_slot_ids))
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_max_order_value contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_max_order_value_limits(normalized_limits)
-    if strategy_max_order_size and hasattr(
-        engine, "set_strategy_max_order_size_limits"
-    ):
-        normalized_limits_by_size: Dict[str, float] = {}
-        for strategy_key, raw_limit in strategy_max_order_size.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError("strategy_max_order_size contains empty strategy id")
-            limit_value = float(raw_limit)
-            if not pd.notna(limit_value) or limit_value < 0.0:
-                raise ValueError(
-                    f"strategy_max_order_size for {strategy_key_str} must be >= 0"
-                )
-            normalized_limits_by_size[strategy_key_str] = limit_value
-        unknown_keys = sorted(
-            set(normalized_limits_by_size.keys()).difference(set(configured_slot_ids))
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_max_order_size contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_max_order_size_limits(normalized_limits_by_size)
-    if strategy_max_position_size and hasattr(
-        engine, "set_strategy_max_position_size_limits"
-    ):
-        normalized_position_limits: Dict[str, float] = {}
-        for strategy_key, raw_limit in strategy_max_position_size.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError(
-                    "strategy_max_position_size contains empty strategy id"
-                )
-            limit_value = float(raw_limit)
-            if not pd.notna(limit_value) or limit_value < 0.0:
-                raise ValueError(
-                    f"strategy_max_position_size for {strategy_key_str} must be >= 0"
-                )
-            normalized_position_limits[strategy_key_str] = limit_value
-        unknown_keys = sorted(
-            set(normalized_position_limits.keys()).difference(set(configured_slot_ids))
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_max_position_size contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_max_position_size_limits(
-            normalized_position_limits
-        )
-    if strategy_max_daily_loss and hasattr(
-        engine, "set_strategy_max_daily_loss_limits"
-    ):
-        normalized_daily_loss_limits: Dict[str, float] = {}
-        for strategy_key, raw_limit in strategy_max_daily_loss.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError("strategy_max_daily_loss contains empty strategy id")
-            limit_value = float(raw_limit)
-            if not pd.notna(limit_value) or limit_value < 0.0:
-                raise ValueError(
-                    f"strategy_max_daily_loss for {strategy_key_str} must be >= 0"
-                )
-            normalized_daily_loss_limits[strategy_key_str] = limit_value
-        unknown_keys = sorted(
-            set(normalized_daily_loss_limits.keys()).difference(
-                set(configured_slot_ids)
-            )
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_max_daily_loss contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_max_daily_loss_limits(
-            normalized_daily_loss_limits
-        )
-    if strategy_max_drawdown and hasattr(engine, "set_strategy_max_drawdown_limits"):
-        normalized_drawdown_limits: Dict[str, float] = {}
-        for strategy_key, raw_limit in strategy_max_drawdown.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError("strategy_max_drawdown contains empty strategy id")
-            limit_value = float(raw_limit)
-            if not pd.notna(limit_value) or limit_value < 0.0:
-                raise ValueError(
-                    f"strategy_max_drawdown for {strategy_key_str} must be >= 0"
-                )
-            normalized_drawdown_limits[strategy_key_str] = limit_value
-        unknown_keys = sorted(
-            set(normalized_drawdown_limits.keys()).difference(set(configured_slot_ids))
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_max_drawdown contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_max_drawdown_limits(normalized_drawdown_limits)
-    if strategy_reduce_only_after_risk and hasattr(
-        engine, "set_strategy_reduce_only_after_risk"
-    ):
-        normalized_reduce_only_flags: Dict[str, bool] = {}
-        for strategy_key, raw_flag in strategy_reduce_only_after_risk.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError(
-                    "strategy_reduce_only_after_risk contains empty strategy id"
-                )
-            normalized_reduce_only_flags[strategy_key_str] = bool(raw_flag)
-        unknown_keys = sorted(
-            set(normalized_reduce_only_flags.keys()).difference(
-                set(configured_slot_ids)
-            )
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_reduce_only_after_risk contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_reduce_only_after_risk(
-            normalized_reduce_only_flags
-        )
-    if strategy_risk_cooldown_bars and hasattr(
-        engine, "set_strategy_risk_cooldown_bars"
-    ):
-        normalized_cooldown_bars: Dict[str, int] = {}
-        for strategy_key, raw_bars in strategy_risk_cooldown_bars.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError(
-                    "strategy_risk_cooldown_bars contains empty strategy id"
-                )
-            cooldown_bars = int(raw_bars)
-            if cooldown_bars < 0:
-                raise ValueError(
-                    f"strategy_risk_cooldown_bars for {strategy_key_str} must be >= 0"
-                )
-            normalized_cooldown_bars[strategy_key_str] = cooldown_bars
-        unknown_keys = sorted(
-            set(normalized_cooldown_bars.keys()).difference(set(configured_slot_ids))
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_risk_cooldown_bars contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_risk_cooldown_bars(normalized_cooldown_bars)
+    _apply_strategy_risk_limits_to_engine(
+        engine,
+        configured_slot_ids=configured_slot_ids,
+        strategy_priority=strategy_priority,
+        strategy_risk_budget=strategy_risk_budget,
+        portfolio_risk_budget=portfolio_risk_budget,
+        risk_budget_mode=risk_budget_mode,
+        risk_budget_reset_daily=risk_budget_reset_daily,
+        strategy_max_order_value=strategy_max_order_value,
+        strategy_max_order_size=strategy_max_order_size,
+        strategy_max_position_size=strategy_max_position_size,
+        strategy_max_daily_loss=strategy_max_daily_loss,
+        strategy_max_drawdown=strategy_max_drawdown,
+        strategy_reduce_only_after_risk=strategy_reduce_only_after_risk,
+        strategy_risk_cooldown_bars=strategy_risk_cooldown_bars,
+    )
     if history_depth > 0:
         engine.set_history_depth(history_depth)
     if (
@@ -7161,84 +4731,6 @@ def run_backtest(
     default_settlement_type = kwargs.get("settlement_type", None)
     default_settlement_price = kwargs.get("settlement_price", None)
 
-    def _parse_asset_type(val: Union[str, AssetType]) -> AssetType:
-        if isinstance(val, AssetType):
-            return val
-        if isinstance(val, str):
-            v_lower = val.strip().lower()
-            if v_lower == "stock":
-                return AssetType.Stock
-            if v_lower in {"future", "futures"}:
-                return AssetType.Futures
-            if v_lower == "fund":
-                return AssetType.Fund
-            if v_lower == "option":
-                return AssetType.Option
-        raise ValueError(f"Unsupported asset_type: {val}")
-
-    def _parse_option_type(val: Any) -> Any:
-        if val is None:
-            return None
-        # OptionType might not be available in current binary
-        try:
-            from ..akquant import OptionType  # type: ignore
-
-            if isinstance(val, str):
-                if val.lower() == "call":
-                    return OptionType.Call
-                if val.lower() == "put":
-                    return OptionType.Put
-                raise ValueError(f"Unsupported option_type: {val}")
-            if str(val).endswith(".Call"):
-                return OptionType.Call
-            if str(val).endswith(".Put"):
-                return OptionType.Put
-        except ImportError:
-            pass
-        if isinstance(val, str):
-            v = val.strip().upper()
-            if v in {"CALL", "PUT"}:
-                return v
-            raise ValueError(f"Unsupported option_type: {val}")
-        return val
-
-    def _parse_option_margin_model(val: Any) -> Any:
-        if val is None:
-            return None
-        if isinstance(val, OptionMarginModel):
-            return val
-        if isinstance(val, str):
-            s = val.upper()
-            if s == "RATIO":
-                return OptionMarginModel.Ratio
-            if s == "CHINA_SINGLE_LEG":
-                return OptionMarginModel.ChinaSingleLeg
-            if s == "US_BROKER_SINGLE_LEG":
-                return OptionMarginModel.USBrokerSingleLeg
-            if s == "US_BROKER_SINGLE_LEG_VOL_ADJUSTED":
-                return OptionMarginModel.USBrokerSingleLegVolAdjusted
-        raise ValueError(f"Unsupported option_margin_model: {val}")
-
-    def _parse_settlement_type(
-        val: Any,
-    ) -> Tuple[Any, Optional[InstrumentSettlementMode]]:
-        if val is None:
-            return None, None
-        if isinstance(val, SettlementType):
-            if val == SettlementType.Physical:
-                raise ValueError("Unsupported settlement_type: Physical")
-            return val, _settlement_type_to_upper_name(val)
-        if isinstance(val, str):
-            key = val.strip().lower()
-            if key in {"cash", "cash_last_price"}:
-                return SettlementType.Cash, "CASH"
-            if key in {"settlement_price", "cash_settlement_price"}:
-                return SettlementType.Cash, "SETTLEMENT_PRICE"
-            if key in {"force_close", "forceclose"}:
-                return SettlementType.ForceClose, "FORCE_CLOSE"
-            raise ValueError(f"Unsupported settlement_type: {val}")
-        raise TypeError("settlement_type must be SettlementType or str")
-
     instrument_snapshots: Dict[str, InstrumentSnapshot] = {}
     instrument_specs: Dict[str, InstrumentSpec] = {}
     # 规则表按首个交易日查生效规则: 优先显式 start_time, 否则已加载数据最早时间戳
@@ -7401,7 +4893,7 @@ def run_backtest(
             static_attrs = {}
         instrument_specs[sym] = spec
 
-        p_asset_type = _parse_asset_type(spec.identity.asset_type)
+        p_asset_type = _parse_asset_type_enum(spec.identity.asset_type)
         p_multiplier = float(spec.contract.multiplier)
         p_margin = float(spec.trading.margin_ratio)
         p_tick = float(spec.contract.tick_size)
@@ -7966,13 +5458,11 @@ def run_from_checkpoint(
             }
         elif isinstance(fill_policy_override, dict):
             raise TypeError(_LEGACY_FILL_POLICY_DICT_MSG)
-    timezone_name = str(kwargs.get("timezone") or "Asia/Shanghai")
-    # 交易时段表与交易日历(同 run_backtest): 构造解析器即完成参数校验
+    # 交易时段表与交易日历的归一(同 run_backtest)；时段/时区的取值校验在
+    # 载入存档、合并存档配置后的 SessionResolver 构造处完成(此处不提前构造,
+    # 避免用尚未解析的时区建一个随即丢弃的解析器)。
     calendar_days = _normalize_trading_calendar(trading_calendar)
     session_map = normalize_sessions(sessions)
-    session_resolver = SessionResolver(
-        sessions=session_map, trading_calendar=calendar_days, timezone=timezone_name
-    )
     session_prebuilt: Dict[str, Any] = {}
     raw_session_instruments = kwargs.get("instruments")
     if isinstance(raw_session_instruments, list):
@@ -8575,225 +6065,22 @@ def run_from_checkpoint(
                 runtime_config_override,
                 logger,
             )
-    if strategy_priority and hasattr(engine, "set_strategy_priorities"):
-        normalized_strategy_priority: Dict[str, int] = {}
-        for strategy_key, raw_priority in strategy_priority.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError("strategy_priority contains empty strategy id")
-            normalized_strategy_priority[strategy_key_str] = int(raw_priority)
-        unknown_keys = sorted(
-            set(normalized_strategy_priority.keys()).difference(
-                set(configured_slot_ids)
-            )
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_priority contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_priorities(normalized_strategy_priority)
-    if strategy_risk_budget and hasattr(engine, "set_strategy_risk_budget_limits"):
-        normalized_strategy_risk_budget: Dict[str, float] = {}
-        for strategy_key, raw_budget in strategy_risk_budget.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError("strategy_risk_budget contains empty strategy id")
-            budget_value = float(raw_budget)
-            if not pd.notna(budget_value) or budget_value < 0.0:
-                raise ValueError(
-                    f"strategy_risk_budget for {strategy_key_str} must be >= 0"
-                )
-            normalized_strategy_risk_budget[strategy_key_str] = budget_value
-        unknown_keys = sorted(
-            set(normalized_strategy_risk_budget.keys()).difference(
-                set(configured_slot_ids)
-            )
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_risk_budget contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_risk_budget_limits(
-            normalized_strategy_risk_budget
-        )
-    if hasattr(engine, "set_portfolio_risk_budget_limit"):
-        cast(Any, engine).set_portfolio_risk_budget_limit(portfolio_risk_budget)
-    if hasattr(engine, "set_risk_budget_mode"):
-        cast(Any, engine).set_risk_budget_mode(risk_budget_mode)
-    if hasattr(engine, "set_risk_budget_reset_daily"):
-        cast(Any, engine).set_risk_budget_reset_daily(risk_budget_reset_daily)
-    if strategy_max_order_value and hasattr(
-        engine, "set_strategy_max_order_value_limits"
-    ):
-        normalized_limits: Dict[str, float] = {}
-        for strategy_key, raw_limit in strategy_max_order_value.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError("strategy_max_order_value contains empty strategy id")
-            limit_value = float(raw_limit)
-            if not pd.notna(limit_value) or limit_value < 0.0:
-                raise ValueError(
-                    f"strategy_max_order_value for {strategy_key_str} must be >= 0"
-                )
-            normalized_limits[strategy_key_str] = limit_value
-        unknown_keys = sorted(
-            set(normalized_limits.keys()).difference(set(configured_slot_ids))
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_max_order_value contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_max_order_value_limits(normalized_limits)
-    if strategy_max_order_size and hasattr(
-        engine, "set_strategy_max_order_size_limits"
-    ):
-        normalized_limits_by_size: Dict[str, float] = {}
-        for strategy_key, raw_limit in strategy_max_order_size.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError("strategy_max_order_size contains empty strategy id")
-            limit_value = float(raw_limit)
-            if not pd.notna(limit_value) or limit_value < 0.0:
-                raise ValueError(
-                    f"strategy_max_order_size for {strategy_key_str} must be >= 0"
-                )
-            normalized_limits_by_size[strategy_key_str] = limit_value
-        unknown_keys = sorted(
-            set(normalized_limits_by_size.keys()).difference(set(configured_slot_ids))
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_max_order_size contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_max_order_size_limits(normalized_limits_by_size)
-    if strategy_max_position_size and hasattr(
-        engine, "set_strategy_max_position_size_limits"
-    ):
-        normalized_position_limits: Dict[str, float] = {}
-        for strategy_key, raw_limit in strategy_max_position_size.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError(
-                    "strategy_max_position_size contains empty strategy id"
-                )
-            limit_value = float(raw_limit)
-            if not pd.notna(limit_value) or limit_value < 0.0:
-                raise ValueError(
-                    f"strategy_max_position_size for {strategy_key_str} must be >= 0"
-                )
-            normalized_position_limits[strategy_key_str] = limit_value
-        unknown_keys = sorted(
-            set(normalized_position_limits.keys()).difference(set(configured_slot_ids))
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_max_position_size contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_max_position_size_limits(
-            normalized_position_limits
-        )
-    if strategy_max_daily_loss and hasattr(
-        engine, "set_strategy_max_daily_loss_limits"
-    ):
-        normalized_daily_loss_limits: Dict[str, float] = {}
-        for strategy_key, raw_limit in strategy_max_daily_loss.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError("strategy_max_daily_loss contains empty strategy id")
-            limit_value = float(raw_limit)
-            if not pd.notna(limit_value) or limit_value < 0.0:
-                raise ValueError(
-                    f"strategy_max_daily_loss for {strategy_key_str} must be >= 0"
-                )
-            normalized_daily_loss_limits[strategy_key_str] = limit_value
-        unknown_keys = sorted(
-            set(normalized_daily_loss_limits.keys()).difference(
-                set(configured_slot_ids)
-            )
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_max_daily_loss contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_max_daily_loss_limits(
-            normalized_daily_loss_limits
-        )
-    if strategy_max_drawdown and hasattr(engine, "set_strategy_max_drawdown_limits"):
-        normalized_drawdown_limits: Dict[str, float] = {}
-        for strategy_key, raw_limit in strategy_max_drawdown.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError("strategy_max_drawdown contains empty strategy id")
-            limit_value = float(raw_limit)
-            if not pd.notna(limit_value) or limit_value < 0.0:
-                raise ValueError(
-                    f"strategy_max_drawdown for {strategy_key_str} must be >= 0"
-                )
-            normalized_drawdown_limits[strategy_key_str] = limit_value
-        unknown_keys = sorted(
-            set(normalized_drawdown_limits.keys()).difference(set(configured_slot_ids))
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_max_drawdown contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_max_drawdown_limits(normalized_drawdown_limits)
-    if strategy_reduce_only_after_risk and hasattr(
-        engine, "set_strategy_reduce_only_after_risk"
-    ):
-        normalized_reduce_only_flags: Dict[str, bool] = {}
-        for strategy_key, raw_flag in strategy_reduce_only_after_risk.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError(
-                    "strategy_reduce_only_after_risk contains empty strategy id"
-                )
-            normalized_reduce_only_flags[strategy_key_str] = bool(raw_flag)
-        unknown_keys = sorted(
-            set(normalized_reduce_only_flags.keys()).difference(
-                set(configured_slot_ids)
-            )
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_reduce_only_after_risk contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_reduce_only_after_risk(
-            normalized_reduce_only_flags
-        )
-    if strategy_risk_cooldown_bars and hasattr(
-        engine, "set_strategy_risk_cooldown_bars"
-    ):
-        normalized_cooldown_bars: Dict[str, int] = {}
-        for strategy_key, raw_bars in strategy_risk_cooldown_bars.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError(
-                    "strategy_risk_cooldown_bars contains empty strategy id"
-                )
-            cooldown_bars = int(raw_bars)
-            if cooldown_bars < 0:
-                raise ValueError(
-                    f"strategy_risk_cooldown_bars for {strategy_key_str} must be >= 0"
-                )
-            normalized_cooldown_bars[strategy_key_str] = cooldown_bars
-        unknown_keys = sorted(
-            set(normalized_cooldown_bars.keys()).difference(set(configured_slot_ids))
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_risk_cooldown_bars contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_risk_cooldown_bars(normalized_cooldown_bars)
+    _apply_strategy_risk_limits_to_engine(
+        engine,
+        configured_slot_ids=configured_slot_ids,
+        strategy_priority=strategy_priority,
+        strategy_risk_budget=strategy_risk_budget,
+        portfolio_risk_budget=portfolio_risk_budget,
+        risk_budget_mode=risk_budget_mode,
+        risk_budget_reset_daily=risk_budget_reset_daily,
+        strategy_max_order_value=strategy_max_order_value,
+        strategy_max_order_size=strategy_max_order_size,
+        strategy_max_position_size=strategy_max_position_size,
+        strategy_max_daily_loss=strategy_max_daily_loss,
+        strategy_max_drawdown=strategy_max_drawdown,
+        strategy_reduce_only_after_risk=strategy_reduce_only_after_risk,
+        strategy_risk_cooldown_bars=strategy_risk_cooldown_bars,
+    )
 
     all_strategy_instances = [strategy_instance, *slot_strategy_instances.values()]
     for current_strategy in all_strategy_instances:
@@ -8980,91 +6267,6 @@ def run_from_checkpoint(
         )
     )
 
-    def _parse_asset_type(val: Union[str, AssetType]) -> AssetType:
-        if isinstance(val, AssetType):
-            return val
-        if isinstance(val, str):
-            v_lower = val.strip().lower()
-            if v_lower == "stock":
-                return AssetType.Stock
-            if v_lower in {"future", "futures"}:
-                return AssetType.Futures
-            if v_lower == "fund":
-                return AssetType.Fund
-            if v_lower == "option":
-                return AssetType.Option
-        raise ValueError(f"Unsupported asset_type: {val}")
-
-    def _parse_option_type(val: Any) -> Any:
-        if val is None:
-            return None
-        try:
-            from ..akquant import OptionType  # type: ignore
-
-            if isinstance(val, str):
-                normalized = val.strip().lower()
-                if normalized == "call":
-                    return OptionType.Call
-                if normalized == "put":
-                    return OptionType.Put
-                raise ValueError(f"Unsupported option_type: {val}")
-            if str(val).endswith(".Call"):
-                return OptionType.Call
-            if str(val).endswith(".Put"):
-                return OptionType.Put
-        except ImportError:
-            pass
-        if isinstance(val, str):
-            normalized = val.strip().upper()
-            if normalized == "CALL":
-                return "CALL"
-            if normalized == "PUT":
-                return "PUT"
-            raise ValueError(f"Unsupported option_type: {val}")
-        text = str(val)
-        if text.endswith(".Call"):
-            return "CALL"
-        if text.endswith(".Put"):
-            return "PUT"
-        return val
-
-    def _parse_option_margin_model(val: Any) -> Any:
-        if val is None:
-            return None
-        if isinstance(val, OptionMarginModel):
-            return val
-        if isinstance(val, str):
-            normalized = val.strip().upper()
-            if normalized == "RATIO":
-                return OptionMarginModel.Ratio
-            if normalized == "CHINA_SINGLE_LEG":
-                return OptionMarginModel.ChinaSingleLeg
-            if normalized == "US_BROKER_SINGLE_LEG":
-                return OptionMarginModel.USBrokerSingleLeg
-            if normalized == "US_BROKER_SINGLE_LEG_VOL_ADJUSTED":
-                return OptionMarginModel.USBrokerSingleLegVolAdjusted
-        raise ValueError(f"Unsupported option_margin_model: {val}")
-
-    def _parse_settlement_type(
-        val: Any,
-    ) -> Tuple[Any, Optional[InstrumentSettlementMode]]:
-        if val is None:
-            return None, None
-        if isinstance(val, SettlementType):
-            if val == SettlementType.Physical:
-                raise ValueError("Unsupported settlement_type: Physical")
-            return val, _settlement_type_to_upper_name(val)
-        if isinstance(val, str):
-            key = val.strip().lower()
-            if key in {"cash", "cash_last_price"}:
-                return SettlementType.Cash, "CASH"
-            if key in {"settlement_price", "cash_settlement_price"}:
-                return SettlementType.Cash, "SETTLEMENT_PRICE"
-            if key in {"force_close", "forceclose"}:
-                return SettlementType.ForceClose, "FORCE_CLOSE"
-            raise ValueError(f"Unsupported settlement_type: {val}")
-        raise TypeError("settlement_type must be SettlementType or str")
-
     existing_instrument_snapshots = dict(
         getattr(strategy_instance, "_instrument_snapshots", {})
     )
@@ -9113,7 +6315,7 @@ def run_from_checkpoint(
         if isinstance(restored_commission, dict):
             commission_policy = cast(CommissionPolicy, dict(restored_commission))
     commission_rate_value = cast(Optional[float], kwargs.get("commission_rate"))
-    raw_stamp_tax_arg = kwargs.get("stamp_tax_rate", kwargs.get("stamp_tax"))
+    raw_stamp_tax_arg = kwargs.get("stamp_tax_rate")
     stamp_tax_rate_value = cast(Optional[float], raw_stamp_tax_arg)
     if stamp_tax_rate_value is None and not (
         profile_explicit and broker_profile_values.get("stamp_tax_rate") is not None
@@ -9121,7 +6323,7 @@ def run_from_checkpoint(
         stamp_tax_rate_value = cast(
             Optional[float], restored_backtest_config.get("stamp_tax_rate")
         )
-    raw_transfer_fee_arg = kwargs.get("transfer_fee_rate", kwargs.get("transfer_fee"))
+    raw_transfer_fee_arg = kwargs.get("transfer_fee_rate")
     transfer_fee_rate_value = cast(Optional[float], raw_transfer_fee_arg)
     if transfer_fee_rate_value is None and not (
         profile_explicit and broker_profile_values.get("transfer_fee_rate") is not None
@@ -9466,7 +6668,7 @@ def run_from_checkpoint(
             spec = merged_spec
         instrument_specs[sym] = spec
 
-        p_asset_type = _parse_asset_type(spec.identity.asset_type)
+        p_asset_type = _parse_asset_type_enum(spec.identity.asset_type)
         p_multiplier = float(spec.contract.multiplier)
         p_margin_ratio = float(spec.trading.margin_ratio)
         p_tick_size = float(spec.contract.tick_size)

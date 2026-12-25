@@ -52,3 +52,21 @@ jobs:
         run: |
           . .venv/bin/activate
           python -m pytest tests -q -p no:cacheprovider
+
+  cargo-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cargo-test-${{ hashFiles('**/Cargo.lock') }}
+      - name: Run Rust tests
+        run: |
+          PY_LIB_DIR="$(python -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))')"
+          export LD_LIBRARY_PATH="${PY_LIB_DIR}:${LD_LIBRARY_PATH:-}"
+          cargo test --locked -q

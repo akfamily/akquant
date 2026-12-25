@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.35] - 2026-12-25
+
+### Added
+
+- **paper 模式接受 `broker_profile`**：`run_live` 的 paper 会话与回测共用同一套费率解析（显式参数 > 模板 > 默认零成本），模板的滑点、成交量限制与印花税时间表一并生效；`broker_live` 下仍不接受显式费率参数，传 `broker_profile` 不报错但忽略。
+- **`akquant.rules` 导出默认 tick 常量**：`DEFAULT_TICK_SIZE`、`DEFAULT_TICK_SIZE_BY_ASSET` 与 `default_tick_size(asset_type)`，按资产类型给出缺省最小变动价位（FUND 0.001、OPTION 0.0001、其余 0.01）。
+- **`akquant.config.DEFAULT_INITIAL_CASH`**：新增初始资金默认常量（`100000.0`），`StrategyConfig.initial_cash`、`run_backtest`、`run_live` 共用。
+- **CI 增加 Rust 测试 job**：`.github/workflows/tests.yml` 新增 `cargo-test`（ubuntu-latest，Python 3.12，`cargo test --locked -q`）。
+
+### Changed
+
+- **（破坏性）paper 模式默认零成本**：不传费率参数、也不传 `broker_profile` 时，paper 撮合的佣金、印花税、过户费、最低佣金、滑点均为 0、成交量不限制（此前沿用 Rust 市场默认的万三费率），与 `run_backtest` 一致。`PAPER_DEFAULT_*` 常量已删除。`run_live` 仍支持显式传费率参数，且优先级高于 `broker_profile` 模板。
+- **（破坏性）`run_live(cash=...)` 默认值由 1,000,000 改为 100,000**，与 `run_backtest` 统一为 `DEFAULT_INITIAL_CASH`。
+- **默认最小变动价位增加期权 0.0001**：期权缺省 tick 从 0.01 改为 0.0001（Rust `Instrument` 与 Python 规则解析同一口径）；FUND 仍为 0.001，其余为 0.01。`run_backtest` 的缺省 tick 路径统一调用 `rules.market.default_tick_size`。
+- **`ValidationFlags.price_limit` 默认改为 `True`**，与 Rust `ValidationFlags::default` 一致；`InstrumentSpec.from_dict` 未给 `price_limit` 时同样取 `True`。
+- **状态存储加载时校验格式版本**：`state_store` 的 `version` 缺失、类型不对（含 `bool`）或不为当前 `STATE_FORMAT_VERSION` 时启动报错并保留原文件，不再静默按当前格式读取。
+- **中国时区名单统一**：Rust 补 `Asia/Urumqi`，Python `CHINA_MARKET_TIMEZONES` 统一为 6 项（含 `Asia/Chungking`），`run_live` 直接复用该常量。
+- **印花税时间表与默认 tick 单一来源**：`CN_STOCK_STAMP_TAX_SCHEDULE` 只定义在 `akquant.rules.config`（`akquant.config` 重导出，旧导入路径不变）。
+- **订单终态判定统一**：`akquant.gateway.broker_models.is_terminal_order_status` / `TERMINAL_ORDER_STATUSES` 为唯一实现，同时识别 `cancelled` 与 `canceled` 两种拼写；`BrokerStateCache`、`live._payload_utils.is_terminal_status` 与 CTP 适配器改为委托该实现。
+- **资产类型归一化单一实现**：`akquant.execution.asset_type` 的 `normalize_asset_type` / `parse_asset_type_name` 统一承接规则模块、`sessions_config`、`InstrumentConfig` 与回测引擎的资产类型归一化。
+- **`__engine_rule_version__` 升至 `"3.1.0"`**。
+- **回测入口与 `Strategy` 拆分内部模块**：`backtest/engine.py` 的日期型日线改写与 bar 周期解析移至 `backtest/_date_rewrite.py`，涨跌停推导与缺失处理移至 `backtest/_price_limits.py`，资产类型/tick 辅助移至 `backtest/_instrument_helpers.py`；`Strategy` 的 OCO/Bracket 订单组方法移至 `strategy_order_groups.py`。`engine.py` 与 `Strategy` 保留原名并继续导出旧私有符号，外部导入与行为不变。
+- **数据层符号/列名常量收敛**：`schema.py` 新增 `UNKNOWN_SYMBOL` 常量（`normalize.py` 4 处硬编码改用它）；`dataframe_to_bars` 的 symbol 列改为与 `dataframe_to_arrays` 共用 `COLUMN_ALIASES`（`股票代码`/`symbol`/`code`/`ticker` 均可识别）；`ResampledFeedAdapter` 按 `FeedSlice.timezone` 对带时区索引分桶后再转回原时区。
+- **`dataframe_to_bars` 列名解析统一到 `COLUMN_ALIASES`**：OHLCV 与时间列支持中英文别名、大小写不敏感回退（优先级 `column_map` > 规范列名 > 别名）；无时间列但有 `DatetimeIndex` 索引时以索引为时间源，与 `dataframe_to_arrays` 一致。
+- **（破坏性）`BarGenerator` 新增显式 `strategy=` 参数，不再从调用栈推断所属策略**：移除了构造时对 `sys._getframe` 的依赖；策略内构造且回调不是策略方法（如 `lambda`）时，请显式传 `strategy=self` 以沿用引擎的时区、时段表与资产类型（回调是绑定方法时仍自动识别）。
+- **期权参数解析去重**：`run_backtest` 与 `run_from_checkpoint` 中重复的 `option_type` / `option_margin_model` / `settlement_type` 解析闭包合并为 `backtest/engine.py` 的模块级函数，字符串值统一去除首尾空白。
+- **`Strategy` 指标方法与回测配置/规则下发拆分内部模块**：`Strategy` 的声明式指标与增量指标方法（`I()`、预热与增量注册/解析、intrabar 预取等 24 个方法）移至 `strategy_indicators.py`，`engine.py` 的费率/规则解析与下发、策略限额下发、checkpoint 规则应用与日志辅助（18 个函数、2 个常量、4 个类型别名）移至 `backtest/_rule_dispatch.py`；`strategy.py` 与 `engine.py` 保留原签名、文档字符串并继续导出旧私有符号，外部导入与行为不变。`engine.py` 约 8630 行降至约 7280 行，`strategy.py` 约 4748 行降至约 4100 行。
+
+### Removed
+
+- **（破坏性）回测入口不再接受 `stamp_tax` / `transfer_fee` 旧别名**：`run_from_checkpoint`（及 `run_backtest`）传入这两个关键字现报 `TypeError`，请改用 `stamp_tax_rate` / `transfer_fee_rate`（或 `stamp_tax_schedule` / `broker_profile`）。
+- **（破坏性）删除只存不用的 `session_template` 字段**：`InstrumentConfig.session_template`、`TradingRuleSpec.session_template` 与 `TradeState.session_template` 及解析器来源项一并移除。按品种的时段模板请使用回测与实盘共用的 `sessions=` 参数（代码或前缀 → 模板名）。
+- **删除空实现的 `OptionGreekRiskRule`**：Rust 风控管理器里注册但 `check` 直接放行的占位规则已移除；期权 Greeks 限额请用 `pre_trade_checks`（示例 `examples/83_option_greek_limits.py`），与回测、模拟盘、实盘共用同一下单前检查。
+
 ## [0.4.34] - 2026-12-25
 
 ### Added

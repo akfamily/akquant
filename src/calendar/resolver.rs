@@ -83,11 +83,13 @@ const MAX_DAY_STEPS: usize = 8;
 const MAX_SPAN_DAYS: usize = 400;
 
 /// 中国时区：按资产类型取默认时段表；其他时区默认全天连续（用户决定的规则 B）。
+/// 与 Python ``rules.market.CHINA_MARKET_TIMEZONES`` 保持一致。
 const CHINA_TZ_NAMES: &[&str] = &[
     "Asia/Shanghai",
     "Asia/Chongqing",
     "Asia/Chungking",
     "Asia/Harbin",
+    "Asia/Urumqi",
     "PRC",
 ];
 
@@ -1499,6 +1501,8 @@ mod tests {
     #[test]
     fn china_timezone_detection() {
         assert!(is_china_timezone(Some("Asia/Shanghai"), 0));
+        assert!(is_china_timezone(Some("Asia/Urumqi"), 0));
+        assert!(is_china_timezone(Some("Asia/Chungking"), 0));
         assert!(is_china_timezone(Some("PRC"), 0));
         assert!(is_china_timezone(None, 8 * 3600));
         assert!(!is_china_timezone(Some("America/New_York"), 8 * 3600));

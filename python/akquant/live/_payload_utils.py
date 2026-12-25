@@ -6,9 +6,7 @@ Extracted from the live runner for direct unit testing and reuse by the
 
 from typing import Any, Dict
 
-#: 终态状态文本(小写)。与回测侧 ``src/order_ledger.rs`` 的 ``is_terminal``
-#: 保持同一口径——两边都必须含 ``expired``, 否则日内单收盘作废后仍被当活单。
-_TERMINAL_STATUSES = {"filled", "cancelled", "canceled", "rejected", "expired"}
+from ..gateway.broker_models import is_terminal_order_status
 
 
 def payload_field(payload: Any, field: str) -> Any:
@@ -29,8 +27,7 @@ def payload_to_dict(payload: Any) -> Dict[str, Any]:
 
 def is_terminal_status(status: Any) -> bool:
     """Return whether an order status represents a terminal state."""
-    status_text = str(getattr(status, "value", status)).strip().lower()
-    return status_text in _TERMINAL_STATUSES
+    return is_terminal_order_status(status)
 
 
 def normalize_broker_recovery_mode(mode: Any) -> str:

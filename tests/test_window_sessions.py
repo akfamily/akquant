@@ -860,11 +860,12 @@ def test_bar_generator_in_strategy_inherits_engine_sessions() -> None:
         def on_bar(self, bar: Bar) -> None:
             if self.gen is None:
                 self.gen = BarGenerator(self._on_gen, window=30, base_interval_min=1)
-                # 回调不是策略方法时, 按构造处的 self 找到所属策略
+                # 回调不是策略方法时, 显式传 strategy=self 找到所属策略
                 self.lambda_gen = BarGenerator(
                     lambda b: self.lambda_rows.append(row(b)),
                     window=30,
                     base_interval_min=1,
+                    strategy=self,
                 )
             self.gen.update_bar(bar)
             self.lambda_gen.update_bar(bar)

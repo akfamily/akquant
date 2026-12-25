@@ -7,8 +7,10 @@ from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
 from .tables.cn_stock import CNStockPriceLimitTable
 
-#: A 股印花税时间表（与 config.CN_STOCK_STAMP_TAX_SCHEDULE 一致）。
-_CN_STAMP_TAX_SCHEDULE: Tuple[Tuple[str, float], ...] = (
+#: A 股证券交易印花税时间表 ``(生效日, 税率)``, 卖出单边征收。2008-09-19 起
+#: 卖出单边 0.1%, 2023-08-28 起减半为 0.05%。全框架唯一来源,
+#: ``akquant.config.CN_STOCK_STAMP_TAX_SCHEDULE`` 直接重导出它。
+CN_STOCK_STAMP_TAX_SCHEDULE: Tuple[Tuple[str, float], ...] = (
     ("2008-09-19", 0.001),
     ("2023-08-28", 0.0005),
 )
@@ -102,7 +104,7 @@ BUILTIN_BROKER_PROFILES: Dict[str, BrokerProfile] = {
         commission_rate=0.0003,
         stamp_tax_rate=0.0005,
         transfer_fee_rate=0.00001,
-        stamp_tax_schedule=_CN_STAMP_TAX_SCHEDULE,
+        stamp_tax_schedule=CN_STOCK_STAMP_TAX_SCHEDULE,
         min_commission=5.0,
         slippage={"type": "percent", "value": 0.0002},
         volume_limit_pct=0.2,
@@ -113,7 +115,7 @@ BUILTIN_BROKER_PROFILES: Dict[str, BrokerProfile] = {
         commission_rate=0.0002,
         stamp_tax_rate=0.0005,
         transfer_fee_rate=0.000005,
-        stamp_tax_schedule=_CN_STAMP_TAX_SCHEDULE,
+        stamp_tax_schedule=CN_STOCK_STAMP_TAX_SCHEDULE,
         min_commission=3.0,
         slippage={"type": "percent", "value": 0.0001},
         volume_limit_pct=0.25,
@@ -124,7 +126,7 @@ BUILTIN_BROKER_PROFILES: Dict[str, BrokerProfile] = {
         commission_rate=0.0003,
         stamp_tax_rate=0.0005,
         transfer_fee_rate=0.00001,
-        stamp_tax_schedule=_CN_STAMP_TAX_SCHEDULE,
+        stamp_tax_schedule=CN_STOCK_STAMP_TAX_SCHEDULE,
         min_commission=5.0,
         slippage={"type": "percent", "value": 0.001},
         volume_limit_pct=0.1,

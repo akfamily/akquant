@@ -115,6 +115,50 @@ def test_dataframe_to_bars_roundtrip() -> None:
     assert bars[0].timestamp > 1_000_000_000_000_000_000
 
 
+def test_dataframe_to_bars_chinese_columns() -> None:
+    """中文列名(AKShare 风格)与 股票代码 列可用于 dataframe_to_bars."""
+    bars = dataframe_to_bars(_sample_cn())
+    assert len(bars) == 2
+    assert [b.symbol for b in bars] == ["600000", "600000"]
+    assert bars[0].open == 10.0 and bars[1].close == 12.0
+    assert bars[0].volume == 100.0
+    assert bars[0].timestamp == pd.Timestamp("2023-01-03", tz="Asia/Shanghai").value
+
+
+def test_dataframe_to_bars_alias_columns_case_insensitive() -> None:
+    """别名列名(如 vol / Timestamp)与大小写差异可回退解析."""
+    df = _sample_en().rename(columns={"date": "Timestamp", "volume": "Vol"})
+    bars = dataframe_to_bars(df, symbol="X")
+    assert len(bars) == 2
+    assert bars[0].timestamp == pd.Timestamp("2023-01-03", tz="Asia/Shanghai").value
+    assert bars[1].volume == 200.0
+
+
+def test_dataframe_to_bars_datetime_index_as_time_source() -> None:
+    """无时间列但有 DatetimeIndex 时以索引为时间源(与 dataframe_to_arrays 一致)."""
+    df = _sample_en().drop(columns=["date"])
+    df.index = pd.DatetimeIndex(["2023-01-03", "2023-01-04"])
+    bars = dataframe_to_bars(df, symbol="X")
+    assert len(bars) == 2
+    assert bars[0].timestamp == pd.Timestamp("2023-01-03", tz="Asia/Shanghai").value
+    assert bars[1].timestamp == pd.Timestamp("2023-01-04", tz="Asia/Shanghai").value
+
+
+def test_dataframe_to_bars_column_map_overrides_alias() -> None:
+    """显式 column_map 优先于规范列名与别名."""
+    df = _sample_en()
+    df["trade_dt"] = ["2023-02-01", "2023-02-02"]
+    bars = dataframe_to_bars(df, symbol="X", column_map={"trade_dt": "timestamp"})
+    assert bars[0].timestamp == pd.Timestamp("2023-02-01", tz="Asia/Shanghai").value
+
+
+def test_dataframe_to_bars_missing_column_raises() -> None:
+    """缺必需列(且无别名/索引回退)仍抛 ValueError 并列出字段."""
+    df = _sample_en().drop(columns=["volume"])
+    with pytest.raises(ValueError, match="volume"):
+        dataframe_to_bars(df, symbol="X")
+
+
 def test_dataframe_to_bars_seconds_autofix_branch() -> None:
     """秒级时间戳(转 UTC 后 < 1e10)应被 ×1e9 放大, 保留旧 load_bar_from_df 语义.
 

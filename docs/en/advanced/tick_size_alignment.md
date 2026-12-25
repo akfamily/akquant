@@ -32,16 +32,17 @@ different tick. Nothing is changed when the symbol is unregistered or `tick_size
 | Bonds incl. convertible bonds (SSE and SZSE) | 0.001 |
 | SSE/SZSE ETF options | 0.0001 |
 
-Without an explicit `tick_size`, `InstrumentConfig` defaults to `0.001` for `FUND` and `0.01` for everything
-else. Two product presets carry the right tick (explicitly passed fields still win):
+Without an explicit `tick_size`, `InstrumentConfig` defaults to `0.001` for `FUND`, `0.0001` for `OPTION`, and
+`0.01` for everything else. Two product presets carry the right tick (explicitly passed fields still win):
 
 | `asset_type` | Expands to | Tick | Other defaults |
 |---|---|---|---|
 | `"CONVERTIBLE_BOND"` | FUND | 0.001 | lot of 10, T+0 |
 | `"ETF_OPTION"` | OPTION | 0.0001 | multiplier 10000, T+0, China single-leg margin |
 
-Pitfalls: the generic option default of 0.01 is wrong for ETF options — use `"ETF_OPTION"` or pass
-`tick_size=0.0001`. ETFs or convertible bonds configured as `"STOCK"` get 0.01; use `"FUND"` /
+Pitfalls: the option default is 0.0001 (ETF options match it); if a contract's actual tick differs, pass
+`tick_size` explicitly — the `"ETF_OPTION"` preset also sets multiplier 10000 and the margin model.
+ETFs or convertible bonds configured as `"STOCK"` get 0.01; use `"FUND"` /
 `"CONVERTIBLE_BOND"` instead.
 
 ## Convertible bonds

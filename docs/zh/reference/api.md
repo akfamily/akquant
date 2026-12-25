@@ -611,7 +611,6 @@ class InstrumentConfig:
     enforce_tick_size: Any = UNSET
     enforce_lot_size: Any = UNSET
     enforce_price_limit: Any = UNSET
-    session_template: Any = UNSET
     static_attrs: Dict[str, Union[str, int, float, bool]] = field(default_factory=dict)
 
     # 以下由 __post_init__ 填写, 不可传入
@@ -714,7 +713,7 @@ class BrokerProfile:
     lot_size: Optional[int] = None
 ```
 
-内置模板：`cn_stock_standard`、`cn_stock_t1_low_fee`、`cn_stock_sim_high_slippage`（`BUILTIN_BROKER_PROFILES`）。`broker_profile` 不再接受字典（抛 `TypeError`），旧名 `cn_stock_miniqmt` 抛 `ValueError` 并提示改名为 `cn_stock_standard`。`BrokerProfile.lot_size` 当前只在回测/续跑中作为未显式设置 `lot_size` 品种的运行级兜底（来源标 `broker_profile`），实盘解析以 `Instrument.lot_size` 为准，也不会单独下发到撮合层。实盘 paper 撮合的费用/滑点仍由 `run_live(commission_rate=..., slippage=...)` 等参数控制，`broker_profile` 当前只参与实盘品种规格解析与策略侧快照。
+内置模板：`cn_stock_standard`、`cn_stock_t1_low_fee`、`cn_stock_sim_high_slippage`（`BUILTIN_BROKER_PROFILES`）。`broker_profile` 不再接受字典（抛 `TypeError`），旧名 `cn_stock_miniqmt` 抛 `ValueError` 并提示改名为 `cn_stock_standard`。`BrokerProfile.lot_size` 当前只在回测/续跑中作为未显式设置 `lot_size` 品种的运行级兜底（来源标 `broker_profile`），实盘解析以 `Instrument.lot_size` 为准，也不会单独下发到撮合层。实盘 paper 撮合与回测共用同一套解析：显式 `run_live(commission_rate=..., slippage=...)` 等参数优先，其次取 `broker_profile` 模板，都没有时默认零成本。
 
 ### `akquant.CNStockRules`
 
@@ -1626,7 +1625,7 @@ run_live(
 ```
 
 *   **只作用于 `trading_mode="paper"`**：paper 会话由 AKQuant 自己撮合，与回测是同一个撮合器，这六个参数与 `run_backtest` 同名同义，用来让模拟盘与回测按同一口径成交。`broker_live` 由柜台撮合，成交价、成交量与手续费都以柜台回报为准，传了任一参数即抛 `ValueError`。
-*   `commission_rate` / `transfer_fee_rate` / `min_commission`：作用于股票与基金（ETF）；`stamp_tax_rate` 只在股票卖出时收取。不传的项沿用 paper 默认值：佣金万分之三、印花税万分之五、过户费十万分之一、最低佣金 5 元；一个都不传时行为与此前完全一致。期货、期权沿用默认费率；会话里只有期货/期权标的却传了费率参数时抛 `ValueError`，混有股票/基金时告警一次。
+*   `commission_rate` / `transfer_fee_rate` / `min_commission`：作用于股票与基金（ETF）；`stamp_tax_rate` 只在股票卖出时收取。不传任何费率参数、也不传 `broker_profile` 时默认零成本（与 `run_backtest` 一致）；传 `broker_profile` 时取模板的费率、滑点、成交量限制与印花税时间表，显式参数优先于模板，显式 `stamp_tax_rate` 时不查时间表。会话里只有期货/期权标的却传了费率参数时抛 `ValueError`，混有股票/基金时告警一次。
 *   `slippage`：与 `run_backtest(slippage=)` 同格式，`{"type": "percent" | "fixed" | "ticks" | "zero", "value": ...}`，不接受裸数字；`ticks` 按每个标的自己的 `tick_size` 换算。不传则无滑点。
 *   `volume_limit_pct`：单根 bar 最多成交该 bar 成交量的这一比例，截断量按手数取整，未成交部分留到后续 bar；不传或 `0` 表示不限制。行情源的成交量单位要与下单数量一致（AKShare 部分接口的成交量单位是“手”）。
 *   取值须为有限的非负数，非法值在连接网关之前报错。

@@ -12,6 +12,7 @@ from ...broker_models import (
     UnifiedOrderStatus,
     UnifiedPosition,
     UnifiedTrade,
+    is_terminal_order_status,
     validate_execution_semantics,
 )
 from .native import CTPMarketGateway, CTPTraderGateway
@@ -409,12 +410,7 @@ class CTPTraderAdapter:
             )
 
     def _is_terminal_status(self, status: UnifiedOrderStatus) -> bool:
-        return status in (
-            UnifiedOrderStatus.FILLED,
-            UnifiedOrderStatus.CANCELLED,
-            UnifiedOrderStatus.REJECTED,
-            UnifiedOrderStatus.EXPIRED,
-        )
+        return is_terminal_order_status(status)
 
     def _map_native_position_payload(self, payload: Any) -> UnifiedPosition:
         if isinstance(payload, UnifiedPosition):

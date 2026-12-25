@@ -22,7 +22,12 @@ import pandas as pd
 import pyarrow as pa
 
 from .akquant import Bar, from_arrays
-from .schema import COLUMN_ALIASES, DEFAULT_INPUT_TIMEZONE, OHLCV_FIELDS
+from .schema import (
+    COLUMN_ALIASES,
+    DEFAULT_INPUT_TIMEZONE,
+    OHLCV_FIELDS,
+    UNKNOWN_SYMBOL,
+)
 
 _LegacyArrays = Tuple[
     np.ndarray,
@@ -176,7 +181,7 @@ def dataframe_to_arrays(
     elif "symbol" in resolved:
         symbols_list = cast(List[str], df[resolved["symbol"]].astype(str).tolist())
     else:
-        symbol_val = "UNKNOWN"
+        symbol_val = UNKNOWN_SYMBOL
 
     # 4. Extra 数值列透传
     extra: Dict[str, np.ndarray] = {}
@@ -213,46 +218,54 @@ def dataframe_to_bars(
 ) -> List[Bar]:
     """DataFrame -> ``list[Bar]``.
 
-    与旧 ``utils.load_bar_from_df`` 行为等价: 支持 ``column_map`` (DF 列 -> 规范字段),
+    列名解析与 :func:`dataframe_to_arrays` 共用 :data:`~akquant.schema.COLUMN_ALIASES`,
+    优先级为 ``column_map`` (DF 列 -> 规范字段) > 规范列名 (时间列先 ``date`` 后
+    ``timestamp``, 其余为字段名) > 别名 (精确, 再大小写不敏感). 缺时间列但有
+    :class:`~pandas.DatetimeIndex` 索引时以索引为时间源.
     并保留秒级时间戳自动修正 (< 1e10 时 ×1e9).
     """
     if df.empty:
         return []
 
-    required_map = {
-        "date": "timestamp",
-        "open": "open",
-        "high": "high",
-        "low": "low",
-        "close": "close",
-        "volume": "volume",
-    }
-    if column_map:
-        required_map.update(column_map)
-
+    resolved_aliases = resolve_columns(df)
     internal_fields = ["timestamp", "open", "high", "low", "close", "volume"]
+    mapped_fields = {
+        field: col
+        for col, field in (column_map or {}).items()
+        if field in internal_fields
+    }
     field_to_col: Dict[str, str] = {}
-    for col, field in required_map.items():
-        if field in internal_fields:
-            field_to_col[field] = col
-
     missing_fields: List[str] = []
     for field in internal_fields:
-        if field not in field_to_col:
-            if field in df.columns:
-                field_to_col[field] = field
+        if field in mapped_fields:
+            col = mapped_fields[field]
+            if col in df.columns:
+                field_to_col[field] = col
+            else:
+                missing_fields.append(f"{field} (mapped to {col})")
+            continue
+        defaults = ("date", "timestamp") if field == "timestamp" else (field,)
+        for default in defaults:
+            if default in df.columns:
+                field_to_col[field] = default
+                break
+        else:
+            if field in resolved_aliases:
+                field_to_col[field] = resolved_aliases[field]
+            elif field == "timestamp" and isinstance(df.index, pd.DatetimeIndex):
+                field_to_col[field] = "__index__"
             else:
                 missing_fields.append(field)
-        else:
-            if field_to_col[field] not in df.columns:
-                missing_fields.append(f"{field} (mapped to {field_to_col[field]})")
 
     if missing_fields:
         raise ValueError(f"DataFrame missing columns for fields: {missing_fields}")
 
-    timestamps = _timestamps_to_utc_ns(
-        pd.to_datetime(df[field_to_col["timestamp"]], errors="coerce"), tz
-    )
+    if field_to_col["timestamp"] == "__index__":
+        timestamps = _timestamps_to_utc_ns(df.index, tz)
+    else:
+        timestamps = _timestamps_to_utc_ns(
+            pd.to_datetime(df[field_to_col["timestamp"]], errors="coerce"), tz
+        )
 
     opens = df[field_to_col["open"]].fillna(0.0).astype(float).values
     highs = df[field_to_col["high"]].fillna(0.0).astype(float).values
@@ -264,10 +277,13 @@ def dataframe_to_bars(
     symbol_val: Optional[str] = None
     if symbol:
         symbol_val = symbol
-    elif "股票代码" in df.columns:
-        symbols_list = cast(List[str], df["股票代码"].astype(str).tolist())
     else:
-        symbol_val = "UNKNOWN"
+        # 与 dataframe_to_arrays 共用 COLUMN_ALIASES(股票代码/symbol/code/ticker).
+        symbol_column = resolved_aliases.get("symbol")
+        if symbol_column is not None:
+            symbols_list = cast(List[str], df[symbol_column].astype(str).tolist())
+        else:
+            symbol_val = UNKNOWN_SYMBOL
 
     # extra 数值列: 与 ``dataframe_to_arrays`` 同口径, 非 OHLCV 的数值列作为
     # Bar 自定义字段透传 (适配器路径此前会静默丢弃这些列)。
@@ -468,7 +484,7 @@ def normalize(source: Any, symbol: Optional[str] = None) -> pa.Table:
     if syms is not None:
         columns["instrument_id"] = syms
     else:
-        columns["instrument_id"] = [sym or "UNKNOWN"] * len(ts)
+        columns["instrument_id"] = [sym or UNKNOWN_SYMBOL] * len(ts)
     if extra:
         for key, arr in extra.items():
             columns[key] = arr
@@ -533,7 +549,7 @@ def arrow_to_legacy_arrays(table: pa.Table) -> _LegacyArrays:
         ids = [str(x) for x in table.column("instrument_id").to_pylist()]
         unique = set(ids)
         if len(unique) <= 1:
-            symbol_val = next(iter(unique)) if unique else "UNKNOWN"
+            symbol_val = next(iter(unique)) if unique else UNKNOWN_SYMBOL
         else:
             symbols_list = ids
 

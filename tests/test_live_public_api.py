@@ -10,7 +10,7 @@ def test_streaming_indicator_sink_is_public() -> None:
 
 
 def test_engine_rule_version_is_current() -> None:
-    """规则版本为 3.0.0(按品种下发校验开关)."""
+    """规则版本为 3.1.0(默认 tick 期权万分之一、规则常量统一)."""
     import akquant
 
-    assert akquant.__engine_rule_version__ == "3.0.0"
+    assert akquant.__engine_rule_version__ == "3.1.0"

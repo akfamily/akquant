@@ -626,7 +626,6 @@ class InstrumentConfig:
     enforce_tick_size: Any = UNSET
     enforce_lot_size: Any = UNSET
     enforce_price_limit: Any = UNSET
-    session_template: Any = UNSET
     static_attrs: Dict[str, Union[str, int, float, bool]] = field(default_factory=dict)
 
     # Filled by __post_init__, not constructor arguments
@@ -754,7 +753,7 @@ class BrokerProfile:
     lot_size: Optional[int] = None
 ```
 
-Built-in templates: `cn_stock_standard`, `cn_stock_t1_low_fee`, `cn_stock_sim_high_slippage` (`BUILTIN_BROKER_PROFILES`). `broker_profile` no longer accepts dicts (raises `TypeError`); the old name `cn_stock_miniqmt` raises `ValueError` pointing to `cn_stock_standard`. `BrokerProfile.lot_size` currently only serves as the run-level `lot_size` fallback in backtests/resume for instruments without an explicit lot size (source `broker_profile`); live resolution uses `Instrument.lot_size`, and it is not dispatched to matching on its own. Live paper matching fees/slippage are still controlled by `run_live(commission_rate=..., slippage=...)`; `broker_profile` currently participates only in live instrument-spec resolution and the strategy-side snapshot.
+Built-in templates: `cn_stock_standard`, `cn_stock_t1_low_fee`, `cn_stock_sim_high_slippage` (`BUILTIN_BROKER_PROFILES`). `broker_profile` no longer accepts dicts (raises `TypeError`); the old name `cn_stock_miniqmt` raises `ValueError` pointing to `cn_stock_standard`. `BrokerProfile.lot_size` currently only serves as the run-level `lot_size` fallback in backtests/resume for instruments without an explicit lot size (source `broker_profile`); live resolution uses `Instrument.lot_size`, and it is not dispatched to matching on its own. Live paper matching shares the backtest resolution: explicit `run_live(commission_rate=..., slippage=...)` arguments win, then the `broker_profile` template, and zero cost when neither is given.
 
 ### `akquant.CNStockRules`
 
@@ -1510,7 +1509,7 @@ run_live(
 ```
 
 *   **Only for `trading_mode="paper"`**: paper sessions are matched by AKQuant itself, with the same matcher as backtests, and these six parameters have the same names and meaning as in `run_backtest`, so a paper session can fill on the same terms as the backtest. Under `broker_live` the broker does the matching and reports fill price, quantity and fees, so passing any of them raises `ValueError`.
-*   `commission_rate` / `transfer_fee_rate` / `min_commission` apply to stocks and funds (ETFs); `stamp_tax_rate` is charged on stock sells only. Omitted items keep the paper defaults: 0.03% commission, 0.05% stamp tax, 0.001% transfer fee, minimum commission 5; passing none of them keeps the previous behavior exactly. Futures and options keep their default fees; passing fee parameters to a session with only futures/options instruments raises `ValueError`, and a mixed session logs a warning once.
+*   `commission_rate` / `transfer_fee_rate` / `min_commission` apply to stocks and funds (ETFs); `stamp_tax_rate` is charged on stock sells only. Passing no fee parameters and no `broker_profile` means zero cost, matching `run_backtest`; passing `broker_profile` applies the template's fees, slippage, volume limit and stamp-tax schedule, with explicit arguments taking precedence over the template (an explicit `stamp_tax_rate` disables the schedule). Passing fee parameters to a session with only futures/options instruments raises `ValueError`, and a mixed session logs a warning once.
 *   `slippage`: same format as `run_backtest(slippage=)`, `{"type": "percent" | "fixed" | "ticks" | "zero", "value": ...}`; bare numbers are rejected; `ticks` is converted with each instrument's own `tick_size`. Omitted means no slippage.
 *   `volume_limit_pct`: a bar fills at most this fraction of its volume, the capped quantity is rounded down to whole lots and the rest carries over to later bars; omitted or `0` means no limit. The data source's volume unit must match the order quantity unit (some AKShare endpoints report volume in lots).
 *   Values must be finite and non-negative; invalid values raise before any gateway connects.
