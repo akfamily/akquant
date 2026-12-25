@@ -43,7 +43,6 @@ from .indicator_declaration import (
     IndicatorDeclaration,
     PartialBar,
 )
-from .indicator_identity import normalize_freq_label
 from .indicator_recording import IndicatorRecorder
 from .params import ParamModel, ParamSpec, legacy_init_warning_message
 from .sizer import Sizer
@@ -180,6 +179,16 @@ from .strategy_order_groups import (
 )
 from .strategy_position import Position
 from .strategy_preload import replay_preload_history
+from .strategy_recording import (
+    record_indicator as _record_indicator_impl,
+)
+from .strategy_recording import (
+    record_indicator_point as _record_indicator_point_impl,
+)
+from .strategy_recording import (
+    resolve_record_timestamp as _resolve_record_timestamp_impl,
+)
+from .strategy_recording import sink_accepts as _sink_accepts_impl
 from .strategy_replace_history import replace_history as _replace_history_impl
 from .strategy_run_info import EMPTY_RUN_INFO
 from .strategy_runtime_config import (
@@ -2296,16 +2305,8 @@ class Strategy:
 
     def _resolve_record_timestamp(self) -> int:
         """Resolve the current runtime timestamp for indicator recording."""
-        if self.current_bar is not None:
-            return int(self.current_bar.timestamp)
-        if self.current_tick is not None:
-            return int(self.current_tick.timestamp)
-        if self.ctx is not None:
-            current_time = getattr(self.ctx, "current_time", None)
-            if current_time is not None:
-                return int(current_time)
-        raise RuntimeError(
-            "record_indicator requires an active bar/tick or context timestamp"
+        return _resolve_record_timestamp_impl(
+            self,
         )
 
     def record_indicator(
@@ -2345,13 +2346,8 @@ class Strategy:
             成组, 只能经 ``self.I(outputs=("open","high","low","close"),
             render_type="candle")`` 声明
         """
-        if str(render_type or "").strip().lower() == "candle":
-            raise ValueError(
-                "record_indicator 不支持 render_type='candle': K 线形态指标请用 "
-                'self.I(ind, outputs=("open", "high", "low", "close"), '
-                'render_type="candle") 声明, 四个分量会自动成组上报'
-            )
-        self._record_indicator_point(
+        _record_indicator_impl(
+            self,
             name,
             value,
             symbol,
@@ -2399,79 +2395,12 @@ class Strategy:
         ``group``/``role``(1.5 版协议)时不传这两个字段, 并把 candle 降级为
         ``line``: 缺了组名的分量拼不成 K 线, 四条独立的线是最接近的可用表达。
         """
-        recorder = getattr(self, "_indicator_recorder", None)
-        if recorder is None:
-            return
-        # 驱动周期只对认识 freq 的 sink 传: 1.8 及更早协议的第三方 sink 收不到, 其定义
-        # 行的 freq 保持 None(基础周期), 与不带 freq 的手写点同一口径。
-        freq_kw: Dict[str, str] = {}
-        freq_label = normalize_freq_label(freq)
-        if freq_label is not None and self._sink_accepts(recorder, "freq"):
-            freq_kw = {"freq": freq_label}
-        group_role: Dict[str, str] = {}
-        if self._sink_accepts(recorder, "group") and self._sink_accepts(
-            recorder, "role"
-        ):
-            group_role = {"group": group, "role": role}
-        elif str(render_type).strip().lower() == "candle":
-            render_type = "line"
-            # 四个分量共用 label, 降级成四条线后要靠分量键区分
-            display_name = name
-            if not getattr(self, "_warned_sink_no_group_role", False):
-                self._warned_sink_no_group_role = True
-                _live_subscribe_logger.warning(
-                    "IndicatorSink %s 的 record() 不接受 group=/role= 参数"
-                    "(1.5 版协议), render_type='candle' 的分量将以 line 送达该 "
-                    "sink; 请给 record 加上 group/role 参数或 **kwargs",
-                    type(recorder).__name__,
-                )
-        accepts_confirmed = self._sink_accepts(recorder, "confirmed")
-        if not confirmed and not accepts_confirmed:
-            # 旧协议 sink 分不清临时点与确认点, 给它临时点只会在图上留下永不被
-            # 覆盖的脏点; 跳过并告警一次, 确认点照常送达。
-            if not getattr(self, "_warned_sink_no_confirmed", False):
-                self._warned_sink_no_confirmed = True
-                _live_subscribe_logger.warning(
-                    "IndicatorSink %s 的 record() 不接受 confirmed= 参数(1.2 版协议), "
-                    "intrabar 临时点将不会送达该 sink; 请给 record 加上 confirmed "
-                    "参数或 **kwargs",
-                    type(recorder).__name__,
-                )
-            return
-
-        resolved_symbol = self._resolve_symbol(symbol)
-        resolved_timestamp = (
-            self._resolve_record_timestamp()
-            if timestamp is None
-            else int(pd.Timestamp(timestamp).value)
-        )
-        # 点由 bar 触发时带上该 bar 的区间起点, 让 sink 把毫秒时间取整到区间终点;
-        # 显式传入的优先(自动上报用事件自身的 bar), 未显式给 timestamp 时取
-        # 当前 bar 的; tick 驱动的点没有区间, 保持原样。
-        if (
-            interval_start is None
-            and timestamp is None
-            and self.current_bar is not None
-        ):
-            interval_start = getattr(self.current_bar, "interval_start", None)
-        interval_start_kw: Dict[str, int] = {}
-        if interval_start is not None and self._sink_accepts(
-            recorder, "interval_start"
-        ):
-            interval_start_kw = {"interval_start": int(interval_start)}
-        owner_strategy_id = str(
-            getattr(self, "_owner_strategy_id", "_default") or "_default"
-        )
-        # self.draw 据此判断某个附图上有没有曲线(没有时图形无处可画, 要告警)
-        recorded_panes = self.__dict__.setdefault("_recorded_indicator_panes", set())
-        if isinstance(pane, int):
-            recorded_panes.add(pane)
-        recorder.record(
-            name=name,
-            value=value,
-            symbol=resolved_symbol,
-            timestamp=resolved_timestamp,
-            owner_strategy_id=owner_strategy_id,
+        _record_indicator_point_impl(
+            self,
+            name,
+            value,
+            symbol,
+            timestamp=timestamp,
             display_name=display_name,
             pane=pane,
             render_type=render_type,
@@ -2481,17 +2410,12 @@ class Strategy:
             meta=meta,
             reference_lines=reference_lines,
             scale_group=scale_group,
+            freq=freq,
             warmup=warmup,
-            **({"confirmed": confirmed} if accepts_confirmed else {}),
-            # 旧协议 sink 收不到 phase 也无妨: 预热点都是确认值, 照常送达。
-            **(
-                {"phase": self._indicator_phase}
-                if self._sink_accepts(recorder, "phase")
-                else {}
-            ),
-            **group_role,
-            **freq_kw,
-            **interval_start_kw,
+            confirmed=confirmed,
+            group=group,
+            role=role,
+            interval_start=interval_start,
         )
 
     def _sink_accepts(self, recorder: Any, keyword: str) -> bool:
@@ -2502,21 +2426,11 @@ class Strategy:
         但按旧协议签名实现的第三方 sink 仍然合法, 不能因为一个新增关键字让它们
         首次记录就 TypeError。
         """
-        cache: Dict[Tuple[int, str], bool] = self.__dict__.setdefault(
-            "_sink_keyword_support", {}
+        return _sink_accepts_impl(
+            self,
+            recorder,
+            keyword,
         )
-        key = (id(recorder), keyword)
-        if key in cache:
-            return cache[key]
-        try:
-            params = inspect.signature(recorder.record).parameters
-            ok = keyword in params or any(
-                p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
-            )
-        except (TypeError, ValueError):
-            ok = True  # 拿不到签名(C 扩展等)时按新协议对待
-        cache[key] = ok
-        return ok
 
     def get_position(self, symbol: Optional[str] = None) -> float:
         """
