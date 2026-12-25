@@ -105,6 +105,7 @@ from ..window_preload import apply_window_preload
 from . import (
     _config_helpers,
     _date_rewrite,
+    _engine_fee_setup,
     _execution_policy,
     _instrument_helpers,
     _instrument_registration,
@@ -183,6 +184,12 @@ _register_instrument_specs = _instrument_registration._register_instrument_specs
 _instrument_defaults_from_kwargs = (
     _instrument_registration._instrument_defaults_from_kwargs
 )
+
+_select_market_model = _engine_fee_setup._select_market_model
+_apply_stock_fee_policy = _engine_fee_setup._apply_stock_fee_policy
+_apply_slippage_policy = _engine_fee_setup._apply_slippage_policy
+_apply_volume_limit = _engine_fee_setup._apply_volume_limit
+_apply_global_fee_rules = _engine_fee_setup._apply_global_fee_rules
 _handle_price_limit_missing = _price_limits._handle_price_limit_missing
 _symbols_with_limit_columns = _price_limits._symbols_with_limit_columns
 _frame_has_limit_values = _price_limits._frame_has_limit_values
@@ -2414,106 +2421,50 @@ def run_backtest(
         in {"CRYPTO", "FOREX"}
         for ic in routing_instruments
     )
-    market_model_is_china = False
-    if has_simple_only_instruments:
-        if hasattr(engine, "use_simple_market_policy"):
-            cast(Any, engine).use_simple_market_policy(
-                commission_policy["type"], float(commission_policy["value"])
-            )
-        else:
-            engine.use_simple_market(commission_rate)
-    elif futures_rules and has_futures_instruments:
-        if not futures_rules.use_china_futures_market or has_non_futures_instruments:
-            engine.use_china_market()
-        else:
-            engine.use_china_futures_market()
-        market_model_is_china = True
-    elif has_options_instruments:
-        market_model_is_china = _apply_option_market_rules(
-            engine,
-            options_rules=options_rules,
-            has_futures_instruments=has_futures_instruments,
-            commission_policy=commission_policy,
-            logger=logger,
-        )
-    else:
-        engine.use_china_market()
-        market_model_is_china = True
+    market_model_is_china = _select_market_model(
+        engine,
+        commission_policy=commission_policy,
+        futures_rules=futures_rules,
+        options_rules=options_rules,
+        has_simple_only_instruments=has_simple_only_instruments,
+        has_futures_instruments=has_futures_instruments,
+        has_options_instruments=has_options_instruments,
+        has_non_futures_instruments=has_non_futures_instruments,
+        logger=logger,
+    )
 
     # 回测与实盘都按各品种真实交易时段撮合，时段表由 sessions= 决定。
     # 无论使用 SimpleMarket 还是 ChinaMarket，都尝试使用统一佣金策略接口。
-    if hasattr(engine, "set_stock_fee_policy"):
-        cast(Any, engine).set_stock_fee_policy(
-            commission_policy["type"],
-            float(commission_policy["value"]),
-            stamp_tax_rate,
-            transfer_fee_rate,
-            min_commission,
-        )
-    else:
-        engine.set_stock_fee_rules(
-            commission_rate, stamp_tax_rate, transfer_fee_rate, min_commission
-        )
-    if resolved_stamp_tax_schedule:
-        # 须在选定市场与下发固定费率之后: 切换市场会重置股票费率配置
-        cast(Any, engine).set_stock_stamp_tax_schedule(resolved_stamp_tax_schedule)
-
-    # Configure Execution parameters
-    if (
-        normalized_global_slippage["type"] != "zero"
-        and normalized_global_slippage["value"] > 0
-    ):
-        if hasattr(engine, "set_slippage"):
-            engine.set_slippage(
-                normalized_global_slippage["type"],
-                normalized_global_slippage["value"],
-            )
-        else:
-            logger.warning(
-                "Slippage policy %s set but not supported by Engine.",
-                normalized_global_slippage,
-            )
-
-    # 0 表示不限制; 任何解析出来的值都下发, 不能拿默认值当哨兵跳过 (#409)
-    if hasattr(engine, "set_volume_limit"):
-        engine.set_volume_limit(float(volume_limit_pct))
-    else:
-        logger.warning(
-            f"Volume limit {volume_limit_pct} set but not supported by Engine."
-        )
-
-    _apply_fund_fee_rules(
+    _apply_stock_fee_policy(
         engine,
         commission_policy=commission_policy,
+        stamp_tax_rate=stamp_tax_rate,
+        transfer_fee_rate=transfer_fee_rate,
+        min_commission=min_commission,
+        stamp_tax_schedule=resolved_stamp_tax_schedule,
+        logger=logger,
+    )
+
+    # Configure Execution parameters
+    _apply_slippage_policy(engine, normalized_global_slippage, logger)
+
+    # 0 表示不限制; 任何解析出来的值都下发, 不能拿默认值当哨兵跳过 (#409)
+    _apply_volume_limit(engine, volume_limit_pct, logger)
+
+    _apply_global_fee_rules(
+        engine,
+        commission_policy=commission_policy,
+        futures_rules=futures_rules,
+        options_rules=options_rules,
+        market_rules=resolved_market_rules,
+        has_futures_instruments=has_futures_instruments,
+        has_options_instruments=has_options_instruments,
+        market_model_is_china=market_model_is_china,
         transfer_fee_rate=transfer_fee_rate,
         min_commission=min_commission,
         kwargs=kwargs,
-    )
-    if market_model_is_china:
-        _apply_futures_global_fee_policy(
-            engine,
-            futures_rules=futures_rules,
-            has_futures_instruments=has_futures_instruments,
-            commission_policy=commission_policy,
-            logger=logger,
-        )
-
-    if has_options_instruments:
-        # 全局期权费率 + 前缀规则(前缀规则原在下方 sessions 块内, 其间只有期货
-        # 校验/费率/时段设置, 不重置期权费率, 提前到此处等价)。
-        _apply_option_fee_rules(
-            engine,
-            options_rules,
-            logger,
-            log_strategy_id=effective_strategy_id,
-        )
-
-    _apply_futures_rules_config(
-        engine,
-        futures_rules=futures_rules,
-        market_rules=resolved_market_rules,
-        has_futures_instruments=has_futures_instruments,
         logger=logger,
+        log_strategy_id=effective_strategy_id,
     )
 
     # Apply Risk Config
@@ -4154,71 +4105,28 @@ def run_from_checkpoint(
     has_simple_only_instruments = any(
         asset in {"CRYPTO", "FOREX"} for asset in snapshot_asset_types
     )
-    market_model_is_china = False
-    if has_simple_only_instruments:
-        if hasattr(engine, "use_simple_market_policy"):
-            cast(Any, engine).use_simple_market_policy(
-                resolved_commission_policy["type"],
-                float(resolved_commission_policy["value"]),
-            )
-        else:
-            commission = (
-                float(resolved_commission_policy["value"])
-                if resolved_commission_policy["type"] == "percent"
-                else 0.0
-            )
-            engine.use_simple_market(commission)
-    elif resume_futures_rules and has_futures_instruments:
-        if (
-            not resume_futures_rules.use_china_futures_market
-            or has_non_futures_instruments
-        ):
-            engine.use_china_market()
-        else:
-            engine.use_china_futures_market()
-        market_model_is_china = True
-    elif has_options_instruments:
-        market_model_is_china = _apply_option_market_rules(
-            engine,
-            options_rules=resume_options_rules,
-            has_futures_instruments=has_futures_instruments,
-            commission_policy=resolved_commission_policy,
-            logger=logger,
-        )
-    else:
-        # 与 run_backtest 对齐: 股票/基金/期货/期权默认走 ChinaMarket,
-        # 与 T+1 解耦(品种规则由 Instrument.sellable_after_days 执行)。
-        engine.use_china_market()
-        market_model_is_china = True
+    market_model_is_china = _select_market_model(
+        engine,
+        commission_policy=resolved_commission_policy,
+        futures_rules=resume_futures_rules,
+        options_rules=resume_options_rules,
+        has_simple_only_instruments=has_simple_only_instruments,
+        has_futures_instruments=has_futures_instruments,
+        has_options_instruments=has_options_instruments,
+        has_non_futures_instruments=has_non_futures_instruments,
+        logger=logger,
+    )
 
-    # Apply fee rules if engine supports it
-    # (and if not ChinaMarket which has fixed rules?)
-    # ChinaMarket usually has hardcoded rules or defaults,
-    # but set_stock_fee_rules overrides them?
-    # Let's just set it.
-    if hasattr(engine, "set_stock_fee_policy"):
-        cast(Any, engine).set_stock_fee_policy(
-            resolved_commission_policy["type"],
-            float(resolved_commission_policy["value"]),
-            stamp_tax,
-            transfer_fee,
-            min_commission,
-        )
-        logger.info(
-            "Re-configured market fees: commission_policy=%s, stamp=%s",
-            resolved_commission_policy,
-            stamp_tax,
-        )
-    elif hasattr(engine, "set_stock_fee_rules"):
-        commission = (
-            float(resolved_commission_policy["value"])
-            if resolved_commission_policy["type"] == "percent"
-            else 0.0
-        )
-        engine.set_stock_fee_rules(commission, stamp_tax, transfer_fee, min_commission)
-        logger.info(f"Re-configured market fees: comm={commission}, stamp={stamp_tax}")
-    if resolved_stamp_tax_schedule:
-        cast(Any, engine).set_stock_stamp_tax_schedule(resolved_stamp_tax_schedule)
+    _apply_stock_fee_policy(
+        engine,
+        commission_policy=resolved_commission_policy,
+        stamp_tax_rate=stamp_tax,
+        transfer_fee_rate=transfer_fee,
+        min_commission=min_commission,
+        stamp_tax_schedule=resolved_stamp_tax_schedule,
+        logger=logger,
+        log_resume=True,
+    )
     # 零量 bar 的处理同样不在引擎状态里: 本次传入的优先, 否则沿用存档。
     resume_zero_volume_input = kwargs.get("zero_volume_orders")
     if (
@@ -4236,37 +4144,21 @@ def run_from_checkpoint(
     # 股票/基金撮合开关(tick 校验、涨跌停拦截、滑点边界)引擎状态不保留, 续跑须重新
     # 下发；resume_market_rules 已在上方按 显式参数 > config > 存档 > 默认 解析。
     _apply_market_rules_config(engine, resume_market_rules)
-    _apply_fund_fee_rules(
+    _apply_global_fee_rules(
         engine,
         commission_policy=resolved_commission_policy,
+        futures_rules=resume_futures_rules,
+        options_rules=resume_options_rules,
+        market_rules=resume_market_rules,
+        has_futures_instruments=has_futures_instruments,
+        has_options_instruments=has_options_instruments,
+        market_model_is_china=market_model_is_china,
         transfer_fee_rate=transfer_fee,
         min_commission=min_commission,
         kwargs=kwargs,
-    )
-    if market_model_is_china:
-        _apply_futures_global_fee_policy(
-            engine,
-            futures_rules=resume_futures_rules,
-            has_futures_instruments=has_futures_instruments,
-            commission_policy=resolved_commission_policy,
-            logger=logger,
-        )
-
-    _apply_futures_rules_config(
-        engine,
-        futures_rules=resume_futures_rules,
-        market_rules=resume_market_rules,
-        has_futures_instruments=has_futures_instruments,
         logger=logger,
+        log_strategy_id=effective_strategy_id,
     )
-
-    if has_options_instruments:
-        _apply_option_fee_rules(
-            engine,
-            resume_options_rules,
-            logger,
-            log_strategy_id=effective_strategy_id,
-        )
 
     # 按品种费用覆盖/滑点映射: 引擎快照与策略 pickle 都不可靠地携带这些静态配置,
     # 续跑须与 run_backtest 一样重新下发。须在市场选择与全局费率之后; 此处策略实例
@@ -4281,23 +4173,11 @@ def run_from_checkpoint(
     # 2.7 Re-configure Slippage & Volume Limit (issue #282)
     # 引擎状态不保留滑点/量比配置，热启动须与 run_backtest 一样重新应用，
     # 否则二阶段会按原价撮合。解析已在 2.5 之前完成(与 resolver 默认共用)。
-    if (
-        normalized_global_slippage["type"] != "zero"
-        and normalized_global_slippage["value"] > 0
-    ):
-        if hasattr(engine, "set_slippage"):
-            engine.set_slippage(
-                normalized_global_slippage["type"],
-                normalized_global_slippage["value"],
-            )
-        else:
-            logger.warning(
-                "Slippage policy %s set but not supported by Engine.",
-                normalized_global_slippage,
-            )
+    _apply_slippage_policy(engine, normalized_global_slippage, logger)
 
-    if hasattr(engine, "set_volume_limit"):
-        engine.set_volume_limit(warm_start_volume_limit)
+    _apply_volume_limit(
+        engine, warm_start_volume_limit, logger, warn_if_unsupported=False
+    )
 
     restored_initial_market_value = float(restored_cash)
     if hasattr(engine, "get_account_metrics"):
