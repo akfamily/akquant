@@ -80,6 +80,7 @@ from .strategy_framework_hooks import (
 from .strategy_history import get_history as _get_history_impl
 from .strategy_history import get_history_df as _get_history_df_impl
 from .strategy_history import get_history_multi as _get_history_multi_impl
+from .strategy_history import get_history_timestamps as _get_history_timestamps_impl
 from .strategy_history import get_rolling_data as _get_rolling_data_impl
 from .strategy_history import set_history_depth as _set_history_depth_impl
 from .strategy_history import set_rolling_window as _set_rolling_window_impl
@@ -1692,6 +1693,34 @@ class Strategy:
         """
         return _get_history_impl(self, count, symbol, field, freq)
 
+    def get_history_timestamps(
+        self,
+        count: int,
+        symbol: Optional[str] = None,
+        freq: Optional[str] = None,
+    ) -> pd.DatetimeIndex:
+        """
+        获取与历史数值逐行对齐的时间戳.
+
+        ``freq`` / ``symbol`` / ``count`` 与 ``get_history`` 一致, 支持基础 bar、
+        tick 与已订阅的全部窗口周期(``Nmin`` / ``Nh`` / ``1d`` / ``1w`` / ``1mon``)。
+        双流下省略 ``freq`` 按当前行情回调自动定档, 窗口回调内省略 ``freq`` 取当前
+        窗口周期, 盘前阶段沿用同一可见性 cutoff。
+
+        返回策略时区(``self.timezone``)的 ``pandas.DatetimeIndex``, 长度恒为
+        ``count``, 预热不足时左侧补 ``NaT``。时间戳为每根 bar/tick 的标签时刻:
+        窗口取窗口标签, 周/月取该周期最后一个交易日的收盘标签, tick 取逐笔时间;
+        与对应回调里把 ``bar.timestamp`` / ``tick.timestamp`` 转为本地时间一致,
+        不保证是最后一条实际数据的时刻。
+
+        :param count: 获取的数据长度
+        :param symbol: 标的代码 (默认当前 Bar 的 symbol)
+        :param freq: 粒度, ``'tick'`` / ``'bar'`` / 已订阅的窗口周期 / ``None``,
+            语义同 ``get_history``
+        :return: 带策略时区的 ``pandas.DatetimeIndex``
+        """
+        return _get_history_timestamps_impl(self, count, symbol, freq)
+
     def get_history_map(
         self,
         count: int,
@@ -1861,6 +1890,8 @@ class Strategy:
         count: int,
         symbol: Optional[str] = None,
         freq: Optional[str] = None,
+        *,
+        include_timestamp: bool = False,
     ) -> pd.DataFrame:
         """
         获取历史数据 DataFrame (Open, High, Low, Close, Volume).
@@ -1872,12 +1903,19 @@ class Strategy:
             (不静默选一条)。默认取的 OHLCV 五个字段在 ``freq='tick'`` 下必然
             报错(tick 没有 open/high/low), 如需成交价序列请改用
             ``get_history(freq='tick', field='price')`` 或 ``field='close'``。
+        :param include_timestamp: 为 True 时在首列增加 ``timestamp`` 列(策略时区,
+            与 ``get_history_timestamps`` 同值、逐行对齐), 保留默认 ``RangeIndex``;
+            默认 False 时输出与旧版完全一致(五列 OHLCV)。tick 没有 OHLC,
+            显式 ``freq='tick'`` 仍按原规则报错,
+            取 tick 时间戳请用 ``get_history_timestamps``。
         :return: pd.DataFrame
         """
         # 同 get_history_multi: 仅在显式指定时透传 freq, 兼容旧签名覆写。
         call_kwargs: Dict[str, Any] = {"count": count, "symbol": symbol}
         if freq is not None:
             call_kwargs["freq"] = freq
+        if include_timestamp:
+            call_kwargs["include_timestamp"] = True
         return _get_history_df_impl(self, **call_kwargs)
 
     def replace_history(self, data: Any) -> None:

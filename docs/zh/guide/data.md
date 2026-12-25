@@ -263,7 +263,7 @@ result = aq.run_backtest(
 **纯 tick 模式的能力边界：**
 
 *   触发 `on_tick`，**不**触发 `on_bar`。
-*   `get_history` / `get_history_multi` / `get_history_df` / `get_rolling_data` 可用，返回**成交价序列**：tick 有自己独立的一条历史序列（不再与 bar 共用缓冲区），省略 `freq`（纯 tick 场景没有歧义，不要求显式指定）等价于 `freq='tick'` 的默认取数路径，`get_history(count, symbol, "close")` 等价于取最近若干笔成交价。
+*   `get_history` / `get_history_multi` / `get_history_timestamps` / `get_history_df` / `get_rolling_data` 可用，返回**成交价序列**：tick 有自己独立的一条历史序列（不再与 bar 共用缓冲区），省略 `freq`（纯 tick 场景没有歧义，不要求显式指定）等价于 `freq='tick'` 的默认取数路径，`get_history(count, symbol, "close")` 等价于取最近若干笔成交价。`get_history_timestamps(freq='tick')`（或纯 tick 会话省略 `freq`）返回逐笔时间；纯 tick 会话省略 `freq` 时 `get_history_df(..., include_timestamp=True)` 也可附上逐笔时间列。
     该独立序列内部仍按 `open=high=low=close=price` 存储（历史包袱：与 bar 共用同一存储结构），但**只有显式传 `freq='tick'` 时**才会在 Python 层校验 `field`——此时请求 `open`/`high`/`low` 会抛 `ValueError`（tick 没有真正的高低开盘价，可用字段为 `price`/`close`/`volume`）；`get_history_df` / `get_rolling_data` 固定取 OHLCV 五字段，故显式传 `freq='tick'` 调用它们必然报错，纯 tick 场景请省略 `freq` 或改用 `get_history(freq='tick', field='price')`。若该 symbol 同时存在 bar 来源（见下面的 `freq` 聚合，或 [API 参考](../reference/api.md) 中 `get_history` 关于 `freq` 参数的双流说明），省略 `freq` 时按当前所处的回调自动定档（`on_bar` 里取 bar、`on_tick` 里取 tick）；在行情回调之外（如 `on_timer`）则因两条序列并存而报错，要求显式传 `freq='tick'` / `freq='bar'`。
 *   增量指标（`self.I(aq.SMA(20), ...)` 这类有 `update()` 的对象）的**单值模式**可用：`source` 取 `open`/`high`/`low`/`close` 均返回成交价，取 `volume` 返回单笔量；`close_volume` 模式同样可用。
 *   增量指标的 `input_mode` 为 `"hl"` / `"hlc"` / `"ohlc"` 时，tick 的最高/最低价恒等于成交价，ATR、振幅等依赖真实 H/L 的指标在这类数据上只会恒为 0。若该标的**同时**有 bar 来源（混合输入，或配合下面的 `freq` 把 tick 聚合成 bar），这类指标由 bar 驱动正常工作，tick 本身对它们静默跳过；只有当某个标的**全程只有 tick、从未有过任何 bar** 时，AKQuant 才会在会话结束时抛 `StrategyConfigurationError`（`ValueError` 的子类，异常会穿透到 `run_backtest` 的调用方，不会被日志吞掉）——此时才是真正只能拿到恒为 0 的误导结果，故显式报错而非静默给出。
@@ -339,7 +339,8 @@ data_map = {
 
 *   `self.get_history(count, symbol, field)`: 返回 `numpy.ndarray`，是对 Rust 滚动缓冲的一次**安全快照拷贝**（并非零拷贝——底层为可变环形缓冲，返回视图会在下一根 Bar 后失效，故按拷贝返回）。窗口通常很小，拷贝开销可忽略。
 *   `self.get_history_multi(count, symbol, fields)` / `self.get_history_df(count, symbol)`: 一次跨界批量取回多字段，避免逐字段多次调用的边界开销，语义与逐字段 `get_history` 完全一致。
-*   `self.get_history_df(count, symbol)`: 返回 `pd.DataFrame`，方便使用 Pandas 计算。
+*   `self.get_history_timestamps(count, symbol)`: 返回策略时区的 `pd.DatetimeIndex`，与历史数值逐行对齐；支持 bar、tick 和已订阅的全部窗口周期，`freq` 语义同 `get_history`。
+*   `self.get_history_df(count, symbol, include_timestamp=True)`: 默认仍返回 OHLCV 五列 + `RangeIndex`；显式开启后在首列增加 `timestamp` 列，方便在 Pandas 里按时间对齐或展示。
 
 **注意**：`get_history` 获取的是**当前时刻之前**的数据，不包含当前 Bar（为了避免未来函数）。如果需要包含当前 Bar 的数据参与计算，可以手动 append。
 

@@ -7,12 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **历史查询时间戳接口（#549）**：新增 `Strategy.get_history_timestamps(count, symbol=None, freq=None) -> pd.DatetimeIndex`，返回与 `get_history` 数值逐行对齐的策略时区标签时间戳；支持基础 bar、tick 与已订阅的全部窗口周期（`Nmin` / `Nh` / `1d` / `1w` / `1mon`），沿用 `get_history` 的自动定档、自动扩容、`previous_view` 与日边界 cutoff 语义，预热不足时左侧补 `NaT`。`get_history_df` 新增仅关键字参数 `include_timestamp=False`：默认输出（OHLCV 五列 + `RangeIndex`）保持不变，`include_timestamp=True` 时在首列增加策略时区的 `timestamp` 列。新增 `StrategyContext.history_timestamps` 并让 `history` / `history_multi` / `history_timestamps` 共用同一套序列来源、可见性截断与切片逻辑。
+
 ### Changed
 
 - **`engine.py` 辅助函数继续拆分内部模块**：会话/交易日历/续跑配置辅助移至 `backtest/_session_helpers.py`，期权与资产类型解析规范化移至 `backtest/_option_helpers.py`，symbols 归一化与策略参数拆分移至 `backtest/_strategy_args.py`；`engine.py` 保留原名导出，外部导入与行为不变。`engine.py` 约 7280 行降至约 6400 行。
 - **`engine.py` 流运行时、执行语义与分析/结果装配辅助拆分内部模块**：`BacktestStreamEvent`、`PreparedStreamRuntime`、`stream_*` 选项解析与 `_prepare_stream_runtime` 移至 `backtest/_stream_runtime.py`；`ResolvedExecutionPolicy`、运行期 `ExecutionMode` 外观与 `_resolve_execution_policy` 移至 `backtest/_execution_policy.py`；`_attach_result_runtime_metadata`、`_build_resolved_backtest_config`、`_resolve_warm_start_volume_limit`、`_attach_indicator_recorder`、`_attach_notify_emitter` 移至 `backtest/_run_helpers.py`。`engine.py` 保留原名导出，外部导入与行为不变；`engine.py` 约 6400 行降至约 5840 行。
 - **`engine.py` 配置解析、运行期辅助与策略实例构建拆分内部模块**：配置辅助（`_resolve_broker_profile`、`_apply_market_rules_config`、`_apply_futures_rules_config`、`_resolve_market_rules_arg`、`_resolve_zero_volume_orders`、`_reject_removed_run_args` 等）移至 `backtest/_config_helpers.py`，运行期辅助（预热深度、首交易日、`_coerce_analyzer_plugins`、`_resolve_config_spec`、`_clear_pre_trade_checks` 等）移至 `backtest/_runtime_helpers.py`，策略实例构建（`_build_strategy_instance`、`FunctionalStrategy`）移至 `backtest/_strategy_factory.py`。`engine.py` 保留原名导出，外部导入与行为不变；`engine.py` 约 5840 行降至约 5130 行。
 - **`engine.py` 品种规格注册循环抽为回测与续跑共用辅助**：`run_backtest` 与 `run_from_checkpoint` 中近 235 行逐字重复的「预构建 `Instrument` > `InstrumentConfig` > 运行级默认」解析与 `Instrument` 注册循环移至 `backtest/_instrument_registration.py` 的 `_register_instrument_specs`（续跑路径通过 `restored_spec_map` 走 `_apply_checkpoint_spec` 合并，默认值由 `_instrument_defaults_from_kwargs` 从 kwargs 提取）；`engine.py` 约 5130 行降至约 4640 行。
+
+### Fixed
+
+- **历史查询在 `previous_view` 路径下严格按 cutoff 截断尾行**：当 `end_before_ns` 落在缓冲区最新一行之前（走上一视图）且可见行不足请求的 `count` 时，旧实现只计算了可见长度却没有截掉截止时刻及之后的尾行，可能多返回不可见行；抽取共享切片时一并改为只返回 `[start, 可见长度)` 区间，`history` / `history_multi` / `history_timestamps` 均生效。
+- **历史查询不再把未闭合窗口预热误报为未登记标的**：`history` / `history_multi` / `history_timestamps` 的 Rust 解析区分「symbol 无任何历史记录」「请求序列尚未建立」「当前无可见行」；未闭合窗口或无可见行返回空数组，不触发缺失告警，真正无记录的 symbol（包括查询窗口周期）仍告警一次。
+- **全 NaT 时间戳索引固定为纳秒精度**：无记录或未闭合窗口路径返回的 `DatetimeIndex` 与正常路径一致为 `datetime64[ns, 策略时区]`，避免 pandas 3.x 下精度随窗口首次闭合变化导致 `merge_asof` 等操作不兼容。
 
 ## [0.4.35] - 2026-12-25
 
