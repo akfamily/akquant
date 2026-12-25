@@ -209,9 +209,25 @@ def _resample_ohlcv_frame(
     label: LabelKind = "right",
     closed: LabelKind = "right",
     emit_partial: bool = True,
+    timezone: str | None = None,
 ) -> pd.DataFrame:
+    """按 freq 聚合 OHLCV; 带时区的索引按 ``timezone`` 分桶后转回原时区."""
     if frame.empty:
         return cast(pd.DataFrame, frame.copy())
+
+    original_tz = frame.index.tz if isinstance(frame.index, pd.DatetimeIndex) else None
+    if timezone and original_tz is not None:
+        frame = frame.copy()
+        frame.index = cast(pd.DatetimeIndex, frame.index).tz_convert(timezone)
+
+    def _restore_tz(index: Any) -> Any:
+        if (
+            original_tz is not None
+            and isinstance(index, pd.DatetimeIndex)
+            and index.tz is not None
+        ):
+            return index.tz_convert(original_tz)
+        return index
 
     agg_map = dict(_default_agg_mapping())
     if agg:
@@ -244,9 +260,12 @@ def _resample_ohlcv_frame(
             resampled["symbol"] = str(sym)
             chunks.append(resampled)
         if not chunks:
-            return cast(pd.DataFrame, frame.iloc[0:0].copy())
+            empty = frame.iloc[0:0].copy()
+            empty.index = _restore_tz(empty.index)
+            return cast(pd.DataFrame, empty)
         result = pd.concat(chunks, axis=0)
         result = result.sort_index()
+        result.index = _restore_tz(result.index)
         return result
 
     used_agg = {k: v for k, v in agg_map.items() if k in frame.columns}
@@ -263,7 +282,9 @@ def _resample_ohlcv_frame(
     marker_cols = [c for c in ("open", "high", "low", "close") if c in resampled]
     if marker_cols:
         resampled = resampled[resampled[marker_cols].notna().any(axis=1)]
-    return cast(pd.DataFrame, resampled.dropna(how="all"))
+    resampled = resampled.dropna(how="all")
+    resampled.index = _restore_tz(resampled.index)
+    return cast(pd.DataFrame, resampled)
 
 
 def _localize_input_index(
@@ -734,6 +755,7 @@ class ResampledFeedAdapter(BasePandasFeedAdapter):
             label=self.label,
             closed=self.closed,
             emit_partial=self.emit_partial,
+            timezone=request.timezone,
         )
 
 

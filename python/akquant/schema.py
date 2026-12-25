@@ -14,6 +14,10 @@ import pyarrow as pa
 # 此前重复定义于 feed_adapter.DEFAULT_INPUT_TIMEZONE 与 data.py.
 DEFAULT_INPUT_TIMEZONE = "Asia/Shanghai"
 
+# 无 symbol 列/空输入时使用的占位标的代码.
+# 此前在 normalize.py 的 4 处各自硬编码 "UNKNOWN".
+UNKNOWN_SYMBOL = "UNKNOWN"
+
 # 规范字段 -> 输入列名候选(按优先级). 合并自:
 #   utils.df_to_arrays.targets 与 utils.load_bar_from_df.required_map.
 # 解析时先精确匹配, 再大小写不敏感回退(见 normalize.resolve_columns).

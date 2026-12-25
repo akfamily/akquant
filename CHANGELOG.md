@@ -26,10 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **订单终态判定统一**：`akquant.gateway.broker_models.is_terminal_order_status` / `TERMINAL_ORDER_STATUSES` 为唯一实现，同时识别 `cancelled` 与 `canceled` 两种拼写；`BrokerStateCache`、`live._payload_utils.is_terminal_status` 与 CTP 适配器改为委托该实现。
 - **资产类型归一化单一实现**：`akquant.execution.asset_type` 的 `normalize_asset_type` / `parse_asset_type_name` 统一承接规则模块、`sessions_config`、`InstrumentConfig` 与回测引擎的资产类型归一化。
 - **`__engine_rule_version__` 升至 `"3.1.0"`**。
+- **回测入口与 `Strategy` 拆分内部模块**：`backtest/engine.py` 的日期型日线改写与 bar 周期解析移至 `backtest/_date_rewrite.py`，涨跌停推导与缺失处理移至 `backtest/_price_limits.py`，资产类型/tick 辅助移至 `backtest/_instrument_helpers.py`；`Strategy` 的 OCO/Bracket 订单组方法移至 `strategy_order_groups.py`。`engine.py` 与 `Strategy` 保留原名并继续导出旧私有符号，外部导入与行为不变。
+- **数据层符号/列名常量收敛**：`schema.py` 新增 `UNKNOWN_SYMBOL` 常量（`normalize.py` 4 处硬编码改用它）；`dataframe_to_bars` 的 symbol 列改为与 `dataframe_to_arrays` 共用 `COLUMN_ALIASES`（`股票代码`/`symbol`/`code`/`ticker` 均可识别）；`ResampledFeedAdapter` 按 `FeedSlice.timezone` 对带时区索引分桶后再转回原时区。
 
 ### Removed
 
 - **（破坏性）删除只存不用的 `session_template` 字段**：`InstrumentConfig.session_template`、`TradingRuleSpec.session_template` 与 `TradeState.session_template` 及解析器来源项一并移除。按品种的时段模板请使用回测与实盘共用的 `sessions=` 参数（代码或前缀 → 模板名）。
+- **删除空实现的 `OptionGreekRiskRule`**：Rust 风控管理器里注册但 `check` 直接放行的占位规则已移除；期权 Greeks 限额请用 `pre_trade_checks`（示例 `examples/83_option_greek_limits.py`），与回测、模拟盘、实盘共用同一下单前检查。
 
 ## [0.4.34] - 2026-12-25
 

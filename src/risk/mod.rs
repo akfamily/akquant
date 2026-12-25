@@ -2,7 +2,6 @@ pub mod common;
 pub mod config;
 pub mod futures;
 pub mod manager;
-pub mod option;
 pub mod portfolio;
 pub mod rule;
 pub mod stock;

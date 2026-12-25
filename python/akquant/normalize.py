@@ -22,7 +22,12 @@ import pandas as pd
 import pyarrow as pa
 
 from .akquant import Bar, from_arrays
-from .schema import COLUMN_ALIASES, DEFAULT_INPUT_TIMEZONE, OHLCV_FIELDS
+from .schema import (
+    COLUMN_ALIASES,
+    DEFAULT_INPUT_TIMEZONE,
+    OHLCV_FIELDS,
+    UNKNOWN_SYMBOL,
+)
 
 _LegacyArrays = Tuple[
     np.ndarray,
@@ -176,7 +181,7 @@ def dataframe_to_arrays(
     elif "symbol" in resolved:
         symbols_list = cast(List[str], df[resolved["symbol"]].astype(str).tolist())
     else:
-        symbol_val = "UNKNOWN"
+        symbol_val = UNKNOWN_SYMBOL
 
     # 4. Extra 数值列透传
     extra: Dict[str, np.ndarray] = {}
@@ -264,10 +269,13 @@ def dataframe_to_bars(
     symbol_val: Optional[str] = None
     if symbol:
         symbol_val = symbol
-    elif "股票代码" in df.columns:
-        symbols_list = cast(List[str], df["股票代码"].astype(str).tolist())
     else:
-        symbol_val = "UNKNOWN"
+        # 与 dataframe_to_arrays 共用 COLUMN_ALIASES(股票代码/symbol/code/ticker).
+        symbol_column = resolve_columns(df).get("symbol")
+        if symbol_column is not None:
+            symbols_list = cast(List[str], df[symbol_column].astype(str).tolist())
+        else:
+            symbol_val = UNKNOWN_SYMBOL
 
     # extra 数值列: 与 ``dataframe_to_arrays`` 同口径, 非 OHLCV 的数值列作为
     # Bar 自定义字段透传 (适配器路径此前会静默丢弃这些列)。
@@ -468,7 +476,7 @@ def normalize(source: Any, symbol: Optional[str] = None) -> pa.Table:
     if syms is not None:
         columns["instrument_id"] = syms
     else:
-        columns["instrument_id"] = [sym or "UNKNOWN"] * len(ts)
+        columns["instrument_id"] = [sym or UNKNOWN_SYMBOL] * len(ts)
     if extra:
         for key, arr in extra.items():
             columns[key] = arr
@@ -533,7 +541,7 @@ def arrow_to_legacy_arrays(table: pa.Table) -> _LegacyArrays:
         ids = [str(x) for x in table.column("instrument_id").to_pylist()]
         unique = set(ids)
         if len(unique) <= 1:
-            symbol_val = next(iter(unique)) if unique else "UNKNOWN"
+            symbol_val = next(iter(unique)) if unique else UNKNOWN_SYMBOL
         else:
             symbols_list = ids
 

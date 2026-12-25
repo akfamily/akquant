@@ -56,7 +56,6 @@ from .indicator_identity import normalize_freq_label
 from .indicator_recording import IndicatorRecorder, declare_plotted_indicators
 from .log import get_logger as _get_logger
 from .params import ParamModel, ParamSpec, legacy_init_warning_message
-from .pre_trade import exempt_next_order_from_pre_trade_checks
 from .sizer import FixedSize, Sizer
 from .state_store import STATE_SESSION_ATTR
 from .strategy_events import (
@@ -104,6 +103,30 @@ from .strategy_order_events import (
 )
 from .strategy_order_events import (
     flush_terminal_expiry_events as _flush_terminal_expiry_events_impl,
+)
+from .strategy_order_groups import (
+    _detach_oco_order as _detach_oco_order_impl,
+)
+from .strategy_order_groups import (
+    _engine_oco_group_key as _engine_oco_group_key_impl,
+)
+from .strategy_order_groups import (
+    _process_oco_trade as _process_oco_trade_impl,
+)
+from .strategy_order_groups import (
+    _process_order_groups as _process_order_groups_impl,
+)
+from .strategy_order_groups import (
+    _process_pending_bracket as _process_pending_bracket_impl,
+)
+from .strategy_order_groups import (
+    _remove_oco_group as _remove_oco_group_impl,
+)
+from .strategy_order_groups import (
+    place_bracket as _place_bracket_impl,
+)
+from .strategy_order_groups import (
+    place_oco as _place_oco_impl,
 )
 from .strategy_position import Position
 from .strategy_preload import PHASE_RUN, replay_preload_history
@@ -3807,10 +3830,7 @@ class Strategy:
 
     def _engine_oco_group_key(self, group_key: str) -> str:
         """引擎 OCO 组表里的组号: 多策略槽位下加上所属策略, 形如 ``<槽位>:<组号>``."""
-        owner = str(getattr(self, "_owner_strategy_id", "") or "").strip()
-        if not owner or owner == "_default":
-            return group_key
-        return f"{owner}:{group_key}"
+        return _engine_oco_group_key_impl(self, group_key)
 
     def place_oco(
         self,
@@ -3828,55 +3848,7 @@ class Strategy:
                 （传 OrderReceipt 时取 .primary）
             second_order_id: 同上
         """
-        # first_order_id/second_order_id 现可能是 buy()/sell() 返回的 OrderReceipt
-        # （回测拆腿产生多个 id 时）；取其 .primary（首腿 broker_order_id）落地为
-        # 引擎/OCO 簿实际使用的单一订单号字符串。
-        first = str(getattr(first_order_id, "primary", first_order_id)).strip()
-        second = str(getattr(second_order_id, "primary", second_order_id)).strip()
-        if not first or not second:
-            raise ValueError("OCO order ids cannot be empty")
-        if first == second:
-            raise ValueError("OCO order ids must be different")
-
-        with self._order_group_lock:
-            if group_id is None or not str(group_id).strip():
-                self._order_group_seq += 1
-                group_id = f"oco-{self._order_group_seq}"
-            group_key = str(group_id).strip()
-            # 组号 → 组内订单号, 供回测下 cancel_group 按组撤单: 组关系登记在引擎
-            # 里时 Python 侧的 _oco_groups 是空的, 拿组号查不到成员。
-            self._order_group_members[group_key] = (first, second)
-
-            engine = getattr(self, "_engine", None)
-            register_oco = getattr(engine, "register_oco_group", None)
-            if callable(register_oco):
-                # 引擎里所有策略槽位共用一张 OCO 组表, 组号按槽位各自计数(每个槽位
-                # 第一组都叫 oco-1), 用户也可能给两个槽位传同一个组号: 登记时带上
-                # 所属策略, 不同槽位的同名组才是不同的组(不互相覆盖、不误撤对方
-                # 的单、在途量不合并)。单策略(所属为空或 _default)照旧用原组号。
-                # 返回值与 cancel_group 用的仍是原组号。
-                engine_key = self._engine_oco_group_key(group_key)
-                # 引擎在回调返回后才登记: 先让本回调里的持仓投影按一组计算, 否则
-                # 紧接着的 close_position / order_target* 会把两张单各算一次。
-                note_oco = getattr(getattr(self, "ctx", None), "note_oco_group", None)
-                if callable(note_oco):
-                    note_oco(first, second)
-                try:
-                    register_oco(engine_key, first, second)
-                    self._use_engine_oco = True
-                    return group_key
-                except Exception:
-                    self._pending_engine_oco_groups.append((engine_key, first, second))
-                    self._use_engine_oco = True
-                    return group_key
-
-            self._detach_oco_order(first)
-            self._detach_oco_order(second)
-
-            self._oco_groups[group_key] = {first, second}
-            self._oco_order_to_group[first] = group_key
-            self._oco_order_to_group[second] = group_key
-            return group_key
+        return _place_oco_impl(self, first_order_id, second_order_id, group_id)
 
     def place_bracket(
         self,
@@ -3895,159 +3867,33 @@ class Strategy:
 
         先提交进场单，待进场成交后自动挂出止损/止盈，并绑定 OCO。
         """
-        if quantity <= 0:
-            raise ValueError("quantity must be > 0")
-        if stop_trigger_price is None and take_profit_price is None:
-            raise ValueError("stop_trigger_price or take_profit_price must be provided")
-
-        entry_receipt = self.buy(
-            symbol=symbol,
-            quantity=quantity,
-            price=entry_price,
-            time_in_force=time_in_force,
-            tag=entry_tag,
+        return _place_bracket_impl(
+            self,
+            symbol,
+            quantity,
+            entry_price,
+            stop_trigger_price,
+            take_profit_price,
+            time_in_force,
+            entry_tag,
+            stop_tag,
+            take_profit_tag,
         )
-        if not entry_receipt:
-            raise RuntimeError("failed to submit bracket entry order")
-        # self.buy() 现返回 OrderReceipt（回测拆腿产生多个 id 时）；取其
-        # .primary（首腿 broker_order_id）落地为下方引擎登记/挂起字典使用的
-        # 单一订单号字符串，与 trade.order_id（Rust 侧始终为 str）保持可比对。
-        entry_order_id: str = str(getattr(entry_receipt, "primary", entry_receipt))
-
-        # self.buy(入场单) 在锁外提交; 仅 bracket 记账/引擎登记在锁内(与协调器互斥).
-        with self._order_group_lock:
-            engine = getattr(self, "_engine", None)
-            register_bracket = getattr(engine, "register_bracket_plan", None)
-            if callable(register_bracket):
-                try:
-                    register_bracket(
-                        entry_order_id,
-                        stop_trigger_price,
-                        take_profit_price,
-                        time_in_force,
-                        stop_tag,
-                        take_profit_tag,
-                    )
-                    self._use_engine_bracket = True
-                    return entry_order_id
-                except Exception:
-                    self._pending_engine_bracket_plans.append(
-                        (
-                            entry_order_id,
-                            stop_trigger_price,
-                            take_profit_price,
-                            time_in_force,
-                            stop_tag,
-                            take_profit_tag,
-                        )
-                    )
-                    self._use_engine_bracket = True
-                    return entry_order_id
-
-            self._pending_brackets[entry_order_id] = {
-                "symbol": symbol,
-                "quantity": float(quantity),
-                "stop_trigger_price": stop_trigger_price,
-                "take_profit_price": take_profit_price,
-                "time_in_force": time_in_force,
-                "stop_tag": stop_tag,
-                "take_profit_tag": take_profit_tag,
-            }
-            return entry_order_id
 
     def _process_order_groups(self, trade: Any) -> None:
-        with self._order_group_lock:
-            self._process_pending_bracket(trade)
-            self._process_oco_trade(trade)
+        _process_order_groups_impl(self, trade)
 
     def _process_pending_bracket(self, trade: Any) -> None:
-        if self._use_engine_bracket:
-            return
-        order_id = str(getattr(trade, "order_id", "") or "")
-        if not order_id:
-            return
-
-        bracket = self._pending_brackets.pop(order_id, None)
-        if bracket is None:
-            return
-
-        trade_symbol = getattr(trade, "symbol", None)
-        symbol = str(trade_symbol) if trade_symbol else str(bracket["symbol"])
-
-        trade_qty = getattr(trade, "quantity", None)
-        if trade_qty is None:
-            quantity = float(bracket["quantity"])
-        else:
-            quantity = float(trade_qty)
-
-        stop_order_id = ""
-        take_order_id = ""
-        stop_trigger_price = bracket["stop_trigger_price"]
-        take_profit_price = bracket["take_profit_price"]
-        time_in_force = cast(Optional[TimeInForce], bracket["time_in_force"])
-
-        # 止损止盈子单由框架代为提交, 不经过下单前检查(与引擎生成子单的回测一致);
-        # 进场单在 place_bracket 里已经检查过。
-        if stop_trigger_price is not None:
-            # self.sell() 现返回 OrderReceipt；取其 .primary 落地为下方 place_oco
-            # 使用的单一订单号字符串（与 place_bracket 的规整方式一致）。
-            with exempt_next_order_from_pre_trade_checks():
-                stop_receipt = self.sell(
-                    symbol=symbol,
-                    quantity=quantity,
-                    trigger_price=float(stop_trigger_price),
-                    time_in_force=time_in_force,
-                    tag=cast(Optional[str], bracket["stop_tag"]),
-                )
-            stop_order_id = str(getattr(stop_receipt, "primary", stop_receipt))
-
-        if take_profit_price is not None:
-            with exempt_next_order_from_pre_trade_checks():
-                take_receipt = self.sell(
-                    symbol=symbol,
-                    quantity=quantity,
-                    price=float(take_profit_price),
-                    time_in_force=time_in_force,
-                    tag=cast(Optional[str], bracket["take_profit_tag"]),
-                )
-            take_order_id = str(getattr(take_receipt, "primary", take_receipt))
-
-        if stop_order_id and take_order_id:
-            self.place_oco(stop_order_id, take_order_id)
+        _process_pending_bracket_impl(self, trade)
 
     def _process_oco_trade(self, trade: Any) -> None:
-        if self._use_engine_oco:
-            return
-        order_id = str(getattr(trade, "order_id", "") or "")
-        if not order_id:
-            return
-
-        group_id = self._oco_order_to_group.get(order_id)
-        if not group_id:
-            return
-
-        group_orders = self._oco_groups.get(group_id, set())
-        peer_orders = [oid for oid in group_orders if oid != order_id]
-        for peer_order_id in peer_orders:
-            self.cancel_order(peer_order_id)
-
-        self._remove_oco_group(group_id)
+        _process_oco_trade_impl(self, trade)
 
     def _detach_oco_order(self, order_id: str) -> None:
-        old_group = self._oco_order_to_group.get(order_id)
-        if not old_group:
-            return
-        group_orders = self._oco_groups.get(old_group)
-        if group_orders is not None:
-            group_orders.discard(order_id)
-            if len(group_orders) <= 1:
-                self._remove_oco_group(old_group)
-        self._oco_order_to_group.pop(order_id, None)
+        _detach_oco_order_impl(self, order_id)
 
     def _remove_oco_group(self, group_id: str) -> None:
-        group_orders = self._oco_groups.pop(group_id, set())
-        for oid in group_orders:
-            self._oco_order_to_group.pop(oid, None)
+        _remove_oco_group_impl(self, group_id)
 
     def buy(
         self,
