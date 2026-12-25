@@ -110,11 +110,12 @@ class MyStrategy(Strategy):
 [`src/model/instrument.rs`](https://github.com/akfamily/akquant/blob/main/src/model/instrument.rs)）：
 
 - `AssetType.Fund` → `0.001`
-- 其余（`Stock` / `Futures` / `Option` / ...） → `0.01`
+- `AssetType.Option` → `0.0001`
+- 其余（`Stock` / `Futures` / ...） → `0.01`
 
 **这不是"猜"出来的兼容行为，而是设计意图**：A 股股票统一 0.01，基金/债券统一
-0.001，这两条规则是确定的，缺省值就该按它们分流，而不是像 Lean 那样在元数据缺失
-时统一回退到一个粗粒度的值。
+0.001，ETF 期权统一 0.0001，这几条规则是确定的，缺省值就该按它们分流，而不是像
+Lean 那样在元数据缺失时统一回退到一个粗粒度的值。
 
 `InstrumentConfig` 还提供两个品种预设，展开后自带正确的 tick（显式传入的字段仍然优先）：
 
@@ -125,8 +126,9 @@ class MyStrategy(Strategy):
 
 需要你自己注意的坑：
 
-- **期权的通用缺省 tick 是 0.01**，而沪深 ETF 期权实际是 0.0001。请用
-  `asset_type="ETF_OPTION"`，或显式传 `tick_size=0.0001`。
+- **缺省 tick 已按品种分流**：股票 0.01、基金/可转债 0.001、期权 0.0001。若某份
+  期权合约的实际 tick 不是 0.0001，请显式传 `tick_size`；`asset_type="ETF_OPTION"`
+  预设另外带乘数 10000 与保证金模型。
 - **如果 ETF 或可转债被配成 `asset_type="STOCK"`**，缺省 tick 会变成 0.01，与它们
   实际的 0.001 规则不符。ETF 请用 `"FUND"`，可转债请用 `"CONVERTIBLE_BOND"`，否则
   会出现合法委托被误拒，或者（手工价格恰好是 0.01 的整数倍时）悄悄跳过了本该更细的

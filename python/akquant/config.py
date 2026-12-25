@@ -15,6 +15,10 @@ from typing import (
     cast,
 )
 
+from .execution.asset_type import parse_asset_type_name
+from .rules.config import (
+    CN_STOCK_STAMP_TAX_SCHEDULE as CN_STOCK_STAMP_TAX_SCHEDULE,
+)
 from .rules.market import normalize_board, validate_default_sellable_after_days
 from .rules.models import UNSET
 from .rules.presets import resolve_product_preset
@@ -248,7 +252,6 @@ class InstrumentConfig:
     enforce_tick_size: Any = UNSET
     enforce_lot_size: Any = UNSET
     enforce_price_limit: Any = UNSET
-    session_template: Any = UNSET
     static_attrs: Dict[str, Union[str, int, float, bool]] = field(default_factory=dict)
     # 构造期识别到的品种预设名(ETF_OPTION / CONVERTIBLE_BOND), 没用预设时为 None
     product_preset: Optional[str] = field(default=None, init=False)
@@ -262,15 +265,10 @@ class InstrumentConfig:
         elif self.asset_type is None:
             self.asset_type = UNSET
         elif self.asset_type is not UNSET:
-            asset_raw = (
-                self.asset_type.value
-                if isinstance(self.asset_type, Enum)
-                else self.asset_type
+            asset_name = parse_asset_type_name(self.asset_type)
+            self.asset_type = (
+                "FUTURES" if asset_name == "futures" else asset_name.upper()
             )
-            asset_name = str(asset_raw).strip().upper()
-            if asset_name not in {"STOCK", "FUTURES", "FUND", "OPTION"}:
-                raise ValueError(f"Unsupported asset_type: {self.asset_type}")
-            self.asset_type = asset_name
         if self.option_type is not None:
             option_raw = (
                 self.option_type.value
@@ -359,12 +357,6 @@ class InstrumentConfig:
             flag = getattr(self, flag_name)
             if flag is not UNSET and flag is not None and not isinstance(flag, bool):
                 raise ValueError(f"{flag_name} must be bool or UNSET, got {flag!r}")
-        if self.session_template is not UNSET and self.session_template is not None:
-            if (
-                not isinstance(self.session_template, str)
-                or not self.session_template.strip()
-            ):
-                raise ValueError("session_template must be a non-empty string or UNSET")
 
 
 _ConfigT = TypeVar("_ConfigT", bound=type)
@@ -396,13 +388,11 @@ def _reject_removed_fields(
     return decorator
 
 
-#: A 股证券交易印花税时间表 ``(生效日, 税率)``, 卖出单边征收。2008-09-19 起改为
-#: 卖出单边 0.1%, 2023-08-28 起减半为 0.05%。更早的年份为买卖双边征收且税率多次
-#: 调整, 引擎只在卖出时收印花税, 未收录; 早于第一项的成交按第一项的税率计。
-CN_STOCK_STAMP_TAX_SCHEDULE: Tuple[Tuple[str, float], ...] = (
-    ("2008-09-19", 0.001),
-    ("2023-08-28", 0.0005),
-)
+#: 回测与实盘(paper) 共用的缺省初始资金。
+DEFAULT_INITIAL_CASH = 100000.0
+
+#: A 股证券交易印花税时间表 ``(生效日, 税率)``, 卖出单边征收。定义在
+#: ``akquant.rules.config.CN_STOCK_STAMP_TAX_SCHEDULE``, 这里重导出保持旧导入路径。
 
 
 @dataclass
@@ -547,7 +537,7 @@ class StrategyConfig:
     """
 
     # Capital Management
-    initial_cash: float = 100000.0
+    initial_cash: float = DEFAULT_INITIAL_CASH
 
     # Fees & Commission (Default / Fallback)
     commission_rate: float = 0.0  # Commission rate (e.g. 0.0003 for 0.03%)

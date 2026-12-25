@@ -52,11 +52,11 @@ class RuleScope(str, Enum):
 
 @dataclass(frozen=True)
 class ValidationFlags:
-    """各类校验开关."""
+    """各类校验开关(默认全开, 与 Rust ``ValidationFlags::default`` 一致)."""
 
     tick_size: bool = True
     lot_size: bool = True
-    price_limit: bool = False
+    price_limit: bool = True
 
 
 @dataclass(frozen=True)
@@ -92,7 +92,6 @@ class TradingRuleSpec:
     sellable_after_days: int
     price_limit_pct: Optional[float]
     margin_ratio: float
-    session_template: Optional[str]
     short_selling: bool
     validation: ValidationFlags
 
@@ -130,7 +129,6 @@ class TradeState:
     limit_up: Optional[float] = None
     limit_down: Optional[float] = None
     margin_ratio: Optional[float] = None
-    session_template: Optional[str] = None
 
     def __post_init__(self) -> None:
         """校验涨跌幅比例非负且非布尔值."""
@@ -270,12 +268,11 @@ class InstrumentSpec:
                 sellable_after_days=int(trading["sellable_after_days"]),
                 price_limit_pct=_optional_float(trading.get("price_limit_pct")),
                 margin_ratio=float(trading.get("margin_ratio", 1.0)),
-                session_template=trading.get("session_template"),
                 short_selling=bool(trading.get("short_selling", False)),
                 validation=ValidationFlags(
                     tick_size=bool(validation.get("tick_size", True)),
                     lot_size=bool(validation.get("lot_size", True)),
-                    price_limit=bool(validation.get("price_limit", False)),
+                    price_limit=bool(validation.get("price_limit", True)),
                 ),
             ),
             cost=CostSpec(

@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any, Dict, List, Literal, Optional, Tuple, Union
+from typing import Any, Dict, List, Literal, Optional, Tuple, Union, cast
 
 import pandas as pd
 
-from .akquant import AssetType
+from .execution.asset_type import (
+    parse_asset_type_name as _parse_asset_type_name_impl,
+)
 
 #: 自定义时段段：``(start, end, session)`` 或 ``(start, end, session, anchor)``。
 CustomSegment = Union[Tuple[str, str, str], Tuple[str, str, str, str]]
@@ -103,24 +105,4 @@ def normalize_trading_calendar(value: Any) -> Optional[List[dt.date]]:
 
 def parse_asset_type_name(value: Any) -> AssetTypeName:
     """把 ``AssetType`` 或字符串解析为资产类型名；不支持的类型报 ValueError."""
-    if isinstance(value, AssetType):
-        if value == AssetType.Futures:
-            return "futures"
-        if value == AssetType.Stock:
-            return "stock"
-        if value == AssetType.Fund:
-            return "fund"
-        if value == AssetType.Option:
-            return "option"
-        raise ValueError(f"Unsupported asset_type: {value}")
-    if isinstance(value, str):
-        v_lower = value.lower()
-        if v_lower in {"future", "futures"}:
-            return "futures"
-        if v_lower == "stock":
-            return "stock"
-        if v_lower == "fund":
-            return "fund"
-        if v_lower == "option":
-            return "option"
-    raise ValueError(f"Unsupported asset_type: {value}")
+    return cast(AssetTypeName, _parse_asset_type_name_impl(value))

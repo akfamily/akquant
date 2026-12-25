@@ -25,6 +25,7 @@ import pandas as pd
 
 from ..akquant import Bar, Instrument, StopFlag
 from ..backtest import BacktestStreamEvent
+from ..config import DEFAULT_INITIAL_CASH
 from ..indicator_recording import IndicatorSink
 from ..indicator_script import Indicator, merge_indicators_into_slots
 from ..pre_trade import PreTradeCheck
@@ -41,7 +42,7 @@ def run_live(
     ] = None,
     instruments: Optional[List[Instrument]] = None,
     *,
-    cash: float = 1_000_000.0,
+    cash: float = DEFAULT_INITIAL_CASH,
     show_progress: bool = False,
     duration: Optional[str] = None,
     strategy_source: Optional[Union[str, bytes]] = None,
@@ -127,7 +128,7 @@ def run_live(
 
     :param strategy_cls: Strategy class/instance, or function-style on_bar callback.
     :param instruments: Instruments to trade.
-    :param cash: Initial cash (default 1,000,000).
+    :param cash: Initial cash (default 100,000, same as backtest).
     :param show_progress: Whether to show a progress bar.
     :param duration: Optional run duration (e.g. ``"1m"``, ``"30s"``).
     :param broker: Broker supplying **both** market data and trading, e.g.
@@ -340,16 +341,18 @@ def run_live(
     :param transfer_fee_rate: paper 撮合的过户费率，作用于股票与基金。
     :param min_commission: paper 撮合的最低佣金，作用于股票与基金。
 
-                           四个费率参数与 ``run_backtest`` 同名同义。不传的项沿用
-                           paper 默认值（佣金万分之三、印花税万分之五、过户费
-                           十万分之一、最低佣金 5 元）；期货/期权沿用默认费率，
-                           会话里只有期货/期权标的却传了费率参数时抛 ``ValueError``
+                           四个费率参数与 ``run_backtest`` 同名同义。默认零成本
+                           （与回测一致）；传了 ``broker_profile`` 时未显式传的项
+                           取模板值；期货/期权沿用默认费率，会话里只有期货/期权
+                           标的却传了费率参数时抛 ``ValueError``
     :param slippage: paper 撮合的滑点，与 ``run_backtest`` 同格式：
                      ``{"type": "percent"|"fixed"|"ticks"|"zero", "value": ...}``；
-                     ``ticks`` 要求所有标的 ``tick_size`` 相同。不传则无滑点
+                     ``ticks`` 按各标的自己的 ``tick_size`` 换算；不传时取
+                     ``broker_profile`` 模板的滑点，仍未设置则无滑点
     :param volume_limit_pct: paper 撮合的成交量限制：单根 bar 最多成交该 bar
                              成交量的这一比例，截断量按手数取整，与
-                             ``run_backtest`` 同义；不传或 0 表示不限制。
+                             ``run_backtest`` 同义；不传时取 ``broker_profile``
+                             模板的值，仍未设置或 0 表示不限制。
 
                              以上六个参数只作用于 ``trading_mode="paper"``（由
                              akquant 撮合）；``broker_live`` 由柜台撮合，传了任一
@@ -407,7 +410,11 @@ def run_live(
                              数量规则、交易日状态与期权元数据；``Instrument`` 上
                              显式设置的字段优先。传其他类型抛 ``TypeError``。
     :param broker_profile: 可选的券商成本/执行模板，``BrokerProfile`` 对象或内置
-                             模板名；未知名称抛 ``ValueError``。
+                             模板名；未知名称抛 ``ValueError``。与 ``run_backtest``
+                             同义：模板给出费率、印花税时间表、滑点、成交量限制与
+                             手数默认值，显式参数优先于模板；实盘下模板的费率与
+                             执行成本只作用于 paper 会话，``broker_live`` 由柜台
+                             撮合、仍用模板解析标的数量规则
     :param stop_flag: 可编程停止标志（``akquant.StopFlag``）。任意线程调用它的
                       ``set()`` 后，会话在主循环的下一次管线步进时按正常路径结束
                       （行情停摆时最多等一个等待超时，约 1 秒）：flush 尾部窗口、

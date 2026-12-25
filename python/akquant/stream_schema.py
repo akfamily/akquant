@@ -139,4 +139,17 @@ History:
   Backward compatible: consumers built for 1.13 ignore the unknown type.
 """
 
+from typing import Any, Optional
+
 STREAM_SCHEMA_VERSION = "1.14"
+
+
+def normalize_stream_symbol(value: Any) -> Optional[str]:
+    """把流事件里的标的归一成 ``str``, 未知或空值返回 ``None``.
+
+    三个流桥(指标/交易/用户消息)共用同一口径: ``None``、空串与引擎占位符
+    ``"_unknown"`` 视为无标的, 其余按 ``str(value)`` 原样返回。
+    """
+    if value in (None, "", "_unknown"):
+        return None
+    return str(value)

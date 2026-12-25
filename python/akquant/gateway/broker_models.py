@@ -21,6 +21,26 @@ class UnifiedOrderStatus(str, Enum):
     EXPIRED = "Expired"
 
 
+#: 订单终态文本(小写), 与回测侧 ``src/order_ledger.rs::is_terminal`` 同一口径。
+#: 同时收录 ``cancelled`` 与 ``canceled`` 两种拼写(不同柜台/中间件回报不同)。
+TERMINAL_ORDER_STATUSES = frozenset(
+    {"filled", "cancelled", "canceled", "rejected", "expired"}
+)
+
+
+def status_text(status: Any) -> str:
+    """把订单状态归一为小写短名(取枚举 name, 否则取 value/文本, 去掉类前缀)."""
+    raw = getattr(status, "name", None)
+    if raw is None:
+        raw = getattr(status, "value", status)
+    return str(raw).strip().lower().rsplit(".", 1)[-1]
+
+
+def is_terminal_order_status(status: Any) -> bool:
+    """订单状态是否终态(成交完/撤单/拒单/过期)."""
+    return status_text(status) in TERMINAL_ORDER_STATUSES
+
+
 class UnifiedErrorType(str, Enum):
     """Canonical error category used by broker adapters."""
 

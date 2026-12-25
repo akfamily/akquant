@@ -144,7 +144,7 @@ AKQuant 内置的指标（如 `SMA`, `EMA`）已经支持 Pickle 序列化。如
 10. **续跑开始时 `get_order` 查不到存档前的在途单**：`on_resume` / `on_start` 里用 `get_order` 查存档时仍在途的订单返回 `None`（同一时刻 `get_open_orders()` 也返回空列表），从第一根 bar 起恢复可查。不要把这里的 `None` 当成“单已经没了”而重复下单。
 11. **`state_provider` 不随存档序列化**：`MarketRulesConfig.state_provider` 是可调用对象，`policy_dict()` / checkpoint 只保存策略字段（`state_provider_strict` 等），不保存函数本身。若第一阶段用了 `state_provider`（如当日涨跌停比例、可卖数量提供器），续跑时必须重新传入 `market_rules=MarketRulesConfig(state_provider=...)`（或 `config.market_rules`）；不传时续跑按 `state_provider=None` 解析，依赖它的动态 `TradeState` 会缺失。
 12. **自定义 `price_limit_table` 不随存档序列化**：`MarketRulesConfig.price_limit_table` 同样只保存在内存里，checkpoint 的 `policy_dict()` 只记录 `price_limit_table_version`（默认表有版本号），不保存自定义表对象，重建时固定使用默认 `CNStockPriceLimitTable`。使用自定义涨跌停规则表时，续跑需重新传入 `market_rules=MarketRulesConfig(price_limit_table=...)`；不传时按默认表解析。
-13. **实盘 paper 费用仍由 `run_live` 参数控制**：`BrokerProfile` 在实盘中主要用于品种规格解析与策略侧快照，`run_live(..., trading_mode="paper")` 的模拟撮合费率/滑点仍由 `run_live(commission_rate=..., slippage=...)` 等参数决定，不会从 `broker_profile` 自动带入撮合层。
+13. **实盘 paper 费用由显式参数与 `broker_profile` 决定**：`run_live(..., trading_mode="paper")` 的模拟撮合与回测共用同一套解析，显式 `run_live(commission_rate=..., slippage=...)` 优先于 `broker_profile` 模板，都没有时默认零成本；`broker_profile` 同时参与品种规格解析与策略侧快照。
 14. **`BrokerProfile.lot_size` 当前只做回测兜底**：`BrokerProfile.lot_size` 只在回测/续跑中作为未显式设置 `lot_size` 品种的运行级兜底（来源标 `broker_profile`），不会单独下发到撮合层；实盘解析以 `Instrument.lot_size` 为准。
 
 ## 5. 完整示例

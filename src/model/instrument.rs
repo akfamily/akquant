@@ -283,11 +283,13 @@ impl Instrument {
             .map(extract_decimal)
             .transpose()?
             .unwrap_or(Decimal::ONE);
-        // 缺省最小变动价位按资产类型分流: 基金/债券(含可转债)是 0.001，股票是
-        // 0.01。一律用 0.01 会让 ETF 的合法委托被 tick 校验误拒——QuantConnect
-        // Lean 正因"元数据查不到就默认 0.01"出过止损单被取整到入场价之上的事故。
+        // 缺省最小变动价位按资产类型分流(与 Python ``rules.market.default_tick_size``
+        // 保持一致): 期权 0.0001、基金/债券(含可转债) 0.001、其余 0.01。一律用 0.01
+        // 会让 ETF 的合法委托被 tick 校验误拒——QuantConnect Lean 正因"元数据查不到
+        // 就默认 0.01"出过止损单被取整到入场价之上的事故。
         let default_tick = match asset_type {
             AssetType::Fund => Decimal::new(1, 3),
+            AssetType::Option => Decimal::new(1, 4),
             _ => Decimal::new(1, 2),
         };
         let tick_val = tick_size
@@ -921,18 +923,58 @@ mod tests {
         assert_eq!(stock.multiplier(), Decimal::ONE);
         assert_eq!(stock.margin_ratio(), Decimal::ONE);
         assert_eq!(stock.lot_size(), Decimal::ONE);
+        assert_eq!(stock.tick_size(), Decimal::new(1, 2));
         assert_eq!(stock.sellable_after_days(), 0);
         assert_eq!(stock.get_sellable_after_days(), None);
         assert!(!stock.get_sellable_after_days_explicit());
 
+        let fund = new_default(AssetType::Fund);
+        assert_eq!(fund.tick_size(), Decimal::new(1, 3));
+
         let futures = new_default(AssetType::Futures);
         assert_eq!(futures.lot_size(), Decimal::ONE);
+        assert_eq!(futures.tick_size(), Decimal::new(1, 2));
         assert!(futures.explicit_min_quantity().is_none());
         assert_eq!(futures.get_sellable_after_days(), Some(0));
         assert!(futures.get_sellable_after_days_explicit());
 
         let forex = new_default(AssetType::Forex);
         assert_eq!(forex.margin_ratio(), Decimal::new(1, 2));
+    }
+
+    #[test]
+    fn test_new_option_default_tick_is_one_ten_thousandth() {
+        pyo3::Python::initialize();
+        let inst = pyo3::Python::attach(|py| {
+            let strike_price = pyo3::types::PyFloat::new(py, 100.0);
+            Instrument::new(
+                "OPT".to_string(),
+                AssetType::Option,
+                None,
+                None,
+                None,
+                Some(OptionType::Call),
+                Some(strike_price.as_any()),
+                None,
+                None,
+                Some("UNDERLYING".to_string()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+        })
+        .expect("instrument should build");
+        assert_eq!(inst.tick_size(), Decimal::new(1, 4));
     }
 
     #[test]

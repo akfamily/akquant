@@ -18,7 +18,7 @@ import json
 from typing import Any, Optional
 
 from .backtest import BacktestStreamEvent
-from .stream_schema import STREAM_SCHEMA_VERSION
+from .stream_schema import STREAM_SCHEMA_VERSION, normalize_stream_symbol
 
 _USER_EVENT_TYPE = "user_event"
 
@@ -29,13 +29,6 @@ def _to_int(value: Any, default: int = 0) -> int:
         return int(str(value))
     except (TypeError, ValueError):
         return default
-
-
-def _normalize_symbol(value: Any) -> Optional[str]:
-    """Normalize unknown or empty symbols into None."""
-    if value in (None, "", "_unknown"):
-        return None
-    return str(value)
 
 
 def _json_loads_or_text(value: Any) -> Any:
@@ -95,7 +88,7 @@ def to_user_message(event: BacktestStreamEvent) -> Optional[dict[str, Any]]:
         "run_id": str(event.get("run_id", "")),
         "seq": _to_int(event.get("seq", 0)),
         "ts": ts,
-        "symbol": _normalize_symbol(event.get("symbol")),
+        "symbol": normalize_stream_symbol(event.get("symbol")),
         "level": str(event.get("level", "info")),
         "schema_version": STREAM_SCHEMA_VERSION,
         "message": {

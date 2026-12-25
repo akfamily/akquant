@@ -8,6 +8,7 @@ from .config import BrokerProfile, MarketRulesConfig, resolve_broker_profile
 from .market import (
     MARKET_SOURCE_TIMEZONE_FALLBACK,
     T1_SUPPORTED_ASSET_TYPES,
+    default_tick_size,
     infer_asset_type,
     infer_exchange,
     market_default_sellable_after_days,
@@ -246,7 +247,6 @@ def resolve_instrument_spec(
     enforce_tick_size: Any = UNSET,
     enforce_lot_size: Any = UNSET,
     enforce_price_limit: Any = UNSET,
-    session_template: Any = UNSET,
     option_margin_model: Any = UNSET,
     option_type: Any = UNSET,
     strike_price: Any = UNSET,
@@ -352,7 +352,7 @@ def resolve_instrument_spec(
                     break
 
     template_used = False
-    default_tick = 0.001 if asset == "FUND" else 0.01
+    default_tick = default_tick_size(asset)
     resolved_tick, tick_kind = _resolve_contract_field(
         tick_size,
         preset_value=preset_values.get("tick_size"),
@@ -640,12 +640,6 @@ def resolve_instrument_spec(
         market_rules=market_rules,
         explicit_source=contract_source,
     )
-    if session_template is not UNSET and session_template is not None:
-        resolved_session: Optional[str] = str(session_template)
-        sources["session_template"] = contract_source
-    else:
-        resolved_session = None
-        sources["session_template"] = RuleSource.NONE.value
 
     if template_used and futures_template is not None:
         rule_ids["contract"] = (
@@ -701,7 +695,6 @@ def resolve_instrument_spec(
             sellable_after_days=days,
             price_limit_pct=pct,
             margin_ratio=resolved_margin,
-            session_template=resolved_session,
             short_selling=False,
             validation=validation,
         ),
@@ -749,7 +742,6 @@ _INSTRUMENT_CONFIG_FIELDS = (
     "enforce_tick_size",
     "enforce_lot_size",
     "enforce_price_limit",
-    "session_template",
 )
 _OPTION_CONFIG_FIELDS = (
     "option_type",

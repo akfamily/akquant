@@ -278,7 +278,7 @@ Notes:
 | `volume_limit_pct` | Volume limit ratio |
 | `lot_size` | Shares per lot |
 
-A template carries cost and execution defaults only, not market rules; explicit arguments take precedence over template values. Build a custom template with `BrokerProfile(name="my_broker", commission_rate=0.0002, ...)`. `BrokerProfile.lot_size` is currently used only as the run-level fallback for instruments without an explicit `lot_size` in backtest/resume (source recorded as `broker_profile`); live resolution does not use it (live `Instrument.lot_size` is authoritative), and it is not dispatched to matching on its own. Live paper matching fees/slippage are still controlled by `run_live(commission_rate=..., slippage=...)`; `broker_profile` currently only participates in live instrument-spec resolution and strategy-side snapshots.
+A template carries cost and execution defaults only, not market rules; explicit arguments take precedence over template values. Build a custom template with `BrokerProfile(name="my_broker", commission_rate=0.0002, ...)`. `BrokerProfile.lot_size` is currently used only as the run-level fallback for instruments without an explicit `lot_size` in backtest/resume (source recorded as `broker_profile`); live resolution does not use it (live `Instrument.lot_size` is authoritative), and it is not dispatched to matching on its own. Live paper matching shares the backtest resolution: explicit `run_live(commission_rate=..., slippage=...)` arguments win, then the `broker_profile` template, and zero cost when neither is given; `broker_profile` also participates in live instrument-spec resolution and strategy-side snapshots.
 
 ### 12.3 Common Combination
 

@@ -279,7 +279,7 @@ result = run_backtest(
 | `volume_limit_pct` | 成交量限制比例 |
 | `lot_size` | 每手数量 |
 
-模板只提供成本与执行默认值，不携带交易制度规则；显式参数优先于模板值。自定义模板可直接构造 `BrokerProfile(name="my_broker", commission_rate=0.0002, ...)` 传入。`BrokerProfile.lot_size` 目前只在回测/续跑中作为未显式设置 `lot_size` 品种的运行级兜底（解析来源标 `broker_profile`）；实盘解析不使用该字段（以 `Instrument.lot_size` 为准），也不会单独下发到撮合层。实盘 paper 撮合的费用/滑点仍由 `run_live(commission_rate=..., slippage=...)` 等参数控制，`broker_profile` 当前只参与实盘品种规格解析与策略侧快照。
+模板只提供成本与执行默认值，不携带交易制度规则；显式参数优先于模板值。自定义模板可直接构造 `BrokerProfile(name="my_broker", commission_rate=0.0002, ...)` 传入。`BrokerProfile.lot_size` 目前只在回测/续跑中作为未显式设置 `lot_size` 品种的运行级兜底（解析来源标 `broker_profile`）；实盘解析不使用该字段（以 `Instrument.lot_size` 为准），也不会单独下发到撮合层。实盘 paper 撮合与回测共用同一套解析：显式 `run_live(commission_rate=..., slippage=...)` 等参数优先，其次取 `broker_profile` 模板，都没有时默认零成本；`broker_profile` 同时参与实盘品种规格解析与策略侧快照。
 
 ### 12.3 常用组合
 

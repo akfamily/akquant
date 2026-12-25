@@ -2,10 +2,26 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Optional, Tuple
 
+from ..execution.asset_type import normalize_asset_type as _normalize_asset_type
+
 T1_SUPPORTED_ASSET_TYPES = frozenset({"STOCK", "FUND"})
+#: 中国市场时区(IANA 名与别名), 与 Rust ``CHINA_TZ_NAMES`` 保持一致。
 CHINA_MARKET_TIMEZONES = frozenset(
-    {"Asia/Shanghai", "Asia/Chongqing", "Asia/Harbin", "Asia/Urumqi", "PRC"}
+    {
+        "Asia/Shanghai",
+        "Asia/Chongqing",
+        "Asia/Chungking",
+        "Asia/Harbin",
+        "Asia/Urumqi",
+        "PRC",
+    }
 )
+#: 缺省最小变动价位: 按规范化资产类型覆盖, 未列出的用 ``0.01``。
+DEFAULT_TICK_SIZE = 0.01
+DEFAULT_TICK_SIZE_BY_ASSET: Mapping[str, float] = {
+    "FUND": 0.001,
+    "OPTION": 0.0001,
+}
 VALID_MARKETS = frozenset({"CN", "HK", "US", "OTHER"})
 SYMBOL_SUFFIX_MARKETS: Mapping[str, str] = {
     ".SH": "CN",
@@ -25,24 +41,24 @@ BOARD_SOURCE_NONE = "none"
 
 
 def normalize_asset_type(value: Any) -> str:
-    """规范化资产类型，未知值回退为 STOCK."""
-    if value is None:
-        return "STOCK"
-    if isinstance(value, str):
-        text = value.strip().upper()
-    else:
-        name = getattr(value, "name", None)
-        raw = name if isinstance(name, str) else getattr(value, "value", value)
-        text = str(raw).strip().upper()
-    if "." in text:
-        text = text.rsplit(".", 1)[-1]
-    if text in {"FUTURE", "FUTURES"}:
+    """规范化资产类型为 CANONICAL 大写名，未知值回退为 STOCK."""
+    name = _normalize_asset_type(value)
+    if name == "future":
         return "FUTURES"
-    if text == "FUND":
+    if name == "fund":
         return "FUND"
-    if text == "OPTION":
+    if name == "option":
         return "OPTION"
+    if name == "stock":
+        return "STOCK"
     return "STOCK"
+
+
+def default_tick_size(asset_type: Any) -> float:
+    """按规范化资产类型返回缺省最小变动价位(单一来源)."""
+    return DEFAULT_TICK_SIZE_BY_ASSET.get(
+        normalize_asset_type(asset_type), DEFAULT_TICK_SIZE
+    )
 
 
 def normalize_market(value: Any) -> Optional[str]:

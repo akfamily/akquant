@@ -32,6 +32,21 @@ def test_futures_default_tick_unchanged() -> None:
     assert Instrument("IF2601", AssetType.Futures).tick_size == pytest.approx(0.01)
 
 
+def test_option_default_tick_is_one_ten_thousandth() -> None:
+    """期权缺省 0.0001(Rust 与 Python 规则解析同一口径)."""
+    inst = Instrument(
+        "10000001.SH",
+        AssetType.Option,
+        underlying_symbol="510050.SH",
+    )
+    assert inst.tick_size == pytest.approx(0.0001)
+    from akquant.rules import default_tick_size
+
+    assert default_tick_size("OPTION") == pytest.approx(0.0001)
+    assert default_tick_size("FUND") == pytest.approx(0.001)
+    assert default_tick_size("STOCK") == pytest.approx(0.01)
+
+
 def _fund_feed() -> pd.DataFrame:
     return pd.DataFrame(
         {

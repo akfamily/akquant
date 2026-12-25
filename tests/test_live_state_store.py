@@ -224,6 +224,26 @@ def test_missing_variables_in_the_file_keep_their_initial_values(
     assert strategy.seen[0] == (7, 0, "idle")
 
 
+@pytest.mark.parametrize("bad_version", [2, "1", None, True])
+def test_unsupported_state_version_is_rejected(
+    tmp_path: Path, bad_version: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """存储格式版本不匹配(或缺失)时会话起不来, 文件原样保留."""
+    path = tmp_path / "state.json"
+    payload: Dict[str, Any] = {
+        "slots": {"_default": {"strategy": "_Counter", "variables": {"bars": 7}}},
+    }
+    if bad_version is not None:
+        payload["version"] = bad_version
+    JsonFileStateStore(path).save(payload)
+    before = path.read_text(encoding="utf-8")
+    with caplog.at_level(logging.CRITICAL):
+        strategy = _run(_Counter(), state_store=path)
+    assert _aborted_with(caplog, "格式版本")
+    assert strategy.seen == []
+    assert path.read_text(encoding="utf-8") == before
+
+
 def test_state_saved_by_another_strategy_class_is_not_restored(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

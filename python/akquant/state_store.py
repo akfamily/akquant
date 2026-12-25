@@ -246,6 +246,14 @@ class LiveStateSession:
                 )
             self._loaded = dict(loaded) if loaded is not None else None
             self._load_attempted = True
+            if self._loaded is not None:
+                version = self._loaded.get("version")
+                if isinstance(version, bool) or version != STATE_FORMAT_VERSION:
+                    raise ValueError(
+                        f"状态存储 {self.store!r} 的格式版本为 {version!r}，当前只支持 "
+                        f"version={STATE_FORMAT_VERSION}；请用生成该存储的版本继续，"
+                        "或移走它后再启动"
+                    )
             if self._loaded is None:
                 logger.info("状态存储 %r 里还没有内容, 从初始状态开始", self.store)
         slots = (self._loaded or {}).get("slots", {})

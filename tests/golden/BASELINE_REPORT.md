@@ -147,3 +147,17 @@ runner 不支持只刷新元数据，因此整体重生成后核对：`equity_cu
 ### 回退验证
 
 不下发时间表（全程 0.05%）：runner 报 `total_commission`（21.582112 → 21.077213）与 08-25 那笔卖单的 `commission`（6.019896 → 5.514997）差异。恢复后 `pytest tests/golden/test_golden.py` `3 passed`。
+
+## 2026-12-25: `__engine_rule_version__` 3.0.0 → 3.1.0（规则常量统一与默认值校正）
+
+规则 3.1.0 把散落的交易规则常量与默认值收回到单一来源，四项变更均不触及 golden 场景：回测默认零成本、显式传费率的口径未变；场景中的期权显式传 `tick_size=0.0001`（`option_basic`），或为期货（`futures_margin` / `futures_night_weekend`）；`run_live` 的 `cash` 默认值（1,000,000 → 100,000）与 paper 默认零成本只影响实盘入口，golden 只跑 `run_backtest`；`ValidationFlags.price_limit` 的 Python 默认改为 `True`（对齐 Rust），`cn_multi_board_price_limit` 显式配了 `MarketRulesConfig`，其余场景无涨跌停价传入。
+
+逐项说明：
+
+- 默认 tick 按资产类型分流：FUND 0.001、OPTION 0.0001、其余 0.01（Rust `Instrument::new` 与 Python 规则解析同一口径）。golden 里没有依赖缺省 tick 的期权场景。
+- `run_live` 默认 `cash` 统一为 `DEFAULT_INITIAL_CASH = 100000`（原 1,000,000），与 `run_backtest` 共用同一常量。
+- paper 模式默认费率改为 0（不再回落到 Rust `ChinaMarket` 的万三），`resolve_paper_execution_params` 接受 `broker_profile`，与回测共用费率解析；删除了 `PAPER_DEFAULT_*` 常量。
+- 印花税时间表只保留 `akquant.rules.config.CN_STOCK_STAMP_TAX_SCHEDULE` 一份（`akquant.config` 重导出）；中国时区名单 Rust 补 `Asia/Urumqi`，Python 统一为 6 项。
+- `state_store.restore` 校验 `version`；CI 增加 Linux `cargo test` job。
+
+复跑 `pytest tests/golden/test_golden.py` 仍 `3 passed`（主套件、流式一致性、simulate_ticks 不变量），未重新生成基线（`metrics.json` 中 `engine_rule_version` 保持生成时的版本）。

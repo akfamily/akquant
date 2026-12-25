@@ -45,6 +45,7 @@ from ..akquant import (
 )
 from ..analyzer_plugin import AnalyzerManager, AnalyzerPlugin
 from ..config import (
+    DEFAULT_INITIAL_CASH,
     BacktestConfig,
     RiskConfig,
     StrategyConfig,
@@ -77,7 +78,7 @@ from ..rules import (
     find_rule_table,
     resolve_broker_profile,
 )
-from ..rules.market import resolve_board, resolve_market
+from ..rules.market import default_tick_size, resolve_board, resolve_market
 from ..rules.models import UNSET, InstrumentSpec, RuleSource, ValidationFlags
 from ..rules.presets import expand_product_preset
 from ..rules.resolver import InstrumentRuleResolver
@@ -2785,7 +2786,6 @@ def _apply_checkpoint_spec(
             ("sellable_after_days", trading_updates, cp_trading, "sellable_after_days"),
             ("price_limit_pct", trading_updates, cp_trading, "price_limit_pct"),
             ("margin_ratio", trading_updates, cp_trading, "margin_ratio"),
-            ("session_template", trading_updates, cp_trading, "session_template"),
             ("commission_rate", cost_updates, cp_cost, "commission_rate"),
             ("min_commission", cost_updates, cp_cost, "min_commission"),
             ("stamp_tax_rate", cost_updates, cp_cost, "stamp_tax_rate"),
@@ -2802,8 +2802,6 @@ def _apply_checkpoint_spec(
             ):
                 continue
             cp_value = getattr(cp_obj, attr)
-            if field_name == "session_template" and cp_value is None:
-                continue
             updates[attr] = cp_value
             sources[field_name] = _restored_checkpoint_source(
                 field_name, checkpoint_spec.sources.get(field_name)
@@ -4066,6 +4064,20 @@ def _normalize_strategy_commission_map(
 
 _parse_asset_type_name = parse_asset_type_name
 
+_ASSET_TYPE_ENUMS = {
+    "stock": AssetType.Stock,
+    "futures": AssetType.Futures,
+    "fund": AssetType.Fund,
+    "option": AssetType.Option,
+}
+
+
+def _parse_asset_type_enum(value: Any) -> AssetType:
+    """把字符串或 ``AssetType`` 解析成枚举；无法识别时报 ValueError."""
+    if isinstance(value, AssetType):
+        return value
+    return _ASSET_TYPE_ENUMS[parse_asset_type_name(value)]
+
 
 def _normalize_expiry_date_yyyymmdd(value: Any) -> Optional[int]:
     if value is None:
@@ -4117,13 +4129,14 @@ def _asset_type_to_upper_name(
 def _default_tick_size_for_asset_type(value: Any) -> float:
     """按资产类型给出缺省最小变动价位.
 
-    基金/ETF/可转债(FUND)是 0.001, 其余(含类型未知/无法解析时)是 0.01——
-    与 Rust 侧 ``Instrument`` 的缺省规则保持一致(深交所交易规则 3.3.13 条)。
+    直接委托 ``rules.market.default_tick_size``:
+    基金/ETF/可转债(FUND)是 0.001, 期权(OPTION)是 0.0001, 其余(含类型未知)是 0.01——
+    与 Rust 侧 ``Instrument`` 的缺省规则保持同一来源(深交所交易规则 3.3.13 条)。
     这里对无法解析的输入做兜底而不抛错, 因为调用方(尤其是 prebuilt 兜底路径)
     可能传入形态不规范的值, 那种情况下退回股票缺省 0.01 比让快照构建整体失败更安全。
     """
     try:
-        return 0.001 if _parse_asset_type_name(value) == "fund" else 0.01
+        return default_tick_size(value)
     except (ValueError, TypeError):
         return 0.01
 
@@ -4837,6 +4850,246 @@ def _resolve_config_spec(
         return resolver.resolve_config(conf, trading_date=trading_date, **overrides)
 
 
+def _apply_strategy_risk_limits_to_engine(
+    engine: Any,
+    *,
+    configured_slot_ids: Sequence[str],
+    strategy_priority: Optional[Dict[str, int]],
+    strategy_risk_budget: Optional[Dict[str, float]],
+    portfolio_risk_budget: Optional[float],
+    risk_budget_mode: str,
+    risk_budget_reset_daily: bool,
+    strategy_max_order_value: Optional[Dict[str, float]],
+    strategy_max_order_size: Optional[Dict[str, float]],
+    strategy_max_position_size: Optional[Dict[str, float]],
+    strategy_max_daily_loss: Optional[Dict[str, float]],
+    strategy_max_drawdown: Optional[Dict[str, float]],
+    strategy_reduce_only_after_risk: Optional[Dict[str, bool]],
+    strategy_risk_cooldown_bars: Optional[Dict[str, int]],
+) -> None:
+    """把策略级优先级、风险预算与限额下发到引擎 (回测与续跑共用)."""
+    if strategy_priority and hasattr(engine, "set_strategy_priorities"):
+        normalized_strategy_priority: Dict[str, int] = {}
+        for strategy_key, raw_priority in strategy_priority.items():
+            strategy_key_str = str(strategy_key).strip()
+            if not strategy_key_str:
+                raise ValueError("strategy_priority contains empty strategy id")
+            priority_value = int(raw_priority)
+            normalized_strategy_priority[strategy_key_str] = priority_value
+        unknown_keys = sorted(
+            set(normalized_strategy_priority.keys()).difference(
+                set(configured_slot_ids)
+            )
+        )
+        if unknown_keys:
+            raise ValueError(
+                "strategy_priority contains unknown strategy id(s): "
+                + ",".join(unknown_keys)
+            )
+        cast(Any, engine).set_strategy_priorities(normalized_strategy_priority)
+    if strategy_risk_budget and hasattr(engine, "set_strategy_risk_budget_limits"):
+        normalized_strategy_risk_budget: Dict[str, float] = {}
+        for strategy_key, raw_budget in strategy_risk_budget.items():
+            strategy_key_str = str(strategy_key).strip()
+            if not strategy_key_str:
+                raise ValueError("strategy_risk_budget contains empty strategy id")
+            budget_value = float(raw_budget)
+            if not pd.notna(budget_value) or budget_value < 0.0:
+                raise ValueError(
+                    f"strategy_risk_budget for {strategy_key_str} must be >= 0"
+                )
+            normalized_strategy_risk_budget[strategy_key_str] = budget_value
+        unknown_keys = sorted(
+            set(normalized_strategy_risk_budget.keys()).difference(
+                set(configured_slot_ids)
+            )
+        )
+        if unknown_keys:
+            raise ValueError(
+                "strategy_risk_budget contains unknown strategy id(s): "
+                + ",".join(unknown_keys)
+            )
+        cast(Any, engine).set_strategy_risk_budget_limits(
+            normalized_strategy_risk_budget
+        )
+    if hasattr(engine, "set_portfolio_risk_budget_limit"):
+        cast(Any, engine).set_portfolio_risk_budget_limit(portfolio_risk_budget)
+    if hasattr(engine, "set_risk_budget_mode"):
+        cast(Any, engine).set_risk_budget_mode(risk_budget_mode)
+    if hasattr(engine, "set_risk_budget_reset_daily"):
+        cast(Any, engine).set_risk_budget_reset_daily(risk_budget_reset_daily)
+    if strategy_max_order_value and hasattr(
+        engine, "set_strategy_max_order_value_limits"
+    ):
+        normalized_limits: Dict[str, float] = {}
+        for strategy_key, raw_limit in strategy_max_order_value.items():
+            strategy_key_str = str(strategy_key).strip()
+            if not strategy_key_str:
+                raise ValueError("strategy_max_order_value contains empty strategy id")
+            limit_value = float(raw_limit)
+            if not pd.notna(limit_value) or limit_value < 0.0:
+                raise ValueError(
+                    f"strategy_max_order_value for {strategy_key_str} must be >= 0"
+                )
+            normalized_limits[strategy_key_str] = limit_value
+        unknown_keys = sorted(
+            set(normalized_limits.keys()).difference(set(configured_slot_ids))
+        )
+        if unknown_keys:
+            raise ValueError(
+                "strategy_max_order_value contains unknown strategy id(s): "
+                + ",".join(unknown_keys)
+            )
+        cast(Any, engine).set_strategy_max_order_value_limits(normalized_limits)
+    if strategy_max_order_size and hasattr(
+        engine, "set_strategy_max_order_size_limits"
+    ):
+        normalized_limits_by_size: Dict[str, float] = {}
+        for strategy_key, raw_limit in strategy_max_order_size.items():
+            strategy_key_str = str(strategy_key).strip()
+            if not strategy_key_str:
+                raise ValueError("strategy_max_order_size contains empty strategy id")
+            limit_value = float(raw_limit)
+            if not pd.notna(limit_value) or limit_value < 0.0:
+                raise ValueError(
+                    f"strategy_max_order_size for {strategy_key_str} must be >= 0"
+                )
+            normalized_limits_by_size[strategy_key_str] = limit_value
+        unknown_keys = sorted(
+            set(normalized_limits_by_size.keys()).difference(set(configured_slot_ids))
+        )
+        if unknown_keys:
+            raise ValueError(
+                "strategy_max_order_size contains unknown strategy id(s): "
+                + ",".join(unknown_keys)
+            )
+        cast(Any, engine).set_strategy_max_order_size_limits(normalized_limits_by_size)
+    if strategy_max_position_size and hasattr(
+        engine, "set_strategy_max_position_size_limits"
+    ):
+        normalized_position_limits: Dict[str, float] = {}
+        for strategy_key, raw_limit in strategy_max_position_size.items():
+            strategy_key_str = str(strategy_key).strip()
+            if not strategy_key_str:
+                raise ValueError(
+                    "strategy_max_position_size contains empty strategy id"
+                )
+            limit_value = float(raw_limit)
+            if not pd.notna(limit_value) or limit_value < 0.0:
+                raise ValueError(
+                    f"strategy_max_position_size for {strategy_key_str} must be >= 0"
+                )
+            normalized_position_limits[strategy_key_str] = limit_value
+        unknown_keys = sorted(
+            set(normalized_position_limits.keys()).difference(set(configured_slot_ids))
+        )
+        if unknown_keys:
+            raise ValueError(
+                "strategy_max_position_size contains unknown strategy id(s): "
+                + ",".join(unknown_keys)
+            )
+        cast(Any, engine).set_strategy_max_position_size_limits(
+            normalized_position_limits
+        )
+    if strategy_max_daily_loss and hasattr(
+        engine, "set_strategy_max_daily_loss_limits"
+    ):
+        normalized_daily_loss_limits: Dict[str, float] = {}
+        for strategy_key, raw_limit in strategy_max_daily_loss.items():
+            strategy_key_str = str(strategy_key).strip()
+            if not strategy_key_str:
+                raise ValueError("strategy_max_daily_loss contains empty strategy id")
+            limit_value = float(raw_limit)
+            if not pd.notna(limit_value) or limit_value < 0.0:
+                raise ValueError(
+                    f"strategy_max_daily_loss for {strategy_key_str} must be >= 0"
+                )
+            normalized_daily_loss_limits[strategy_key_str] = limit_value
+        unknown_keys = sorted(
+            set(normalized_daily_loss_limits.keys()).difference(
+                set(configured_slot_ids)
+            )
+        )
+        if unknown_keys:
+            raise ValueError(
+                "strategy_max_daily_loss contains unknown strategy id(s): "
+                + ",".join(unknown_keys)
+            )
+        cast(Any, engine).set_strategy_max_daily_loss_limits(
+            normalized_daily_loss_limits
+        )
+    if strategy_max_drawdown and hasattr(engine, "set_strategy_max_drawdown_limits"):
+        normalized_drawdown_limits: Dict[str, float] = {}
+        for strategy_key, raw_limit in strategy_max_drawdown.items():
+            strategy_key_str = str(strategy_key).strip()
+            if not strategy_key_str:
+                raise ValueError("strategy_max_drawdown contains empty strategy id")
+            limit_value = float(raw_limit)
+            if not pd.notna(limit_value) or limit_value < 0.0:
+                raise ValueError(
+                    f"strategy_max_drawdown for {strategy_key_str} must be >= 0"
+                )
+            normalized_drawdown_limits[strategy_key_str] = limit_value
+        unknown_keys = sorted(
+            set(normalized_drawdown_limits.keys()).difference(set(configured_slot_ids))
+        )
+        if unknown_keys:
+            raise ValueError(
+                "strategy_max_drawdown contains unknown strategy id(s): "
+                + ",".join(unknown_keys)
+            )
+        cast(Any, engine).set_strategy_max_drawdown_limits(normalized_drawdown_limits)
+    if strategy_reduce_only_after_risk and hasattr(
+        engine, "set_strategy_reduce_only_after_risk"
+    ):
+        normalized_reduce_only_flags: Dict[str, bool] = {}
+        for strategy_key, raw_flag in strategy_reduce_only_after_risk.items():
+            strategy_key_str = str(strategy_key).strip()
+            if not strategy_key_str:
+                raise ValueError(
+                    "strategy_reduce_only_after_risk contains empty strategy id"
+                )
+            normalized_reduce_only_flags[strategy_key_str] = bool(raw_flag)
+        unknown_keys = sorted(
+            set(normalized_reduce_only_flags.keys()).difference(
+                set(configured_slot_ids)
+            )
+        )
+        if unknown_keys:
+            raise ValueError(
+                "strategy_reduce_only_after_risk contains unknown strategy id(s): "
+                + ",".join(unknown_keys)
+            )
+        cast(Any, engine).set_strategy_reduce_only_after_risk(
+            normalized_reduce_only_flags
+        )
+    if strategy_risk_cooldown_bars and hasattr(
+        engine, "set_strategy_risk_cooldown_bars"
+    ):
+        normalized_cooldown_bars: Dict[str, int] = {}
+        for strategy_key, raw_bars in strategy_risk_cooldown_bars.items():
+            strategy_key_str = str(strategy_key).strip()
+            if not strategy_key_str:
+                raise ValueError(
+                    "strategy_risk_cooldown_bars contains empty strategy id"
+                )
+            cooldown_bars = int(raw_bars)
+            if cooldown_bars < 0:
+                raise ValueError(
+                    f"strategy_risk_cooldown_bars for {strategy_key_str} must be >= 0"
+                )
+            normalized_cooldown_bars[strategy_key_str] = cooldown_bars
+        unknown_keys = sorted(
+            set(normalized_cooldown_bars.keys()).difference(set(configured_slot_ids))
+        )
+        if unknown_keys:
+            raise ValueError(
+                "strategy_risk_cooldown_bars contains unknown strategy id(s): "
+                + ",".join(unknown_keys)
+            )
+        cast(Any, engine).set_strategy_risk_cooldown_bars(normalized_cooldown_bars)
+
+
 def run_backtest(
     data: Optional[BacktestDataInput] = None,
     freq: Optional[str] = None,
@@ -5146,7 +5399,7 @@ def run_backtest(
 
     3. **Default Values (默认值)**:
        如果上述两者都未提供，则使用系统默认值。
-       例如: `initial_cash` 默认为 1,000,000。
+       例如: `initial_cash` 默认为 100,000。
     """
     if "_engine_mode" in kwargs:
         raise TypeError("_engine_mode is no longer supported")
@@ -5338,7 +5591,6 @@ def run_backtest(
     # 优先级: 参数 > Config > 默认值
 
     # Defaults
-    DEFAULT_INITIAL_CASH = float(getattr(StrategyConfig, "initial_cash", 100000.0))
     DEFAULT_COMMISSION_RATE = 0.0
     DEFAULT_SHOW_PROGRESS = True
     DEFAULT_HISTORY_DEPTH = 0
@@ -6619,226 +6871,22 @@ def run_backtest(
                 assigned_strategy = slot_strategy_instances.get(slot_id)
             if assigned_strategy is not None:
                 cast(Any, engine).set_strategy_for_slot(slot_index, assigned_strategy)
-    if strategy_priority and hasattr(engine, "set_strategy_priorities"):
-        normalized_strategy_priority: Dict[str, int] = {}
-        for strategy_key, raw_priority in strategy_priority.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError("strategy_priority contains empty strategy id")
-            priority_value = int(raw_priority)
-            normalized_strategy_priority[strategy_key_str] = priority_value
-        unknown_keys = sorted(
-            set(normalized_strategy_priority.keys()).difference(
-                set(configured_slot_ids)
-            )
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_priority contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_priorities(normalized_strategy_priority)
-    if strategy_risk_budget and hasattr(engine, "set_strategy_risk_budget_limits"):
-        normalized_strategy_risk_budget: Dict[str, float] = {}
-        for strategy_key, raw_budget in strategy_risk_budget.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError("strategy_risk_budget contains empty strategy id")
-            budget_value = float(raw_budget)
-            if not pd.notna(budget_value) or budget_value < 0.0:
-                raise ValueError(
-                    f"strategy_risk_budget for {strategy_key_str} must be >= 0"
-                )
-            normalized_strategy_risk_budget[strategy_key_str] = budget_value
-        unknown_keys = sorted(
-            set(normalized_strategy_risk_budget.keys()).difference(
-                set(configured_slot_ids)
-            )
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_risk_budget contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_risk_budget_limits(
-            normalized_strategy_risk_budget
-        )
-    if hasattr(engine, "set_portfolio_risk_budget_limit"):
-        cast(Any, engine).set_portfolio_risk_budget_limit(portfolio_risk_budget)
-    if hasattr(engine, "set_risk_budget_mode"):
-        cast(Any, engine).set_risk_budget_mode(risk_budget_mode)
-    if hasattr(engine, "set_risk_budget_reset_daily"):
-        cast(Any, engine).set_risk_budget_reset_daily(risk_budget_reset_daily)
-    if strategy_max_order_value and hasattr(
-        engine, "set_strategy_max_order_value_limits"
-    ):
-        normalized_limits: Dict[str, float] = {}
-        for strategy_key, raw_limit in strategy_max_order_value.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError("strategy_max_order_value contains empty strategy id")
-            limit_value = float(raw_limit)
-            if not pd.notna(limit_value) or limit_value < 0.0:
-                raise ValueError(
-                    f"strategy_max_order_value for {strategy_key_str} must be >= 0"
-                )
-            normalized_limits[strategy_key_str] = limit_value
-        unknown_keys = sorted(
-            set(normalized_limits.keys()).difference(set(configured_slot_ids))
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_max_order_value contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_max_order_value_limits(normalized_limits)
-    if strategy_max_order_size and hasattr(
-        engine, "set_strategy_max_order_size_limits"
-    ):
-        normalized_limits_by_size: Dict[str, float] = {}
-        for strategy_key, raw_limit in strategy_max_order_size.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError("strategy_max_order_size contains empty strategy id")
-            limit_value = float(raw_limit)
-            if not pd.notna(limit_value) or limit_value < 0.0:
-                raise ValueError(
-                    f"strategy_max_order_size for {strategy_key_str} must be >= 0"
-                )
-            normalized_limits_by_size[strategy_key_str] = limit_value
-        unknown_keys = sorted(
-            set(normalized_limits_by_size.keys()).difference(set(configured_slot_ids))
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_max_order_size contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_max_order_size_limits(normalized_limits_by_size)
-    if strategy_max_position_size and hasattr(
-        engine, "set_strategy_max_position_size_limits"
-    ):
-        normalized_position_limits: Dict[str, float] = {}
-        for strategy_key, raw_limit in strategy_max_position_size.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError(
-                    "strategy_max_position_size contains empty strategy id"
-                )
-            limit_value = float(raw_limit)
-            if not pd.notna(limit_value) or limit_value < 0.0:
-                raise ValueError(
-                    f"strategy_max_position_size for {strategy_key_str} must be >= 0"
-                )
-            normalized_position_limits[strategy_key_str] = limit_value
-        unknown_keys = sorted(
-            set(normalized_position_limits.keys()).difference(set(configured_slot_ids))
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_max_position_size contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_max_position_size_limits(
-            normalized_position_limits
-        )
-    if strategy_max_daily_loss and hasattr(
-        engine, "set_strategy_max_daily_loss_limits"
-    ):
-        normalized_daily_loss_limits: Dict[str, float] = {}
-        for strategy_key, raw_limit in strategy_max_daily_loss.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError("strategy_max_daily_loss contains empty strategy id")
-            limit_value = float(raw_limit)
-            if not pd.notna(limit_value) or limit_value < 0.0:
-                raise ValueError(
-                    f"strategy_max_daily_loss for {strategy_key_str} must be >= 0"
-                )
-            normalized_daily_loss_limits[strategy_key_str] = limit_value
-        unknown_keys = sorted(
-            set(normalized_daily_loss_limits.keys()).difference(
-                set(configured_slot_ids)
-            )
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_max_daily_loss contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_max_daily_loss_limits(
-            normalized_daily_loss_limits
-        )
-    if strategy_max_drawdown and hasattr(engine, "set_strategy_max_drawdown_limits"):
-        normalized_drawdown_limits: Dict[str, float] = {}
-        for strategy_key, raw_limit in strategy_max_drawdown.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError("strategy_max_drawdown contains empty strategy id")
-            limit_value = float(raw_limit)
-            if not pd.notna(limit_value) or limit_value < 0.0:
-                raise ValueError(
-                    f"strategy_max_drawdown for {strategy_key_str} must be >= 0"
-                )
-            normalized_drawdown_limits[strategy_key_str] = limit_value
-        unknown_keys = sorted(
-            set(normalized_drawdown_limits.keys()).difference(set(configured_slot_ids))
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_max_drawdown contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_max_drawdown_limits(normalized_drawdown_limits)
-    if strategy_reduce_only_after_risk and hasattr(
-        engine, "set_strategy_reduce_only_after_risk"
-    ):
-        normalized_reduce_only_flags: Dict[str, bool] = {}
-        for strategy_key, raw_flag in strategy_reduce_only_after_risk.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError(
-                    "strategy_reduce_only_after_risk contains empty strategy id"
-                )
-            normalized_reduce_only_flags[strategy_key_str] = bool(raw_flag)
-        unknown_keys = sorted(
-            set(normalized_reduce_only_flags.keys()).difference(
-                set(configured_slot_ids)
-            )
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_reduce_only_after_risk contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_reduce_only_after_risk(
-            normalized_reduce_only_flags
-        )
-    if strategy_risk_cooldown_bars and hasattr(
-        engine, "set_strategy_risk_cooldown_bars"
-    ):
-        normalized_cooldown_bars: Dict[str, int] = {}
-        for strategy_key, raw_bars in strategy_risk_cooldown_bars.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError(
-                    "strategy_risk_cooldown_bars contains empty strategy id"
-                )
-            cooldown_bars = int(raw_bars)
-            if cooldown_bars < 0:
-                raise ValueError(
-                    f"strategy_risk_cooldown_bars for {strategy_key_str} must be >= 0"
-                )
-            normalized_cooldown_bars[strategy_key_str] = cooldown_bars
-        unknown_keys = sorted(
-            set(normalized_cooldown_bars.keys()).difference(set(configured_slot_ids))
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_risk_cooldown_bars contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_risk_cooldown_bars(normalized_cooldown_bars)
+    _apply_strategy_risk_limits_to_engine(
+        engine,
+        configured_slot_ids=configured_slot_ids,
+        strategy_priority=strategy_priority,
+        strategy_risk_budget=strategy_risk_budget,
+        portfolio_risk_budget=portfolio_risk_budget,
+        risk_budget_mode=risk_budget_mode,
+        risk_budget_reset_daily=risk_budget_reset_daily,
+        strategy_max_order_value=strategy_max_order_value,
+        strategy_max_order_size=strategy_max_order_size,
+        strategy_max_position_size=strategy_max_position_size,
+        strategy_max_daily_loss=strategy_max_daily_loss,
+        strategy_max_drawdown=strategy_max_drawdown,
+        strategy_reduce_only_after_risk=strategy_reduce_only_after_risk,
+        strategy_risk_cooldown_bars=strategy_risk_cooldown_bars,
+    )
     if history_depth > 0:
         engine.set_history_depth(history_depth)
     if (
@@ -7161,21 +7209,6 @@ def run_backtest(
     default_settlement_type = kwargs.get("settlement_type", None)
     default_settlement_price = kwargs.get("settlement_price", None)
 
-    def _parse_asset_type(val: Union[str, AssetType]) -> AssetType:
-        if isinstance(val, AssetType):
-            return val
-        if isinstance(val, str):
-            v_lower = val.strip().lower()
-            if v_lower == "stock":
-                return AssetType.Stock
-            if v_lower in {"future", "futures"}:
-                return AssetType.Futures
-            if v_lower == "fund":
-                return AssetType.Fund
-            if v_lower == "option":
-                return AssetType.Option
-        raise ValueError(f"Unsupported asset_type: {val}")
-
     def _parse_option_type(val: Any) -> Any:
         if val is None:
             return None
@@ -7401,7 +7434,7 @@ def run_backtest(
             static_attrs = {}
         instrument_specs[sym] = spec
 
-        p_asset_type = _parse_asset_type(spec.identity.asset_type)
+        p_asset_type = _parse_asset_type_enum(spec.identity.asset_type)
         p_multiplier = float(spec.contract.multiplier)
         p_margin = float(spec.trading.margin_ratio)
         p_tick = float(spec.contract.tick_size)
@@ -7966,13 +7999,11 @@ def run_from_checkpoint(
             }
         elif isinstance(fill_policy_override, dict):
             raise TypeError(_LEGACY_FILL_POLICY_DICT_MSG)
-    timezone_name = str(kwargs.get("timezone") or "Asia/Shanghai")
-    # 交易时段表与交易日历(同 run_backtest): 构造解析器即完成参数校验
+    # 交易时段表与交易日历的归一(同 run_backtest)；时段/时区的取值校验在
+    # 载入存档、合并存档配置后的 SessionResolver 构造处完成(此处不提前构造,
+    # 避免用尚未解析的时区建一个随即丢弃的解析器)。
     calendar_days = _normalize_trading_calendar(trading_calendar)
     session_map = normalize_sessions(sessions)
-    session_resolver = SessionResolver(
-        sessions=session_map, trading_calendar=calendar_days, timezone=timezone_name
-    )
     session_prebuilt: Dict[str, Any] = {}
     raw_session_instruments = kwargs.get("instruments")
     if isinstance(raw_session_instruments, list):
@@ -8575,225 +8606,22 @@ def run_from_checkpoint(
                 runtime_config_override,
                 logger,
             )
-    if strategy_priority and hasattr(engine, "set_strategy_priorities"):
-        normalized_strategy_priority: Dict[str, int] = {}
-        for strategy_key, raw_priority in strategy_priority.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError("strategy_priority contains empty strategy id")
-            normalized_strategy_priority[strategy_key_str] = int(raw_priority)
-        unknown_keys = sorted(
-            set(normalized_strategy_priority.keys()).difference(
-                set(configured_slot_ids)
-            )
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_priority contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_priorities(normalized_strategy_priority)
-    if strategy_risk_budget and hasattr(engine, "set_strategy_risk_budget_limits"):
-        normalized_strategy_risk_budget: Dict[str, float] = {}
-        for strategy_key, raw_budget in strategy_risk_budget.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError("strategy_risk_budget contains empty strategy id")
-            budget_value = float(raw_budget)
-            if not pd.notna(budget_value) or budget_value < 0.0:
-                raise ValueError(
-                    f"strategy_risk_budget for {strategy_key_str} must be >= 0"
-                )
-            normalized_strategy_risk_budget[strategy_key_str] = budget_value
-        unknown_keys = sorted(
-            set(normalized_strategy_risk_budget.keys()).difference(
-                set(configured_slot_ids)
-            )
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_risk_budget contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_risk_budget_limits(
-            normalized_strategy_risk_budget
-        )
-    if hasattr(engine, "set_portfolio_risk_budget_limit"):
-        cast(Any, engine).set_portfolio_risk_budget_limit(portfolio_risk_budget)
-    if hasattr(engine, "set_risk_budget_mode"):
-        cast(Any, engine).set_risk_budget_mode(risk_budget_mode)
-    if hasattr(engine, "set_risk_budget_reset_daily"):
-        cast(Any, engine).set_risk_budget_reset_daily(risk_budget_reset_daily)
-    if strategy_max_order_value and hasattr(
-        engine, "set_strategy_max_order_value_limits"
-    ):
-        normalized_limits: Dict[str, float] = {}
-        for strategy_key, raw_limit in strategy_max_order_value.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError("strategy_max_order_value contains empty strategy id")
-            limit_value = float(raw_limit)
-            if not pd.notna(limit_value) or limit_value < 0.0:
-                raise ValueError(
-                    f"strategy_max_order_value for {strategy_key_str} must be >= 0"
-                )
-            normalized_limits[strategy_key_str] = limit_value
-        unknown_keys = sorted(
-            set(normalized_limits.keys()).difference(set(configured_slot_ids))
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_max_order_value contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_max_order_value_limits(normalized_limits)
-    if strategy_max_order_size and hasattr(
-        engine, "set_strategy_max_order_size_limits"
-    ):
-        normalized_limits_by_size: Dict[str, float] = {}
-        for strategy_key, raw_limit in strategy_max_order_size.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError("strategy_max_order_size contains empty strategy id")
-            limit_value = float(raw_limit)
-            if not pd.notna(limit_value) or limit_value < 0.0:
-                raise ValueError(
-                    f"strategy_max_order_size for {strategy_key_str} must be >= 0"
-                )
-            normalized_limits_by_size[strategy_key_str] = limit_value
-        unknown_keys = sorted(
-            set(normalized_limits_by_size.keys()).difference(set(configured_slot_ids))
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_max_order_size contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_max_order_size_limits(normalized_limits_by_size)
-    if strategy_max_position_size and hasattr(
-        engine, "set_strategy_max_position_size_limits"
-    ):
-        normalized_position_limits: Dict[str, float] = {}
-        for strategy_key, raw_limit in strategy_max_position_size.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError(
-                    "strategy_max_position_size contains empty strategy id"
-                )
-            limit_value = float(raw_limit)
-            if not pd.notna(limit_value) or limit_value < 0.0:
-                raise ValueError(
-                    f"strategy_max_position_size for {strategy_key_str} must be >= 0"
-                )
-            normalized_position_limits[strategy_key_str] = limit_value
-        unknown_keys = sorted(
-            set(normalized_position_limits.keys()).difference(set(configured_slot_ids))
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_max_position_size contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_max_position_size_limits(
-            normalized_position_limits
-        )
-    if strategy_max_daily_loss and hasattr(
-        engine, "set_strategy_max_daily_loss_limits"
-    ):
-        normalized_daily_loss_limits: Dict[str, float] = {}
-        for strategy_key, raw_limit in strategy_max_daily_loss.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError("strategy_max_daily_loss contains empty strategy id")
-            limit_value = float(raw_limit)
-            if not pd.notna(limit_value) or limit_value < 0.0:
-                raise ValueError(
-                    f"strategy_max_daily_loss for {strategy_key_str} must be >= 0"
-                )
-            normalized_daily_loss_limits[strategy_key_str] = limit_value
-        unknown_keys = sorted(
-            set(normalized_daily_loss_limits.keys()).difference(
-                set(configured_slot_ids)
-            )
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_max_daily_loss contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_max_daily_loss_limits(
-            normalized_daily_loss_limits
-        )
-    if strategy_max_drawdown and hasattr(engine, "set_strategy_max_drawdown_limits"):
-        normalized_drawdown_limits: Dict[str, float] = {}
-        for strategy_key, raw_limit in strategy_max_drawdown.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError("strategy_max_drawdown contains empty strategy id")
-            limit_value = float(raw_limit)
-            if not pd.notna(limit_value) or limit_value < 0.0:
-                raise ValueError(
-                    f"strategy_max_drawdown for {strategy_key_str} must be >= 0"
-                )
-            normalized_drawdown_limits[strategy_key_str] = limit_value
-        unknown_keys = sorted(
-            set(normalized_drawdown_limits.keys()).difference(set(configured_slot_ids))
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_max_drawdown contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_max_drawdown_limits(normalized_drawdown_limits)
-    if strategy_reduce_only_after_risk and hasattr(
-        engine, "set_strategy_reduce_only_after_risk"
-    ):
-        normalized_reduce_only_flags: Dict[str, bool] = {}
-        for strategy_key, raw_flag in strategy_reduce_only_after_risk.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError(
-                    "strategy_reduce_only_after_risk contains empty strategy id"
-                )
-            normalized_reduce_only_flags[strategy_key_str] = bool(raw_flag)
-        unknown_keys = sorted(
-            set(normalized_reduce_only_flags.keys()).difference(
-                set(configured_slot_ids)
-            )
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_reduce_only_after_risk contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_reduce_only_after_risk(
-            normalized_reduce_only_flags
-        )
-    if strategy_risk_cooldown_bars and hasattr(
-        engine, "set_strategy_risk_cooldown_bars"
-    ):
-        normalized_cooldown_bars: Dict[str, int] = {}
-        for strategy_key, raw_bars in strategy_risk_cooldown_bars.items():
-            strategy_key_str = str(strategy_key).strip()
-            if not strategy_key_str:
-                raise ValueError(
-                    "strategy_risk_cooldown_bars contains empty strategy id"
-                )
-            cooldown_bars = int(raw_bars)
-            if cooldown_bars < 0:
-                raise ValueError(
-                    f"strategy_risk_cooldown_bars for {strategy_key_str} must be >= 0"
-                )
-            normalized_cooldown_bars[strategy_key_str] = cooldown_bars
-        unknown_keys = sorted(
-            set(normalized_cooldown_bars.keys()).difference(set(configured_slot_ids))
-        )
-        if unknown_keys:
-            raise ValueError(
-                "strategy_risk_cooldown_bars contains unknown strategy id(s): "
-                + ",".join(unknown_keys)
-            )
-        cast(Any, engine).set_strategy_risk_cooldown_bars(normalized_cooldown_bars)
+    _apply_strategy_risk_limits_to_engine(
+        engine,
+        configured_slot_ids=configured_slot_ids,
+        strategy_priority=strategy_priority,
+        strategy_risk_budget=strategy_risk_budget,
+        portfolio_risk_budget=portfolio_risk_budget,
+        risk_budget_mode=risk_budget_mode,
+        risk_budget_reset_daily=risk_budget_reset_daily,
+        strategy_max_order_value=strategy_max_order_value,
+        strategy_max_order_size=strategy_max_order_size,
+        strategy_max_position_size=strategy_max_position_size,
+        strategy_max_daily_loss=strategy_max_daily_loss,
+        strategy_max_drawdown=strategy_max_drawdown,
+        strategy_reduce_only_after_risk=strategy_reduce_only_after_risk,
+        strategy_risk_cooldown_bars=strategy_risk_cooldown_bars,
+    )
 
     all_strategy_instances = [strategy_instance, *slot_strategy_instances.values()]
     for current_strategy in all_strategy_instances:
@@ -8979,21 +8807,6 @@ def run_from_checkpoint(
             else RuleSource.FRAMEWORK_DEFAULT.value
         )
     )
-
-    def _parse_asset_type(val: Union[str, AssetType]) -> AssetType:
-        if isinstance(val, AssetType):
-            return val
-        if isinstance(val, str):
-            v_lower = val.strip().lower()
-            if v_lower == "stock":
-                return AssetType.Stock
-            if v_lower in {"future", "futures"}:
-                return AssetType.Futures
-            if v_lower == "fund":
-                return AssetType.Fund
-            if v_lower == "option":
-                return AssetType.Option
-        raise ValueError(f"Unsupported asset_type: {val}")
 
     def _parse_option_type(val: Any) -> Any:
         if val is None:
@@ -9466,7 +9279,7 @@ def run_from_checkpoint(
             spec = merged_spec
         instrument_specs[sym] = spec
 
-        p_asset_type = _parse_asset_type(spec.identity.asset_type)
+        p_asset_type = _parse_asset_type_enum(spec.identity.asset_type)
         p_multiplier = float(spec.contract.multiplier)
         p_margin_ratio = float(spec.trading.margin_ratio)
         p_tick_size = float(spec.contract.tick_size)

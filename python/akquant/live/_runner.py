@@ -27,6 +27,7 @@ from typing import (
 
 from ..akquant import AssetType, Bar, DataFeed, Engine, Instrument, SessionResolver
 from ..backtest import BacktestStreamEvent
+from ..config import DEFAULT_INITIAL_CASH
 from ..gateway.broker_event_adapter import map_order_snapshot, map_trade
 from ..gateway.broker_runtime import BrokerRuntime
 from ..gateway.factory import create_gateway_bundle
@@ -45,6 +46,7 @@ from ..log import build_log_extra, get_logger
 from ..order_rules import MarketRulesResolver
 from ..pre_trade import PreTradeCheck, validate_pre_trade_checks
 from ..rules import (
+    CHINA_MARKET_TIMEZONES,
     UNSET,
     BrokerProfile,
     InstrumentRuleResolver,
@@ -133,9 +135,8 @@ from ._stream_sink import (
 logger = get_logger("gateway.live")
 
 # 中国交易所所在时区(IANA 名与别名); 真实行情源配其他时区时构造期告警。
-_CHINA_TIMEZONES = frozenset(
-    {"Asia/Shanghai", "Asia/Chongqing", "PRC", "Asia/Harbin", "Asia/Urumqi"}
-)
+# 与规则层共用同一份名单, 不在实盘侧另抄一份。
+_CHINA_TIMEZONES = CHINA_MARKET_TIMEZONES
 
 #: 实盘引擎历史缓冲的默认容量, 对齐 ``Engine::new`` 里的 ``HistoryBuffer::new(10000)``。
 #: 预热扩容取 ``max(预热深度, 本值)``: 超大预热扩容而非截断(设计 §9.1)。
@@ -852,6 +853,7 @@ class LiveRunner:
         self._paper_execution = resolve_paper_execution_params(
             trading_mode=self.trading_mode,
             instruments=self.instruments or [],
+            broker_profile=self._broker_profile,
             commission_rate=commission_rate,
             stamp_tax_rate=stamp_tax_rate,
             transfer_fee_rate=transfer_fee_rate,
@@ -919,14 +921,14 @@ class LiveRunner:
     @_clears_live_mark
     def run(
         self,
-        cash: float = 1_000_000.0,
+        cash: float = DEFAULT_INITIAL_CASH,
         show_progress: bool = False,
         duration: Optional[str] = None,
     ) -> None:
         """
         Run the live/paper trading session.
 
-        :param cash: Initial cash (default 1,000,000).
+        :param cash: Initial cash (default 100,000, same as backtest).
         :param show_progress: Whether to show progress bar (default False).
         :param duration: Optional run duration string (e.g., "1m", "1h", "60s").
                          If set, strategy will stop after this duration.
@@ -987,8 +989,9 @@ class LiveRunner:
         ):
             self.engine.set_stock_slippage_price_bounds(True)
         # paper 撮合参数(费率/滑点/量限)须在市场配置之后: use_china_market() 会
-        # 重建市场配置, 先下发会被冲掉。
-        apply_paper_execution_params(self.engine, self._paper_execution)
+        # 重建市场配置, 先下发会被冲掉。broker_live 由柜台撮合, 不下发。
+        if self.trading_mode != "broker_live":
+            apply_paper_execution_params(self.engine, self._paper_execution)
         # 交易日划分与日终结算时刻(按上面下发的引擎时区)
         self.engine.configure_sessions(self.sessions, self.trading_calendar)
         # 实盘日终结算宽限(收盘 + day_close_delay 秒), 运行参数不入存档, 每次下发

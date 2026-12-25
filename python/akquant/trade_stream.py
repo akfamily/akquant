@@ -15,7 +15,7 @@ second-precision ``time`` field ready for chart marker placement.
 from typing import Any, Iterable, Optional
 
 from .backtest import BacktestStreamEvent
-from .stream_schema import STREAM_SCHEMA_VERSION
+from .stream_schema import STREAM_SCHEMA_VERSION, normalize_stream_symbol
 
 _TRADE_EVENT_TYPES = {"order", "trade"}
 
@@ -34,13 +34,6 @@ def _to_float(value: Any, default: float = 0.0) -> float:
         return float(str(value))
     except (TypeError, ValueError):
         return default
-
-
-def _normalize_symbol(value: Any) -> Optional[str]:
-    """Normalize unknown or empty symbols into None."""
-    if value in (None, "", "_unknown"):
-        return None
-    return str(value)
 
 
 def _event_time_seconds(event: BacktestStreamEvent) -> int:
@@ -66,7 +59,7 @@ def to_trade_message(event: BacktestStreamEvent) -> Optional[dict[str, Any]]:
         return None
 
     payload = event.get("payload", {})
-    symbol = _normalize_symbol(event.get("symbol"))
+    symbol = normalize_stream_symbol(event.get("symbol"))
 
     base_message: dict[str, Any] = {
         "channel": "trade",
@@ -85,7 +78,7 @@ def to_trade_message(event: BacktestStreamEvent) -> Optional[dict[str, Any]]:
             "trade_id": str(payload.get("trade_id", "")),
             "order_id": str(payload.get("order_id", "")),
             "owner_strategy_id": str(payload.get("owner_strategy_id", "")),
-            "symbol": _normalize_symbol(payload.get("symbol")) or symbol,
+            "symbol": normalize_stream_symbol(payload.get("symbol")) or symbol,
             "side": str(payload.get("side", "")),
             "price": _to_float(payload.get("price")),
             "quantity": _to_float(payload.get("quantity")),
@@ -102,7 +95,7 @@ def to_trade_message(event: BacktestStreamEvent) -> Optional[dict[str, Any]]:
     base_message["order"] = {
         "order_id": str(payload.get("order_id", "")),
         "owner_strategy_id": str(payload.get("owner_strategy_id", "")),
-        "symbol": _normalize_symbol(payload.get("symbol")) or symbol,
+        "symbol": normalize_stream_symbol(payload.get("symbol")) or symbol,
         "status": str(payload.get("status", "")),
         "filled_qty": _to_float(payload.get("filled_qty")),
     }
