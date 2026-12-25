@@ -1,0 +1,178 @@
+"""回测结果元数据挂载与运行配置快照辅助.
+
+从 :mod:`akquant.backtest.engine` 抽出的运行时装配函数：把引擎摘要、事件统计与
+执行策略挂到 ``BacktestResult``，合并热启动量限、生成可序列化的已解析配置快照，
+以及为主/槽位策略挂载指标记录器与用户消息出口。``engine`` 继续以原名导出这些
+符号，外部导入与行为不变。
+"""
+
+import datetime as dt_module
+from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple, cast
+
+from ..config import RiskConfig, StrategyConfig
+from ..indicator_recording import (
+    IndicatorRecorder,
+    IndicatorSink,
+    declare_plotted_indicators,
+)
+from ..rules import BrokerProfile, MarketRulesConfig
+from ..strategy import Strategy
+from ._execution_policy import ResolvedExecutionPolicy
+from ._rule_dispatch import CommissionPolicy, SlippagePolicy
+from ._session_helpers import _risk_config_snapshot
+from .result import BacktestResult
+
+
+def _attach_result_runtime_metadata(
+    *,
+    result: BacktestResult,
+    engine_summary: Any,
+    event_stats_snapshot: Dict[str, Any],
+    owner_strategy_id: str,
+    resolved_policy: Optional[ResolvedExecutionPolicy],
+) -> None:
+    setattr(result, "_engine_summary", engine_summary)
+    setattr(result, "_event_stats", dict(event_stats_snapshot))
+    setattr(result, "_owner_strategy_id", owner_strategy_id)
+    run_id = event_stats_snapshot.get("run_id")
+    result.stream_run_id = None if run_id in (None, "") else str(run_id)
+    if resolved_policy is not None:
+        setattr(
+            result,
+            "_resolved_execution_policy",
+            {
+                "price_basis": resolved_policy.price_basis,
+                "bar_offset": resolved_policy.bar_offset,
+                "temporal": resolved_policy.temporal,
+                "source": resolved_policy.source,
+            },
+        )
+        result.resolved_execution_policy = cast(
+            Dict[str, Any], getattr(result, "_resolved_execution_policy")
+        )
+
+
+def _resolve_warm_start_volume_limit(
+    explicit: Optional[float],
+    strategy_config: Optional[StrategyConfig],
+    restored_config: Mapping[str, Any],
+    snapshot_features: Mapping[str, Any],
+) -> float:
+    """热启动的量限: 显式入参 > strategy_config > 快照记录 > 不限制.
+
+    0.3.73 及以前的快照在用户没传量限时也记 0.25(当年文档里的默认值),
+    而那时 0.25 实际从未生效; 没有 ``volume_limit_explicit`` 标记的快照里的
+    0.25 因此按“不限制”恢复, 保持续跑结果与冷启动一致。
+    """
+    if explicit is not None:
+        return float(explicit)
+    if strategy_config is not None:
+        return float(strategy_config.volume_limit_pct)
+    restored = restored_config.get("volume_limit_pct")
+    if restored is None:
+        return 0.0
+    if float(restored) == 0.25 and not snapshot_features.get("volume_limit_explicit"):
+        return 0.0
+    return float(restored)
+
+
+def _build_resolved_backtest_config(
+    *,
+    slippage_policy: SlippagePolicy,
+    volume_limit_pct: float,
+    commission_policy: CommissionPolicy,
+    stamp_tax_rate: float,
+    transfer_fee_rate: float,
+    min_commission: float,
+    default_sellable_after_days: Optional[int],
+    timezone: str,
+    history_depth: int,
+    resolved_policy: Optional[ResolvedExecutionPolicy],
+    risk_config: Optional[RiskConfig] = None,
+    stamp_tax_schedule: Sequence[Tuple[dt_module.date, float]] = (),
+    market_rules: Optional[MarketRulesConfig] = None,
+    broker_profile: Optional[BrokerProfile] = None,
+    zero_volume_orders: str = "reject",
+    instrument_rules: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Snapshot-friendly resolved runtime config (issue #282).
+
+    Single source of truth for what checkpoint resume must re-apply. Kept as a plain
+    dict of builtin values (``risk_config`` may hold a tuple for
+    ``sector_concentration``) so it pickles cleanly and stays forward-compatible.
+    """
+    resolved: Dict[str, Any] = {
+        "slippage": dict(slippage_policy),
+        "volume_limit_pct": float(volume_limit_pct),
+        "commission_policy": dict(commission_policy),
+        "stamp_tax_rate": float(stamp_tax_rate),
+        "stamp_tax_schedule": [
+            [day.isoformat(), float(rate)] for day, rate in stamp_tax_schedule
+        ],
+        "transfer_fee_rate": float(transfer_fee_rate),
+        "min_commission": float(min_commission),
+        "default_sellable_after_days": (
+            int(default_sellable_after_days)
+            if default_sellable_after_days is not None
+            else None
+        ),
+        "timezone": str(timezone),
+        "history_depth": int(history_depth),
+        "risk_config": _risk_config_snapshot(risk_config),
+        "market_rules": (
+            market_rules.policy_dict() if market_rules is not None else None
+        ),
+        "broker_profile": (
+            broker_profile.to_dict() if broker_profile is not None else None
+        ),
+        "zero_volume_orders": str(zero_volume_orders),
+    }
+    if instrument_rules is not None:
+        resolved["instrument_rules"] = dict(instrument_rules)
+    if resolved_policy is not None:
+        resolved["fill_policy"] = {
+            "price_basis": resolved_policy.price_basis,
+            "bar_offset": resolved_policy.bar_offset,
+            "temporal": resolved_policy.temporal,
+        }
+    return resolved
+
+
+def _attach_indicator_recorder(
+    *,
+    stream_emitter: Optional[
+        Callable[[str, Optional[str], str, Dict[str, str]], None]
+    ] = None,
+    strategy_instance: Strategy,
+    slot_strategy_instances: Dict[str, Strategy],
+    recorder: Optional[IndicatorSink] = None,
+) -> IndicatorSink:
+    """Attach one shared indicator recorder to all strategy instances.
+
+    When ``recorder`` is provided (a public :class:`IndicatorSink`), it is used
+    verbatim and the stream emitter is attached to it; otherwise a built-in
+    :class:`IndicatorRecorder` is created. This is the injection point behind
+    ``run_backtest(indicator_recorder=...)``.
+    """
+    if recorder is None:
+        recorder = IndicatorRecorder(stream_emitter=stream_emitter)
+    else:
+        recorder.set_stream_emitter(stream_emitter)
+    setattr(strategy_instance, "_indicator_recorder", recorder)
+    for slot_strategy in slot_strategy_instances.values():
+        setattr(slot_strategy, "_indicator_recorder", recorder)
+    # 补登挂载前(__init__ 里)的 plot=True 声明, 让实时流的 series_key 从第一个
+    # 点起就按全部已知 owner 判冲突; owner 已在调用方设好。
+    for target in [strategy_instance, *slot_strategy_instances.values()]:
+        declare_plotted_indicators(target, recorder)
+    return recorder
+
+
+def _attach_notify_emitter(
+    strategy_instance: Strategy,
+    slot_strategy_instances: Dict[str, Strategy],
+    emitter: Callable[[Optional[str], str, Dict[str, str]], None],
+) -> None:
+    """给主实例与各槽位实例挂同一个用户消息 emitter（``Strategy.notify`` 出口）."""
+    for target in [strategy_instance, *slot_strategy_instances.values()]:
+        setattr(target, "_notify_emitter", emitter)

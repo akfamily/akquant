@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **`engine.py` 辅助函数继续拆分内部模块**：会话/交易日历/续跑配置辅助移至 `backtest/_session_helpers.py`，期权与资产类型解析规范化移至 `backtest/_option_helpers.py`，symbols 归一化与策略参数拆分移至 `backtest/_strategy_args.py`；`engine.py` 保留原名导出，外部导入与行为不变。`engine.py` 约 7280 行降至约 6400 行。
+- **`engine.py` 流运行时、执行语义与分析/结果装配辅助拆分内部模块**：`BacktestStreamEvent`、`PreparedStreamRuntime`、`stream_*` 选项解析与 `_prepare_stream_runtime` 移至 `backtest/_stream_runtime.py`；`ResolvedExecutionPolicy`、运行期 `ExecutionMode` 外观与 `_resolve_execution_policy` 移至 `backtest/_execution_policy.py`；`_attach_result_runtime_metadata`、`_build_resolved_backtest_config`、`_resolve_warm_start_volume_limit`、`_attach_indicator_recorder`、`_attach_notify_emitter` 移至 `backtest/_run_helpers.py`。`engine.py` 保留原名导出，外部导入与行为不变；`engine.py` 约 6400 行降至约 5840 行。
+- **`engine.py` 配置解析、运行期辅助与策略实例构建拆分内部模块**：配置辅助（`_resolve_broker_profile`、`_apply_market_rules_config`、`_apply_futures_rules_config`、`_resolve_market_rules_arg`、`_resolve_zero_volume_orders`、`_reject_removed_run_args` 等）移至 `backtest/_config_helpers.py`，运行期辅助（预热深度、首交易日、`_coerce_analyzer_plugins`、`_resolve_config_spec`、`_clear_pre_trade_checks` 等）移至 `backtest/_runtime_helpers.py`，策略实例构建（`_build_strategy_instance`、`FunctionalStrategy`）移至 `backtest/_strategy_factory.py`。`engine.py` 保留原名导出，外部导入与行为不变；`engine.py` 约 5840 行降至约 5130 行。
+- **`engine.py` 品种规格注册循环抽为回测与续跑共用辅助**：`run_backtest` 与 `run_from_checkpoint` 中近 235 行逐字重复的「预构建 `Instrument` > `InstrumentConfig` > 运行级默认」解析与 `Instrument` 注册循环移至 `backtest/_instrument_registration.py` 的 `_register_instrument_specs`（续跑路径通过 `restored_spec_map` 走 `_apply_checkpoint_spec` 合并，默认值由 `_instrument_defaults_from_kwargs` 从 kwargs 提取）；`engine.py` 约 5130 行降至约 4640 行。
 
 ## [0.4.35] - 2026-12-25
 

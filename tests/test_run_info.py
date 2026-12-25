@@ -901,16 +901,18 @@ def test_functional_initialize_reads_callers_run_info_without_key_check(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """键名检查之外的第二道: initialize(ctx) 读到的也是调用方的值."""
+    import akquant.backtest._strategy_factory as factory_module
     import akquant.backtest.engine as engine_module
 
-    monkeypatch.setattr(
-        engine_module, "reject_framework_context_keys", lambda context: None
-    )
-    monkeypatch.setattr(
-        engine_module,
-        "reject_context_keys_shadowing_internals",
-        lambda strategy, context: None,
-    )
+    for module in (engine_module, factory_module):
+        monkeypatch.setattr(
+            module, "reject_framework_context_keys", lambda context: None
+        )
+        monkeypatch.setattr(
+            module,
+            "reject_context_keys_shadowing_internals",
+            lambda strategy, context: None,
+        )
     calls = _functional_guard_run(
         context={"_framework_run_info": {"user_id": "forged"}},
         run_info={"user_id": "host"},
