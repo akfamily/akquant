@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`engine.py` 市场模型选择与费率/滑点/量限下发抽为回测与续跑共用辅助**：`run_backtest` 与 `run_from_checkpoint` 中相近但顺序不同的市场模型选择、股票费率策略、全局费率（基金/期货/期权/期货规则）与滑点/量限下发移至 `backtest/_engine_fee_setup.py` 的 `_select_market_model`、`_apply_stock_fee_policy`、`_apply_slippage_policy`、`_apply_volume_limit`、`_apply_global_fee_rules`；`engine.py` 保留原名导出，外部导入与行为不变；`engine.py` 约 4640 行降至约 4515 行。
 - **`run_backtest` 数据加载块抽为 `backtest/_data_loading.py`**：DataFrame/dict/list/DataFeed/DataFeedAdapter/Parquet catalog 输入分发、`feed`/`symbols`/指标数据表装配，以及 `_is_data_feed_adapter`、`_load_data_map_from_adapter` 移至 `_load_backtest_data`；`engine.py` 保留原名导出，外部导入与行为不变；`engine.py` 约 4515 行降至约 3960 行。
 - **`run_backtest` 结果装配段抽为 `_run_helpers._assemble_backtest_result`**：`BacktestResult` 构造、运行时元数据挂载、已解析配置快照（`resolved_config`）与分析器插件输出合并移至 `backtest/_run_helpers.py`；`engine.py` 保留原名导出，行为不变；`engine.py` 约 3960 行降至约 3934 行。
+- **`Strategy` 构造与 pickle 状态方法抽为 `strategy_state.py`**：`__new__`、`__getstate__`、`__setstate__` 的实现移至 `new_strategy_instance`、`strategy_getstate`、`strategy_setstate`，`Strategy` 保留同名方法委托；`strategy.py` 约 4097 行降至约 3695 行。
 
 ## [0.4.35] - 2026-12-25
 
