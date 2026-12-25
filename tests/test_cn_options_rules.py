@@ -150,6 +150,26 @@ def test_removed_china_options_kwarg_raises_type_error() -> None:
         )
 
 
+def test_parse_option_helpers_strip_whitespace() -> None:
+    """模块级期权参数解析函数接受带空白的 CALL/PUT 与建仓/结算模式字符串."""
+    import akquant
+    from akquant.backtest.engine import (
+        _parse_option_margin_model,
+        _parse_option_type,
+        _parse_settlement_type,
+    )
+
+    assert _parse_option_type(" call ") == akquant.OptionType.Call
+    assert _parse_option_type("PUT") == akquant.OptionType.Put
+    assert _parse_option_margin_model(" ratio ") == akquant.OptionMarginModel.Ratio
+    assert _parse_settlement_type(" cash ") == (
+        akquant.SettlementType.Cash,
+        "CASH",
+    )
+    with pytest.raises(ValueError, match="option_type"):
+        _parse_option_type("straddle")
+
+
 def test_options_rules_coerces_prefix_list_and_normalizes_prefix() -> None:
     """前缀规整大小写/空白, 列表转为不可变 tuple 并校验元素类型."""
     rule = OptionsFeeRule(symbol_prefix="  rb ", commission_per_contract=1.0)

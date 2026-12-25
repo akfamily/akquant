@@ -386,3 +386,29 @@ def test_run_from_checkpoint_rejects_board_rules(tmp_path: Any) -> None:
             checkpoint_path=str(tmp_path / "missing.pkl"),
             board_rules=object(),
         )
+
+
+@pytest.mark.parametrize(
+    ("legacy_kwarg", "replacement"),
+    [("stamp_tax", "stamp_tax_rate"), ("transfer_fee", "transfer_fee_rate")],
+)
+def test_run_from_checkpoint_rejects_legacy_fee_aliases(
+    tmp_path: Any, legacy_kwarg: str, replacement: str
+) -> None:
+    """续跑不再接受 stamp_tax/transfer_fee 旧别名, 报 TypeError 并提示新参数名."""
+    from akquant import run_from_checkpoint
+
+    extra: dict[str, Any] = {legacy_kwarg: 0.001}
+    with pytest.raises(TypeError, match=replacement):
+        run_from_checkpoint(
+            checkpoint_path=str(tmp_path / "missing.pkl"),
+            **extra,
+        )
+
+
+def test_run_backtest_rejects_legacy_fee_aliases() -> None:
+    """run_backtest 同样拒绝 stamp_tax/transfer_fee 旧别名."""
+    with pytest.raises(TypeError, match="stamp_tax_rate"):
+        _run(stamp_tax=0.001)
+    with pytest.raises(TypeError, match="transfer_fee_rate"):
+        _run(transfer_fee=0.001)

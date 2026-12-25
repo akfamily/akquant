@@ -28,9 +28,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`__engine_rule_version__` 升至 `"3.1.0"`**。
 - **回测入口与 `Strategy` 拆分内部模块**：`backtest/engine.py` 的日期型日线改写与 bar 周期解析移至 `backtest/_date_rewrite.py`，涨跌停推导与缺失处理移至 `backtest/_price_limits.py`，资产类型/tick 辅助移至 `backtest/_instrument_helpers.py`；`Strategy` 的 OCO/Bracket 订单组方法移至 `strategy_order_groups.py`。`engine.py` 与 `Strategy` 保留原名并继续导出旧私有符号，外部导入与行为不变。
 - **数据层符号/列名常量收敛**：`schema.py` 新增 `UNKNOWN_SYMBOL` 常量（`normalize.py` 4 处硬编码改用它）；`dataframe_to_bars` 的 symbol 列改为与 `dataframe_to_arrays` 共用 `COLUMN_ALIASES`（`股票代码`/`symbol`/`code`/`ticker` 均可识别）；`ResampledFeedAdapter` 按 `FeedSlice.timezone` 对带时区索引分桶后再转回原时区。
+- **`dataframe_to_bars` 列名解析统一到 `COLUMN_ALIASES`**：OHLCV 与时间列支持中英文别名、大小写不敏感回退（优先级 `column_map` > 规范列名 > 别名）；无时间列但有 `DatetimeIndex` 索引时以索引为时间源，与 `dataframe_to_arrays` 一致。
+- **（破坏性）`BarGenerator` 新增显式 `strategy=` 参数，不再从调用栈推断所属策略**：移除了构造时对 `sys._getframe` 的依赖；策略内构造且回调不是策略方法（如 `lambda`）时，请显式传 `strategy=self` 以沿用引擎的时区、时段表与资产类型（回调是绑定方法时仍自动识别）。
+- **期权参数解析去重**：`run_backtest` 与 `run_from_checkpoint` 中重复的 `option_type` / `option_margin_model` / `settlement_type` 解析闭包合并为 `backtest/engine.py` 的模块级函数，字符串值统一去除首尾空白。
+- **`Strategy` 指标方法与回测配置/规则下发拆分内部模块**：`Strategy` 的声明式指标与增量指标方法（`I()`、预热与增量注册/解析、intrabar 预取等 24 个方法）移至 `strategy_indicators.py`，`engine.py` 的费率/规则解析与下发、策略限额下发、checkpoint 规则应用与日志辅助（18 个函数、2 个常量、4 个类型别名）移至 `backtest/_rule_dispatch.py`；`strategy.py` 与 `engine.py` 保留原签名、文档字符串并继续导出旧私有符号，外部导入与行为不变。`engine.py` 约 8630 行降至约 7280 行，`strategy.py` 约 4748 行降至约 4100 行。
 
 ### Removed
 
+- **（破坏性）回测入口不再接受 `stamp_tax` / `transfer_fee` 旧别名**：`run_from_checkpoint`（及 `run_backtest`）传入这两个关键字现报 `TypeError`，请改用 `stamp_tax_rate` / `transfer_fee_rate`（或 `stamp_tax_schedule` / `broker_profile`）。
 - **（破坏性）删除只存不用的 `session_template` 字段**：`InstrumentConfig.session_template`、`TradingRuleSpec.session_template` 与 `TradeState.session_template` 及解析器来源项一并移除。按品种的时段模板请使用回测与实盘共用的 `sessions=` 参数（代码或前缀 → 模板名）。
 - **删除空实现的 `OptionGreekRiskRule`**：Rust 风控管理器里注册但 `check` 直接放行的占位规则已移除；期权 Greeks 限额请用 `pre_trade_checks`（示例 `examples/83_option_greek_limits.py`），与回测、模拟盘、实盘共用同一下单前检查。
 

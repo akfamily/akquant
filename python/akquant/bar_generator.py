@@ -11,7 +11,6 @@
 
 from __future__ import annotations
 
-import sys
 import weakref
 from typing import Any, Callable, Iterable, Mapping, Optional, Union
 
@@ -63,6 +62,7 @@ class BarGenerator:
         trading_calendar: Optional[Iterable[Any]] = None,
         asset_type: Union[AssetTypeLike, Mapping[str, AssetTypeLike], None] = None,
         base_interval_min: Optional[int] = None,
+        strategy: Optional[Any] = None,
     ) -> None:
         """绑定回调与目标周期.
 
@@ -80,16 +80,17 @@ class BarGenerator:
             ``trading_calendar``。
         :param asset_type: 资产类型(决定默认时段表), 同 ``run_backtest`` 的
             ``asset_type``, 默认股票; 也可传 ``{symbol: asset_type}``, 未列出的
-            品种按股票。在运行中的策略里创建(回调是策略方法, 或在策略方法内构造)
-            且 ``timezone``/``sessions``/``trading_calendar``/``asset_type`` 都
-            不传时, 沿用引擎的时区、时段表与合约资产类型, 与 ``subscribe_bars``
-            的窗口一致(在第一根 bar 到达时绑定)。沿用要求在策略方法内直接构造
-            ``BarGenerator``(回调是策略的绑定方法, 或构造处的调用帧里有策略 ``self``);
-            在子类里经 ``super().__init__`` 间接构造、且回调不是策略方法时找不到所属
-            策略, 不会沿用, 此时请显式传 ``timezone``/``sessions``/``asset_type``。
+            品种按股票。在运行中的策略里创建且 ``timezone``/``sessions``/
+            ``trading_calendar``/``asset_type`` 都不传时, 沿用引擎的时区、时段表
+            与合约资产类型, 与 ``subscribe_bars`` 的窗口一致(在第一根 bar 到达时
+            绑定)。所属策略取显式传入的 ``strategy``, 未传时取回调的绑定方法所属
+            的策略实例; 回调不是策略方法(如 ``lambda``)时请显式传 ``strategy=self``,
+            否则不会沿用, 此时也可显式传 ``timezone``/``sessions``/``asset_type``。
         :param base_interval_min: 喂入 bar 的周期(分钟)。给定(或 bar 带
             ``interval_start``)时, bar 区间终点到达窗口标签即闭合回调; 不给时等
             下一根落入新窗口的 bar 到达才闭合(收尾靠 :meth:`flush`)。
+        :param strategy: 所属策略实例(通常传 ``self``)。仅用于沿用引擎的时区、
+            时段表与资产类型(见 ``asset_type``); 不传时从回调的绑定方法推断。
         """
         if window < 1:
             raise ValueError("window must be >= 1")
@@ -112,7 +113,7 @@ class BarGenerator:
             and trading_calendar is None
             and asset_type is None
         ):
-            self._owner = _find_owner_strategy(on_window_bar)
+            self._owner = _find_owner_strategy(on_window_bar, strategy)
         self._fed = False
         tz = timezone or DEFAULT_TIMEZONE
         resolver = SessionResolver(
@@ -182,17 +183,13 @@ class BarGenerator:
         return self._agg.current(symbol)
 
 
-def _find_owner_strategy(callback: Any) -> Optional[Callable[[], Any]]:
-    """回调所属的策略(绑定方法的 ``__self__``, 否则构造处的 ``self``), 弱引用."""
+def _find_owner_strategy(
+    callback: Any, strategy: Any = None
+) -> Optional[Callable[[], Any]]:
+    """所属策略(显式 ``strategy`` 优先, 其次回调绑定方法的 ``__self__``), 弱引用."""
     from .strategy import Strategy
 
-    candidates = [getattr(callback, "__self__", None)]
-    try:
-        # 0 = 本函数, 1 = BarGenerator.__init__, 2 = 构造 BarGenerator 的调用处
-        candidates.append(sys._getframe(2).f_locals.get("self"))
-    except ValueError:
-        pass
-    for obj in candidates:
+    for obj in (strategy, getattr(callback, "__self__", None)):
         if isinstance(obj, Strategy):
             return weakref.ref(obj)
     return None
