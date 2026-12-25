@@ -9,6 +9,7 @@
 import datetime as dt_module
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple, cast
 
+from ..analyzer_plugin import AnalyzerManager
 from ..config import RiskConfig, StrategyConfig
 from ..indicator_recording import (
     IndicatorRecorder,
@@ -176,3 +177,94 @@ def _attach_notify_emitter(
     """给主实例与各槽位实例挂同一个用户消息 emitter（``Strategy.notify`` 出口）."""
     for target in [strategy_instance, *slot_strategy_instances.values()]:
         setattr(target, "_notify_emitter", emitter)
+
+
+def _assemble_backtest_result(
+    *,
+    engine: Any,
+    timezone: str,
+    initial_cash: float,
+    strategy_instance: Strategy,
+    indicator_recorder: IndicatorSink,
+    prepared_stream_runtime: Any,
+    engine_summary: Any,
+    event_stats_snapshot: Dict[str, Any],
+    owner_strategy_id: str,
+    resolved_policy: Optional[ResolvedExecutionPolicy],
+    slippage_policy: SlippagePolicy,
+    volume_limit_pct: float,
+    commission_policy: CommissionPolicy,
+    stamp_tax_rate: float,
+    stamp_tax_schedule: Sequence[Tuple[dt_module.date, float]],
+    market_rules: MarketRulesConfig,
+    broker_profile: Optional[BrokerProfile],
+    zero_volume_orders: str,
+    transfer_fee_rate: float,
+    min_commission: float,
+    default_sellable_after_days: Optional[int],
+    history_depth: int,
+    risk_config: Optional[RiskConfig],
+    default_days_source: str,
+    instrument_specs: Mapping[str, Any],
+    analyzer_manager: AnalyzerManager,
+    all_strategy_instances: Sequence[Strategy],
+    slot_strategy_instances: Dict[str, Strategy],
+) -> BacktestResult:
+    """装配 ``run_backtest`` 返回的 ``BacktestResult``(含配置快照与插件输出)."""
+    result = BacktestResult(
+        engine.get_results(),
+        timezone=timezone,
+        initial_cash=initial_cash,
+        strategy=strategy_instance,
+        engine=engine,
+        indicator_outputs=indicator_recorder.build_payload(),
+        user_messages=prepared_stream_runtime.user_message_records,
+    )
+    _attach_result_runtime_metadata(
+        result=result,
+        engine_summary=engine_summary,
+        event_stats_snapshot=event_stats_snapshot,
+        owner_strategy_id=owner_strategy_id,
+        resolved_policy=resolved_policy,
+    )
+    # 挂载已解析运行时配置，作为快照持久化的单一来源 (issue #282)
+    result.resolved_config = _build_resolved_backtest_config(
+        slippage_policy=slippage_policy,
+        volume_limit_pct=volume_limit_pct,
+        commission_policy=commission_policy,
+        stamp_tax_rate=stamp_tax_rate,
+        stamp_tax_schedule=stamp_tax_schedule,
+        market_rules=market_rules,
+        broker_profile=broker_profile,
+        zero_volume_orders=zero_volume_orders,
+        transfer_fee_rate=transfer_fee_rate,
+        min_commission=min_commission,
+        default_sellable_after_days=default_sellable_after_days,
+        timezone=timezone,
+        history_depth=history_depth,
+        resolved_policy=resolved_policy,
+        risk_config=risk_config,
+        instrument_rules={
+            "default_sellable_after_days": default_sellable_after_days,
+            "default_source": default_days_source,
+            "instruments": {
+                sym: spec.to_dict() for sym, spec in instrument_specs.items()
+            },
+        },
+    )
+    analyzer_outputs: Dict[str, Dict[str, Any]] = {}
+    if analyzer_manager.plugins:
+        analyzer_outputs = analyzer_manager.on_finish(
+            {
+                "engine": engine,
+                "strategy": strategy_instance,
+                "strategies": list(all_strategy_instances),
+                "slot_strategy_map": {
+                    owner_strategy_id: strategy_instance,
+                    **slot_strategy_instances,
+                },
+                "result": result,
+            }
+        )
+    result.analyzer_outputs = analyzer_outputs
+    return result

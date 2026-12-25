@@ -255,6 +255,7 @@ _apply_futures_rules_config = _config_helpers._apply_futures_rules_config
 _REMOVED_RUN_ARGS = _config_helpers._REMOVED_RUN_ARGS
 
 _attach_result_runtime_metadata = _run_helpers._attach_result_runtime_metadata
+_assemble_backtest_result = _run_helpers._assemble_backtest_result
 _resolve_warm_start_volume_limit = _run_helpers._resolve_warm_start_volume_limit
 _build_resolved_backtest_config = _run_helpers._build_resolved_backtest_config
 _attach_indicator_recorder = _run_helpers._attach_indicator_recorder
@@ -2211,24 +2212,17 @@ def run_backtest(
             "请传 freq=(如 freq='1min'、'1d')声明 K 线周期"
         )
 
-    result = BacktestResult(
-        engine.get_results(),
+    return _assemble_backtest_result(
+        engine=engine,
         timezone=timezone,
         initial_cash=initial_cash,
-        strategy=strategy_instance,
-        engine=engine,
-        indicator_outputs=indicator_recorder.build_payload(),
-        user_messages=prepared_stream_runtime.user_message_records,
-    )
-    _attach_result_runtime_metadata(
-        result=result,
+        strategy_instance=strategy_instance,
+        indicator_recorder=indicator_recorder,
+        prepared_stream_runtime=prepared_stream_runtime,
         engine_summary=engine_summary,
         event_stats_snapshot=event_stats_snapshot,
         owner_strategy_id=effective_strategy_id,
         resolved_policy=resolved_policy,
-    )
-    # 挂载已解析运行时配置，作为快照持久化的单一来源 (issue #282)
-    result.resolved_config = _build_resolved_backtest_config(
         slippage_policy=normalized_global_slippage,
         volume_limit_pct=volume_limit_pct,
         commission_policy=commission_policy,
@@ -2240,34 +2234,14 @@ def run_backtest(
         transfer_fee_rate=transfer_fee_rate,
         min_commission=min_commission,
         default_sellable_after_days=default_override,
-        timezone=timezone,
         history_depth=history_depth,
-        resolved_policy=resolved_policy,
         risk_config=current_risk_config,
-        instrument_rules={
-            "default_sellable_after_days": default_override,
-            "default_source": default_days_source,
-            "instruments": {
-                sym: spec.to_dict() for sym, spec in instrument_specs.items()
-            },
-        },
+        default_days_source=default_days_source,
+        instrument_specs=instrument_specs,
+        analyzer_manager=analyzer_manager,
+        all_strategy_instances=all_strategy_instances,
+        slot_strategy_instances=slot_strategy_instances,
     )
-    analyzer_outputs: Dict[str, Dict[str, Any]] = {}
-    if analyzer_manager.plugins:
-        analyzer_outputs = analyzer_manager.on_finish(
-            {
-                "engine": engine,
-                "strategy": strategy_instance,
-                "strategies": list(all_strategy_instances),
-                "slot_strategy_map": {
-                    effective_strategy_id: strategy_instance,
-                    **slot_strategy_instances,
-                },
-                "result": result,
-            }
-        )
-    result.analyzer_outputs = analyzer_outputs
-    return result
 
 
 def run_from_checkpoint(
