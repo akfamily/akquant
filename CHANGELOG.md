@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.34] - 2026-12-25
+
 ### Added
 
 - **按品种校验开关下发到撮合层**：`Instrument` 新增只读属性 `board`、`enforce_tick_size`、`enforce_lot_size`、`enforce_price_limit` 与三个校验开关的同名构造参数（`None` 表示 `True`；`board=None` 表示未指定），并新增 `Instrument.with_validation_flags(tick_size, lot_size, price_limit, board)` 用于生成带解析结果的副本；解析器把 `InstrumentSpec.trading.validation` 与 `identity.board` 写入 `Instrument`，回测、checkpoint 续跑、预构建 `Instrument` 与实盘 paper 撮合均按品种读取这些开关（tick 校验、数量校验与涨跌停拦截），运行级 `MarketRulesConfig.enforce_*` 仍为上限。预构建 `Instrument(..., enforce_*=False)` 视为显式品种级关闭。
