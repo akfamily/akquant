@@ -63,19 +63,27 @@ mod tests {
     use crate::model::{AssetType, Instrument};
 
     fn create_future_instrument(symbol: &str) -> Instrument {
-        use crate::model::instrument::{FuturesInstrument, InstrumentEnum};
+        use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
         Instrument {
-            asset_type: AssetType::Futures,
-            market: None,
-            inner: InstrumentEnum::Futures(FuturesInstrument {
+            core: InstrumentCore {
                 symbol: symbol.to_string(),
+                asset_type: AssetType::Futures,
+                market: None,
+                board: None,
                 multiplier: Decimal::from(300),
-                tick_size: Decimal::from_str("0.2").unwrap(),
                 margin_ratio: Decimal::from_str("0.1").unwrap(),
+                tick_size: Decimal::from_str("0.2").unwrap(),
+                lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Futures {
                 expiry_date: None,
                 settlement_type: None,
                 settlement_price: None,
-            }),
+            },
         }
     }
 

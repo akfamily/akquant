@@ -6,38 +6,28 @@ use crate::model::Order;
 
 /// A 股/基金撮合器。
 ///
-/// `enforce_tick_size` 默认开启：A 股股票 0.01、基金/债券 0.001 的规则是确定
-/// 的，且 `Instrument` 的缺省 tick 已按 asset_type 分流（见 model/instrument.rs），
-/// 不会出现 Lean 那种"元数据缺失就默认 0.01 导致误拒"的情况。确需关闭时用
-/// `set_stock_validation_options(false)`。
-pub struct StockMatcher {
-    enforce_tick_size: bool,
-}
-
-impl StockMatcher {
-    pub fn new(enforce_tick_size: bool) -> Self {
-        Self { enforce_tick_size }
-    }
-}
+/// 最小变动价位与手数校验是否执行由品种级 `Instrument.validation()` 决定；
+/// `Instrument` 的缺省 tick 已按 asset_type 分流（见 model/instrument.rs），
+/// 不会出现 Lean 那种"元数据缺失就默认 0.01 导致误拒"的情况。
+pub struct StockMatcher;
 
 impl Default for StockMatcher {
     fn default() -> Self {
-        Self::new(true)
+        Self
     }
 }
 
 impl ExecutionMatcher for StockMatcher {
     fn match_order(&self, order: &mut Order, ctx: &MatchContext) -> Option<Event> {
-        if self.enforce_tick_size {
+        let validation = ctx.instrument.validation();
+        if validation.tick_size {
             let tick_size = ctx.instrument.tick_size();
             if let Some(reason) = validate_tick_size(order, tick_size) {
                 return reject_order(order, ctx, reason, "stock");
             }
         }
         // Stock: Check Lot Size for Buy orders (e.g. A-Share 100 shares)
-        CommonMatcher::match_order(
-            order, ctx, true, // check_lot_size = true for Stock
-        )
+        CommonMatcher::match_order(order, ctx, validation.lot_size)
     }
 }
 
@@ -45,8 +35,8 @@ impl ExecutionMatcher for StockMatcher {
 mod tests {
     use super::*;
     use crate::model::{
-        ExecutionPolicyCore, Instrument, InstrumentEnum, OrderSide, OrderStatus, OrderType,
-        PositionEffect, PriceBasis, StockInstrument, TemporalPolicy, TimeInForce,
+        ExecutionPolicyCore, Instrument, OrderSide, OrderStatus, OrderType, PositionEffect,
+        PriceBasis, TemporalPolicy, TimeInForce,
     };
     use rust_decimal::Decimal;
     use rust_decimal_macros::dec;
@@ -66,19 +56,7 @@ mod tests {
     }
 
     fn create_instrument() -> Instrument {
-        Instrument {
-            asset_type: crate::model::AssetType::Stock,
-            market: None,
-            inner: InstrumentEnum::Stock(StockInstrument {
-                symbol: "AAPL".to_string(),
-                lot_size: dec!(100),
-                min_quantity: None,
-                quantity_step: None,
-                tick_size: dec!(0.01),
-                expiry_date: None,
-                sellable_after_days: Some(1),
-            }),
-        }
+        crate::model::instrument::test_support::stock("AAPL")
     }
 
     fn create_tick(price: Decimal, timestamp: i64) -> crate::model::Tick {
@@ -138,9 +116,42 @@ mod tests {
 
     #[test]
     fn test_stock_skips_tick_check_when_disabled() {
-        let matcher = StockMatcher::new(false);
+        let matcher = StockMatcher::default();
         let mut order = create_order(OrderSide::Buy, OrderType::Limit, Some(dec!(2.8314)), None);
-        let instr = create_instrument();
+        let mut instr = create_instrument();
+        instr.core.validation.tick_size = false;
+        let event = Event::Tick(create_tick(dec!(2.83), 100));
+        let ctx = tick_ctx(&event, &instr);
+        matcher.match_order(&mut order, &ctx);
+        assert_ne!(order.status, OrderStatus::Rejected);
+    }
+
+    #[test]
+    fn test_stock_tick_validation_follows_instrument_flags() {
+        let matcher = StockMatcher::default();
+        let event = Event::Tick(create_tick(dec!(2.83), 100));
+
+        let mut relaxed = create_instrument();
+        relaxed.core.validation.tick_size = false;
+        let mut order = create_order(OrderSide::Buy, OrderType::Limit, Some(dec!(2.8314)), None);
+        let ctx = tick_ctx(&event, &relaxed);
+        matcher.match_order(&mut order, &ctx);
+        assert_ne!(order.status, OrderStatus::Rejected);
+
+        let strict = create_instrument();
+        let mut order2 = create_order(OrderSide::Buy, OrderType::Limit, Some(dec!(2.8314)), None);
+        let ctx2 = tick_ctx(&event, &strict);
+        matcher.match_order(&mut order2, &ctx2);
+        assert_eq!(order2.status, OrderStatus::Rejected);
+    }
+
+    #[test]
+    fn test_stock_lot_validation_skipped_when_flag_off() {
+        let matcher = StockMatcher::default();
+        let mut instr = create_instrument();
+        instr.core.validation.lot_size = false;
+        let mut order = create_order(OrderSide::Buy, OrderType::Limit, Some(dec!(2.83)), None);
+        order.quantity = dec!(50);
         let event = Event::Tick(create_tick(dec!(2.83), 100));
         let ctx = tick_ctx(&event, &instr);
         matcher.match_order(&mut order, &ctx);
@@ -194,10 +205,8 @@ mod tests {
     fn test_open_sell_rejects_below_explicit_min_quantity() {
         let matcher = StockMatcher::default();
         let mut instr = create_instrument();
-        if let InstrumentEnum::Stock(ref mut stock) = instr.inner {
-            stock.min_quantity = Some(dec!(200));
-            stock.quantity_step = Some(dec!(1));
-        }
+        instr.core.min_quantity = Some(dec!(200));
+        instr.core.quantity_step = Some(dec!(1));
         let mut order = create_order(OrderSide::Sell, OrderType::Limit, Some(dec!(2.83)), None);
         order.position_effect = PositionEffect::Open;
         order.quantity = dec!(100);

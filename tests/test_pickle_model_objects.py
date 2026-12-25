@@ -96,7 +96,7 @@ def test_order_roundtrip_and_checkpoint_with_open_order(tmp_path: Path) -> None:
         order.status,
     )
     ckpt = tmp_path / "c.pkl"
-    save_checkpoint(r1.engine, strat, str(ckpt))  # 修复前 TypeError
+    save_checkpoint(r1.engine, strat, str(ckpt), config=r1)  # 修复前 TypeError
     frame2 = _frame(["2024-01-02 10:02"])
     frame2["low"] = 8.5  # 续跑段价格触及限价，在途单应成交
     r2 = run_from_checkpoint(
@@ -133,7 +133,7 @@ def test_day_order_pending_across_checkpoint_expires_next_day(tmp_path: Path) ->
     )
     assert r1.engine is not None and r1.strategy is not None
     ckpt = tmp_path / "d.pkl"
-    save_checkpoint(r1.engine, r1.strategy, str(ckpt))
+    save_checkpoint(r1.engine, r1.strategy, str(ckpt), config=r1)
     frame2 = _frame(["2024-01-03 10:00"])
     frame2["low"] = 8.5
     r2 = run_from_checkpoint(
@@ -192,7 +192,7 @@ def test_day_order_on_last_bar_with_later_timer_same_as_continuous(
     )
     assert r1.engine is not None and r1.strategy is not None
     ckpt = tmp_path / "t.pkl"
-    save_checkpoint(r1.engine, r1.strategy, str(ckpt))
+    save_checkpoint(r1.engine, r1.strategy, str(ckpt), config=r1)
     r2 = run_from_checkpoint(
         checkpoint_path=str(ckpt),
         data=d2,

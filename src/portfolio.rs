@@ -36,7 +36,7 @@ pub struct Portfolio {
 #[test]
 fn test_portfolio_calculate_margin() {
     use crate::model::Instrument;
-    use crate::model::instrument::{FuturesInstrument, InstrumentEnum, OptionInstrument};
+    use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
     use crate::model::types::{AssetType, OptionMarginModel, OptionType};
     use std::str::FromStr;
     use std::sync::Arc;
@@ -63,61 +63,85 @@ fn test_portfolio_calculate_margin() {
     // Futures: Multiplier 10, Margin 0.1
     // Margin = 10 * 3000 * 10 * 0.1 = 30,000
     let fut_instr = Instrument {
-        asset_type: AssetType::Futures,
-        market: None,
-        inner: InstrumentEnum::Futures(FuturesInstrument {
+        core: InstrumentCore {
             symbol: "FUT".to_string(),
+            asset_type: AssetType::Futures,
+            market: None,
+            board: None,
             multiplier: Decimal::from(10),
             margin_ratio: Decimal::from_str("0.1").unwrap(),
             tick_size: Decimal::from(1),
+            lot_size: Decimal::ONE,
+            min_quantity: None,
+            quantity_step: None,
+            sellable_after_days: Some(0),
+            validation: ValidationFlags::default(),
+        },
+        kind: InstrumentKind::Futures {
             expiry_date: None,
             settlement_type: None,
             settlement_price: None,
-        }),
+        },
     };
     instruments.insert("FUT".to_string(), fut_instr);
 
     // Option Long: full premium
     let opt_long = Instrument {
-        asset_type: AssetType::Option,
-        market: None,
-        inner: InstrumentEnum::Option(OptionInstrument {
+        core: InstrumentCore {
             symbol: "OPT_LONG".to_string(),
+            asset_type: AssetType::Option,
+            market: None,
+            board: None,
             multiplier: Decimal::from(100),
             margin_ratio: Decimal::from_str("0.2").unwrap(),
             tick_size: Decimal::from_str("0.01").unwrap(),
+            lot_size: Decimal::ONE,
+            min_quantity: None,
+            quantity_step: None,
+            sellable_after_days: Some(0),
+            validation: ValidationFlags::default(),
+        },
+        kind: InstrumentKind::Option {
             option_margin_model: OptionMarginModel::ChinaSingleLeg,
             option_type: OptionType::Call,
             strike_price: Decimal::from(100),
-            expiry_date: 20240101,
+            expiry_date: Some(20240101),
             underlying_symbol: "UNDERLYING".to_string(),
             settlement_type: None,
             settlement_price: None,
             implied_volatility: None,
             reference_volatility: None,
-        }),
+        },
     };
     instruments.insert("OPT_LONG".to_string(), opt_long);
 
     // Short call: (50 + max(100 * 0.12, 100 * 0.07)) * 100 * 2 = 12,400
     let opt_short = Instrument {
-        asset_type: AssetType::Option,
-        market: None,
-        inner: InstrumentEnum::Option(OptionInstrument {
+        core: InstrumentCore {
             symbol: "OPT_SHORT".to_string(),
+            asset_type: AssetType::Option,
+            market: None,
+            board: None,
             multiplier: Decimal::from(100),
             margin_ratio: Decimal::from_str("0.2").unwrap(),
             tick_size: Decimal::from_str("0.01").unwrap(),
+            lot_size: Decimal::ONE,
+            min_quantity: None,
+            quantity_step: None,
+            sellable_after_days: Some(0),
+            validation: ValidationFlags::default(),
+        },
+        kind: InstrumentKind::Option {
             option_margin_model: OptionMarginModel::ChinaSingleLeg,
             option_type: OptionType::Call,
             strike_price: Decimal::from(100),
-            expiry_date: 20240101,
+            expiry_date: Some(20240101),
             underlying_symbol: "UNDERLYING".to_string(),
             settlement_type: None,
             settlement_price: None,
             implied_volatility: None,
             reference_volatility: None,
-        }),
+        },
     };
     instruments.insert("OPT_SHORT".to_string(), opt_short);
 
@@ -355,7 +379,7 @@ mod tests {
     #[test]
     fn test_portfolio_calculate_equity() {
         use crate::model::Instrument;
-        use crate::model::instrument::{InstrumentEnum, StockInstrument};
+        use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
         use crate::model::types::AssetType;
         use std::sync::Arc;
 
@@ -373,17 +397,23 @@ mod tests {
 
         let mut instruments = HashMap::new();
         let instr = Instrument {
-            asset_type: AssetType::Stock,
-            market: None,
-            inner: InstrumentEnum::Stock(StockInstrument {
+            core: InstrumentCore {
                 symbol: "AAPL".to_string(),
+                asset_type: AssetType::Stock,
+                market: None,
+                board: None,
+                multiplier: Decimal::ONE,
+                margin_ratio: Decimal::ONE,
+                tick_size: Decimal::new(1, 2),
                 lot_size: Decimal::from(100),
                 min_quantity: None,
                 quantity_step: None,
-                tick_size: Decimal::new(1, 2),
-                expiry_date: None,
                 sellable_after_days: Some(1),
-            }),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Stock {
+                expiry_date: None,
+            },
         };
         instruments.insert("AAPL".to_string(), instr);
 
@@ -395,7 +425,7 @@ mod tests {
     #[test]
     fn test_portfolio_calculate_equity_with_multiplier() {
         use crate::model::Instrument;
-        use crate::model::instrument::{FuturesInstrument, InstrumentEnum};
+        use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
         use crate::model::types::AssetType;
         use std::sync::Arc;
 
@@ -413,17 +443,25 @@ mod tests {
 
         let mut instruments = HashMap::new();
         let instr = Instrument {
-            asset_type: AssetType::Futures,
-            market: None,
-            inner: InstrumentEnum::Futures(FuturesInstrument {
+            core: InstrumentCore {
                 symbol: "FUT".to_string(),
+                asset_type: AssetType::Futures,
+                market: None,
+                board: None,
                 multiplier: Decimal::from(10),
-                margin_ratio: Decimal::new(1, 1), // 0.1
-                tick_size: Decimal::new(2, 1),    // 0.2
+                margin_ratio: Decimal::new(1, 1),
+                tick_size: Decimal::new(2, 1),
+                lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Futures {
                 expiry_date: None,
                 settlement_type: None,
                 settlement_price: None,
-            }),
+            },
         };
         instruments.insert("FUT".to_string(), instr);
 

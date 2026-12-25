@@ -546,7 +546,7 @@ def test_checkpoint_not_stored_and_resume_uses_new_value(tmp_path: Any) -> None:
     first = _run(_ResumeRecorder, data=_data(2), run_info={"user_id": "stale-user-A"})
     assert [m["user_id"] for m in _logged("bar")] == ["stale-user-A"] * 2
     path = tmp_path / "run.ckpt"
-    save_checkpoint(first.engine, first.strategy, str(path))
+    save_checkpoint(first.engine, first.strategy, str(path), config=first)
     assert b"stale-user-A" not in path.read_bytes()
     # 存档之后原实例上的值仍在(存档只是不写进文件)
     assert first.strategy.run_info["user_id"] == "stale-user-A"
@@ -575,7 +575,7 @@ def test_run_from_checkpoint_rejects_invalid_run_info(tmp_path: Any) -> None:
 
     first = _run(_ResumeRecorder, data=_data(2))
     path = tmp_path / "run.ckpt"
-    save_checkpoint(first.engine, first.strategy, str(path))
+    save_checkpoint(first.engine, first.strategy, str(path), config=first)
     with pytest.raises(TypeError, match=BAD):
         run_from_checkpoint(
             str(path),

@@ -130,6 +130,8 @@ def _run(data: Any, strategy: Any = _Probe, **kwargs: Any) -> Any:
     kwargs.setdefault("min_commission", 0.0)
     # 日历周期用例与 T+1 无关: 固定 T+0, 避免同日平仓被 A 股默认 T+1 拦截
     kwargs.setdefault("default_sellable_after_days", 0)
+    # 合成行情价格可能超过 ±10% 涨跌停区间, 关闭默认涨跌停拦截
+    kwargs.setdefault("market_rules", aq.MarketRulesConfig(enforce_price_limit=False))
     return run_backtest(data=data, strategy=strategy, show_progress=False, **kwargs)
 
 

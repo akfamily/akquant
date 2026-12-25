@@ -97,7 +97,7 @@ impl<'a> SessionView<'a> {
         let asset_type = self
             .instruments
             .and_then(|m| m.get(symbol))
-            .map(|i| i.asset_type);
+            .map(|i| i.asset_type());
         if let Some(start) = interval_start.filter(|s| *s < ts) {
             return resolver
                 .resolve_bar(symbol, asset_type, Some(start), ts)

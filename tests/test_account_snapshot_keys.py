@@ -13,9 +13,10 @@ import pytest
 from akquant import (
     BacktestConfig,
     Bar,
-    ChinaFuturesConfig,
-    ChinaFuturesInstrumentTemplateConfig,
+    CNFuturesRules,
     CurrentClose,
+    FuturesInstrumentTemplate,
+    MarketRulesConfig,
     Strategy,
     StrategyConfig,
     run_backtest,
@@ -109,17 +110,21 @@ def _run_futures(steps: List[Any]) -> List[dict[str, Any]]:
                     enable_short_sell=True,
                 ),
             ),
-            china_futures=ChinaFuturesConfig(
-                instrument_templates_by_symbol_prefix=[
-                    ChinaFuturesInstrumentTemplateConfig(
-                        symbol_prefix="RB",
-                        multiplier=10.0,
-                        margin_ratio=0.1,
-                        commission_rate=0.0,
-                        tick_size=1.0,
-                        lot_size=1.0,
-                    )
-                ]
+            market_rules=MarketRulesConfig(
+                rule_tables=(
+                    CNFuturesRules(
+                        instrument_templates_by_symbol_prefix=(
+                            FuturesInstrumentTemplate(
+                                symbol_prefix="RB",
+                                multiplier=10.0,
+                                margin_ratio=0.1,
+                                commission_rate=0.0,
+                                tick_size=1.0,
+                                lot_size=1.0,
+                            ),
+                        ),
+                    ),
+                ),
             ),
         ),
     )

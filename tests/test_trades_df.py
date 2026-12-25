@@ -2,10 +2,11 @@ import pandas as pd
 from akquant import (
     BacktestConfig,
     Bar,
-    ChinaFuturesConfig,
-    ChinaFuturesInstrumentTemplateConfig,
+    CNFuturesRules,
     CurrentClose,
+    FuturesInstrumentTemplate,
     InstrumentConfig,
+    MarketRulesConfig,
     Strategy,
     StrategyConfig,
     run_backtest,
@@ -144,19 +145,23 @@ def test_futures_trades_df_respects_contract_multiplier() -> None:
                     margin_ratio=0.1,
                 )
             ],
-            china_futures=ChinaFuturesConfig(
-                instrument_templates_by_symbol_prefix=[
-                    ChinaFuturesInstrumentTemplateConfig(
-                        symbol_prefix="RB",
-                        multiplier=10.0,
-                        margin_ratio=0.1,
-                        tick_size=1.0,
-                        lot_size=1.0,
-                        commission_rate=0.0,
-                        enforce_tick_size=False,
-                        enforce_lot_size=True,
-                    )
-                ],
+            market_rules=MarketRulesConfig(
+                rule_tables=(
+                    CNFuturesRules(
+                        instrument_templates_by_symbol_prefix=(
+                            FuturesInstrumentTemplate(
+                                symbol_prefix="RB",
+                                multiplier=10.0,
+                                margin_ratio=0.1,
+                                tick_size=1.0,
+                                lot_size=1.0,
+                                commission_rate=0.0,
+                                enforce_tick_size=False,
+                                enforce_lot_size=True,
+                            ),
+                        ),
+                    ),
+                ),
             ),
         ),
     )

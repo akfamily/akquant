@@ -134,20 +134,39 @@ class MyStrategy(Strategy):
 
 ## 5. 关闭校验
 
-Tick 校验默认开启，两条独立开关（分别对应股票/基金与期货撮合器）：
+Tick 校验默认开启，总开关是 `MarketRulesConfig.enforce_tick_size`；设为 `False` 时全局关闭。关闭粒度：
+
+- 运行级 `MarketRulesConfig.enforce_tick_size=False`：立即关闭所有品种的 tick 校验；全局关闭时品种级开关不能单独打开；
+- 运行级 `MarketRulesConfig(enforce_lot_size=False)`：全局关闭数量（整手）校验，股票同样生效；
+- 期货前缀规则 `FuturesValidationRule(enforce_tick_size=False)`（`CNFuturesRules.validation_by_symbol_prefix`）：按品种前缀关闭（`CNFuturesRules.enforce_tick_size` 作为表级默认，同样受总开关约束）；
+- 品种级 `InstrumentConfig.enforce_tick_size=False`（或预构建 `Instrument(enforce_tick_size=False)`）：解析后随 `Instrument` 下发到撮合层，回测、续跑与实盘 paper 撮合同样按品种生效；全局开启时显式关闭该品种即不校验 tick。`enforce_lot_size` / `enforce_price_limit` 的品种级开关同理；其中显式 `enforce_price_limit=False` 还会抑制涨跌停推导与缺列处理，见 [Runtime Config 指南](runtime_config.md)。
 
 ```python
-from akquant import BacktestConfig, ChinaStockConfig, StrategyConfig, run_backtest
+from akquant import BacktestConfig, MarketRulesConfig, StrategyConfig, run_backtest
 
 config = BacktestConfig(
     strategy_config=StrategyConfig(initial_cash=100000.0),
-    china_stock=ChinaStockConfig(enforce_tick_size=False),  # 关闭股票/基金的 tick 校验
+    market_rules=MarketRulesConfig(enforce_tick_size=False),  # 关闭全局 tick 校验
 )
 ```
 
-期货侧对应 `ChinaFuturesValidationConfig(symbol_prefix=..., enforce_tick_size=False)`
-（可整体或按品种前缀覆盖）。实盘侧目前没有单独的关闭开关——`_validate_price_tick`
-只有在标的未登记或 `tick_size <= 0` 时才会跳过校验。
+只关闭某个期货品种前缀：
+
+```python
+from akquant import CNFuturesRules, FuturesValidationRule, MarketRulesConfig
+
+market_rules = MarketRulesConfig(
+    rule_tables=(
+        CNFuturesRules(
+            validation_by_symbol_prefix=(
+                FuturesValidationRule(symbol_prefix="rb", enforce_tick_size=False),
+            ),
+        ),
+    ),
+)
+```
+
+本地 paper / replay 撮合读取品种级校验开关（见上）；真实柜台报单前的网关校验 `_validate_price_tick` 目前没有单独的关闭开关，只有在标的未登记、`tick_size <= 0`，或资产类型不是 `STOCK` / `FUND` 时才会跳过校验。
 
 **不建议关闭**，因为：
 
@@ -176,8 +195,8 @@ config = BacktestConfig(
 import pandas as pd
 from akquant import (
     BacktestConfig,
-    ChinaStockConfig,
     InstrumentConfig,
+    MarketRulesConfig,
     Strategy,
     StrategyConfig,
     run_backtest,
@@ -217,7 +236,7 @@ result = run_backtest(
         instruments_config=[
             InstrumentConfig(symbol="113050.SH", asset_type="CONVERTIBLE_BOND")
         ],
-        china_stock=ChinaStockConfig(enforce_tick_size=True),
+        market_rules=MarketRulesConfig(enforce_tick_size=True),
     ),
 )
 
@@ -234,11 +253,14 @@ print(result)
 - **强赎**——不支持发行人提前赎回
 - **上市首日临时停牌**——不支持
 
-另外——**框架目前完全没有涨跌停（价格限制）机制**，这是独立于 tick size 的另一
-套东西。因此可转债交易所规定的 ±20%（首日 ±57.3%/±44.5%，非首日 ±20%）价格波动
-限制在这里**不生效**：回测里一个超出该区间的价格只会按 tick 规则校验，不会因为
-"涨跌停"被拒。不要因为本节的例子能跑起来，就认为可转债的交易规则已经被完整
-建模——它没有。
+另外——**框架的涨跌停拦截（`MarketRulesConfig(enforce_price_limit=True)`，缺省开启）
+只读取行情的 `limit_up` / `limit_down` 列，或按内置 A 股股票板块规则表推导比例**，
+可转债不在该规则表内，因此交易所规定的 ±20%（首日 ±57.3%/±44.5%，非首日 ±20%）价格
+波动限制不会自动生效：行情未给上下限列时按 `price_limit_missing`（缺省 `warn`）告警
+并放行，回测里超出该区间的价格只会按 tick 规则校验，不会因为“涨跌停”被拒。需要
+模拟可转债涨跌停时，请自行在行情中提供 `limit_up` / `limit_down` 列，或显式设置
+`InstrumentConfig.price_limit_pct`。不要因为本节的例子能跑起来，就认为可转债的交易
+规则已经被完整建模——它没有。
 
 ## 相关链接
 

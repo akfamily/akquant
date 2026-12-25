@@ -1756,7 +1756,7 @@ def _checkpoint(tmp_path: Any, strategy: Any, *, simulate: bool) -> str:
     result = _run(strategy, _frame(3), simulate_ticks=simulate)
     assert result.engine is not None
     path = str(tmp_path / "part1.ckpt")
-    save_checkpoint(result.engine, result.strategy, path)
+    save_checkpoint(result.engine, result.strategy, path, config=result)
     return path
 
 

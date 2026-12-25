@@ -140,7 +140,7 @@ def test_warm_start_applies_explicit_quarter(tmp_path: Path) -> None:
         lot_size=100,
         show_progress=False,
     )
-    save_checkpoint(phase1.engine, phase1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(phase1.engine, phase1.strategy, str(checkpoint), config=phase1)  # type: ignore[arg-type]
     phase2 = run_from_checkpoint(
         checkpoint_path=str(checkpoint),
         data=_bars(10_000.0, start="2023-02-01"),

@@ -165,7 +165,7 @@ def test_warm_start_rejects_bare(tmp_path: Path, via: str) -> None:
         data=_bars("W"), strategy=_WarmBuy, symbols="W", show_progress=False
     )
     ckpt = str(tmp_path / "ckpt.pkl")
-    akquant.save_checkpoint(result1.engine, result1.strategy, ckpt)  # type: ignore[arg-type]
+    akquant.save_checkpoint(result1.engine, result1.strategy, ckpt, config=result1)  # type: ignore[arg-type]
     kwargs: dict[str, Any] = {}
     if via == "kwarg":
         kwargs["slippage"] = 0.0002

@@ -897,15 +897,15 @@ impl Engine {
                 .collect(),
         };
         let bytes =
-            rmp_serde::to_vec(&snapshot).map_err(|e| PyValueError::new_err(e.to_string()))?;
+            crate::engine::state::encode_engine_state(&snapshot).map_err(PyValueError::new_err)?;
         Ok(PyBytes::new(py, &bytes))
     }
 
     /// 从二进制数据加载状态
     pub(crate) fn load_state_bytes(&mut self, data: &Bound<'_, PyBytes>) -> PyResult<()> {
         let bytes = data.as_bytes();
-        let snapshot: crate::engine::state::EngineSnapshot =
-            rmp_serde::from_slice(bytes).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let snapshot = crate::engine::state::decode_engine_state(bytes)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
         self.state.portfolio = snapshot.portfolio;
         self.state.order_manager = snapshot.order_manager;
@@ -1568,30 +1568,6 @@ impl Engine {
     pub fn set_futures_fee_rules_by_prefix(&mut self, symbol_prefix: String, commission_rate: f64) {
         self.market_manager
             .set_futures_fee_rules_by_prefix(symbol_prefix, commission_rate);
-    }
-
-    fn set_futures_validation_options(&mut self, enforce_tick_size: bool, enforce_lot_size: bool) {
-        self.execution_model
-            .set_futures_validation_options(enforce_tick_size, enforce_lot_size);
-    }
-
-    fn set_futures_validation_options_by_prefix(
-        &mut self,
-        symbol_prefix: String,
-        enforce_tick_size: Option<bool>,
-        enforce_lot_size: Option<bool>,
-    ) {
-        self.execution_model
-            .set_futures_validation_options_by_prefix(
-                symbol_prefix,
-                enforce_tick_size,
-                enforce_lot_size,
-            );
-    }
-
-    fn set_stock_validation_options(&mut self, enforce_tick_size: bool) {
-        self.execution_model
-            .set_stock_validation_options(enforce_tick_size);
     }
 
     /// 设置股票/基金含滑点成交价的边界

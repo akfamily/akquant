@@ -5,7 +5,8 @@ import os
 import re
 import sys
 import warnings
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
+from types import SimpleNamespace
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -44,12 +45,7 @@ from ..akquant import (
 )
 from ..analyzer_plugin import AnalyzerManager, AnalyzerPlugin
 from ..config import (
-    CN_STOCK_STAMP_TAX_SCHEDULE,
     BacktestConfig,
-    ChinaFuturesConfig,
-    ChinaFuturesInstrumentTemplateConfig,
-    ChinaOptionsConfig,
-    ChinaStockConfig,
     RiskConfig,
     StrategyConfig,
     bare_slippage_error,
@@ -69,10 +65,24 @@ from ..normalize import (
     resolve_columns,
     to_indicator_frame,
 )
-from ..order_rules import derive_price_limits, resolve_board_rules
+from ..order_rules import MarketRulesResolver, derive_price_limits
 from ..params import unknown_param_message
 from ..pre_trade import PreTradeCheck, validate_pre_trade_checks
 from ..risk import apply_risk_config
+from ..rules import (
+    BrokerProfile,
+    CNFuturesRules,
+    CNOptionsRules,
+    MarketRulesConfig,
+    find_rule_table,
+    resolve_broker_profile,
+)
+from ..rules.market import resolve_board, resolve_market
+from ..rules.models import UNSET, InstrumentSpec, RuleSource, ValidationFlags
+from ..rules.presets import expand_product_preset
+from ..rules.resolver import InstrumentRuleResolver
+from ..rules.snapshot import instrument_snapshot_from_spec
+from ..rules.tables.cn_stock import CNStockPriceLimitTable
 from ..schema import COLUMN_ALIASES
 from ..sessions_config import (
     SessionsArg,
@@ -118,17 +128,8 @@ from ..strategy_window import (
 from ..trading_rules import (
     SOURCE_CHECKPOINT,
     SOURCE_EXPLICIT_DEFAULT,
-    SOURCE_INSTRUMENT_CONFIG,
-    SOURCE_INSTRUMENT_OBJECT,
     SOURCE_MARKET_DEFAULT,
-    InstrumentTradingRule,
-    build_resolved_rules,
-    normalize_asset_type,
-    normalize_market,
-    resolve_instrument_rule,
-    resolve_market,
     validate_default_sellable_after_days,
-    validate_sellable_after_days,
 )
 from ..utils.inspector import infer_warmup_period
 from ..window_preload import apply_window_preload
@@ -1578,6 +1579,14 @@ def _build_session_underlying_of(
     return underlying_of
 
 
+def _effective_asset_type(conf: Any) -> Any:
+    """返回品种配置的有效资产类型（预设名展开为底层类型）."""
+    preset = getattr(conf, "product_preset", None)
+    if preset:
+        return expand_product_preset(str(preset)).get("asset_type", UNSET)
+    return getattr(conf, "asset_type", UNSET)
+
+
 def _build_session_asset_type_of(
     prebuilt_instruments: Dict[str, Any],
     inst_conf_map: Dict[str, Any],
@@ -1635,7 +1644,10 @@ def _build_session_asset_type_of(
             )
         conf = inst_conf_map.get(symbol)
         if conf is not None:
-            return to_asset_type(conf.asset_type, symbol)
+            raw_asset = _effective_asset_type(conf)
+            if raw_asset is None or raw_asset is UNSET:
+                return fallback
+            return to_asset_type(raw_asset, symbol)
         upper = symbol.upper()
         if any(upper.startswith(p) for p in prefixes):
             return AssetType.Futures
@@ -1824,43 +1836,6 @@ BacktestDataInput = Union[
     DataFeed,
     DataFeedAdapter,
 ]
-
-# A 股模板: 印花税按成交日查时间表(CN_STOCK_STAMP_TAX_SCHEDULE: 2023-08-28 前
-# 0.1%, 之后 0.05%, 卖出单边); stamp_tax_rate 是时间表里最新一档, 即策略读到的
-# self.stamp_tax_rate。显式传 stamp_tax_rate 时全程用该固定税率、不查表。
-# 模板只负责费率与执行成本; A 股 T+1 由资产类别默认规则提供(中国时区 STOCK/FUND)。
-_BROKER_PROFILE_TEMPLATES: Dict[str, Dict[str, Any]] = {
-    "cn_stock_standard": {
-        "commission_rate": 0.0003,
-        "stamp_tax_rate": 0.0005,
-        "transfer_fee_rate": 0.00001,
-        "stamp_tax_schedule": CN_STOCK_STAMP_TAX_SCHEDULE,
-        "min_commission": 5.0,
-        "slippage": {"type": "percent", "value": 0.0002},
-        "volume_limit_pct": 0.2,
-        "lot_size": 100,
-    },
-    "cn_stock_t1_low_fee": {
-        "commission_rate": 0.0002,
-        "stamp_tax_rate": 0.0005,
-        "transfer_fee_rate": 0.000005,
-        "stamp_tax_schedule": CN_STOCK_STAMP_TAX_SCHEDULE,
-        "min_commission": 3.0,
-        "slippage": {"type": "percent", "value": 0.0001},
-        "volume_limit_pct": 0.25,
-        "lot_size": 100,
-    },
-    "cn_stock_sim_high_slippage": {
-        "commission_rate": 0.0003,
-        "stamp_tax_rate": 0.0005,
-        "transfer_fee_rate": 0.00001,
-        "stamp_tax_schedule": CN_STOCK_STAMP_TAX_SCHEDULE,
-        "min_commission": 5.0,
-        "slippage": {"type": "percent", "value": 0.001},
-        "volume_limit_pct": 0.1,
-        "lot_size": 100,
-    },
-}
 
 
 def _parse_positive_int_option(name: str, value: Any) -> int:
@@ -2187,7 +2162,8 @@ def _build_resolved_backtest_config(
     resolved_policy: Optional[ResolvedExecutionPolicy],
     risk_config: Optional[RiskConfig] = None,
     stamp_tax_schedule: Sequence[Tuple[dt_module.date, float]] = (),
-    china_stock: Optional[ChinaStockConfig] = None,
+    market_rules: Optional[MarketRulesConfig] = None,
+    broker_profile: Optional[BrokerProfile] = None,
     zero_volume_orders: str = "reject",
     instrument_rules: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
@@ -2215,7 +2191,12 @@ def _build_resolved_backtest_config(
         "timezone": str(timezone),
         "history_depth": int(history_depth),
         "risk_config": _risk_config_snapshot(risk_config),
-        "china_stock": asdict(china_stock) if china_stock is not None else None,
+        "market_rules": (
+            market_rules.policy_dict() if market_rules is not None else None
+        ),
+        "broker_profile": (
+            broker_profile.to_dict() if broker_profile is not None else None
+        ),
         "zero_volume_orders": str(zero_volume_orders),
     }
     if instrument_rules is not None:
@@ -2507,41 +2488,509 @@ def _reject_unusable_kwargs(
     logger.warning("%s (已忽略这些参数)", message)
 
 
-def _resolve_broker_profile(profile: Optional[str]) -> Dict[str, Any]:
+def _resolve_broker_profile(profile: Any) -> Optional[BrokerProfile]:
+    return resolve_broker_profile(profile)
+
+
+def _broker_profile_defaults(profile: Optional[BrokerProfile]) -> Dict[str, Any]:
+    """把 BrokerProfile 转成旧引擎 helper 使用的默认值字典（仅非 None 字段）."""
     if profile is None:
         return {}
-    key = str(profile).strip().lower()
-    if not key:
-        return {}
-    if key == "cn_stock_miniqmt":
-        raise ValueError(
-            "broker_profile 'cn_stock_miniqmt' 已改名为 'cn_stock_standard'"
-            "（参数不变），请改用新名字"
-        )
-    if key not in _BROKER_PROFILE_TEMPLATES:
-        available = ", ".join(sorted(_BROKER_PROFILE_TEMPLATES.keys()))
-        raise ValueError(
-            f"Unknown broker_profile '{profile}', available profiles: {available}"
-        )
-    return dict(_BROKER_PROFILE_TEMPLATES[key])
+    values = {
+        "commission_rate": profile.commission_rate,
+        "stamp_tax_rate": profile.stamp_tax_rate,
+        "transfer_fee_rate": profile.transfer_fee_rate,
+        "stamp_tax_schedule": profile.stamp_tax_schedule or None,
+        "min_commission": profile.min_commission,
+        "slippage": profile.slippage,
+        "volume_limit_pct": profile.volume_limit_pct,
+        "lot_size": profile.lot_size,
+    }
+    return {k: v for k, v in values.items() if v is not None}
 
 
-def _apply_china_stock_config(
-    engine: Any, china_stock_config: Optional[ChinaStockConfig]
+def _resolver_defaults(
+    *,
+    commission_rate: float,
+    min_commission: float,
+    stamp_tax_rate: float,
+    transfer_fee_rate: float,
+    stamp_tax_schedule: Sequence[Tuple[Any, float]],
+    normalized_global_slippage: Mapping[str, Any],
+    volume_limit_pct: float,
+    round_fill_price: bool,
+    explicit_defaults: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    """构造 ``InstrumentRuleResolver(defaults=...)`` 的全局默认字典.
+
+    ``run_backtest`` 与 ``run_from_checkpoint`` 共用，保证续跑新增品种的审计
+    成本/执行值与引擎实际下发值一致。
+    """
+    slippage_policy = dict(normalized_global_slippage)
+    return {
+        "default_commission_rate": float(commission_rate),
+        "default_min_commission": float(min_commission),
+        "default_stamp_tax_rate": float(stamp_tax_rate),
+        "default_transfer_fee_rate": float(transfer_fee_rate),
+        "default_stamp_tax_schedule": stamp_tax_schedule,
+        "default_slippage": (
+            slippage_policy
+            if slippage_policy.get("type") != "zero"
+            and float(slippage_policy.get("value", 0.0)) > 0
+            else None
+        ),
+        "default_volume_limit_pct": float(volume_limit_pct),
+        "default_round_fill_price": bool(round_fill_price),
+        "explicit_defaults": dict(explicit_defaults or {}),
+    }
+
+
+def _apply_market_rules_config(
+    engine: Any, market_rules: Optional[MarketRulesConfig]
 ) -> None:
-    """把股票/基金撮合开关下发给引擎(run_backtest 与续跑共用)."""
-    if china_stock_config is None:
-        return
-    engine.set_stock_validation_options(bool(china_stock_config.enforce_tick_size))
-    if china_stock_config.enforce_price_limit:
-        engine.set_stock_price_limit_options(
-            True,
-            china_stock_config.price_limit_mode,
-            china_stock_config.limit_up_key,
-            china_stock_config.limit_down_key,
-        )
-    if china_stock_config.slippage_price_bounds == "bar_hl":
+    """把运行级市场规则开关下发给引擎(run_backtest 与续跑共用)."""
+    rules = market_rules or MarketRulesConfig()
+    engine.set_stock_price_limit_options(
+        bool(rules.enforce_price_limit),
+        rules.price_limit_mode,
+        rules.limit_up_key,
+        rules.limit_down_key,
+    )
+    if rules.slippage_price_bounds == "bar_hl":
         engine.set_stock_slippage_price_bounds(True)
+
+
+_REMOVED_RUN_ARGS: Dict[str, str] = {
+    "china_stock": (
+        "请改用 market_rules=MarketRulesConfig(enforce_tick_size=..., "
+        "enforce_price_limit=..., price_limit_mode=..., limit_up_key=..., "
+        "limit_down_key=..., slippage_price_bounds=...)"
+    ),
+    "china_futures": (
+        "请改用 market_rules=MarketRulesConfig(rule_tables=[CNFuturesRules(...)])"
+    ),
+    "china_options": (
+        "请改用 market_rules=MarketRulesConfig(rule_tables=[CNOptionsRules(...)])"
+    ),
+    "board_rules": (
+        "请改用 market_rules=MarketRulesConfig(state_provider=..., "
+        "rule_tables=[CNStockRules()])"
+    ),
+}
+
+
+def _reject_removed_run_args(kwargs: Mapping[str, Any], api_name: str) -> None:
+    for name, hint in _REMOVED_RUN_ARGS.items():
+        if name in kwargs:
+            raise TypeError(f"{api_name}.{name} 已删除：{hint}")
+
+
+def _resolve_market_rules_arg(
+    market_rules: Any, config: Optional[BacktestConfig]
+) -> MarketRulesConfig:
+    if market_rules is not None:
+        if not isinstance(market_rules, MarketRulesConfig):
+            raise TypeError(
+                "market_rules must be a MarketRulesConfig instance, got "
+                f"{type(market_rules).__name__}"
+            )
+        return market_rules
+    if config is not None and config.market_rules is not None:
+        if not isinstance(config.market_rules, MarketRulesConfig):
+            raise TypeError("config.market_rules must be a MarketRulesConfig")
+        return config.market_rules
+    return MarketRulesConfig()
+
+
+def _explicit_price_limit_maps_from_config(
+    config: Optional[BacktestConfig],
+) -> Tuple[Dict[str, Optional[float]], Dict[str, Optional[str]]]:
+    """从 ``config.instruments_config`` 提取显式涨跌停比例与板块覆盖."""
+    explicit_pct_by_symbol: Dict[str, Optional[float]] = {}
+    board_by_symbol: Dict[str, Optional[str]] = {}
+    if config is None or not config.instruments_config:
+        return explicit_pct_by_symbol, board_by_symbol
+    if isinstance(config.instruments_config, dict):
+        inst_pairs: List[Tuple[Any, Any]] = list(config.instruments_config.items())
+    else:
+        inst_pairs = [
+            (getattr(inst_conf, "symbol", None), inst_conf)
+            for inst_conf in config.instruments_config
+        ]
+    for conf_symbol, inst_conf in inst_pairs:
+        if conf_symbol is None:
+            continue
+        raw_pct = getattr(inst_conf, "price_limit_pct", None)
+        raw_enforce = getattr(inst_conf, "enforce_price_limit", UNSET)
+        if raw_enforce is not UNSET and raw_enforce is not None and not raw_enforce:
+            # 品种级显式关闭涨跌停: 0 抑制规则表推导与后续缺列告警/报错
+            explicit_pct_by_symbol[str(conf_symbol)] = 0.0
+        elif raw_pct is not UNSET and raw_pct is not None:
+            explicit_pct_by_symbol[str(conf_symbol)] = raw_pct
+        raw_board = getattr(inst_conf, "board", None)
+        if raw_board is not UNSET and raw_board is not None:
+            board_by_symbol[str(conf_symbol)] = raw_board
+    return explicit_pct_by_symbol, board_by_symbol
+
+
+def _explicit_false_validation_switch(obj: Any, name: str) -> Any:
+    """预构建对象上显式关闭的校验开关作为显式输入; 默认 True 视为未设置."""
+    return False if getattr(obj, name, True) is False else UNSET
+
+
+def _explicit_validation_switch_symbols_from_config(
+    config: Optional[BacktestConfig],
+) -> set[str]:
+    """返回在 ``config.instruments_config`` 中显式设置校验开关的品种."""
+    symbols: set[str] = set()
+    if config is None or not config.instruments_config:
+        return symbols
+    if isinstance(config.instruments_config, dict):
+        inst_pairs: List[Tuple[Any, Any]] = list(config.instruments_config.items())
+    else:
+        inst_pairs = [
+            (getattr(inst_conf, "symbol", None), inst_conf)
+            for inst_conf in config.instruments_config
+        ]
+    for conf_symbol, inst_conf in inst_pairs:
+        if conf_symbol is None:
+            continue
+        raw_enforce = getattr(inst_conf, "enforce_price_limit", UNSET)
+        if raw_enforce is not UNSET and raw_enforce is not None:
+            symbols.add(str(conf_symbol))
+    return symbols
+
+
+_CHECKPOINT_DISPATCH_FIELDS = frozenset(
+    {
+        "commission_rate",
+        "min_commission",
+        "stamp_tax_rate",
+        "transfer_fee_rate",
+        "stamp_tax_schedule",
+        "slippage",
+    }
+)
+_CHECKPOINT_EXPLICIT_SOURCES = frozenset(
+    {
+        RuleSource.INSTRUMENT_CONFIG.value,
+        RuleSource.INSTRUMENT_OBJECT.value,
+        RuleSource.CHECKPOINT.value,
+    }
+)
+
+
+def _restored_checkpoint_source(field_name: str, cp_source: Optional[str]) -> str:
+    """存档字段的来源标签：品种级显式成本/滑点仍标 checkpoint 以便续跑下发."""
+    if field_name in _CHECKPOINT_DISPATCH_FIELDS:
+        if cp_source in _CHECKPOINT_EXPLICIT_SOURCES:
+            return RuleSource.CHECKPOINT.value
+        return cp_source or RuleSource.CHECKPOINT.value
+    return RuleSource.CHECKPOINT.value
+
+
+def _apply_checkpoint_spec(
+    explicit_spec: Optional[InstrumentSpec],
+    checkpoint_spec: Optional[InstrumentSpec],
+    market_rules: MarketRulesConfig,
+    *,
+    keep_broker_profile: bool = False,
+    override_fields: Optional[set[str]] = None,
+) -> Optional[InstrumentSpec]:
+    """合并 checkpoint 规格：显式配置字段优先，其余字段用存档值并标 checkpoint."""
+    override_fields_set = set(override_fields or ())
+    if checkpoint_spec is None:
+        return explicit_spec
+    explicit_keep = {
+        RuleSource.INSTRUMENT_CONFIG.value,
+        RuleSource.INSTRUMENT_OBJECT.value,
+    }
+    if keep_broker_profile:
+        explicit_keep.add(RuleSource.BROKER_PROFILE.value)
+    if explicit_spec is None:
+        cp_sources = checkpoint_spec.sources
+        cp_validation = checkpoint_spec.trading.validation
+        cp_pct = checkpoint_spec.trading.price_limit_pct
+        cp_explicit_price_off = (
+            cp_sources.get("enforce_price_limit") in _EXPLICIT_OR_CHECKPOINT_SOURCES
+            and checkpoint_spec.explicit_switches.get("price_limit") is False
+        )
+        cp_explicit_tick_off = (
+            cp_sources.get("enforce_tick_size") in _EXPLICIT_OR_CHECKPOINT_SOURCES
+            and checkpoint_spec.explicit_switches.get("tick_size") is False
+        )
+        cp_explicit_lot_off = (
+            cp_sources.get("enforce_lot_size") in _EXPLICIT_OR_CHECKPOINT_SOURCES
+            and checkpoint_spec.explicit_switches.get("lot_size") is False
+        )
+        merged = replace(
+            checkpoint_spec,
+            trading=replace(
+                checkpoint_spec.trading,
+                validation=ValidationFlags(
+                    tick_size=(
+                        False
+                        if cp_explicit_tick_off
+                        else (
+                            cp_validation.tick_size
+                            if cp_sources.get("enforce_tick_size") in explicit_keep
+                            else bool(market_rules.enforce_tick_size)
+                        )
+                    ),
+                    lot_size=(
+                        False
+                        if cp_explicit_lot_off
+                        else (
+                            cp_validation.lot_size
+                            if cp_sources.get("enforce_lot_size") in explicit_keep
+                            else bool(market_rules.enforce_lot_size)
+                        )
+                    ),
+                    price_limit=bool(
+                        not cp_explicit_price_off
+                        and market_rules.enforce_price_limit
+                        and not (cp_pct is not None and cp_pct <= 0)
+                    ),
+                ),
+            ),
+            sources={
+                key: (
+                    value
+                    if key in ("identity", "board", "market", "asset_type")
+                    else _restored_checkpoint_source(key, value)
+                )
+                for key, value in cp_sources.items()
+            },
+        )
+    else:
+        sources = dict(explicit_spec.sources)
+        contract = explicit_spec.contract
+        trading = explicit_spec.trading
+        cost = explicit_spec.cost
+        execution = explicit_spec.execution
+        contract_updates: Dict[str, Any] = {}
+        trading_updates: Dict[str, Any] = {}
+        cost_updates: Dict[str, Any] = {}
+        execution_updates: Dict[str, Any] = {}
+        cp_contract = checkpoint_spec.contract
+        cp_trading = checkpoint_spec.trading
+        cp_cost = checkpoint_spec.cost
+        cp_execution = checkpoint_spec.execution
+        mapping = (
+            ("multiplier", contract_updates, cp_contract, "multiplier"),
+            ("tick_size", contract_updates, cp_contract, "tick_size"),
+            ("lot_size", contract_updates, cp_contract, "lot_size"),
+            ("min_quantity", contract_updates, cp_contract, "min_quantity"),
+            ("quantity_step", contract_updates, cp_contract, "quantity_step"),
+            ("sellable_after_days", trading_updates, cp_trading, "sellable_after_days"),
+            ("price_limit_pct", trading_updates, cp_trading, "price_limit_pct"),
+            ("margin_ratio", trading_updates, cp_trading, "margin_ratio"),
+            ("session_template", trading_updates, cp_trading, "session_template"),
+            ("commission_rate", cost_updates, cp_cost, "commission_rate"),
+            ("min_commission", cost_updates, cp_cost, "min_commission"),
+            ("stamp_tax_rate", cost_updates, cp_cost, "stamp_tax_rate"),
+            ("transfer_fee_rate", cost_updates, cp_cost, "transfer_fee_rate"),
+            ("stamp_tax_schedule", cost_updates, cp_cost, "stamp_tax_schedule"),
+            ("slippage", execution_updates, cp_execution, "slippage"),
+            ("volume_limit_pct", execution_updates, cp_execution, "volume_limit_pct"),
+            ("round_fill_price", execution_updates, cp_execution, "round_fill_price"),
+        )
+        for field_name, updates, cp_obj, attr in mapping:
+            if (
+                field_name in override_fields_set
+                or sources.get(field_name) in explicit_keep
+            ):
+                continue
+            cp_value = getattr(cp_obj, attr)
+            if field_name == "session_template" and cp_value is None:
+                continue
+            updates[attr] = cp_value
+            sources[field_name] = _restored_checkpoint_source(
+                field_name, checkpoint_spec.sources.get(field_name)
+            )
+        validation = trading.validation
+        new_pct = trading_updates.get("price_limit_pct", trading.price_limit_pct)
+        cp_explicit_pl_off = (
+            checkpoint_spec.sources.get("enforce_price_limit")
+            in _EXPLICIT_OR_CHECKPOINT_SOURCES
+            and checkpoint_spec.explicit_switches.get("price_limit") is False
+        )
+        cp_explicit_tick_off = (
+            checkpoint_spec.sources.get("enforce_tick_size")
+            in _EXPLICIT_OR_CHECKPOINT_SOURCES
+            and checkpoint_spec.explicit_switches.get("tick_size") is False
+        )
+        cp_explicit_lot_off = (
+            checkpoint_spec.sources.get("enforce_lot_size")
+            in _EXPLICIT_OR_CHECKPOINT_SOURCES
+            and checkpoint_spec.explicit_switches.get("lot_size") is False
+        )
+        current_pl_source = sources.get("enforce_price_limit")
+        current_pct_explicit = sources.get("price_limit_pct") in explicit_keep
+        explicit_pl_off = (
+            current_pl_source in explicit_keep
+            and explicit_spec.explicit_switches.get("price_limit") is False
+        ) or (
+            cp_explicit_pl_off
+            and current_pl_source not in explicit_keep
+            and not current_pct_explicit
+        )
+        switches = dict(explicit_spec.explicit_switches)
+        if (
+            cp_explicit_pl_off
+            and current_pl_source not in explicit_keep
+            and not current_pct_explicit
+        ):
+            # 二次续跑时仍要识别出“存档显式关闭”这一来源.
+            sources["enforce_price_limit"] = RuleSource.CHECKPOINT.value
+            switches["price_limit"] = False
+        current_tick_source = sources.get("enforce_tick_size")
+        current_lot_source = sources.get("enforce_lot_size")
+        restore_tick_off = (
+            cp_explicit_tick_off
+            and current_tick_source not in explicit_keep
+            and explicit_spec.explicit_switches.get("tick_size") is not True
+        )
+        restore_lot_off = (
+            cp_explicit_lot_off
+            and current_lot_source not in explicit_keep
+            and explicit_spec.explicit_switches.get("lot_size") is not True
+        )
+        if restore_tick_off:
+            # 二次续跑时仍要识别出“存档显式关闭”这一来源.
+            sources["enforce_tick_size"] = RuleSource.CHECKPOINT.value
+            switches["tick_size"] = False
+        if restore_lot_off:
+            sources["enforce_lot_size"] = RuleSource.CHECKPOINT.value
+            switches["lot_size"] = False
+        if "price_limit_pct" in trading_updates or cp_explicit_pl_off:
+            price_flag = bool(
+                not explicit_pl_off and not (new_pct is not None and new_pct <= 0)
+            )
+        else:
+            price_flag = validation.price_limit
+        # tick/lot 开关不直接取存档的生效值(否则存档保存时被全局关闭压掉的 False
+        # 无法被当前显式开关重开); 但存档的显式关闭(explicit_switches 为 False
+        # 且来源为显式/checkpoint)要恢复, 与 price_limit 对称。
+        trading_updates["validation"] = ValidationFlags(
+            tick_size=False if restore_tick_off else validation.tick_size,
+            lot_size=False if restore_lot_off else validation.lot_size,
+            price_limit=price_flag,
+        )
+        merged = replace(
+            explicit_spec,
+            contract=(
+                replace(contract, **contract_updates) if contract_updates else contract
+            ),
+            trading=(
+                replace(trading, **trading_updates) if trading_updates else trading
+            ),
+            cost=replace(cost, **cost_updates) if cost_updates else cost,
+            execution=(
+                replace(execution, **execution_updates)
+                if execution_updates
+                else execution
+            ),
+            sources=sources,
+            explicit_switches=switches,
+        )
+    # 全局开关关闭时品种级开关不能单独打开
+    merged_validation = merged.trading.validation
+    merged_pct = merged.trading.price_limit_pct
+    return replace(
+        merged,
+        trading=replace(
+            merged.trading,
+            validation=ValidationFlags(
+                tick_size=bool(
+                    market_rules.enforce_tick_size and merged_validation.tick_size
+                ),
+                lot_size=bool(
+                    market_rules.enforce_lot_size and merged_validation.lot_size
+                ),
+                price_limit=bool(
+                    market_rules.enforce_price_limit
+                    and merged_validation.price_limit
+                    and not (merged_pct is not None and merged_pct <= 0)
+                ),
+            ),
+        ),
+    )
+
+
+_EXPLICIT_INSTRUMENT_SOURCES = (
+    RuleSource.INSTRUMENT_CONFIG.value,
+    RuleSource.INSTRUMENT_OBJECT.value,
+)
+_EXPLICIT_OR_CHECKPOINT_SOURCES = (
+    *_EXPLICIT_INSTRUMENT_SOURCES,
+    RuleSource.CHECKPOINT.value,
+)
+
+
+def _handle_price_limit_missing(
+    market_rules: MarketRulesConfig,
+    specs: Mapping[str, InstrumentSpec],
+    logger: logging.Logger,
+    symbols_with_limit_columns: Optional[Iterable[str]] = None,
+) -> None:
+    """按 ``price_limit_missing`` 处理 CN 品种无涨跌停规则的情况."""
+    if not market_rules.enforce_price_limit:
+        return
+    if market_rules.price_limit_missing == "allow":
+        return
+    covered = set(symbols_with_limit_columns or ())
+    missing = sorted(
+        sym
+        for sym, spec in specs.items()
+        if spec.identity.market == "CN"
+        and spec.trading.price_limit_pct is None
+        and sym not in covered
+        and not (
+            spec.sources.get("enforce_price_limit") in _EXPLICIT_OR_CHECKPOINT_SOURCES
+            and spec.explicit_switches.get("price_limit") is False
+        )
+    )
+    if not missing:
+        return
+    if market_rules.price_limit_missing == "error":
+        raise ValueError(
+            "price_limit_missing='error' 但这些品种无法确定涨跌停比例: "
+            + ", ".join(missing)
+        )
+    for sym in missing:
+        logger.warning("品种 %s 无涨跌停规则且无法推导涨跌停价，撮合将放行该品种", sym)
+
+
+def _symbols_with_limit_columns(data: Any, up_key: str, down_key: str) -> set[str]:
+    """从 DataFrame / {symbol: DataFrame} 中找出已有非空涨跌停列的品种."""
+    result: set[str] = set()
+    if isinstance(data, pd.DataFrame):
+        cols = resolve_columns(data)
+        has_cols = up_key in data.columns or down_key in data.columns
+        if not has_cols:
+            return result
+        symbol_col = cols.get("symbol")
+        if symbol_col is not None:
+            for sym, group in data.groupby(symbol_col, sort=False):
+                if _frame_has_limit_values(group, up_key, down_key):
+                    result.add(str(sym))
+        return result
+    if isinstance(data, dict):
+        for sym, frame in data.items():
+            if isinstance(frame, pd.DataFrame) and _frame_has_limit_values(
+                frame, up_key, down_key
+            ):
+                result.add(str(sym))
+    return result
+
+
+def _frame_has_limit_values(frame: pd.DataFrame, up_key: str, down_key: str) -> bool:
+    for key in (up_key, down_key):
+        if key in frame.columns:
+            if pd.to_numeric(frame[key], errors="coerce").notna().any():
+                return True
+    return False
 
 
 def _tick_size_map_from_config(config: Any) -> Dict[str, float]:
@@ -2554,9 +3003,17 @@ def _tick_size_map_from_config(config: Any) -> Dict[str, float]:
         items = list(items.values())
     for inst in items:
         sym = getattr(inst, "symbol", None)
+        if not sym:
+            continue
         tick = getattr(inst, "tick_size", None)
-        if sym and tick:
+        if tick is not None and tick is not UNSET:
             ticks[str(sym)] = float(tick)
+            continue
+        preset = getattr(inst, "product_preset", None)
+        if preset:
+            preset_tick = expand_product_preset(str(preset)).get("tick_size")
+            if preset_tick is not None:
+                ticks[str(sym)] = float(preset_tick)
     return ticks
 
 
@@ -2565,8 +3022,21 @@ def _derive_frame_price_limits(
     symbol: str,
     resolver: Any,
     tick_size: float,
+    *,
+    static_price_limit_pct: Optional[float] = None,
+    explicit_price_limit_pct: Optional[float] = None,
+    board: Optional[str] = None,
+    price_limit_table: Optional[Any] = None,
+    timezone: Optional[str] = None,
 ) -> Optional[Tuple[List[Optional[float]], List[Optional[float]]]]:
-    """按单标的行情帧的收盘价推导逐行涨跌停价; 缺收盘价或时间列返回 ``None``."""
+    """按单标的行情帧的收盘价推导逐行涨跌停价; 缺收盘价或时间列返回 ``None``.
+
+    带时区的时间戳先换算到 ``timezone``(交易所时区), 再按交易日推导前收盘;
+    naive 时间戳视为交易所本地时间, 原样使用。``explicit_price_limit_pct``
+    为品种显式比例（含 ``0``），优先于当日状态；``static_price_limit_pct``
+    保留旧的静态比例入口，两者都缺省时按板块与交易日查 ``price_limit_table``。
+    板块未显式给出时按代码前缀推断。
+    """
     cols = resolve_columns(frame)
     close_col = cols.get("close")
     if close_col is None or frame.empty:
@@ -2578,16 +3048,60 @@ def _derive_frame_price_limits(
         if ts_col is None:
             return None
         timestamps = list(pd.to_datetime(frame[ts_col], errors="coerce"))
+    if timezone is not None:
+        normalized: List[Any] = []
+        for ts in timestamps:
+            stamp = pd.Timestamp(ts)
+            if stamp is not pd.NaT and stamp.tzinfo is not None:
+                stamp = stamp.tz_convert(timezone)
+            normalized.append(stamp)
+        timestamps = normalized
+    resolved_board = board
+    if resolved_board is None:
+        resolved_market, _ = resolve_market(None, symbol, timezone)
+        resolved_board, _ = resolve_board(None, symbol, resolved_market)
     closes = [
         float(v) if pd.notna(v) else None
         for v in pd.to_numeric(frame[close_col], errors="coerce").tolist()
     ]
+    prev_col = cols.get("prev_close") or cols.get("pre_close")
+    if prev_col is None:
+        lower_cols = {str(c).lower(): c for c in frame.columns}
+        prev_col = lower_cols.get("prev_close") or lower_cols.get("pre_close")
+    prev_closes: Optional[List[Optional[float]]] = None
+    if prev_col is not None:
+        prev_closes = [
+            float(v) if pd.notna(v) else None
+            for v in pd.to_numeric(frame[prev_col], errors="coerce").tolist()
+        ]
+
+    def _static_pct(ts: Any) -> Optional[float]:
+        if static_price_limit_pct is not None:
+            return static_price_limit_pct
+        if resolved_board is None or price_limit_table is None:
+            return None
+        stamp = pd.Timestamp(ts)
+        if pd.isna(stamp):
+            return None
+        day = stamp.date()
+        entry = price_limit_table.lookup(resolved_board, day)
+        return entry.pct if entry is not None else None
+
     # 撮合用时间升序: 先排序计算前收盘, 再映射回原行序
     order = sorted(range(len(timestamps)), key=lambda i: timestamps[i])
     sorted_closes = [closes[i] for i in order]
     sorted_ts = [timestamps[i] for i in order]
     up_sorted, down_sorted = derive_price_limits(
-        sorted_closes, sorted_ts, resolver, symbol, tick_size=tick_size
+        sorted_closes,
+        sorted_ts,
+        resolver,
+        symbol,
+        tick_size=tick_size,
+        prev_closes=(
+            [prev_closes[i] for i in order] if prev_closes is not None else None
+        ),
+        explicit_price_limit_pct=explicit_price_limit_pct,
+        static_price_limit_pct=_static_pct,
     )
     up: List[Optional[float]] = [None] * len(timestamps)
     down: List[Optional[float]] = [None] * len(timestamps)
@@ -2637,23 +3151,64 @@ def _fill_limit_columns(
 def _maybe_derive_price_limit_columns(
     data: Any,
     resolver: Any,
-    stock_config: Optional[ChinaStockConfig],
+    market_rules: Optional[MarketRulesConfig],
     symbols: Any,
     config: Any,
+    *,
+    static_price_limit_by_symbol: Optional[Mapping[str, Optional[float]]] = None,
+    explicit_price_limit_by_symbol: Optional[Mapping[str, Optional[float]]] = None,
+    price_limit_table: Optional[Any] = None,
+    board_by_symbol: Optional[Mapping[str, Optional[str]]] = None,
 ) -> Any:
-    """行情缺涨跌停列时, 用 ``trade_state.price_limit_pct`` 按前收盘价推导并补齐.
+    """行情缺涨跌停列时, 按显式静态比例、板块规则表或当日状态推导并补齐.
 
-    仅在同时满足: 传了 ``board_rules``、``ChinaStockConfig.enforce_price_limit=True``、
-    输入是 DataFrame 或 ``{symbol: DataFrame}`` 时生效; 已有且非 NaN 的涨跌停单元格
-    保持原值不变; 当日状态未给出 ``price_limit_pct`` 的行保持缺失(撮合层放行).
+    仅在 ``MarketRulesConfig.enforce_price_limit=True`` 且输入是 DataFrame 或
+    ``{symbol: DataFrame}`` 时生效; 已有且非 NaN 的涨跌停单元格保持原值不变;
+    当日状态与静态比例都未给出 ``price_limit_pct`` 的行保持缺失(撮合层放行)。
+    ``explicit_price_limit_by_symbol`` 对应品种显式 ``InstrumentConfig.price_limit_pct``
+    （含 ``0``，优先于当日状态）；板块缺省时按代码前缀推断，tick 缺省按资产类型
+    取（基金/债券 0.001，其余 0.01）。
     """
-    if resolver is None or stock_config is None:
+    if market_rules is None or not market_rules.enforce_price_limit:
         return data
-    if not stock_config.enforce_price_limit:
-        return data
-    up_key = stock_config.limit_up_key
-    down_key = stock_config.limit_down_key
+    up_key = market_rules.limit_up_key
+    down_key = market_rules.limit_down_key
+    table = price_limit_table or market_rules.price_limit_table
     tick_map = _tick_size_map_from_config(config)
+    timezone = getattr(config, "timezone", None)
+    asset_types: Dict[str, Any] = {}
+    inst_items = getattr(config, "instruments_config", None) or []
+    if isinstance(inst_items, dict):
+        for inst_symbol, inst_conf in inst_items.items():
+            asset_value = _effective_asset_type(inst_conf)
+            if asset_value is not UNSET and asset_value is not None:
+                asset_types[str(inst_symbol)] = asset_value
+    else:
+        for inst_conf in inst_items:
+            inst_symbol = getattr(inst_conf, "symbol", None)
+            asset_value = _effective_asset_type(inst_conf)
+            if (
+                inst_symbol is not None
+                and asset_value is not UNSET
+                and asset_value is not None
+            ):
+                asset_types[str(inst_symbol)] = asset_value
+
+    def _tick_for(sym: str) -> float:
+        if sym in tick_map:
+            return tick_map[sym]
+        asset_type = asset_types.get(sym)
+        if asset_type is None:
+            resolved_market, _ = resolve_market(None, sym, timezone)
+            inferred_board, _ = resolve_board(None, sym, resolved_market)
+            asset_type = "FUND" if inferred_board in {"fund", "bond"} else "STOCK"
+        return _default_tick_size_for_asset_type(asset_type)
+
+    def _explicit_pct(sym: str) -> Optional[float]:
+        if explicit_price_limit_by_symbol is None:
+            return None
+        return explicit_price_limit_by_symbol.get(sym)
+
     fallback_symbol = symbols if isinstance(symbols, str) else None
     if isinstance(data, pd.DataFrame):
         cols = resolve_columns(data)
@@ -2663,8 +3218,26 @@ def _maybe_derive_price_limit_columns(
             changed = False
             for sym, group in data.groupby(symbol_col, sort=False):
                 sym_str = str(sym)
+                static_pct = (
+                    static_price_limit_by_symbol.get(sym_str)
+                    if static_price_limit_by_symbol is not None
+                    else None
+                )
+                board = (
+                    board_by_symbol.get(sym_str)
+                    if board_by_symbol is not None
+                    else None
+                )
                 derived = _derive_frame_price_limits(
-                    group, sym_str, resolver, tick_map.get(sym_str, 0.01)
+                    group,
+                    sym_str,
+                    resolver,
+                    _tick_for(sym_str),
+                    static_price_limit_pct=static_pct,
+                    explicit_price_limit_pct=_explicit_pct(sym_str),
+                    board=board,
+                    price_limit_table=table,
+                    timezone=timezone,
                 )
                 filled = None
                 if derived is not None:
@@ -2681,8 +3254,26 @@ def _maybe_derive_price_limit_columns(
             return pd.concat(pieces).sort_index(kind="stable")
         if fallback_symbol is None:
             return data
+        static_pct = (
+            static_price_limit_by_symbol.get(fallback_symbol)
+            if static_price_limit_by_symbol is not None
+            else None
+        )
+        board = (
+            board_by_symbol.get(fallback_symbol)
+            if board_by_symbol is not None
+            else None
+        )
         derived = _derive_frame_price_limits(
-            data, fallback_symbol, resolver, tick_map.get(fallback_symbol, 0.01)
+            data,
+            fallback_symbol,
+            resolver,
+            _tick_for(fallback_symbol),
+            static_price_limit_pct=static_pct,
+            explicit_price_limit_pct=_explicit_pct(fallback_symbol),
+            board=board,
+            price_limit_table=table,
+            timezone=timezone,
         )
         if derived is None:
             return data
@@ -2694,8 +3285,26 @@ def _maybe_derive_price_limit_columns(
         for sym, item in data.items():
             if isinstance(item, pd.DataFrame):
                 sym_str = str(sym)
+                static_pct = (
+                    static_price_limit_by_symbol.get(sym_str)
+                    if static_price_limit_by_symbol is not None
+                    else None
+                )
+                board = (
+                    board_by_symbol.get(sym_str)
+                    if board_by_symbol is not None
+                    else None
+                )
                 derived = _derive_frame_price_limits(
-                    item, sym_str, resolver, tick_map.get(sym_str, 0.01)
+                    item,
+                    sym_str,
+                    resolver,
+                    _tick_for(sym_str),
+                    static_price_limit_pct=static_pct,
+                    explicit_price_limit_pct=_explicit_pct(sym_str),
+                    board=board,
+                    price_limit_table=table,
+                    timezone=timezone,
                 )
                 filled = None
                 if derived is not None:
@@ -2709,19 +3318,24 @@ def _maybe_derive_price_limit_columns(
                     out[sym] = item
             else:
                 out[sym] = item
-        return out if changed else data
+        if not changed:
+            return data
+        # Rust 侧 BarColumns 的 extra 列要求各标的列集合一致: 仅给能推导涨跌停
+        # 的品种补列会让其他品种(期货等)缺列, 排序时 extra 列长度错位。给缺列
+        # 的品种补全 NaN 列(0/NaN 在撮合侧按"无涨跌停"处理)。
+        for sym_key, item in list(out.items()):
+            if not isinstance(item, pd.DataFrame):
+                continue
+            if up_key in item.columns and down_key in item.columns:
+                continue
+            padded = item.copy()
+            if up_key not in padded.columns:
+                padded[up_key] = float("nan")
+            if down_key not in padded.columns:
+                padded[down_key] = float("nan")
+            out[sym_key] = padded
+        return out
     return data
-
-
-def _restore_china_stock_config(saved: Any) -> Optional[ChinaStockConfig]:
-    """用存档快照重建 ``ChinaStockConfig``; 快照缺失或无法识别时为 None(旧存档)."""
-    if not isinstance(saved, dict):
-        return None
-    known = {f.name for f in fields(ChinaStockConfig)}
-    try:
-        return ChinaStockConfig(**{k: v for k, v in saved.items() if k in known})
-    except (TypeError, ValueError):
-        return None
 
 
 def _resolve_zero_volume_orders(value: Any, saved: Any = None) -> str:
@@ -3189,23 +3803,6 @@ def _normalize_strategy_slippage_map(
     return normalized
 
 
-def _build_instrument_slippage_map(
-    inst_conf_map: Dict[str, Any], logger: logging.Logger
-) -> Optional[Dict[str, SlippagePolicy]]:
-    """收集 InstrumentConfig.slippage 为 {symbol: policy}, 校验口径同策略级滑点."""
-    result: Dict[str, SlippagePolicy] = {}
-    for symbol, conf in inst_conf_map.items():
-        raw = getattr(conf, "slippage", None)
-        if raw is None:
-            continue
-        result[str(symbol)] = _normalize_slippage_policy(
-            raw,
-            logger=logger,
-            scope=f"InstrumentConfig[{symbol}].slippage",
-        )
-    return result or None
-
-
 def _apply_fund_fee_rules(
     engine: Any,
     *,
@@ -3238,7 +3835,7 @@ def _apply_fund_fee_rules(
 def _apply_option_market_rules(
     engine: Any,
     *,
-    china_options_config: Optional[ChinaOptionsConfig],
+    options_rules: Optional[CNOptionsRules],
     has_futures_instruments: bool,
     commission_policy: CommissionPolicy,
     logger: logging.Logger,
@@ -3255,7 +3852,7 @@ def _apply_option_market_rules(
     )
     # 期权按张计费、行权结算费都只在 ChinaMarket 里实现; SimpleMarket 会按成交额
     # 百分比收期权费用, 口径完全不对。只有显式 use_china_market=False 才走 Simple。
-    if china_options_config is None or china_options_config.use_china_market:
+    if options_rules is None or options_rules.use_china_market:
         engine.use_china_market()
         return True
     if hasattr(engine, "use_simple_market_policy"):
@@ -3270,18 +3867,18 @@ def _apply_option_market_rules(
 def _apply_futures_global_fee_policy(
     engine: Any,
     *,
-    china_futures_config: Optional[ChinaFuturesConfig],
+    futures_rules: Optional[CNFuturesRules],
     has_futures_instruments: bool,
     commission_policy: CommissionPolicy,
     logger: logging.Logger,
 ) -> None:
-    """ChinaMarket 下未配置 ``china_futures`` 时, 把全局费率下发到期货.
+    """ChinaMarket 下未配置 ``CNFuturesRules`` 时, 把全局费率下发到期货.
 
     市场模型与 T+1 解耦后, 期货默认也走 ChinaMarket(与股票/基金同一市场配置)。
-    ChinaMarket 的期货费率只支持按成交额百分比; 没有 ``ChinaFuturesConfig`` 时
+    ChinaMarket 的期货费率只支持按成交额百分比; 没有 ``CNFuturesRules`` 时
     用全局 ``commission_policy`` 的百分比费率, 否则沿用 ``FuturesConfig`` 缺省。
     """
-    if not has_futures_instruments or china_futures_config is not None:
+    if not has_futures_instruments or futures_rules is not None:
         return
     if commission_policy["type"] == "percent":
         engine.set_futures_fee_rules(float(commission_policy["value"]))
@@ -3290,21 +3887,47 @@ def _apply_futures_global_fee_policy(
             "ChinaMarket futures fees only support a percent rate; "
             "commission_policy type %r cannot be applied to futures, "
             "which fall back to the default futures rate. Configure "
-            "ChinaFuturesConfig.fee_by_symbol_prefix or "
+            "CNFuturesRules.fee_by_symbol_prefix or "
             "InstrumentConfig.commission_rate for futures explicitly.",
             commission_policy["type"],
         )
 
 
+def _apply_futures_rules_config(
+    engine: Any,
+    futures_rules: Optional[CNFuturesRules],
+    market_rules: MarketRulesConfig,
+    has_futures_instruments: bool,
+    logger: logging.Logger,
+) -> None:
+    """把期货规则表的费率规则下发给引擎(run_backtest 与续跑共用).
+
+    校验开关已按品种折入 ``Instrument.validation``，不再在此下发。
+    """
+    if futures_rules is None or not has_futures_instruments:
+        return
+    for prefix, commission_rate_value in futures_rules.fee_rules_by_prefix().items():
+        if hasattr(engine, "set_futures_fee_rules_by_prefix"):
+            cast(Any, engine).set_futures_fee_rules_by_prefix(
+                prefix, commission_rate_value
+            )
+        else:
+            logger.warning(
+                "set_futures_fee_rules_by_prefix is not available "
+                "in current engine binary"
+            )
+            break
+
+
 def _apply_option_fee_rules(
     engine: Any,
-    china_options_config: Optional[ChinaOptionsConfig],
+    options_rules: Optional[CNOptionsRules],
     logger: logging.Logger,
     *,
     log_strategy_id: Optional[str] = None,
 ) -> None:
     """下发全局期权费率与按品种前缀的期权费率规则(调用方保证含期权标的)."""
-    option_fees = china_options_config or ChinaOptionsConfig()
+    option_fees = options_rules or CNOptionsRules()
     engine.set_option_fee_rules(
         float(option_fees.commission_per_contract),
         float(option_fees.exchange_fee_per_contract),
@@ -3312,60 +3935,91 @@ def _apply_option_fee_rules(
         float(option_fees.exercise_fee_per_contract),
         bool(option_fees.sell_open_exempt),
     )
-    if china_options_config and china_options_config.fee_by_symbol_prefix:
-        for option_fee_rule in china_options_config.fee_by_symbol_prefix:
-            prefix = option_fee_rule.symbol_prefix.strip().upper()
-            if not prefix:
-                continue
-            if hasattr(engine, "set_options_fee_rules_by_prefix"):
-                cast(Any, engine).set_options_fee_rules_by_prefix(
-                    prefix,
-                    float(option_fee_rule.commission_per_contract),
-                    float(option_fee_rule.exchange_fee_per_contract),
-                    float(option_fee_rule.clearing_fee_per_contract),
-                    float(option_fee_rule.exercise_fee_per_contract),
-                    bool(option_fee_rule.sell_open_exempt),
-                )
-            else:
-                logger.warning(
-                    "set_options_fee_rules_by_prefix is not available "
-                    "in current engine binary",
-                    extra=_build_backtest_log_extra(
-                        phase="risk",
-                        strategy_id=log_strategy_id,
-                        slot=log_strategy_id,
-                    ),
-                )
-                break
+    for option_fee_rule in option_fees.fee_by_symbol_prefix:
+        prefix = option_fee_rule.symbol_prefix.strip().upper()
+        if not prefix:
+            continue
+        if hasattr(engine, "set_options_fee_rules_by_prefix"):
+            cast(Any, engine).set_options_fee_rules_by_prefix(
+                prefix,
+                float(option_fee_rule.commission_per_contract),
+                float(option_fee_rule.exchange_fee_per_contract),
+                float(option_fee_rule.clearing_fee_per_contract),
+                float(option_fee_rule.exercise_fee_per_contract),
+                bool(option_fee_rule.sell_open_exempt),
+            )
+        else:
+            logger.warning(
+                "set_options_fee_rules_by_prefix is not available "
+                "in current engine binary",
+                extra=_build_backtest_log_extra(
+                    phase="risk",
+                    strategy_id=log_strategy_id,
+                    slot=log_strategy_id,
+                ),
+            )
+            break
 
 
 def _apply_instrument_overrides(
     engine: Any,
     strategies: Sequence[Any],
-    inst_conf_map: Dict[str, Any],
+    instrument_specs: Mapping[str, InstrumentSpec],
     logger: logging.Logger,
 ) -> None:
-    """InstrumentConfig 按品种费用覆盖下发引擎, 按品种滑点映射挂到每个策略."""
+    """按解析后的 InstrumentSpec 下发品种级费用覆盖与滑点映射."""
     # InstrumentConfig 上的四个费用字段按品种覆盖市场费率。必须在市场选择与全局费率
     # 设置之后调用(Rust 侧整体替换市场配置时会带上已有覆盖, 但先设全局再设覆盖更直观)。
-    for conf_symbol, conf in inst_conf_map.items():
-        fee_fields = {
-            "commission_rate": conf.commission_rate,
-            "min_commission": conf.min_commission,
-            "stamp_tax_rate": conf.stamp_tax_rate,
-            "transfer_fee_rate": conf.transfer_fee_rate,
+    # 品种级费用/滑点下发的来源: 显式配置与从存档继承的规格(续跑不重传配置
+    # 时 checkpoint 来源同样必须下发，否则审计生效但引擎丢失覆盖)。
+    dispatch_sources = (
+        RuleSource.INSTRUMENT_CONFIG.value,
+        RuleSource.CHECKPOINT.value,
+    )
+    for conf_symbol, spec in instrument_specs.items():
+        cost_sources = {
+            "commission_rate": spec.sources.get("commission_rate"),
+            "min_commission": spec.sources.get("min_commission"),
+            "stamp_tax_rate": spec.sources.get("stamp_tax_rate"),
+            "transfer_fee_rate": spec.sources.get("transfer_fee_rate"),
         }
-        if any(v is not None for v in fee_fields.values()):
+        if any(source in dispatch_sources for source in cost_sources.values()):
             engine.set_instrument_fee_override(
                 str(conf_symbol),
-                **{
-                    k: (float(v) if v is not None else None)
-                    for k, v in fee_fields.items()
-                },
+                commission_rate=(
+                    float(spec.cost.commission_rate)
+                    if cost_sources["commission_rate"] in dispatch_sources
+                    else None
+                ),
+                min_commission=(
+                    float(spec.cost.min_commission)
+                    if cost_sources["min_commission"] in dispatch_sources
+                    else None
+                ),
+                stamp_tax_rate=(
+                    float(spec.cost.stamp_tax_rate)
+                    if cost_sources["stamp_tax_rate"] in dispatch_sources
+                    else None
+                ),
+                transfer_fee_rate=(
+                    float(spec.cost.transfer_fee_rate)
+                    if cost_sources["transfer_fee_rate"] in dispatch_sources
+                    else None
+                ),
             )
 
     # InstrumentConfig.slippage 按品种生效, 优先于策略级/全局滑点(见设计 A)。
-    instrument_slippage_map = _build_instrument_slippage_map(inst_conf_map, logger)
+    instrument_slippage_map: Dict[str, Any] = {}
+    for conf_symbol, spec in instrument_specs.items():
+        if (
+            spec.sources.get("slippage") in dispatch_sources
+            and spec.execution.slippage is not None
+        ):
+            instrument_slippage_map[str(conf_symbol)] = _normalize_slippage_policy(
+                cast(Any, spec.execution.slippage),
+                logger=logger,
+                scope=f"InstrumentConfig[{conf_symbol}].slippage",
+            )
     for current_strategy in strategies:
         setattr(
             current_strategy,
@@ -3899,6 +4553,53 @@ def _to_active_start_time_ns(
     return _boundary_timestamp_to_utc_ns(start_time, timezone)
 
 
+def _resolve_first_trading_date(
+    start_time: Optional[Union[str, Any]],
+    timezone: Optional[str],
+    data_map: Optional[Mapping[str, Any]] = None,
+    fallback: Optional[dt_module.date] = None,
+) -> Optional[dt_module.date]:
+    """确定本次运行的首个交易日, 供规则表按生效日期查询.
+
+    优先级: 显式 ``start_time``（按配置时区解释）> 已加载数据中最早的时间戳
+    （换算到配置时区）> ``fallback``（续跑时存档的交易日）。数据为空且无
+    ``start_time`` 时返回 ``fallback``（默认 ``None``）。
+    """
+    tz = timezone or DEFAULT_TIMEZONE
+    if start_time is not None:
+        try:
+            return _parse_runtime_boundary_timestamp(start_time, tz).date()
+        except (TypeError, ValueError):
+            pass
+    earliest: Optional[pd.Timestamp] = None
+    if data_map:
+        for frame in data_map.values():
+            if not isinstance(frame, pd.DataFrame) or frame.empty:
+                continue
+            stamp: Any = None
+            if isinstance(frame.index, pd.DatetimeIndex) and len(frame.index):
+                stamp = frame.index.min()
+            else:
+                for col in ("timestamp", "date", "datetime"):
+                    if col in frame.columns:
+                        parsed = pd.to_datetime(frame[col], errors="coerce").dropna()
+                        if len(parsed):
+                            stamp = parsed.min()
+                        break
+            if stamp is None:
+                continue
+            ts = pd.Timestamp(stamp)
+            if ts is pd.NaT or pd.isna(ts):
+                continue
+            if ts.tzinfo is not None:
+                ts = ts.tz_convert(tz)
+            if earliest is None or ts < earliest:
+                earliest = ts
+    if earliest is not None:
+        return earliest.date()
+    return fallback
+
+
 def _coerce_analyzer_plugins(
     analyzer_plugins: Optional[Sequence[AnalyzerPlugin]],
 ) -> List[AnalyzerPlugin]:
@@ -4065,6 +4766,77 @@ def _sell_odd_lot_exempt_for(resolver: Any, symbol: str) -> bool:
     return bool(getattr(rule, "sell_odd_lot_exempt", True))
 
 
+def _normalize_option_for_spec(
+    *,
+    option_type: Any = UNSET,
+    option_margin_model: Any = UNSET,
+    strike_price: Any = UNSET,
+    expiry_date: Any = UNSET,
+    underlying_symbol: Any = UNSET,
+    implied_volatility: Any = UNSET,
+    reference_volatility: Any = UNSET,
+    settlement_type: Any = UNSET,
+    settlement_price: Any = UNSET,
+) -> Dict[str, Any]:
+    """把期权字段规范成可序列化、可被解析器接受的形态."""
+    payload: Dict[str, Any] = {}
+    if option_type is not UNSET and option_type is not None:
+        payload["option_type"] = _option_type_to_upper_name(option_type)
+    if option_margin_model is not UNSET and option_margin_model is not None:
+        payload["option_margin_model"] = _option_margin_model_to_upper_name(
+            option_margin_model
+        )
+    if strike_price is not UNSET and strike_price is not None:
+        payload["strike_price"] = float(strike_price)
+    if expiry_date is not UNSET and expiry_date is not None:
+        payload["expiry_date"] = _normalize_expiry_date_yyyymmdd(expiry_date)
+    if underlying_symbol is not UNSET and underlying_symbol is not None:
+        payload["underlying_symbol"] = str(underlying_symbol)
+    if implied_volatility is not UNSET and implied_volatility is not None:
+        payload["implied_volatility"] = float(implied_volatility)
+    if reference_volatility is not UNSET and reference_volatility is not None:
+        payload["reference_volatility"] = float(reference_volatility)
+    if settlement_type is not UNSET and settlement_type is not None:
+        payload["settlement_type"] = _settlement_type_to_upper_name(settlement_type)
+    if settlement_price is not UNSET and settlement_price is not None:
+        payload["settlement_price"] = float(settlement_price)
+    return payload
+
+
+def _resolve_config_spec(
+    resolver: InstrumentRuleResolver,
+    conf: Any,
+    default_asset: Any,
+    *,
+    trading_date: Optional[dt_module.date] = None,
+    fallback_lot_size: Optional[float] = None,
+    fallback_lot_source: Optional[str] = None,
+    extra_overrides: Optional[Mapping[str, Any]] = None,
+) -> InstrumentSpec:
+    """解析 ``InstrumentConfig``; 未设 asset_type 且无法推断时回落到运行级默认.
+
+    运行级 ``fallback_lot_size`` 以解析器的 default 层传入（来源由
+    ``fallback_lot_source`` 记录），不写进显式覆盖：优先级保持为
+    显式 ``InstrumentConfig.lot_size`` > 预设 > 期货模板 > 运行级回退 > 框架默认。
+    """
+    overrides: Dict[str, Any] = dict(extra_overrides or {})
+    if fallback_lot_size is not None:
+        overrides["default_lot_size"] = float(fallback_lot_size)
+        overrides["default_lot_source"] = (
+            fallback_lot_source or RuleSource.FRAMEWORK_DEFAULT.value
+        )
+    try:
+        return resolver.resolve_config(conf, trading_date=trading_date, **overrides)
+    except ValueError as exc:
+        if "asset_type" not in str(exc):
+            raise
+        raw_asset = getattr(conf, "asset_type", UNSET)
+        if raw_asset is not UNSET and raw_asset is not None:
+            raise
+        overrides["asset_type"] = default_asset
+        return resolver.resolve_config(conf, trading_date=trading_date, **overrides)
+
+
 def run_backtest(
     data: Optional[BacktestDataInput] = None,
     freq: Optional[str] = None,
@@ -4142,14 +4914,14 @@ def run_backtest(
     analyzer_plugins: Optional[Sequence[AnalyzerPlugin]] = None,
     on_event: Optional[Callable[[BacktestStreamEvent], None]] = None,
     indicator_recorder: Optional[IndicatorSink] = None,
-    broker_profile: Optional[str] = None,
+    broker_profile: Optional[Union[str, BrokerProfile]] = None,
     fill_policy: Optional[Union[FillMode, FillPolicy]] = None,
     strict_strategy_params: bool = True,
     simulate_ticks: bool = False,
     zero_volume_orders: Optional[Literal["reject", "keep_intraday"]] = None,
     run_info: Optional[Mapping[str, Any]] = None,
     pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
-    board_rules: Optional[Any] = None,
+    market_rules: Optional[MarketRulesConfig] = None,
     window_preload: Optional[
         Union[Mapping[str, Any], Callable[[List[str], str, int], Any]]
     ] = None,
@@ -4344,16 +5116,12 @@ def run_backtest(
                              接收 on_start/on_bar/on_trade/on_finish 生命周期事件
     :param on_event: 可选流式事件回调。阶段 5 后 `run_backtest` 始终走统一事件内核；
                      不传时内部使用 no-op 回调并保持返回语义不变。
-    :param broker_profile: 可选 broker 参数模板名称，
-                           如 "cn_stock_standard" / "cn_stock_t1_low_fee" /
-                           "cn_stock_sim_high_slippage"，
-                           用于快速注入一组回测参数默认值。
-    :param board_rules: 可选的申报数量规则。传 ``"cn_stock"`` 时按证券代码套用 A 股
-        分板块竞价买入约束(沪深主板/创业板 100 股起、步长 100; 科创板 200 股起、
-        步长 1; 北交所 100 股起、步长 1), 并写入标的的 ``min_quantity`` /
-        ``quantity_step``; 也可传实现 ``resolve_rule(symbol, timestamp)`` 的规则
-        对象。不传时保持旧的 ``lot_size`` 整除行为。``InstrumentConfig`` 上显式
-        设置的 ``min_quantity`` / ``quantity_step`` 优先于预设。
+    :param broker_profile: 可选券商/成本模板：内置名称
+                           (``"cn_stock_standard"`` / ``"cn_stock_t1_low_fee"`` /
+                           ``"cn_stock_sim_high_slippage"``) 或
+                           ``BrokerProfile`` 对象。
+    :param market_rules: 运行级市场规则配置 ``MarketRulesConfig``；状态提供者、
+        数量规则表、涨跌停校验与滑点价格边界都在这里设置。
     故障速查可参考 docs/zh/advanced/runtime_config.md，
     英文文档参考 docs/en/advanced/runtime_config.md
     :param kwargs: 少数引擎参数经它传入(如 ``multiplier``、``margin_ratio``、
@@ -4396,14 +5164,25 @@ def run_backtest(
     # 最先校验: 取值不合规时在加载数据、构造策略之前报错
     frozen_run_info = freeze_run_info(run_info)
     checked_pre_trade_checks = validate_pre_trade_checks(pre_trade_checks)
-    board_rule_resolver = resolve_board_rules(board_rules)
-    if board_rule_resolver is not None and config is not None:
+    _reject_removed_run_args(kwargs, "run_backtest")
+    resolved_market_rules = _resolve_market_rules_arg(market_rules, config)
+    futures_rules = find_rule_table(resolved_market_rules, CNFuturesRules)
+    options_rules = find_rule_table(resolved_market_rules, CNOptionsRules)
+    market_rule_resolver = MarketRulesResolver(resolved_market_rules)
+    if resolved_market_rules.enforce_price_limit:
+        (
+            explicit_pct_by_symbol,
+            board_by_symbol,
+        ) = _explicit_price_limit_maps_from_config(config)
         data = _maybe_derive_price_limit_columns(
             data,
-            board_rule_resolver,
-            config.china_stock,
+            market_rule_resolver,
+            resolved_market_rules,
             symbols,
             config,
+            explicit_price_limit_by_symbol=explicit_pct_by_symbol,
+            price_limit_table=resolved_market_rules.price_limit_table,
+            board_by_symbol=board_by_symbol,
         )
     reject_framework_context_keys(context)
     strategy_config = config.strategy_config if config is not None else None
@@ -4450,7 +5229,19 @@ def run_backtest(
         strategy_loader_options=strategy_loader_options,
     )
     stamp_tax_rate_explicit = stamp_tax_rate is not None
-    broker_profile_values = _resolve_broker_profile(broker_profile)
+    explicit_commission_rate = commission_rate
+    explicit_stamp_tax_rate = stamp_tax_rate
+    explicit_transfer_fee_rate = transfer_fee_rate
+    explicit_min_commission = min_commission
+    explicit_slippage = slippage
+    explicit_volume_limit_pct = volume_limit_pct
+    explicit_stamp_tax_schedule = stamp_tax_schedule
+    explicit_lot_size = lot_size
+    raw_profile = broker_profile
+    if raw_profile is None and config is not None:
+        raw_profile = config.broker_profile
+    profile = _resolve_broker_profile(raw_profile)
+    broker_profile_values = _broker_profile_defaults(profile)
     if broker_profile_values:
         if initial_cash is None:
             initial_cash = cast(
@@ -4483,6 +5274,13 @@ def run_backtest(
             min_commission = cast(
                 Optional[float], broker_profile_values.get("min_commission")
             )
+    # 运行级 lot_size 回退的来源: 显式入参 > 券商模板 > 框架默认(1.0)。
+    if explicit_lot_size is not None:
+        lot_size_default_source = RuleSource.EXPLICIT_DEFAULT.value
+    elif lot_size is not None:
+        lot_size_default_source = RuleSource.BROKER_PROFILE.value
+    else:
+        lot_size_default_source = RuleSource.FRAMEWORK_DEFAULT.value
     # 指标脚本是"只画图不交易"的 slot: 复用多策略拓扑, 在风控校验之前并入 slot 表,
     # 让后续所有按 slot key 的校验/归属/窗口订阅合并对它一视同仁。
     # 先解析策略(含 strategy_source 加载), 让类定义行的 id 参与 strategy_id 对账:
@@ -4889,6 +5687,44 @@ def run_backtest(
                 lot_size=lot_size,
             )
 
+    normalized_global_slippage = _normalize_slippage_policy(
+        slippage,
+        logger=logger,
+        scope="Global",
+    )
+    explicit_defaults: Dict[str, Any] = {}
+    if explicit_commission_rate is not None:
+        explicit_defaults["commission_rate"] = float(explicit_commission_rate)
+    if explicit_min_commission is not None:
+        explicit_defaults["min_commission"] = float(explicit_min_commission)
+    if explicit_stamp_tax_rate is not None:
+        explicit_defaults["stamp_tax_rate"] = float(explicit_stamp_tax_rate)
+    if explicit_transfer_fee_rate is not None:
+        explicit_defaults["transfer_fee_rate"] = float(explicit_transfer_fee_rate)
+    if explicit_slippage is not None:
+        explicit_defaults["slippage"] = dict(normalized_global_slippage)
+    if explicit_volume_limit_pct is not None:
+        explicit_defaults["volume_limit_pct"] = float(explicit_volume_limit_pct)
+    if explicit_stamp_tax_schedule is not None:
+        explicit_defaults["stamp_tax_schedule"] = resolved_stamp_tax_schedule
+    resolver = InstrumentRuleResolver(
+        market_rules=resolved_market_rules,
+        broker_profile=profile,
+        price_limit_table=resolved_market_rules.price_limit_table,
+        default_sellable_after_days=default_override,
+        timezone=timezone,
+        defaults=_resolver_defaults(
+            commission_rate=commission_rate,
+            min_commission=min_commission,
+            stamp_tax_rate=stamp_tax_rate,
+            transfer_fee_rate=transfer_fee_rate,
+            stamp_tax_schedule=resolved_stamp_tax_schedule,
+            normalized_global_slippage=normalized_global_slippage,
+            volume_limit_pct=volume_limit_pct,
+            round_fill_price=bool(getattr(strategy_config, "round_fill_price", True)),
+            explicit_defaults=explicit_defaults,
+        ),
+    )
     preliminary_symbols: List[str] = list(effective_symbols)
     if config and config.instruments:
         for s in config.instruments:
@@ -4926,7 +5762,7 @@ def run_backtest(
     preliminary_default_tick_size = kwargs.get(
         "tick_size", _default_tick_size_for_asset_type(preliminary_default_asset_type)
     )
-    preliminary_lot_size = kwargs.get("lot_size", 1)
+    preliminary_lot_size = lot_size if lot_size is not None else 1
     preliminary_default_implied_volatility = kwargs.get("implied_volatility", None)
     preliminary_default_reference_volatility = kwargs.get("reference_volatility", None)
     preliminary_default_settlement_type = _settlement_type_to_upper_name(
@@ -4940,51 +5776,41 @@ def run_backtest(
             prebuilt_asset = _asset_type_to_upper_name(
                 getattr(prebuilt, "asset_type", "")
             )
-            preliminary_snapshots[sym] = InstrumentSnapshot(
-                symbol=sym,
-                asset_type=prebuilt_asset,
-                sellable_after_days=resolve_instrument_rule(
-                    sym,
-                    prebuilt_asset,
-                    explicit=getattr(prebuilt, "sellable_after_days", None),
-                    market=getattr(prebuilt, "market", None),
-                    default_override=default_override,
-                    timezone=timezone,
-                    explicit_source=SOURCE_INSTRUMENT_OBJECT,
-                ).sellable_after_days,
-                multiplier=float(getattr(prebuilt, "multiplier", 1.0)),
-                margin_ratio=float(getattr(prebuilt, "margin_ratio", 1.0)),
-                option_margin_model=_option_margin_model_to_upper_name(
-                    getattr(prebuilt, "option_margin_model", None)
-                ),
-                tick_size=float(
-                    getattr(prebuilt, "tick_size", None)
-                    or _default_tick_size_for_asset_type(
-                        getattr(prebuilt, "asset_type", "")
-                    )
-                ),
-                lot_size=float(getattr(prebuilt, "lot_size", 1.0) or 1.0),
-                min_quantity=getattr(prebuilt, "min_quantity", None),
-                quantity_step=getattr(prebuilt, "quantity_step", None),
-                implied_volatility=(
-                    float(getattr(prebuilt, "implied_volatility"))
-                    if getattr(prebuilt, "implied_volatility", None) is not None
-                    else None
-                ),
-                reference_volatility=(
-                    float(getattr(prebuilt, "reference_volatility"))
-                    if getattr(prebuilt, "reference_volatility", None) is not None
-                    else None
-                ),
-                settlement_type=_settlement_type_to_upper_name(
-                    getattr(prebuilt, "settlement_type", None)
-                ),
-                settlement_price=(
-                    float(getattr(prebuilt, "settlement_price"))
-                    if getattr(prebuilt, "settlement_price", None) is not None
-                    else None
-                ),
-                sell_odd_lot_exempt=_sell_odd_lot_exempt_for(board_rule_resolver, sym),
+            raw_sellable = getattr(prebuilt, "sellable_after_days", UNSET)
+            if raw_sellable is None:
+                raw_sellable = UNSET
+            raw_price_limit = getattr(prebuilt, "price_limit_pct", UNSET)
+            if raw_price_limit is None:
+                raw_price_limit = UNSET
+            preliminary_prebuilt_spec = resolver.resolve(
+                sym,
+                prebuilt_asset,
+                market=getattr(prebuilt, "market", UNSET),
+                board=getattr(prebuilt, "board", UNSET),
+                tick_size=getattr(prebuilt, "tick_size", UNSET),
+                lot_size=getattr(prebuilt, "lot_size", UNSET),
+                multiplier=getattr(prebuilt, "multiplier", UNSET),
+                margin_ratio=getattr(prebuilt, "margin_ratio", UNSET),
+                min_quantity=getattr(prebuilt, "min_quantity", UNSET),
+                quantity_step=getattr(prebuilt, "quantity_step", UNSET),
+                sellable_after_days=raw_sellable,
+                price_limit_pct=raw_price_limit,
+                option_margin_model=getattr(prebuilt, "option_margin_model", UNSET),
+                option_type=getattr(prebuilt, "option_type", UNSET),
+                strike_price=getattr(prebuilt, "strike_price", UNSET),
+                expiry_date=getattr(prebuilt, "expiry_date", UNSET),
+                underlying_symbol=getattr(prebuilt, "underlying_symbol", UNSET),
+                implied_volatility=getattr(prebuilt, "implied_volatility", UNSET),
+                reference_volatility=getattr(prebuilt, "reference_volatility", UNSET),
+                settlement_type=getattr(prebuilt, "settlement_type", UNSET),
+                settlement_price=getattr(prebuilt, "settlement_price", UNSET),
+                trading_date=None,
+                contract_source=RuleSource.INSTRUMENT_OBJECT.value,
+                explicit_sellable_source=RuleSource.INSTRUMENT_OBJECT.value,
+            )
+            preliminary_snapshots[sym] = instrument_snapshot_from_spec(
+                preliminary_prebuilt_spec,
+                sell_odd_lot_exempt=_sell_odd_lot_exempt_for(market_rule_resolver, sym),
             )
             continue
         conf = preliminary_inst_conf_map.get(sym)
@@ -4996,54 +5822,28 @@ def run_backtest(
             if raw_lot is not None:
                 symbol_lot_size = float(raw_lot)
         if conf is None:
-            preliminary_asset = _asset_type_to_upper_name(
-                preliminary_default_asset_type
-            )
-            preliminary_snapshots[sym] = InstrumentSnapshot(
-                symbol=sym,
-                asset_type=preliminary_asset,
-                sellable_after_days=resolve_instrument_rule(
-                    sym,
-                    preliminary_asset,
-                    explicit=None,
-                    market=None,
-                    default_override=default_override,
-                    timezone=timezone,
-                ).sellable_after_days,
-                multiplier=float(preliminary_default_multiplier),
-                margin_ratio=float(preliminary_default_margin_ratio),
-                option_margin_model=_option_margin_model_to_upper_name(
-                    preliminary_default_option_margin_model
-                    if _asset_type_to_upper_name(preliminary_default_asset_type)
-                    == "OPTION"
-                    else None
-                ),
-                tick_size=float(preliminary_default_tick_size),
+            preliminary_default_spec = resolver.resolve(
+                sym,
+                preliminary_default_asset_type,
+                tick_size=preliminary_default_tick_size,
                 lot_size=float(symbol_lot_size or 1.0),
-                option_type=_option_type_to_upper_name(preliminary_default_option_type),
-                strike_price=(
-                    float(preliminary_default_strike_price)
-                    if preliminary_default_strike_price is not None
-                    else None
-                ),
+                multiplier=preliminary_default_multiplier,
+                margin_ratio=preliminary_default_margin_ratio,
+                option_margin_model=preliminary_default_option_margin_model,
+                option_type=preliminary_default_option_type,
+                strike_price=preliminary_default_strike_price,
                 expiry_date=preliminary_default_expiry,
-                implied_volatility=(
-                    float(preliminary_default_implied_volatility)
-                    if preliminary_default_implied_volatility is not None
-                    else None
-                ),
-                reference_volatility=(
-                    float(preliminary_default_reference_volatility)
-                    if preliminary_default_reference_volatility is not None
-                    else None
-                ),
+                underlying_symbol=None,
+                implied_volatility=preliminary_default_implied_volatility,
+                reference_volatility=preliminary_default_reference_volatility,
                 settlement_type=preliminary_default_settlement_type,
-                settlement_price=(
-                    float(preliminary_default_settlement_price)
-                    if preliminary_default_settlement_price is not None
-                    else None
-                ),
-                sell_odd_lot_exempt=_sell_odd_lot_exempt_for(board_rule_resolver, sym),
+                settlement_price=preliminary_default_settlement_price,
+                trading_date=None,
+                contract_source=RuleSource.FRAMEWORK_DEFAULT.value,
+            )
+            preliminary_snapshots[sym] = instrument_snapshot_from_spec(
+                preliminary_default_spec,
+                sell_odd_lot_exempt=_sell_odd_lot_exempt_for(market_rule_resolver, sym),
             )
             continue
         conf_static_attrs = getattr(conf, "static_attrs", {})
@@ -5051,69 +5851,23 @@ def run_backtest(
             conf_static_attrs = {}
         if not isinstance(conf_static_attrs, dict):
             raise TypeError("InstrumentConfig.static_attrs must be Dict[str, scalar]")
-        conf_lot = (
-            float(conf.lot_size)
-            if conf.lot_size is not None
-            else float(symbol_lot_size or 1.0)
+        preliminary_conf_spec = _resolve_config_spec(
+            resolver,
+            conf,
+            preliminary_default_asset_type,
+            trading_date=None,
+            fallback_lot_size=symbol_lot_size,
+            fallback_lot_source=lot_size_default_source,
         )
-        preliminary_asset = _asset_type_to_upper_name(conf.asset_type)
-        preliminary_snapshots[sym] = InstrumentSnapshot(
-            symbol=sym,
-            asset_type=preliminary_asset,
-            sellable_after_days=resolve_instrument_rule(
-                sym,
-                preliminary_asset,
-                explicit=conf.sellable_after_days,
-                market=getattr(conf, "market", None),
-                default_override=default_override,
-                timezone=timezone,
-            ).sellable_after_days,
-            multiplier=float(conf.multiplier),
-            margin_ratio=float(conf.margin_ratio),
-            option_margin_model=cast(
-                Optional[InstrumentOptionMarginModelName],
-                conf.option_margin_model,
-            ),
-            tick_size=float(conf.tick_size),
-            lot_size=conf_lot,
-            min_quantity=getattr(conf, "min_quantity", None),
-            quantity_step=getattr(conf, "quantity_step", None),
-            option_type=_option_type_to_upper_name(conf.option_type),
-            strike_price=(
-                float(conf.strike_price) if conf.strike_price is not None else None
-            ),
-            expiry_date=_normalize_expiry_date_yyyymmdd(conf.expiry_date),
-            underlying_symbol=(
-                str(conf.underlying_symbol)
-                if conf.underlying_symbol is not None
-                else None
-            ),
-            implied_volatility=(
-                float(conf.implied_volatility)
-                if conf.implied_volatility is not None
-                else None
-            ),
-            reference_volatility=(
-                float(conf.reference_volatility)
-                if conf.reference_volatility is not None
-                else None
-            ),
-            settlement_type=_settlement_type_to_upper_name(conf.settlement_type),
-            settlement_price=(
-                float(conf.settlement_price)
-                if conf.settlement_price is not None
-                else None
-            ),
-            static_attrs=dict(conf_static_attrs),
-            sell_odd_lot_exempt=_sell_odd_lot_exempt_for(board_rule_resolver, sym),
+        preliminary_snapshots[sym] = instrument_snapshot_from_spec(
+            preliminary_conf_spec,
+            static_attrs=conf_static_attrs,
+            sell_odd_lot_exempt=_sell_odd_lot_exempt_for(market_rule_resolver, sym),
         )
     for current_strategy in all_strategy_instances:
         current_strategy._set_instrument_snapshots(preliminary_snapshots)
-    normalized_global_slippage = _normalize_slippage_policy(
-        slippage,
-        logger=logger,
-        scope="Global",
-    )
+        current_strategy._market_rules_resolver = market_rule_resolver
+        current_strategy._market_rules_config = resolved_market_rules
 
     # symbols 白名单下发给策略实例(供 subscribe() 校验用): 必须在 on_start 之前,
     # 这样 on_start 里的 subscribe 才会被挡住。只在显式传了 symbols 时校验,
@@ -5202,9 +5956,9 @@ def run_backtest(
         [
             tpl.symbol_prefix
             for tpl in (
-                (config.china_futures.instrument_templates_by_symbol_prefix or [])
-                if config is not None and config.china_futures is not None
-                else []
+                futures_rules.instrument_templates_by_symbol_prefix
+                if futures_rules is not None
+                else ()
             )
         ],
     )
@@ -6128,6 +6882,9 @@ def run_backtest(
             stream_mode,
         )
 
+    # 市场规则开关在注册自定义撮合器之前下发(与既有顺序保持一致)。
+    _apply_market_rules_config(engine, resolved_market_rules)
+
     # Register Custom Matchers
     if custom_matchers:
         for asset_type, matcher in custom_matchers.items():
@@ -6170,37 +6927,29 @@ def run_backtest(
         setattr(current_strategy, "_default_fill_policy", dict(default_fill_policy))
 
     # 4.1 市场规则配置
-    china_futures_config: Optional[ChinaFuturesConfig] = None
-    china_options_config: Optional[ChinaOptionsConfig] = None
-    china_stock_config: Optional[ChinaStockConfig] = None
     has_futures_instruments = False
     has_options_instruments = False
     has_non_futures_instruments = False
     if config is not None:
-        china_futures_config = config.china_futures
-        china_options_config = config.china_options
-        china_stock_config = config.china_stock
         if config.instruments_config:
-            if isinstance(config.instruments_config, list):
-                for inst in config.instruments_config:
-                    asset_name = _parse_asset_type_name(inst.asset_type)
-                    if asset_name == "futures":
-                        has_futures_instruments = True
-                    elif asset_name == "option":
-                        has_options_instruments = True
-                        has_non_futures_instruments = True
-                    else:
-                        has_non_futures_instruments = True
-            elif isinstance(config.instruments_config, dict):
-                for inst in config.instruments_config.values():
-                    asset_name = _parse_asset_type_name(inst.asset_type)
-                    if asset_name == "futures":
-                        has_futures_instruments = True
-                    elif asset_name == "option":
-                        has_options_instruments = True
-                        has_non_futures_instruments = True
-                    else:
-                        has_non_futures_instruments = True
+            configured_items = (
+                config.instruments_config
+                if isinstance(config.instruments_config, list)
+                else config.instruments_config.values()
+            )
+            for inst in configured_items:
+                raw_asset = _effective_asset_type(inst)
+                if raw_asset is None or raw_asset is UNSET:
+                    has_non_futures_instruments = True
+                    continue
+                asset_name = _parse_asset_type_name(raw_asset)
+                if asset_name == "futures":
+                    has_futures_instruments = True
+                elif asset_name == "option":
+                    has_options_instruments = True
+                    has_non_futures_instruments = True
+                else:
+                    has_non_futures_instruments = True
     if not has_futures_instruments or not has_options_instruments:
         default_asset_name = _parse_asset_type_name(
             kwargs.get("asset_type", AssetType.Stock)
@@ -6211,8 +6960,8 @@ def run_backtest(
             has_options_instruments = default_asset_name == "option"
     if (
         not has_futures_instruments
-        and china_futures_config
-        and china_futures_config.instrument_templates_by_symbol_prefix
+        and futures_rules is not None
+        and futures_rules.instrument_templates_by_symbol_prefix
     ):
         has_futures_instruments = True
 
@@ -6244,11 +6993,8 @@ def run_backtest(
             )
         else:
             engine.use_simple_market(commission_rate)
-    elif china_futures_config and has_futures_instruments:
-        if (
-            not china_futures_config.use_china_futures_market
-            or has_non_futures_instruments
-        ):
+    elif futures_rules and has_futures_instruments:
+        if not futures_rules.use_china_futures_market or has_non_futures_instruments:
             engine.use_china_market()
         else:
             engine.use_china_futures_market()
@@ -6256,7 +7002,7 @@ def run_backtest(
     elif has_options_instruments:
         market_model_is_china = _apply_option_market_rules(
             engine,
-            china_options_config=china_options_config,
+            options_rules=options_rules,
             has_futures_instruments=has_futures_instruments,
             commission_policy=commission_policy,
             logger=logger,
@@ -6317,7 +7063,7 @@ def run_backtest(
     if market_model_is_china:
         _apply_futures_global_fee_policy(
             engine,
-            china_futures_config=china_futures_config,
+            futures_rules=futures_rules,
             has_futures_instruments=has_futures_instruments,
             commission_policy=commission_policy,
             logger=logger,
@@ -6328,89 +7074,18 @@ def run_backtest(
         # 校验/费率/时段设置, 不重置期权费率, 提前到此处等价)。
         _apply_option_fee_rules(
             engine,
-            china_options_config,
+            options_rules,
             logger,
             log_strategy_id=effective_strategy_id,
         )
 
-    if china_futures_config and has_futures_instruments:
-        template_validation_by_prefix: Dict[
-            str, Tuple[Optional[bool], Optional[bool]]
-        ] = {}
-        template_fee_by_prefix: Dict[str, float] = {}
-        if china_futures_config.instrument_templates_by_symbol_prefix:
-            for template in china_futures_config.instrument_templates_by_symbol_prefix:
-                prefix = template.symbol_prefix.strip().upper()
-                if not prefix:
-                    continue
-                if template.commission_rate is not None:
-                    template_fee_by_prefix[prefix] = float(template.commission_rate)
-                if (
-                    template.enforce_tick_size is not None
-                    or template.enforce_lot_size is not None
-                ):
-                    template_validation_by_prefix[prefix] = (
-                        template.enforce_tick_size,
-                        template.enforce_lot_size,
-                    )
-
-        if hasattr(engine, "set_futures_validation_options"):
-            cast(Any, engine).set_futures_validation_options(
-                bool(china_futures_config.enforce_tick_size),
-                bool(china_futures_config.enforce_lot_size),
-            )
-        else:
-            logger.warning(
-                "set_futures_validation_options is not available "
-                "in current engine binary"
-            )
-        merged_validation_by_prefix = dict(template_validation_by_prefix)
-        if china_futures_config.validation_by_symbol_prefix:
-            for validation_rule in china_futures_config.validation_by_symbol_prefix:
-                prefix = validation_rule.symbol_prefix.strip().upper()
-                if not prefix:
-                    continue
-                merged_validation_by_prefix[prefix] = (
-                    validation_rule.enforce_tick_size,
-                    validation_rule.enforce_lot_size,
-                )
-        if merged_validation_by_prefix:
-            for prefix, (tick_opt, lot_opt) in merged_validation_by_prefix.items():
-                if hasattr(engine, "set_futures_validation_options_by_prefix"):
-                    cast(Any, engine).set_futures_validation_options_by_prefix(
-                        prefix,
-                        tick_opt,
-                        lot_opt,
-                    )
-                else:
-                    logger.warning(
-                        "set_futures_validation_options_by_prefix is not available "
-                        "in current engine binary"
-                    )
-                    break
-
-        merged_fee_by_prefix = dict(template_fee_by_prefix)
-        if china_futures_config.fee_by_symbol_prefix:
-            for fee_rule in china_futures_config.fee_by_symbol_prefix:
-                prefix = fee_rule.symbol_prefix.strip().upper()
-                if not prefix:
-                    continue
-                merged_fee_by_prefix[prefix] = float(fee_rule.commission_rate)
-        if merged_fee_by_prefix:
-            for prefix, commission_rate_value in merged_fee_by_prefix.items():
-                if hasattr(engine, "set_futures_fee_rules_by_prefix"):
-                    cast(Any, engine).set_futures_fee_rules_by_prefix(
-                        prefix,
-                        commission_rate_value,
-                    )
-                else:
-                    logger.warning(
-                        "set_futures_fee_rules_by_prefix is not available "
-                        "in current engine binary"
-                    )
-                    break
-
-    _apply_china_stock_config(engine, china_stock_config)
+    _apply_futures_rules_config(
+        engine,
+        futures_rules=futures_rules,
+        market_rules=resolved_market_rules,
+        has_futures_instruments=has_futures_instruments,
+        logger=logger,
+    )
 
     # Apply Risk Config
 
@@ -6564,28 +7239,12 @@ def run_backtest(
             raise ValueError(f"Unsupported settlement_type: {val}")
         raise TypeError("settlement_type must be SettlementType or str")
 
-    def _match_futures_template(
-        symbol: str,
-    ) -> Optional[ChinaFuturesInstrumentTemplateConfig]:
-        if (
-            china_futures_config is None
-            or not china_futures_config.instrument_templates_by_symbol_prefix
-        ):
-            return None
-        symbol_upper = symbol.upper()
-        best_template: Optional[ChinaFuturesInstrumentTemplateConfig] = None
-        best_len = 0
-        for tpl in china_futures_config.instrument_templates_by_symbol_prefix:
-            prefix = tpl.symbol_prefix.strip().upper()
-            if not prefix:
-                continue
-            if symbol_upper.startswith(prefix) and len(prefix) > best_len:
-                best_template = tpl
-                best_len = len(prefix)
-        return best_template
-
     instrument_snapshots: Dict[str, InstrumentSnapshot] = {}
-    instrument_rules: Dict[str, InstrumentTradingRule] = {}
+    instrument_specs: Dict[str, InstrumentSpec] = {}
+    # 规则表按首个交易日查生效规则: 优先显式 start_time, 否则已加载数据最早时间戳
+    run_trading_date = _resolve_first_trading_date(
+        start_time, timezone, data_map_for_indicators
+    )
 
     for sym in symbols:
         # Priority: Pre-built Instrument > Config > Default
@@ -6594,59 +7253,64 @@ def run_backtest(
             prebuilt_asset = _asset_type_to_upper_name(
                 getattr(prebuilt, "asset_type", "")
             )
-            prebuilt_rule = resolve_instrument_rule(
+            raw_sellable = getattr(prebuilt, "sellable_after_days", UNSET)
+            if raw_sellable is None:
+                raw_sellable = UNSET
+            raw_price_limit = getattr(prebuilt, "price_limit_pct", UNSET)
+            if raw_price_limit is None:
+                raw_price_limit = UNSET
+            prebuilt_spec = resolver.resolve(
                 sym,
                 prebuilt_asset,
-                explicit=getattr(prebuilt, "sellable_after_days", None),
-                market=getattr(prebuilt, "market", None),
-                default_override=default_override,
-                timezone=timezone,
-                explicit_source=SOURCE_INSTRUMENT_OBJECT,
+                market=getattr(prebuilt, "market", UNSET),
+                board=getattr(prebuilt, "board", UNSET),
+                tick_size=getattr(prebuilt, "tick_size", UNSET),
+                lot_size=getattr(prebuilt, "lot_size", UNSET),
+                multiplier=getattr(prebuilt, "multiplier", UNSET),
+                margin_ratio=getattr(prebuilt, "margin_ratio", UNSET),
+                min_quantity=getattr(prebuilt, "min_quantity", UNSET),
+                quantity_step=getattr(prebuilt, "quantity_step", UNSET),
+                sellable_after_days=raw_sellable,
+                price_limit_pct=raw_price_limit,
+                enforce_tick_size=_explicit_false_validation_switch(
+                    prebuilt, "enforce_tick_size"
+                ),
+                enforce_lot_size=_explicit_false_validation_switch(
+                    prebuilt, "enforce_lot_size"
+                ),
+                enforce_price_limit=_explicit_false_validation_switch(
+                    prebuilt, "enforce_price_limit"
+                ),
+                option_margin_model=getattr(prebuilt, "option_margin_model", UNSET),
+                option_type=getattr(prebuilt, "option_type", UNSET),
+                strike_price=getattr(prebuilt, "strike_price", UNSET),
+                expiry_date=getattr(prebuilt, "expiry_date", UNSET),
+                underlying_symbol=getattr(prebuilt, "underlying_symbol", UNSET),
+                implied_volatility=getattr(prebuilt, "implied_volatility", UNSET),
+                reference_volatility=getattr(prebuilt, "reference_volatility", UNSET),
+                settlement_type=getattr(prebuilt, "settlement_type", UNSET),
+                settlement_price=getattr(prebuilt, "settlement_price", UNSET),
+                trading_date=run_trading_date,
+                contract_source=RuleSource.INSTRUMENT_OBJECT.value,
+                explicit_sellable_source=RuleSource.INSTRUMENT_OBJECT.value,
             )
-            instrument_rules[sym] = prebuilt_rule
+            instrument_specs[sym] = prebuilt_spec
             resolved_prebuilt = prebuilt
             if hasattr(prebuilt, "with_sellable_after_days"):
                 resolved_prebuilt = prebuilt.with_sellable_after_days(
-                    prebuilt_rule.sellable_after_days
+                    prebuilt_spec.trading.sellable_after_days
+                )
+            if hasattr(resolved_prebuilt, "with_validation_flags"):
+                resolved_prebuilt = resolved_prebuilt.with_validation_flags(
+                    prebuilt_spec.trading.validation.tick_size,
+                    prebuilt_spec.trading.validation.lot_size,
+                    prebuilt_spec.trading.validation.price_limit,
+                    prebuilt_spec.identity.board,
                 )
             engine.add_instrument(resolved_prebuilt)
-            instrument_snapshots[sym] = InstrumentSnapshot(
-                symbol=sym,
-                asset_type=prebuilt_asset,
-                sellable_after_days=prebuilt_rule.sellable_after_days,
-                multiplier=float(getattr(prebuilt, "multiplier", 1.0)),
-                margin_ratio=float(getattr(prebuilt, "margin_ratio", 1.0)),
-                option_margin_model=_option_margin_model_to_upper_name(
-                    getattr(prebuilt, "option_margin_model", None)
-                ),
-                tick_size=float(
-                    getattr(prebuilt, "tick_size", None)
-                    or _default_tick_size_for_asset_type(
-                        getattr(prebuilt, "asset_type", "")
-                    )
-                ),
-                lot_size=float(getattr(prebuilt, "lot_size", 1.0) or 1.0),
-                min_quantity=getattr(prebuilt, "min_quantity", None),
-                quantity_step=getattr(prebuilt, "quantity_step", None),
-                implied_volatility=(
-                    float(getattr(prebuilt, "implied_volatility"))
-                    if getattr(prebuilt, "implied_volatility", None) is not None
-                    else None
-                ),
-                reference_volatility=(
-                    float(getattr(prebuilt, "reference_volatility"))
-                    if getattr(prebuilt, "reference_volatility", None) is not None
-                    else None
-                ),
-                settlement_type=_settlement_type_to_upper_name(
-                    getattr(prebuilt, "settlement_type", None)
-                ),
-                settlement_price=(
-                    float(getattr(prebuilt, "settlement_price"))
-                    if getattr(prebuilt, "settlement_price", None) is not None
-                    else None
-                ),
-                sell_odd_lot_exempt=_sell_odd_lot_exempt_for(board_rule_resolver, sym),
+            instrument_snapshots[sym] = instrument_snapshot_from_spec(
+                prebuilt_spec,
+                sell_odd_lot_exempt=_sell_odd_lot_exempt_for(market_rule_resolver, sym),
             )
             continue
 
@@ -6656,72 +7320,36 @@ def run_backtest(
             current_lot_size = lot_size
         elif isinstance(lot_size, dict):
             current_lot_size = lot_size.get(sym)
+        fallback_lot_size = float(current_lot_size or 1.0)
+        fallback_lot_source = (
+            lot_size_default_source
+            if current_lot_size is not None
+            else RuleSource.FRAMEWORK_DEFAULT.value
+        )
 
         # Check specific config
         i_conf = inst_conf_map.get(sym)
-        futures_template = _match_futures_template(sym)
-
         if i_conf:
-            p_asset_type = _parse_asset_type(i_conf.asset_type)
-            p_multiplier = i_conf.multiplier
-            p_margin = i_conf.margin_ratio
-            # InstrumentConfig.__post_init__ always fills tick_size in with an
-            # asset-type-dependent default, so this is defensive rather than
-            # load-bearing at runtime — it exists to keep the static type
-            # non-Optional for the Instrument() call below.
-            p_tick = (
-                i_conf.tick_size if i_conf.tick_size is not None else default_tick_size
+            option_overrides = _normalize_option_for_spec(
+                option_type=i_conf.option_type,
+                option_margin_model=i_conf.option_margin_model,
+                strike_price=i_conf.strike_price,
+                expiry_date=i_conf.expiry_date,
+                underlying_symbol=i_conf.underlying_symbol,
+                implied_volatility=i_conf.implied_volatility,
+                reference_volatility=i_conf.reference_volatility,
+                settlement_type=i_conf.settlement_type,
+                settlement_price=i_conf.settlement_price,
             )
-            # If config has lot_size, use it, otherwise use global setting
-            p_lot = (
-                i_conf.lot_size
-                if i_conf.lot_size is not None
-                else float(current_lot_size or 1.0)
+            spec = _resolve_config_spec(
+                resolver,
+                i_conf,
+                default_asset_type,
+                trading_date=run_trading_date,
+                fallback_lot_size=fallback_lot_size,
+                fallback_lot_source=fallback_lot_source,
+                extra_overrides=option_overrides,
             )
-            if futures_template and p_asset_type == AssetType.Futures:
-                # 只有用户没传的字段才由模板填充; 以前用 "== 1" / "== 0.01" 猜测,
-                # 会把显式传入的 1 当成没传。
-                defaulted = i_conf.defaulted_fields
-                if (
-                    "multiplier" in defaulted
-                    and futures_template.multiplier is not None
-                ):
-                    p_multiplier = futures_template.multiplier
-                if (
-                    "margin_ratio" in defaulted
-                    and futures_template.margin_ratio is not None
-                ):
-                    p_margin = futures_template.margin_ratio
-                if "tick_size" in defaulted and futures_template.tick_size is not None:
-                    p_tick = futures_template.tick_size
-                if i_conf.lot_size is None and futures_template.lot_size is not None:
-                    p_lot = futures_template.lot_size
-
-            p_opt_type = _parse_option_type(i_conf.option_type)
-            p_option_margin_model = _parse_option_margin_model(
-                i_conf.option_margin_model
-                if i_conf.option_margin_model is not None
-                else ("CHINA_SINGLE_LEG" if p_asset_type == AssetType.Option else None)
-            )
-            p_strike = i_conf.strike_price
-            p_expiry = _normalize_expiry_date_yyyymmdd(i_conf.expiry_date)
-            p_underlying = i_conf.underlying_symbol
-            p_implied_volatility = i_conf.implied_volatility
-            p_reference_volatility = i_conf.reference_volatility
-            p_settlement_type, p_settlement_mode = _parse_settlement_type(
-                i_conf.settlement_type
-            )
-            p_settlement_price = i_conf.settlement_price
-            rule = resolve_instrument_rule(
-                sym,
-                p_asset_type,
-                explicit=i_conf.sellable_after_days,
-                market=getattr(i_conf, "market", None),
-                default_override=default_override,
-                timezone=timezone,
-            )
-            instrument_rules[sym] = rule
-            p_sellable_after_days = rule.sellable_after_days
             static_attrs = getattr(i_conf, "static_attrs", {})
             if static_attrs is None:
                 static_attrs = {}
@@ -6730,61 +7358,72 @@ def run_backtest(
                     "InstrumentConfig.static_attrs must be Dict[str, scalar]"
                 )
         else:
-            if futures_template:
-                p_asset_type = AssetType.Futures
-                p_multiplier = (
-                    futures_template.multiplier
-                    if futures_template.multiplier is not None
-                    else default_multiplier
-                )
-                p_margin = (
-                    futures_template.margin_ratio
-                    if futures_template.margin_ratio is not None
-                    else default_margin_ratio
-                )
-                p_tick = (
-                    futures_template.tick_size
-                    if futures_template.tick_size is not None
-                    else default_tick_size
-                )
-                p_lot = (
-                    futures_template.lot_size
-                    if futures_template.lot_size is not None
-                    else float(current_lot_size or 1.0)
-                )
-            else:
-                p_asset_type = default_asset_type
-                p_multiplier = default_multiplier
-                p_margin = default_margin_ratio
-                p_tick = default_tick_size
-                p_lot = float(current_lot_size or 1.0)
-
-            p_opt_type = default_option_type
-            p_option_margin_model = _parse_option_margin_model(
-                default_option_margin_model
-                if default_option_margin_model is not None
-                else ("CHINA_SINGLE_LEG" if p_asset_type == AssetType.Option else None)
+            option_overrides = _normalize_option_for_spec(
+                option_type=default_option_type,
+                option_margin_model=default_option_margin_model,
+                strike_price=default_strike_price,
+                expiry_date=default_expiry_date,
+                underlying_symbol=None,
+                implied_volatility=default_implied_volatility,
+                reference_volatility=default_reference_volatility,
+                settlement_type=default_settlement_type,
+                settlement_price=default_settlement_price,
             )
-            p_strike = default_strike_price
-            p_expiry = default_expiry_date
-            p_underlying = None
-            p_implied_volatility = default_implied_volatility
-            p_reference_volatility = default_reference_volatility
-            p_settlement_type, p_settlement_mode = _parse_settlement_type(
-                default_settlement_type
+            futures_match = (
+                futures_rules.match_template(sym) if futures_rules is not None else None
             )
-            p_settlement_price = default_settlement_price
-            rule = resolve_instrument_rule(
+            spec = resolver.resolve(
                 sym,
-                p_asset_type,
-                explicit=None,
-                market=None,
-                default_override=default_override,
-                timezone=timezone,
+                "FUTURES" if futures_match is not None else default_asset_type,
+                tick_size=(
+                    UNSET
+                    if futures_match is not None and futures_match.tick_size is not None
+                    else default_tick_size
+                ),
+                default_lot_size=fallback_lot_size,
+                default_lot_source=fallback_lot_source,
+                multiplier=(
+                    UNSET
+                    if futures_match is not None
+                    and futures_match.multiplier is not None
+                    else default_multiplier
+                ),
+                margin_ratio=(
+                    UNSET
+                    if futures_match is not None
+                    and futures_match.margin_ratio is not None
+                    else default_margin_ratio
+                ),
+                trading_date=run_trading_date,
+                contract_source=RuleSource.FRAMEWORK_DEFAULT.value,
+                **option_overrides,
             )
-            instrument_rules[sym] = rule
-            p_sellable_after_days = rule.sellable_after_days
             static_attrs = {}
+        instrument_specs[sym] = spec
+
+        p_asset_type = _parse_asset_type(spec.identity.asset_type)
+        p_multiplier = float(spec.contract.multiplier)
+        p_margin = float(spec.trading.margin_ratio)
+        p_tick = float(spec.contract.tick_size)
+        p_lot = float(spec.contract.lot_size)
+        p_min_quantity = spec.contract.min_quantity
+        p_quantity_step = spec.contract.quantity_step
+        p_sellable_after_days = spec.trading.sellable_after_days
+
+        option_meta = dict(spec.contract.option or {})
+        p_opt_type = _parse_option_type(option_meta.get("option_type"))
+        p_option_margin_model = _parse_option_margin_model(
+            option_meta.get("option_margin_model")
+        )
+        p_strike = option_meta.get("strike_price")
+        p_expiry = _normalize_expiry_date_yyyymmdd(option_meta.get("expiry_date"))
+        p_underlying = option_meta.get("underlying_symbol")
+        p_implied_volatility = option_meta.get("implied_volatility")
+        p_reference_volatility = option_meta.get("reference_volatility")
+        p_settlement_type, p_settlement_mode = _parse_settlement_type(
+            option_meta.get("settlement_type")
+        )
+        p_settlement_price = option_meta.get("settlement_price")
 
         if p_asset_type != AssetType.Futures:
             p_settlement_type = None
@@ -6813,21 +7452,6 @@ def run_backtest(
         # Ensure lot is float for Rust binding if expected
         p_lot_f: float = float(p_lot)
 
-        # 申报数量规则: InstrumentConfig 显式值优先于 board_rules 预设
-        p_min_quantity: Optional[float] = (
-            getattr(i_conf, "min_quantity", None) if i_conf is not None else None
-        )
-        p_quantity_step: Optional[float] = (
-            getattr(i_conf, "quantity_step", None) if i_conf is not None else None
-        )
-        if board_rule_resolver is not None:
-            rule = board_rule_resolver.resolve_rule(sym, None)
-            if rule is not None:
-                if p_min_quantity is None:
-                    p_min_quantity = rule.min_quantity
-                if p_quantity_step is None:
-                    p_quantity_step = rule.quantity_step
-
         instr = Instrument(
             sym,
             p_asset_type,
@@ -6847,49 +7471,37 @@ def run_backtest(
             p_sellable_after_days,
             min_quantity=p_min_quantity,
             quantity_step=p_quantity_step,
+            board=spec.identity.board,
+            enforce_tick_size=spec.trading.validation.tick_size,
+            enforce_lot_size=spec.trading.validation.lot_size,
+            enforce_price_limit=spec.trading.validation.price_limit,
         )
         engine.add_instrument(instr)
-        instrument_snapshots[sym] = InstrumentSnapshot(
-            symbol=sym,
-            asset_type=_asset_type_to_upper_name(p_asset_type),
-            sellable_after_days=p_sellable_after_days,
-            multiplier=float(p_multiplier),
-            margin_ratio=float(p_margin),
-            option_margin_model=_option_margin_model_to_upper_name(
-                p_option_margin_model
-            ),
-            tick_size=float(p_tick),
-            lot_size=float(p_lot_f),
-            min_quantity=p_min_quantity,
-            quantity_step=p_quantity_step,
-            option_type=_option_type_to_upper_name(p_opt_type),
-            strike_price=float(p_strike) if p_strike is not None else None,
-            expiry_date=p_expiry,
-            underlying_symbol=str(p_underlying) if p_underlying is not None else None,
-            implied_volatility=(
-                float(p_implied_volatility)
-                if p_implied_volatility is not None
-                else None
-            ),
-            reference_volatility=(
-                float(p_reference_volatility)
-                if p_reference_volatility is not None
-                else None
-            ),
-            settlement_type=p_settlement_mode,
-            settlement_price=(
-                float(p_settlement_price) if p_settlement_price is not None else None
-            ),
-            static_attrs=dict(static_attrs),
-            sell_odd_lot_exempt=_sell_odd_lot_exempt_for(board_rule_resolver, sym),
+        instrument_snapshots[sym] = instrument_snapshot_from_spec(
+            spec,
+            static_attrs=static_attrs,
+            sell_odd_lot_exempt=_sell_odd_lot_exempt_for(market_rule_resolver, sym),
         )
 
-    _apply_instrument_overrides(engine, all_strategy_instances, inst_conf_map, logger)
+    _handle_price_limit_missing(
+        resolved_market_rules,
+        instrument_specs,
+        logger,
+        _symbols_with_limit_columns(
+            data,
+            resolved_market_rules.limit_up_key,
+            resolved_market_rules.limit_down_key,
+        ),
+    )
+    _apply_instrument_overrides(
+        engine, all_strategy_instances, instrument_specs, logger
+    )
 
     for current_strategy in all_strategy_instances:
         current_strategy._set_instrument_snapshots(instrument_snapshots)
-        # 当日交易状态(停牌等)按行情时间动态解析, 预检时读取该规则对象
-        current_strategy._board_rules_resolver = board_rule_resolver
+        # 运行级市场规则与当日状态解析器(预检时按行情时间解析停牌等)
+        current_strategy._market_rules_resolver = market_rule_resolver
+        current_strategy._market_rules_config = resolved_market_rules
 
     # 被前置过滤掉的标的只发一条汇总日志, 不逐个刷屏 —— 传全市场数据只关心
     # 几个标的是本变更的主要动机场景, 逐标的告警会淹没输出。
@@ -7121,7 +7733,8 @@ def run_backtest(
         commission_policy=commission_policy,
         stamp_tax_rate=stamp_tax_rate,
         stamp_tax_schedule=resolved_stamp_tax_schedule,
-        china_stock=china_stock_config,
+        market_rules=resolved_market_rules,
+        broker_profile=profile,
         zero_volume_orders=zero_volume_orders,
         transfer_fee_rate=transfer_fee_rate,
         min_commission=min_commission,
@@ -7130,11 +7743,13 @@ def run_backtest(
         history_depth=history_depth,
         resolved_policy=resolved_policy,
         risk_config=current_risk_config,
-        instrument_rules=build_resolved_rules(
-            instrument_rules.values(),
-            default_sellable_after_days=default_override,
-            default_source=default_days_source,
-        ).to_config_dict(),
+        instrument_rules={
+            "default_sellable_after_days": default_override,
+            "default_source": default_days_source,
+            "instruments": {
+                sym: spec.to_dict() for sym, spec in instrument_specs.items()
+            },
+        },
     )
     analyzer_outputs: Dict[str, Dict[str, Any]] = {}
     if analyzer_manager.plugins:
@@ -7186,11 +7801,12 @@ def run_from_checkpoint(
     on_event: Optional[Callable[[BacktestStreamEvent], None]] = None,
     indicator_recorder: Optional[IndicatorSink] = None,
     config: Optional[BacktestConfig] = None,
+    market_rules: Optional[MarketRulesConfig] = None,
+    broker_profile: Optional[Union[str, BrokerProfile]] = None,
     sessions: Optional[SessionsArg] = None,
     trading_calendar: Optional[Iterable[Any]] = None,
     run_info: Optional[Mapping[str, Any]] = None,
     pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
-    board_rules: Optional[Any] = None,
     stop_flag: Optional[StopFlag] = None,
     **kwargs: Any,
 ) -> BacktestResult:
@@ -7224,23 +7840,24 @@ def run_from_checkpoint(
         或存档来自 ``simulate_ticks=True`` 的回测时报 ``ValueError``
     :param pre_trade_checks: 下单前检查，与 ``run_backtest`` 同义。存档里不保存：
         续跑时需重新传入，不传则续跑段没有检查
-    :param board_rules: 申报数量与交易状态规则，与 ``run_backtest`` 同义。存档不保存
-        规则对象本身(自定义 ``state_provider`` 不可序列化)，续跑时需重新传入，
-        续跑段的动态交易状态校验才生效
+    :param market_rules: 运行级市场规则配置 ``MarketRulesConfig``；不传时沿用
+        ``config.market_rules``，其次存档里的已解析配置
+    :param broker_profile: 券商成本模板（内置名称或 ``BrokerProfile``）；不传时沿用
+        ``config.broker_profile``，其次存档里的已解析模板
     :param stop_flag: 可编程停止标志，与 ``run_backtest`` 同义
     """
     import os
 
-    from ..checkpoint import load_checkpoint
+    from ..checkpoint import _ensure_supported_schema, load_checkpoint
 
     if "simulate_ticks" in kwargs:
         raise ValueError(
             "run_from_checkpoint 不接受 simulate_ticks: 模拟 tick 不支持存档续跑"
             "(只用于 run_backtest)"
         )
+    _reject_removed_run_args(kwargs, "run_from_checkpoint")
     frozen_run_info = freeze_run_info(run_info)
     checked_pre_trade_checks = validate_pre_trade_checks(pre_trade_checks)
-    resume_board_rule_resolver = resolve_board_rules(board_rules)
 
     logger = get_logger("backtest")
     if not has_configured_handler(logger.name, namespace_only=True):
@@ -7379,6 +7996,7 @@ def run_from_checkpoint(
     session_underlying_of = _build_session_underlying_of(
         session_prebuilt, session_conf_map
     )
+    raw_symbols_arg = symbols
     symbols, effective_symbols, symbols_explicit = _resolve_effective_symbols(
         symbols=symbols,
         kwargs=kwargs,
@@ -7401,6 +8019,59 @@ def run_from_checkpoint(
     )
     if not isinstance(restored_backtest_config, dict):
         restored_backtest_config = {}
+    _ensure_supported_schema(
+        getattr(strategy_instance, "_warm_start_checkpoint_schema", None)
+    )
+    # 运行级策略优先级: 显式参数 > config > 存档 > 默认；状态提供者不可序列化，
+    # 存档中恢复的 rule_tables 以 from_policy_dict 重建。
+    restored_market_rules_payload = restored_backtest_config.get("market_rules")
+    if market_rules is not None:
+        resume_market_rules = _resolve_market_rules_arg(market_rules, None)
+    elif config is not None and config.market_rules is not None:
+        resume_market_rules = _resolve_market_rules_arg(None, config)
+    elif isinstance(restored_market_rules_payload, Mapping):
+        resume_market_rules = MarketRulesConfig.from_policy_dict(
+            restored_market_rules_payload
+        )
+    else:
+        resume_market_rules = MarketRulesConfig()
+    resume_market_rule_resolver = MarketRulesResolver(resume_market_rules)
+    resume_futures_rules = find_rule_table(resume_market_rules, CNFuturesRules)
+    resume_options_rules = find_rule_table(resume_market_rules, CNOptionsRules)
+    restored_broker_profile_payload = restored_backtest_config.get("broker_profile")
+    profile_explicit = broker_profile is not None or (
+        config is not None and config.broker_profile is not None
+    )
+    if broker_profile is not None:
+        resume_broker_profile = _resolve_broker_profile(broker_profile)
+    elif config is not None and config.broker_profile is not None:
+        resume_broker_profile = _resolve_broker_profile(config.broker_profile)
+    elif isinstance(restored_broker_profile_payload, Mapping):
+        resume_broker_profile = _resolve_broker_profile(
+            BrokerProfile.from_dict(restored_broker_profile_payload)
+        )
+    else:
+        resume_broker_profile = None
+    restored_spec_map: Dict[str, InstrumentSpec] = {}
+    raw_restored_specs = restored_backtest_config.get("instrument_specs")
+    if isinstance(raw_restored_specs, Mapping):
+        for sym, payload in raw_restored_specs.items():
+            if isinstance(payload, Mapping):
+                try:
+                    restored_spec_map[str(sym)] = InstrumentSpec.from_dict(payload)
+                except (KeyError, TypeError, ValueError):
+                    continue
+    if not restored_spec_map:
+        raw_restored_rules = restored_backtest_config.get("instrument_rules")
+        if isinstance(raw_restored_rules, Mapping) and isinstance(
+            raw_restored_rules.get("instruments"), Mapping
+        ):
+            for sym, payload in raw_restored_rules["instruments"].items():
+                if isinstance(payload, Mapping):
+                    try:
+                        restored_spec_map[str(sym)] = InstrumentSpec.from_dict(payload)
+                    except (KeyError, TypeError, ValueError):
+                        continue
     # 时区先于时段解析、日期数据改写与数据加载确定：未传沿用存档（引擎状态不含时区）
     timezone_name = _resolve_resume_timezone(
         kwargs.get("timezone"), restored_backtest_config, logger
@@ -7458,6 +8129,65 @@ def run_from_checkpoint(
 
     # polars / pyarrow 输入统一转 pandas, 复用既有数据路径(issue #298)
     data = coerce_to_pandas(data)
+    # 行情缺涨跌停列时先按续跑规则推导并补齐(与 run_backtest 同一口径):
+    # 显式 InstrumentConfig 优先, 其次是存档 InstrumentSpec 的静态比例(优先于
+    # 规则表, 但低于当日 TradeState), 最后才查规则表; 须在数据装入 DataFeed
+    # 之前改写 DataFrame/dict。
+    if resume_market_rules.enforce_price_limit:
+        resume_static_by_symbol: Dict[str, Optional[float]] = {}
+        resume_pct_by_symbol, resume_board_by_symbol = (
+            _explicit_price_limit_maps_from_config(config)
+        )
+        config_switch_symbols = _explicit_validation_switch_symbols_from_config(config)
+        for sym, cp_spec in restored_spec_map.items():
+            if sym not in resume_pct_by_symbol and sym not in config_switch_symbols:
+                if (
+                    cp_spec.sources.get("enforce_price_limit")
+                    in _EXPLICIT_OR_CHECKPOINT_SOURCES
+                    and cp_spec.explicit_switches.get("price_limit") is False
+                ):
+                    # 存档里显式关闭涨跌停: 0 抑制规则表推导与后续缺列告警/报错
+                    resume_pct_by_symbol[sym] = 0.0
+                else:
+                    pct = cp_spec.trading.price_limit_pct
+                    # None 表示存档无静态规则: 用 0.0 抑制规则表查表, 当日状态仍可覆盖
+                    resume_static_by_symbol[sym] = pct if pct is not None else 0.0
+            if cp_spec.identity.board and sym not in resume_board_by_symbol:
+                resume_board_by_symbol[sym] = cp_spec.identity.board
+        derive_items: List[Any] = []
+        if config is not None and config.instruments_config:
+            raw_derive = config.instruments_config
+            derive_items = (
+                list(raw_derive.values())
+                if isinstance(raw_derive, dict)
+                else list(raw_derive)
+            )
+        derive_symbols = {str(getattr(item, "symbol", "")) for item in derive_items}
+        for sym, cp_spec in restored_spec_map.items():
+            if sym in derive_symbols:
+                continue
+            derive_items.append(
+                SimpleNamespace(
+                    symbol=sym,
+                    tick_size=cp_spec.contract.tick_size,
+                    asset_type=cp_spec.identity.asset_type,
+                )
+            )
+        derive_config: Any = SimpleNamespace(
+            instruments_config=derive_items,
+            timezone=timezone_name,
+        )
+        data = _maybe_derive_price_limit_columns(
+            data,
+            resume_market_rule_resolver,
+            resume_market_rules,
+            raw_symbols_arg,
+            derive_config,
+            static_price_limit_by_symbol=resume_static_by_symbol,
+            explicit_price_limit_by_symbol=resume_pct_by_symbol,
+            price_limit_table=resume_market_rules.price_limit_table,
+            board_by_symbol=resume_board_by_symbol,
+        )
 
     if isinstance(data, DataFeed):
         feed = data
@@ -8136,31 +8866,19 @@ def run_from_checkpoint(
     # 引擎快照通常不包含静态配置 (Instrument)，因此需要为热启动阶段
     # 重新注入相关 instrument。这里尽量与 run_backtest 保持相同解析规则，
     # 以保证 instruments_config / instruments / 默认参数在冷热启动下语义一致。
-    broker_profile_values = _resolve_broker_profile(
-        cast(Optional[str], kwargs.get("broker_profile"))
-    )
-    persisted_rules_payload = restored_backtest_config.get("instrument_rules")
-    persisted_rule_map: Dict[str, Dict[str, Any]] = {}
-    persisted_default_days: Optional[int] = None
-    if isinstance(persisted_rules_payload, dict):
-        raw_persisted_rules = persisted_rules_payload.get("instruments")
-        if isinstance(raw_persisted_rules, dict):
-            persisted_rule_map = {
-                str(sym): dict(rule)
-                for sym, rule in raw_persisted_rules.items()
-                if isinstance(rule, dict)
-            }
-        raw_persisted_default = persisted_rules_payload.get(
-            "default_sellable_after_days"
-        )
-        if isinstance(raw_persisted_default, int) and not isinstance(
-            raw_persisted_default, bool
+    broker_profile_values = _broker_profile_defaults(resume_broker_profile)
+    restored_default_days: Optional[int] = None
+    raw_restored_rules = restored_backtest_config.get("instrument_rules")
+    if isinstance(raw_restored_rules, Mapping):
+        raw_restored_default = raw_restored_rules.get("default_sellable_after_days")
+        if isinstance(raw_restored_default, int) and not isinstance(
+            raw_restored_default, bool
         ):
-            persisted_default_days = raw_persisted_default
+            restored_default_days = raw_restored_default
 
     # 默认规则优先级：显式入参 > 存档已解析配置 > 市场/资产类别默认。
     # 品种级规则优先于这里
-    # (见 persisted_rule_map 与 InstrumentConfig.sellable_after_days)。
+    # (见 restored_spec_map 与 InstrumentConfig.sellable_after_days)。
     default_override: Optional[int] = None
     default_days_source = SOURCE_MARKET_DEFAULT
     if "default_sellable_after_days" in kwargs:
@@ -8173,55 +8891,9 @@ def run_from_checkpoint(
             restored_backtest_config.get("default_sellable_after_days")
         )
         default_days_source = SOURCE_CHECKPOINT
-    elif persisted_default_days is not None:
-        default_override = persisted_default_days
+    elif restored_default_days is not None:
+        default_override = restored_default_days
         default_days_source = SOURCE_CHECKPOINT
-
-    def _resolve_resume_rule(
-        sym: str,
-        asset_type: Any,
-        *,
-        explicit: Optional[int],
-        market: Optional[str] = None,
-        explicit_source: str = SOURCE_INSTRUMENT_CONFIG,
-    ) -> InstrumentTradingRule:
-        asset = normalize_asset_type(asset_type)
-        if explicit is not None:
-            return resolve_instrument_rule(
-                sym,
-                asset,
-                explicit=explicit,
-                market=market,
-                default_override=default_override,
-                timezone=timezone_name,
-                explicit_source=explicit_source,
-            )
-        persisted = persisted_rule_map.get(sym)
-        if persisted is not None:
-            persisted_days = persisted.get("sellable_after_days")
-            if persisted_days is not None:
-                persisted_market: Optional[str] = None
-                try:
-                    persisted_market = normalize_market(persisted.get("market"))
-                except ValueError:
-                    persisted_market = None
-                return resolve_instrument_rule(
-                    sym,
-                    asset,
-                    explicit=persisted_days,
-                    market=persisted_market or market,
-                    default_override=default_override,
-                    timezone=timezone_name,
-                    explicit_source=str(persisted.get("source") or SOURCE_CHECKPOINT),
-                )
-        return resolve_instrument_rule(
-            sym,
-            asset,
-            explicit=None,
-            market=market,
-            default_override=default_override,
-            timezone=timezone_name,
-        )
 
     symbols_to_add: set[str] = set()
     if data_map_for_indicators:
@@ -8291,7 +8963,22 @@ def run_from_checkpoint(
     default_reference_volatility = kwargs.get("reference_volatility", None)
     default_settlement_type = kwargs.get("settlement_type", None)
     default_settlement_price = kwargs.get("settlement_price", None)
-    lot_size = kwargs.get("lot_size", 1)
+    explicit_lot_size = kwargs.get("lot_size")
+    lot_size: Any = explicit_lot_size
+    if lot_size is None and broker_profile_values:
+        lot_size = cast(
+            Optional[Union[int, Dict[str, int]]],
+            broker_profile_values.get("lot_size"),
+        )
+    lot_size_default_source = (
+        RuleSource.EXPLICIT_DEFAULT.value
+        if explicit_lot_size is not None
+        else (
+            RuleSource.BROKER_PROFILE.value
+            if lot_size is not None
+            else RuleSource.FRAMEWORK_DEFAULT.value
+        )
+    )
 
     def _parse_asset_type(val: Union[str, AssetType]) -> AssetType:
         if isinstance(val, AssetType):
@@ -8382,79 +9069,298 @@ def run_from_checkpoint(
         getattr(strategy_instance, "_instrument_snapshots", {})
     )
     warm_start_instrument_snapshots: Dict[str, InstrumentSnapshot] = {}
-    instrument_rules: Dict[str, InstrumentTradingRule] = {}
+    instrument_specs: Dict[str, InstrumentSpec] = {}
+    price_limit_table = (
+        resume_market_rules.price_limit_table or CNStockPriceLimitTable()
+    )
+    # 续跑段的规则表查询日: 本次 start_time > 本段数据最早时间戳 > 存档交易日
+    # （存档最后已结算/当前交易日）。存档交易日只是 DataFeed 无时间戳时的兜底；
+    # 若它恰好落在规则生效日边界另一侧，查询结果可能与续跑首日不同。
+    checkpoint_day: Optional[dt_module.date] = None
+    for attr_name in ("last_settled_trading_day", "current_trading_day"):
+        try:
+            saved_day = getattr(engine, attr_name, None)
+        except Exception:
+            saved_day = None
+        if isinstance(saved_day, dt_module.datetime):
+            saved_day = saved_day.date()
+        if isinstance(saved_day, dt_module.date):
+            checkpoint_day = saved_day
+            break
+    run_trading_date = _resolve_first_trading_date(
+        kwargs.get("start_time"),
+        timezone_name,
+        data_map_for_indicators,
+        fallback=checkpoint_day,
+    )
+    # 费率/印花税/滑点/量限的解析提前到 resolver 之前: 续跑新增品种的审计
+    # 成本/执行默认值必须与 2.6/2.7 下发到引擎的全局值完全一致。
+    # 优先级：显式入参 > 本次显式 broker_profile > config.strategy_config >
+    # checkpoint 存档 > 默认。
+    resume_override_fields: set[str] = set()
+    if commission_policy is not None or kwargs.get("commission_policy") is not None:
+        resume_override_fields.add("commission_rate")
+    if kwargs.get("commission_rate") is not None:
+        resume_override_fields.add("commission_rate")
+    if commission_policy is None:
+        commission_policy = cast(
+            Optional[CommissionPolicy], kwargs.get("commission_policy")
+        )
+    if commission_policy is None and not (
+        profile_explicit and broker_profile_values.get("commission_rate") is not None
+    ):
+        restored_commission = restored_backtest_config.get("commission_policy")
+        if isinstance(restored_commission, dict):
+            commission_policy = cast(CommissionPolicy, dict(restored_commission))
+    commission_rate_value = cast(Optional[float], kwargs.get("commission_rate"))
+    raw_stamp_tax_arg = kwargs.get("stamp_tax_rate", kwargs.get("stamp_tax"))
+    stamp_tax_rate_value = cast(Optional[float], raw_stamp_tax_arg)
+    if stamp_tax_rate_value is None and not (
+        profile_explicit and broker_profile_values.get("stamp_tax_rate") is not None
+    ):
+        stamp_tax_rate_value = cast(
+            Optional[float], restored_backtest_config.get("stamp_tax_rate")
+        )
+    raw_transfer_fee_arg = kwargs.get("transfer_fee_rate", kwargs.get("transfer_fee"))
+    transfer_fee_rate_value = cast(Optional[float], raw_transfer_fee_arg)
+    if transfer_fee_rate_value is None and not (
+        profile_explicit and broker_profile_values.get("transfer_fee_rate") is not None
+    ):
+        transfer_fee_rate_value = cast(
+            Optional[float], restored_backtest_config.get("transfer_fee_rate")
+        )
+    raw_min_commission_arg = kwargs.get("min_commission")
+    min_commission_value = cast(Optional[float], raw_min_commission_arg)
+    if min_commission_value is None and not (
+        profile_explicit and broker_profile_values.get("min_commission") is not None
+    ):
+        min_commission_value = cast(
+            Optional[float], restored_backtest_config.get("min_commission")
+        )
+    (
+        resolved_commission_policy,
+        stamp_tax,
+        transfer_fee,
+        min_commission,
+    ) = _resolve_stock_fee_rules(
+        commission_policy=commission_policy,
+        commission_rate=commission_rate_value,
+        stamp_tax_rate=stamp_tax_rate_value,
+        transfer_fee_rate=transfer_fee_rate_value,
+        min_commission=min_commission_value,
+        broker_profile_values=broker_profile_values,
+        strategy_config=strategy_config,
+    )
+    # 印花税时间表优先级：显式入参 > 显式固定税率（不查表）> config >
+    # 显式模板 > 存档 > 模板。
+    resume_rate_explicit = raw_stamp_tax_arg is not None
+    resume_schedule_input = kwargs.get("stamp_tax_schedule")
+    if (
+        resume_schedule_input is None
+        and not resume_rate_explicit
+        and config is not None
+        and config.strategy_config is not None
+    ):
+        resume_schedule_input = config.strategy_config.stamp_tax_schedule
+    if (
+        resume_schedule_input is None
+        and not resume_rate_explicit
+        and not (
+            profile_explicit
+            and broker_profile_values.get("stamp_tax_schedule") is not None
+        )
+    ):
+        resume_schedule_input = restored_backtest_config.get("stamp_tax_schedule")
+    resolved_stamp_tax_schedule = _resolve_stamp_tax_schedule(
+        resume_schedule_input,
+        rate_explicit=resume_rate_explicit,
+        broker_profile_values=broker_profile_values,
+    )
+    if resolved_stamp_tax_schedule:
+        stamp_tax = resolved_stamp_tax_schedule[-1][1]
+    resume_commission_rate = (
+        float(resolved_commission_policy["value"])
+        if resolved_commission_policy["type"] == "percent"
+        else 0.0
+    )
+    resume_explicit_defaults: Dict[str, Any] = {}
+    if commission_rate_value is not None:
+        resume_explicit_defaults["commission_rate"] = float(commission_rate_value)
+    if raw_min_commission_arg is not None:
+        resume_explicit_defaults["min_commission"] = float(raw_min_commission_arg)
+    if raw_stamp_tax_arg is not None:
+        resume_explicit_defaults["stamp_tax_rate"] = float(raw_stamp_tax_arg)
+    if raw_transfer_fee_arg is not None:
+        resume_explicit_defaults["transfer_fee_rate"] = float(raw_transfer_fee_arg)
+    if kwargs.get("stamp_tax_schedule") is not None:
+        resume_explicit_defaults["stamp_tax_schedule"] = resolved_stamp_tax_schedule
+    if raw_min_commission_arg is not None:
+        resume_override_fields.add("min_commission")
+    if raw_stamp_tax_arg is not None:
+        resume_override_fields.add("stamp_tax_rate")
+        # 显式固定税率不查时间表, 不能被存档时间表覆盖.
+        resume_override_fields.add("stamp_tax_schedule")
+    if raw_transfer_fee_arg is not None:
+        resume_override_fields.add("transfer_fee_rate")
+    if kwargs.get("stamp_tax_schedule") is not None:
+        resume_override_fields.add("stamp_tax_schedule")
+    if kwargs.get("slippage") is not None:
+        resume_override_fields.add("slippage")
+    if kwargs.get("volume_limit_pct") is not None:
+        resume_override_fields.add("volume_limit_pct")
+    if profile_explicit:
+        for field_name in (
+            "commission_rate",
+            "min_commission",
+            "stamp_tax_rate",
+            "transfer_fee_rate",
+            "stamp_tax_schedule",
+            "slippage",
+            "volume_limit_pct",
+        ):
+            if broker_profile_values.get(field_name) is not None:
+                resume_override_fields.add(field_name)
+    if strategy_config is not None:
+        if getattr(strategy_config, "slippage", None) is not None:
+            resume_override_fields.add("slippage")
+        if getattr(strategy_config, "stamp_tax_schedule", None):
+            resume_override_fields.add("stamp_tax_schedule")
+        if config is not None:
+            resume_override_fields.add("volume_limit_pct")
+
+    warm_start_slippage: SlippageInput = cast(SlippageInput, kwargs.get("slippage"))
+    if (
+        warm_start_slippage is None
+        and profile_explicit
+        and broker_profile_values.get("slippage") is not None
+    ):
+        warm_start_slippage = cast(SlippageInput, broker_profile_values.get("slippage"))
+    if warm_start_slippage is None and strategy_config is not None:
+        warm_start_slippage = strategy_config.slippage
+    if warm_start_slippage is None:
+        warm_start_slippage = cast(
+            SlippageInput, restored_backtest_config.get("slippage")
+        )
+    normalized_global_slippage = _normalize_slippage_policy(
+        warm_start_slippage,
+        logger=logger,
+        scope="Global",
+    )
+    if kwargs.get("slippage") is not None:
+        resume_explicit_defaults["slippage"] = dict(normalized_global_slippage)
+
+    restored_snapshot_features = cast(
+        Mapping[str, Any],
+        getattr(strategy_instance, "_warm_start_snapshot_features", None) or {},
+    )
+    if (
+        kwargs.get("volume_limit_pct") is None
+        and profile_explicit
+        and broker_profile_values.get("volume_limit_pct") is not None
+    ):
+        warm_start_volume_limit = float(broker_profile_values["volume_limit_pct"])
+    else:
+        warm_start_volume_limit = _resolve_warm_start_volume_limit(
+            cast(Optional[float], kwargs.get("volume_limit_pct")),
+            strategy_config,
+            restored_backtest_config,
+            restored_snapshot_features,
+        )
+    if kwargs.get("volume_limit_pct") is not None:
+        resume_explicit_defaults["volume_limit_pct"] = float(kwargs["volume_limit_pct"])
+
+    resume_resolver = InstrumentRuleResolver(
+        market_rules=resume_market_rules,
+        broker_profile=resume_broker_profile,
+        price_limit_table=price_limit_table,
+        default_sellable_after_days=default_override,
+        timezone=timezone_name,
+        defaults=_resolver_defaults(
+            commission_rate=resume_commission_rate,
+            min_commission=min_commission,
+            stamp_tax_rate=stamp_tax,
+            transfer_fee_rate=transfer_fee,
+            stamp_tax_schedule=resolved_stamp_tax_schedule,
+            normalized_global_slippage=normalized_global_slippage,
+            volume_limit_pct=warm_start_volume_limit,
+            round_fill_price=bool(getattr(strategy_config, "round_fill_price", True)),
+            explicit_defaults=resume_explicit_defaults,
+        ),
+    )
     for sym in sorted(symbols_to_add):
         if sym in prebuilt_instruments:
             prebuilt = prebuilt_instruments[sym]
             prebuilt_asset = _asset_type_to_upper_name(
                 getattr(prebuilt, "asset_type", "")
             )
-            prebuilt_rule = _resolve_resume_rule(
+            raw_sellable = getattr(prebuilt, "sellable_after_days", UNSET)
+            if raw_sellable is None:
+                raw_sellable = UNSET
+            raw_price_limit = getattr(prebuilt, "price_limit_pct", UNSET)
+            if raw_price_limit is None:
+                raw_price_limit = UNSET
+            prebuilt_spec = resume_resolver.resolve(
                 sym,
                 prebuilt_asset,
-                explicit=getattr(prebuilt, "sellable_after_days", None),
-                market=getattr(prebuilt, "market", None),
-                explicit_source=SOURCE_INSTRUMENT_OBJECT,
+                market=getattr(prebuilt, "market", UNSET),
+                board=getattr(prebuilt, "board", UNSET),
+                tick_size=getattr(prebuilt, "tick_size", UNSET),
+                lot_size=getattr(prebuilt, "lot_size", UNSET),
+                multiplier=getattr(prebuilt, "multiplier", UNSET),
+                margin_ratio=getattr(prebuilt, "margin_ratio", UNSET),
+                min_quantity=getattr(prebuilt, "min_quantity", UNSET),
+                quantity_step=getattr(prebuilt, "quantity_step", UNSET),
+                sellable_after_days=raw_sellable,
+                price_limit_pct=raw_price_limit,
+                enforce_tick_size=_explicit_false_validation_switch(
+                    prebuilt, "enforce_tick_size"
+                ),
+                enforce_lot_size=_explicit_false_validation_switch(
+                    prebuilt, "enforce_lot_size"
+                ),
+                enforce_price_limit=_explicit_false_validation_switch(
+                    prebuilt, "enforce_price_limit"
+                ),
+                option_margin_model=getattr(prebuilt, "option_margin_model", UNSET),
+                option_type=getattr(prebuilt, "option_type", UNSET),
+                strike_price=getattr(prebuilt, "strike_price", UNSET),
+                expiry_date=getattr(prebuilt, "expiry_date", UNSET),
+                underlying_symbol=getattr(prebuilt, "underlying_symbol", UNSET),
+                implied_volatility=getattr(prebuilt, "implied_volatility", UNSET),
+                reference_volatility=getattr(prebuilt, "reference_volatility", UNSET),
+                settlement_type=getattr(prebuilt, "settlement_type", UNSET),
+                settlement_price=getattr(prebuilt, "settlement_price", UNSET),
+                trading_date=run_trading_date,
+                contract_source=RuleSource.INSTRUMENT_OBJECT.value,
+                explicit_sellable_source=RuleSource.INSTRUMENT_OBJECT.value,
             )
-            instrument_rules[sym] = prebuilt_rule
+            merged_spec = _apply_checkpoint_spec(
+                prebuilt_spec,
+                restored_spec_map.get(sym),
+                resume_market_rules,
+                keep_broker_profile=profile_explicit,
+                override_fields=resume_override_fields,
+            )
+            if merged_spec is None:
+                merged_spec = prebuilt_spec
+            instrument_specs[sym] = merged_spec
             resolved_prebuilt = prebuilt
             if hasattr(prebuilt, "with_sellable_after_days"):
                 resolved_prebuilt = prebuilt.with_sellable_after_days(
-                    prebuilt_rule.sellable_after_days
+                    merged_spec.trading.sellable_after_days
+                )
+            if hasattr(resolved_prebuilt, "with_validation_flags"):
+                resolved_prebuilt = resolved_prebuilt.with_validation_flags(
+                    merged_spec.trading.validation.tick_size,
+                    merged_spec.trading.validation.lot_size,
+                    merged_spec.trading.validation.price_limit,
+                    merged_spec.identity.board,
                 )
             engine.add_instrument(resolved_prebuilt)
-            warm_start_instrument_snapshots[sym] = InstrumentSnapshot(
-                symbol=sym,
-                asset_type=prebuilt_asset,
-                sellable_after_days=prebuilt_rule.sellable_after_days,
-                multiplier=float(getattr(prebuilt, "multiplier", 1.0)),
-                margin_ratio=float(getattr(prebuilt, "margin_ratio", 1.0)),
-                option_margin_model=_option_margin_model_to_upper_name(
-                    getattr(prebuilt, "option_margin_model", None)
-                ),
-                tick_size=float(
-                    getattr(prebuilt, "tick_size", None)
-                    or _default_tick_size_for_asset_type(
-                        getattr(prebuilt, "asset_type", "")
-                    )
-                ),
-                lot_size=float(getattr(prebuilt, "lot_size", 1.0) or 1.0),
-                option_type=_option_type_to_upper_name(
-                    getattr(prebuilt, "option_type", None)
-                ),
-                strike_price=(
-                    float(getattr(prebuilt, "strike_price"))
-                    if getattr(prebuilt, "strike_price", None) is not None
-                    else None
-                ),
-                expiry_date=_normalize_expiry_date_yyyymmdd(
-                    getattr(prebuilt, "expiry_date", None)
-                ),
-                underlying_symbol=(
-                    str(getattr(prebuilt, "underlying_symbol"))
-                    if getattr(prebuilt, "underlying_symbol", None) is not None
-                    else None
-                ),
-                implied_volatility=(
-                    float(getattr(prebuilt, "implied_volatility"))
-                    if getattr(prebuilt, "implied_volatility", None) is not None
-                    else None
-                ),
-                reference_volatility=(
-                    float(getattr(prebuilt, "reference_volatility"))
-                    if getattr(prebuilt, "reference_volatility", None) is not None
-                    else None
-                ),
-                settlement_type=_settlement_type_to_upper_name(
-                    getattr(prebuilt, "settlement_type", None)
-                ),
-                settlement_price=(
-                    float(getattr(prebuilt, "settlement_price"))
-                    if getattr(prebuilt, "settlement_price", None) is not None
-                    else None
-                ),
+            warm_start_instrument_snapshots[sym] = instrument_snapshot_from_spec(
+                merged_spec,
                 sell_odd_lot_exempt=_sell_odd_lot_exempt_for(
-                    resume_board_rule_resolver, sym
+                    resume_market_rule_resolver, sym
                 ),
             )
             logger.info(
@@ -8462,62 +9368,42 @@ def run_from_checkpoint(
             )
             continue
 
-        symbol_lot_size: Optional[float] = None
+        current_lot_size: Optional[float] = None
         if isinstance(lot_size, int):
-            symbol_lot_size = float(lot_size)
+            current_lot_size = float(lot_size)
         elif isinstance(lot_size, dict):
             raw_lot_size = lot_size.get(sym)
             if raw_lot_size is not None:
-                symbol_lot_size = float(raw_lot_size)
+                current_lot_size = float(raw_lot_size)
+        fallback_lot_size = float(current_lot_size or 1.0)
+        fallback_lot_source = (
+            lot_size_default_source
+            if current_lot_size is not None
+            else RuleSource.FRAMEWORK_DEFAULT.value
+        )
 
         conf = inst_conf_map.get(sym)
-        if conf is None:
-            p_asset_type = default_asset_type
-            p_multiplier = default_multiplier
-            p_margin_ratio = default_margin_ratio
-            p_tick_size = default_tick_size
-            p_lot_size = float(symbol_lot_size or 1.0)
-            p_option_type = _parse_option_type(default_option_type)
-            p_option_margin_model = _parse_option_margin_model(
-                default_option_margin_model
-                if default_option_margin_model is not None
-                else ("CHINA_SINGLE_LEG" if p_asset_type == AssetType.Option else None)
+        if conf is not None:
+            option_overrides = _normalize_option_for_spec(
+                option_type=conf.option_type,
+                option_margin_model=conf.option_margin_model,
+                strike_price=conf.strike_price,
+                expiry_date=conf.expiry_date,
+                underlying_symbol=conf.underlying_symbol,
+                implied_volatility=conf.implied_volatility,
+                reference_volatility=conf.reference_volatility,
+                settlement_type=conf.settlement_type,
+                settlement_price=conf.settlement_price,
             )
-            p_strike_price = default_strike_price
-            p_expiry_date = default_expiry_date
-            p_underlying_symbol = None
-            p_implied_volatility = default_implied_volatility
-            p_reference_volatility = default_reference_volatility
-            p_settlement_type, p_settlement_mode = _parse_settlement_type(
-                default_settlement_type
+            spec = _resolve_config_spec(
+                resume_resolver,
+                conf,
+                default_asset_type,
+                trading_date=run_trading_date,
+                fallback_lot_size=fallback_lot_size,
+                fallback_lot_source=fallback_lot_source,
+                extra_overrides=option_overrides,
             )
-            p_settlement_price = default_settlement_price
-            static_attrs: Dict[str, Any] = {}
-        else:
-            p_asset_type = _parse_asset_type(conf.asset_type)
-            p_multiplier = conf.multiplier
-            p_margin_ratio = conf.margin_ratio
-            p_tick_size = conf.tick_size
-            p_lot_size = (
-                float(conf.lot_size)
-                if conf.lot_size is not None
-                else float(symbol_lot_size or 1.0)
-            )
-            p_option_type = _parse_option_type(conf.option_type)
-            p_option_margin_model = _parse_option_margin_model(
-                conf.option_margin_model
-                if conf.option_margin_model is not None
-                else ("CHINA_SINGLE_LEG" if p_asset_type == AssetType.Option else None)
-            )
-            p_strike_price = conf.strike_price
-            p_expiry_date = _normalize_expiry_date_yyyymmdd(conf.expiry_date)
-            p_underlying_symbol = conf.underlying_symbol
-            p_implied_volatility = conf.implied_volatility
-            p_reference_volatility = conf.reference_volatility
-            p_settlement_type, p_settlement_mode = _parse_settlement_type(
-                conf.settlement_type
-            )
-            p_settlement_price = conf.settlement_price
             static_attrs = getattr(conf, "static_attrs", {})
             if static_attrs is None:
                 static_attrs = {}
@@ -8525,6 +9411,83 @@ def run_from_checkpoint(
                 raise TypeError(
                     "InstrumentConfig.static_attrs must be Dict[str, scalar]"
                 )
+        else:
+            option_overrides = _normalize_option_for_spec(
+                option_type=default_option_type,
+                option_margin_model=default_option_margin_model,
+                strike_price=default_strike_price,
+                expiry_date=default_expiry_date,
+                underlying_symbol=None,
+                implied_volatility=default_implied_volatility,
+                reference_volatility=default_reference_volatility,
+                settlement_type=default_settlement_type,
+                settlement_price=default_settlement_price,
+            )
+            futures_match = (
+                resume_futures_rules.match_template(sym)
+                if resume_futures_rules is not None
+                else None
+            )
+            spec = resume_resolver.resolve(
+                sym,
+                "FUTURES" if futures_match is not None else default_asset_type,
+                tick_size=(
+                    UNSET
+                    if futures_match is not None and futures_match.tick_size is not None
+                    else default_tick_size
+                ),
+                default_lot_size=fallback_lot_size,
+                default_lot_source=fallback_lot_source,
+                multiplier=(
+                    UNSET
+                    if futures_match is not None
+                    and futures_match.multiplier is not None
+                    else default_multiplier
+                ),
+                margin_ratio=(
+                    UNSET
+                    if futures_match is not None
+                    and futures_match.margin_ratio is not None
+                    else default_margin_ratio
+                ),
+                trading_date=run_trading_date,
+                contract_source=RuleSource.FRAMEWORK_DEFAULT.value,
+                **option_overrides,
+            )
+            static_attrs = {}
+        merged_spec = _apply_checkpoint_spec(
+            spec,
+            restored_spec_map.get(sym),
+            resume_market_rules,
+            keep_broker_profile=profile_explicit,
+            override_fields=resume_override_fields,
+        )
+        if merged_spec is not None:
+            spec = merged_spec
+        instrument_specs[sym] = spec
+
+        p_asset_type = _parse_asset_type(spec.identity.asset_type)
+        p_multiplier = float(spec.contract.multiplier)
+        p_margin_ratio = float(spec.trading.margin_ratio)
+        p_tick_size = float(spec.contract.tick_size)
+        p_lot_size = float(spec.contract.lot_size)
+        p_min_quantity = spec.contract.min_quantity
+        p_quantity_step = spec.contract.quantity_step
+        p_sellable_after_days = spec.trading.sellable_after_days
+        option_meta = dict(spec.contract.option or {})
+        p_option_type = _parse_option_type(option_meta.get("option_type"))
+        p_option_margin_model = _parse_option_margin_model(
+            option_meta.get("option_margin_model")
+        )
+        p_strike_price = option_meta.get("strike_price")
+        p_expiry_date = _normalize_expiry_date_yyyymmdd(option_meta.get("expiry_date"))
+        p_underlying_symbol = option_meta.get("underlying_symbol")
+        p_implied_volatility = option_meta.get("implied_volatility")
+        p_reference_volatility = option_meta.get("reference_volatility")
+        p_settlement_type, p_settlement_mode = _parse_settlement_type(
+            option_meta.get("settlement_type")
+        )
+        p_settlement_price = option_meta.get("settlement_price")
 
         if p_asset_type != AssetType.Futures:
             p_settlement_type = None
@@ -8536,21 +9499,15 @@ def run_from_checkpoint(
             p_option_margin_model = None
             p_implied_volatility = None
             p_reference_volatility = None
-
-        rule = _resolve_resume_rule(
-            sym,
-            p_asset_type,
-            explicit=conf.sellable_after_days if conf is not None else None,
-            market=getattr(conf, "market", None) if conf is not None else None,
-        )
-        instrument_rules[sym] = rule
-        p_sellable_after_days = rule.sellable_after_days
-        p_min_quantity = (
-            getattr(conf, "min_quantity", None) if conf is not None else None
-        )
-        p_quantity_step = (
-            getattr(conf, "quantity_step", None) if conf is not None else None
-        )
+        if (
+            p_settlement_mode == "SETTLEMENT_PRICE"
+            and p_settlement_price is None
+            and p_asset_type == AssetType.Futures
+        ):
+            raise ValueError(
+                "settlement_price is required for "
+                f"settlement_type=settlement_price ({sym})"
+            )
         instr = Instrument(
             symbol=sym,
             asset_type=p_asset_type,
@@ -8570,167 +9527,45 @@ def run_from_checkpoint(
             sellable_after_days=p_sellable_after_days,
             min_quantity=p_min_quantity,
             quantity_step=p_quantity_step,
-            market=rule.market,
+            market=spec.identity.market,
+            board=spec.identity.board,
+            enforce_tick_size=spec.trading.validation.tick_size,
+            enforce_lot_size=spec.trading.validation.lot_size,
+            enforce_price_limit=spec.trading.validation.price_limit,
         )
         engine.add_instrument(instr)
-        warm_start_instrument_snapshots[sym] = InstrumentSnapshot(
-            symbol=sym,
-            asset_type=_asset_type_to_upper_name(p_asset_type),
-            sellable_after_days=p_sellable_after_days,
-            multiplier=float(p_multiplier),
-            margin_ratio=float(p_margin_ratio),
-            option_margin_model=_option_margin_model_to_upper_name(
-                p_option_margin_model
-            ),
-            tick_size=float(p_tick_size),
-            lot_size=float(p_lot_size),
-            min_quantity=p_min_quantity,
-            quantity_step=p_quantity_step,
-            option_type=_option_type_to_upper_name(p_option_type),
-            strike_price=(
-                float(p_strike_price) if p_strike_price is not None else None
-            ),
-            expiry_date=p_expiry_date,
-            underlying_symbol=(
-                str(p_underlying_symbol) if p_underlying_symbol is not None else None
-            ),
-            implied_volatility=(
-                float(p_implied_volatility)
-                if p_implied_volatility is not None
-                else None
-            ),
-            reference_volatility=(
-                float(p_reference_volatility)
-                if p_reference_volatility is not None
-                else None
-            ),
-            settlement_type=p_settlement_mode,
-            settlement_price=(
-                float(p_settlement_price) if p_settlement_price is not None else None
-            ),
-            static_attrs=dict(static_attrs),
+        warm_start_instrument_snapshots[sym] = instrument_snapshot_from_spec(
+            spec,
+            static_attrs=static_attrs,
             sell_odd_lot_exempt=_sell_odd_lot_exempt_for(
-                resume_board_rule_resolver, sym
+                resume_market_rule_resolver, sym
             ),
         )
         logger.info(f"Re-registered configured instrument for checkpoint resume: {sym}")
 
-    merged_rule_map: Dict[str, InstrumentTradingRule] = {}
-    for sym, payload in persisted_rule_map.items():
-        if sym in instrument_rules:
-            continue
-        persisted_days = payload.get("sellable_after_days")
-        if persisted_days is None:
-            continue
-        try:
-            persisted_asset = normalize_asset_type(payload.get("asset_type"))
-            persisted_validated = validate_sellable_after_days(
-                persisted_asset, persisted_days, symbol=sym
-            )
-        except ValueError:
-            continue
-        persisted_market = payload.get("market")
-        try:
-            normalized_persisted_market = normalize_market(persisted_market)
-        except ValueError:
-            normalized_persisted_market = None
-        resolved_persisted_market, persisted_market_source = resolve_market(
-            normalized_persisted_market, sym, timezone_name
-        )
-        merged_rule_map[sym] = InstrumentTradingRule(
-            symbol=sym,
-            asset_type=persisted_asset,
-            market=resolved_persisted_market,
-            market_source=persisted_market_source,
-            sellable_after_days=persisted_validated,
-            source=str(payload.get("source") or SOURCE_CHECKPOINT),
-        )
-    merged_rule_map.update(instrument_rules)
-    resolved_instrument_rules = build_resolved_rules(
-        merged_rule_map.values(),
-        default_sellable_after_days=default_override,
-        default_source=default_days_source,
+    _handle_price_limit_missing(
+        resume_market_rules,
+        instrument_specs,
+        logger,
+        _symbols_with_limit_columns(
+            data,
+            resume_market_rules.limit_up_key,
+            resume_market_rules.limit_down_key,
+        ),
     )
     merged_instrument_snapshots = dict(existing_instrument_snapshots)
     merged_instrument_snapshots.update(warm_start_instrument_snapshots)
     for current_strategy in all_strategy_instances:
         current_strategy._set_instrument_snapshots(merged_instrument_snapshots)
-        current_strategy._board_rules_resolver = resume_board_rule_resolver
+        current_strategy._market_rules_resolver = resume_market_rule_resolver
+        current_strategy._market_rules_config = resume_market_rules
 
     # 2.6 Re-configure Market Model
-    # Engine restoration might lose market model config if not in State.
-    # Default to SimpleMarket (T+0) or ChinaMarket (T+1) based on kwargs.
-    if commission_policy is None:
-        commission_policy = cast(
-            Optional[CommissionPolicy], kwargs.get("commission_policy")
-        )
-    # 费率优先级：显式入参 > 快照配置 > _resolve_stock_fee_rules 内部默认。
-    # commission_policy 覆盖快照的 commission_policy；其余标量缺省时回退快照。
-    if commission_policy is None:
-        restored_commission = restored_backtest_config.get("commission_policy")
-        if isinstance(restored_commission, dict):
-            commission_policy = cast(CommissionPolicy, dict(restored_commission))
-    commission_rate_value = cast(Optional[float], kwargs.get("commission_rate"))
-    stamp_tax_rate_value = cast(
-        Optional[float], kwargs.get("stamp_tax_rate", kwargs.get("stamp_tax"))
-    )
-    if stamp_tax_rate_value is None:
-        stamp_tax_rate_value = cast(
-            Optional[float], restored_backtest_config.get("stamp_tax_rate")
-        )
-    transfer_fee_rate_value = cast(
-        Optional[float], kwargs.get("transfer_fee_rate", kwargs.get("transfer_fee"))
-    )
-    if transfer_fee_rate_value is None:
-        transfer_fee_rate_value = cast(
-            Optional[float], restored_backtest_config.get("transfer_fee_rate")
-        )
-    min_commission_value = cast(Optional[float], kwargs.get("min_commission"))
-    if min_commission_value is None:
-        min_commission_value = cast(
-            Optional[float], restored_backtest_config.get("min_commission")
-        )
-    (
-        resolved_commission_policy,
-        stamp_tax,
-        transfer_fee,
-        min_commission,
-    ) = _resolve_stock_fee_rules(
-        commission_policy=commission_policy,
-        commission_rate=commission_rate_value,
-        stamp_tax_rate=stamp_tax_rate_value,
-        transfer_fee_rate=transfer_fee_rate_value,
-        min_commission=min_commission_value,
-        broker_profile_values=broker_profile_values,
-        strategy_config=strategy_config,
-    )
-    # 印花税时间表优先级：显式入参 > 显式固定税率（不查表）> 存档 > 模板。
-    resume_rate_explicit = (
-        kwargs.get("stamp_tax_rate", kwargs.get("stamp_tax")) is not None
-    )
-    resume_schedule_input = kwargs.get("stamp_tax_schedule")
-    if (
-        resume_schedule_input is None
-        and not resume_rate_explicit
-        and config is not None
-        and config.strategy_config is not None
-    ):
-        resume_schedule_input = config.strategy_config.stamp_tax_schedule
-    if resume_schedule_input is None and not resume_rate_explicit:
-        resume_schedule_input = restored_backtest_config.get("stamp_tax_schedule")
-    resolved_stamp_tax_schedule = _resolve_stamp_tax_schedule(
-        resume_schedule_input,
-        rate_explicit=resume_rate_explicit,
-        broker_profile_values=broker_profile_values,
-    )
-    if resolved_stamp_tax_schedule:
-        stamp_tax = resolved_stamp_tax_schedule[-1][1]
-
+    # 费率/印花税已在 2.5 解析仪表规格之前完成(见 resume_resolver 构造处),
+    # 此处只需按 2.5 重新登记的标的与快照选择市场模型并下发费率。
     # 市场选择与 run_backtest 对齐期权口径: 含期权(且未走期货市场)时由
     # _apply_option_market_rules 选 China/Simple。必须在 set_stock_fee_policy 之前,
     # use_china_market() 会重置股票费率。
-    china_options_config = config.china_options if config is not None else None
-    china_futures_config = config.china_futures if config is not None else None
     # 判定来源: 本段 instruments_config + 合约快照(第一段登记、从 checkpoint 恢复的
     # existing_instrument_snapshots, 以及本段新建的 warm_start_instrument_snapshots,
     # 含 instruments= 预构建合约)。二者在上方 2.5 节已构建完成。快照 asset_type 为
@@ -8742,13 +9577,21 @@ def run_from_checkpoint(
             *warm_start_instrument_snapshots.values(),
         ]
     }
-    has_options_instruments = "OPTION" in snapshot_asset_types or any(
-        _parse_asset_type_name(c.asset_type) == "option" for c in inst_conf_map.values()
-    )
-    has_futures_instruments = "FUTURES" in snapshot_asset_types or any(
-        _parse_asset_type_name(c.asset_type) == "futures"
+    configured_asset_names = [
+        _parse_asset_type_name(_effective_asset_type(c))
         for c in inst_conf_map.values()
+        if _effective_asset_type(c) is not None
+        and _effective_asset_type(c) is not UNSET
+    ]
+    has_options_instruments = (
+        "OPTION" in snapshot_asset_types or "option" in configured_asset_names
     )
+    has_futures_instruments = (
+        "FUTURES" in snapshot_asset_types or "futures" in configured_asset_names
+    )
+    has_non_futures_instruments = any(
+        asset and asset != "FUTURES" for asset in snapshot_asset_types
+    ) or any(name != "futures" for name in configured_asset_names)
     has_simple_only_instruments = any(
         asset in {"CRYPTO", "FOREX"} for asset in snapshot_asset_types
     )
@@ -8766,12 +9609,19 @@ def run_from_checkpoint(
                 else 0.0
             )
             engine.use_simple_market(commission)
-    elif has_options_instruments and not (
-        china_futures_config and has_futures_instruments
-    ):
+    elif resume_futures_rules and has_futures_instruments:
+        if (
+            not resume_futures_rules.use_china_futures_market
+            or has_non_futures_instruments
+        ):
+            engine.use_china_market()
+        else:
+            engine.use_china_futures_market()
+        market_model_is_china = True
+    elif has_options_instruments:
         market_model_is_china = _apply_option_market_rules(
             engine,
-            china_options_config=china_options_config,
+            options_rules=resume_options_rules,
             has_futures_instruments=has_futures_instruments,
             commission_policy=resolved_commission_policy,
             logger=logger,
@@ -8825,13 +9675,8 @@ def run_from_checkpoint(
     if resume_zero_volume_orders == "keep_intraday":
         cast(Any, engine).set_keep_orders_on_zero_volume(True)
     # 股票/基金撮合开关(tick 校验、涨跌停拦截、滑点边界)引擎状态不保留, 续跑须重新
-    # 下发: 本次传入的 config.china_stock 优先, 否则沿用存档。
-    resume_china_stock_config = config.china_stock if config is not None else None
-    if resume_china_stock_config is None:
-        resume_china_stock_config = _restore_china_stock_config(
-            restored_backtest_config.get("china_stock")
-        )
-    _apply_china_stock_config(engine, resume_china_stock_config)
+    # 下发；resume_market_rules 已在上方按 显式参数 > config > 存档 > 默认 解析。
+    _apply_market_rules_config(engine, resume_market_rules)
     _apply_fund_fee_rules(
         engine,
         commission_policy=resolved_commission_policy,
@@ -8842,14 +9687,27 @@ def run_from_checkpoint(
     if market_model_is_china:
         _apply_futures_global_fee_policy(
             engine,
-            china_futures_config=china_futures_config,
+            futures_rules=resume_futures_rules,
             has_futures_instruments=has_futures_instruments,
             commission_policy=resolved_commission_policy,
             logger=logger,
         )
 
+    _apply_futures_rules_config(
+        engine,
+        futures_rules=resume_futures_rules,
+        market_rules=resume_market_rules,
+        has_futures_instruments=has_futures_instruments,
+        logger=logger,
+    )
+
     if has_options_instruments:
-        _apply_option_fee_rules(engine, china_options_config, logger)
+        _apply_option_fee_rules(
+            engine,
+            resume_options_rules,
+            logger,
+            log_strategy_id=effective_strategy_id,
+        )
 
     # 按品种费用覆盖/滑点映射: 引擎快照与策略 pickle 都不可靠地携带这些静态配置,
     # 续跑须与 run_backtest 一样重新下发。须在市场选择与全局费率之后; 此处策略实例
@@ -8857,26 +9715,13 @@ def run_from_checkpoint(
     _apply_instrument_overrides(
         engine,
         [strategy_instance, *slot_strategy_instances.values()],
-        inst_conf_map,
+        instrument_specs,
         logger,
     )
 
     # 2.7 Re-configure Slippage & Volume Limit (issue #282)
     # 引擎状态不保留滑点/量比配置，热启动须与 run_backtest 一样重新应用，
-    # 否则二阶段会按原价撮合。显式入参优先，缺省时回退 config.strategy_config。
-    # 优先级：显式入参 > config.strategy_config > 快照配置 > 默认
-    warm_start_slippage: SlippageInput = cast(SlippageInput, kwargs.get("slippage"))
-    if warm_start_slippage is None and strategy_config is not None:
-        warm_start_slippage = strategy_config.slippage
-    if warm_start_slippage is None:
-        warm_start_slippage = cast(
-            SlippageInput, restored_backtest_config.get("slippage")
-        )
-    normalized_global_slippage = _normalize_slippage_policy(
-        warm_start_slippage,
-        logger=logger,
-        scope="Global",
-    )
+    # 否则二阶段会按原价撮合。解析已在 2.5 之前完成(与 resolver 默认共用)。
     if (
         normalized_global_slippage["type"] != "zero"
         and normalized_global_slippage["value"] > 0
@@ -8892,15 +9737,6 @@ def run_from_checkpoint(
                 normalized_global_slippage,
             )
 
-    warm_start_volume_limit = _resolve_warm_start_volume_limit(
-        cast(Optional[float], kwargs.get("volume_limit_pct")),
-        strategy_config,
-        restored_backtest_config,
-        cast(
-            Mapping[str, Any],
-            getattr(strategy_instance, "_warm_start_snapshot_features", None) or {},
-        ),
-    )
     if hasattr(engine, "set_volume_limit"):
         engine.set_volume_limit(warm_start_volume_limit)
 
@@ -9198,13 +10034,21 @@ def run_from_checkpoint(
     )
     # 续跑结果同样挂已解析配置，供再次存档后链式续跑：以存档为底，覆盖本段
     # 实际生效的值；本段没有生效值的项（无风控、未设成交策略）保留存档原值
+    audit_instrument_rules: Dict[str, Any] = {}
+    for sym, cp_spec in restored_spec_map.items():
+        if sym in instrument_specs:
+            continue
+        audit_instrument_rules[sym] = cp_spec.to_dict()
+    for sym, spec in instrument_specs.items():
+        audit_instrument_rules[sym] = spec.to_dict()
     segment_resolved = _build_resolved_backtest_config(
         slippage_policy=normalized_global_slippage,
         volume_limit_pct=warm_start_volume_limit,
         commission_policy=resolved_commission_policy,
         stamp_tax_rate=stamp_tax,
         stamp_tax_schedule=resolved_stamp_tax_schedule,
-        china_stock=resume_china_stock_config,
+        market_rules=resume_market_rules,
+        broker_profile=resume_broker_profile,
         zero_volume_orders=resume_zero_volume_orders,
         transfer_fee_rate=transfer_fee,
         min_commission=min_commission,
@@ -9218,7 +10062,11 @@ def run_from_checkpoint(
         ),
         resolved_policy=resolved_policy_warm_start,
         risk_config=resume_risk_config,
-        instrument_rules=resolved_instrument_rules.to_config_dict(),
+        instrument_rules={
+            "default_sellable_after_days": default_override,
+            "default_source": default_days_source,
+            "instruments": audit_instrument_rules,
+        },
     )
     if resume_risk_config is None:
         segment_resolved.pop("risk_config", None)

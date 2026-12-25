@@ -114,7 +114,7 @@ def test_auto_named_declaration_is_stable_across_warm_start(tmp_path: Path) -> N
         show_progress=False,
     )
     checkpoint = tmp_path / "auto_name.pkl"
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint))  # type: ignore[arg-type]
+    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
 
     Probe.first_values = []
     result2 = run_from_checkpoint(
@@ -156,7 +156,7 @@ def test_pickle_restores_binding_on_user_attribute_not_declaration_name(
     assert strategy is not None
 
     path = tmp_path / "clash.pkl"
-    save_checkpoint(result.engine, strategy, str(path))  # type: ignore[arg-type]
+    save_checkpoint(result.engine, strategy, str(path), config=result)  # type: ignore[arg-type]
     _, restored = load_checkpoint(str(path))
 
     assert restored.period == 20

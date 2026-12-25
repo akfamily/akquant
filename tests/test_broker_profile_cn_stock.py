@@ -66,15 +66,18 @@ def test_cn_stock_defaults_to_t_plus_one() -> None:
     assert "T+1" in reject_reason
     rules = result.resolved_config["instrument_rules"]
     assert rules["default_source"] == "market_default"
-    assert rules["instruments"][SYMBOL]["sellable_after_days"] == 1
+    assert rules["instruments"][SYMBOL]["trading"]["sellable_after_days"] == 1
 
 
 @pytest.mark.parametrize("profile", PROFILES)
 def test_broker_profile_does_not_change_trading_rule(profile: str) -> None:
     """券商模板只管成本; 交易制度仍由资产类别默认决定."""
+    from akquant import BrokerProfile
     from akquant.backtest.engine import _resolve_broker_profile
 
-    assert "t_plus_one" not in _resolve_broker_profile(profile)
+    profile_obj = _resolve_broker_profile(profile)
+    assert isinstance(profile_obj, BrokerProfile)
+    assert not hasattr(profile_obj, "t_plus_one")
     result = _run(broker_profile=profile)
     assert result.orders_df["status"].tolist() == ["filled", "rejected"]
 

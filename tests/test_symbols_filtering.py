@@ -198,7 +198,12 @@ def test_checkpoint_symbols_with_benchmark_sentinel_is_the_reference_c1(
         data=_bars(),
         initial_cash=100000,
     )
-    aq.save_checkpoint(phase1.engine, phase1.strategy, str(checkpoint_path))  # type: ignore[arg-type]
+    aq.save_checkpoint(
+        phase1.engine,  # type: ignore[arg-type]
+        phase1.strategy,
+        str(checkpoint_path),
+        config=phase1,
+    )
 
     result = aq.run_from_checkpoint(
         checkpoint_path=str(checkpoint_path),
@@ -559,7 +564,12 @@ def test_checkpoint_resume_subscribe_outside_whitelist_raises(tmp_path: Any) -> 
         data=_bars(),
         initial_cash=100000,
     )
-    aq.save_checkpoint(phase1.engine, phase1.strategy, str(checkpoint_path))  # type: ignore[arg-type]
+    aq.save_checkpoint(
+        phase1.engine,  # type: ignore[arg-type]
+        phase1.strategy,
+        str(checkpoint_path),
+        config=phase1,
+    )
 
     with pytest.raises(ValueError, match="Y"):
         aq.run_from_checkpoint(
@@ -627,7 +637,12 @@ def test_checkpoint_resume_without_symbols_does_not_inherit_stale_whitelist(
         symbols=["X"],
         initial_cash=100000,
     )
-    aq.save_checkpoint(phase1.engine, phase1.strategy, str(checkpoint_path))  # type: ignore[arg-type]
+    aq.save_checkpoint(
+        phase1.engine,  # type: ignore[arg-type]
+        phase1.strategy,
+        str(checkpoint_path),
+        config=phase1,
+    )
 
     result = aq.run_from_checkpoint(
         checkpoint_path=str(checkpoint_path),
@@ -791,7 +806,12 @@ def test_checkpoint_resume_zero_data_check_uses_merged_whitelist(
         data=_bars(),
         initial_cash=100000,
     )
-    aq.save_checkpoint(phase1.engine, phase1.strategy, str(checkpoint_path))  # type: ignore[arg-type]
+    aq.save_checkpoint(
+        phase1.engine,  # type: ignore[arg-type]
+        phase1.strategy,
+        str(checkpoint_path),
+        config=phase1,
+    )
 
     with caplog.at_level("WARNING"):
         aq.run_from_checkpoint(

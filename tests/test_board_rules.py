@@ -1,12 +1,11 @@
 """A 股分板块申报数量规则: 最低买入量与递增单位分离.
 
-``board_rules="cn_stock"`` 按证券代码套用交易所竞价买入数量约束:
-沪深主板/创业板 100 股起、步长 100; 科创板 200 股起、步长 1; 北交所 100 股起、
-步长 1. 显式指定 ``InstrumentConfig(min_quantity=, quantity_step=)`` 时以其为准,
-未启用 ``board_rules`` 且未设置两个字段时保持旧的 ``lot_size`` 整除行为。
+``MarketRulesConfig(rule_tables=(CNStockRules(),))`` 按证券代码套用交易所竞价
+买入数量约束: 沪深主板/创业板 100 股起、步长 100; 科创板 200 股起、步长 1;
+北交所 100 股起、步长 1. 显式指定 ``InstrumentConfig(min_quantity=, quantity_step=)``
+时以其为准, 未启用规则表且未设置两个字段时保持旧的 ``lot_size`` 整除行为。
 """
 
-from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, List, Optional
 
@@ -20,6 +19,8 @@ from akquant import (
     CurrentClose,
     Instrument,
     InstrumentConfig,
+    MarketRulesConfig,
+    MarketRulesResolver,
     OrderSide,
     PositionEffect,
     Strategy,
@@ -27,9 +28,7 @@ from akquant import (
     run_backtest,
     run_live,
 )
-from akquant.config import ChinaStockConfig
 from akquant.order_rules import (
-    CNStockBoardRules,
     InstrumentRule,
     TradeState,
     derive_price_limits,
@@ -37,11 +36,11 @@ from akquant.order_rules import (
     normalize_position_effect,
     quantity_rule_from_snapshot,
     quantity_rule_violation,
-    resolve_board_rules,
     resolve_legal_quantity,
     resolve_trade_state,
     trade_state_reject_reason,
 )
+from akquant.rules import CNStockRules
 
 
 def _bars(symbol: str, days: int = 2, start: str = "2025-01-02") -> List[Bar]:
@@ -82,6 +81,17 @@ class _FirstBarOrder(Strategy):
         self.orders[str(order.id)] = order
 
 
+def _market_rules_for(rules: Any) -> MarketRulesConfig:
+    """把旧测试参数映射成 ``MarketRulesConfig``."""
+    if rules is None:
+        return MarketRulesConfig()
+    if isinstance(rules, MarketRulesConfig):
+        return rules
+    if rules == "cn_stock":
+        return MarketRulesConfig(rule_tables=(CNStockRules(),))
+    return MarketRulesConfig(rule_tables=(rules,))
+
+
 def _run(
     symbol: str,
     quantity: float,
@@ -100,7 +110,7 @@ def _run(
         symbols=symbol,
         fill_policy=CurrentClose(),
         broker_profile="cn_stock_standard",
-        board_rules=board_rules,
+        market_rules=_market_rules_for(board_rules),
         config=config,
         show_progress=False,
     )
@@ -112,28 +122,31 @@ def _run(
 # ---------------------------------------------------------------------------
 
 
-def test_resolve_board_rules_accepts_builtin_name() -> None:
-    """内置预设名解析为规则对象."""
-    rules = resolve_board_rules("cn_stock")
-    assert isinstance(rules, CNStockBoardRules)
+def test_market_rules_resolver_resolves_quantity_rules() -> None:
+    """规则表通过 MarketRulesResolver 解析数量规则."""
+    resolver = MarketRulesResolver(MarketRulesConfig(rule_tables=(CNStockRules(),)))
+    rule = resolver.resolve_rule("600000.SH")
+    assert rule is not None
+    assert rule.min_quantity == 100
+    assert rule.quantity_step == 100
 
 
-def test_resolve_board_rules_unknown_name_lists_available() -> None:
-    """未知预设名报 ValueError 并列出可用值."""
-    with pytest.raises(ValueError, match="cn_stock"):
-        resolve_board_rules("no_such_board")
+def test_cn_stock_rules_returns_none_for_unclassifiable_symbol() -> None:
+    """无法按代码归类板块时返回 None, 不落到默认规则."""
+    assert CNStockRules().resolve_rule("ABC") is None
 
 
-def test_resolve_board_rules_none_and_custom_object() -> None:
-    """None 返回 None; 自定义规则对象原样接受."""
-    assert resolve_board_rules(None) is None
+def test_market_rules_resolver_accepts_custom_rule_table() -> None:
+    """自定义规则表对象原样接受."""
 
     class _Custom:
         def resolve_rule(self, symbol: str, timestamp: Any = None) -> InstrumentRule:
             return InstrumentRule(min_quantity=500, quantity_step=500)
 
-    custom = _Custom()
-    assert resolve_board_rules(custom) is custom
+    resolver = MarketRulesResolver(MarketRulesConfig(rule_tables=(_Custom(),)))
+    rule = resolver.resolve_rule("600000.SH")
+    assert rule is not None
+    assert rule.min_quantity == 500
 
 
 @pytest.mark.parametrize(
@@ -153,20 +166,23 @@ def test_cn_stock_board_rules_classification(
     symbol: str, min_q: float, step: float
 ) -> None:
     """分板块归类: 主板/创业板 100/100, 科创板 200/1, 北交所 100/1."""
-    rule = CNStockBoardRules().resolve_rule(symbol)
+    rule = CNStockRules().resolve_rule(symbol)
+    assert rule is not None
     assert rule.min_quantity == min_q
     assert rule.quantity_step == step
 
 
 def test_cn_stock_board_rules_symbol_override() -> None:
     """按完整证券代码覆盖优先于代码段归类."""
-    rules = CNStockBoardRules(
+    rules = CNStockRules(
         overrides={"600000.SH": InstrumentRule(min_quantity=200, quantity_step=200)}
     )
     rule = rules.resolve_rule("600000.SH")
+    assert rule is not None
     assert rule.min_quantity == 200
     assert rule.quantity_step == 200
-    assert rules.resolve_rule("600001.SH").quantity_step == 100
+    other = rules.resolve_rule("600001.SH")
+    assert other is not None and other.quantity_step == 100
 
 
 def test_instrument_config_rejects_non_positive_quantity_fields() -> None:
@@ -289,7 +305,7 @@ def test_order_target_respects_board_rule_min_and_step() -> None:
         symbols="688001.SH",
         fill_policy=CurrentClose(),
         broker_profile="cn_stock_standard",
-        board_rules="cn_stock",
+        market_rules=MarketRulesConfig(rule_tables=(CNStockRules(),)),
         show_progress=False,
     )
     orders = result.orders_df
@@ -307,7 +323,7 @@ def test_order_target_below_min_quantity_produces_no_order() -> None:
         symbols="688001.SH",
         fill_policy=CurrentClose(),
         broker_profile="cn_stock_standard",
-        board_rules="cn_stock",
+        market_rules=MarketRulesConfig(rule_tables=(CNStockRules(),)),
         show_progress=False,
     )
     assert result.orders_df.empty
@@ -330,10 +346,16 @@ def _live_instrument(symbol: str, lot_size: float = 100.0) -> Instrument:
     )
 
 
-def _run_live(symbol: str, quantity: float, board_rules: Any = "cn_stock") -> Any:
+def _run_live(
+    symbol: str,
+    quantity: float,
+    market_rules: Optional[Any] = None,
+) -> Any:
     """用 replay paper 跑一笔 live 委托."""
     strategy = _FirstBarOrder(quantity)
     inst = _live_instrument(symbol)
+    if market_rules is None:
+        market_rules = MarketRulesConfig(rule_tables=(CNStockRules(),))
     run_live(
         strategy_cls=strategy,
         instruments=[inst],
@@ -343,7 +365,7 @@ def _run_live(symbol: str, quantity: float, board_rules: Any = "cn_stock") -> An
         cash=1_000_000.0,
         show_progress=False,
         duration="60s",
-        board_rules=board_rules,
+        market_rules=market_rules,
     )
     return strategy
 
@@ -370,20 +392,10 @@ def test_live_board_rules_allows_valid_odd_lot_and_keeps_instrument_untouched() 
     assert getattr(inst, "quantity_step", None) is None
 
 
-def test_live_board_rules_unknown_name_raises() -> None:
-    """未知预设名在构造 LiveRunner 时即报错."""
-    with pytest.raises(ValueError, match="cn_stock"):
-        run_live(
-            strategy_cls=_FirstBarOrder(100),
-            instruments=[_live_instrument("600000.SH")],
-            broker="replay",
-            trading_mode="paper",
-            gateway_options={"bars": _bars("600000.SH")},
-            cash=1_000_000.0,
-            show_progress=False,
-            duration="60s",
-            board_rules="no_such_board",
-        )
+def test_live_market_rules_invalid_type_raises() -> None:
+    """非法 market_rules 在构造 LiveRunner 时即报错."""
+    with pytest.raises(TypeError, match="MarketRulesConfig"):
+        _run_live("600000.SH", 100, market_rules="cn_stock")
 
 
 # ---------------------------------------------------------------------------
@@ -447,10 +459,11 @@ def test_checkpoint_resume_keeps_explicit_quantity_rule(tmp_path: Any) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_trade_state_rejects_non_positive_price_limit_pct() -> None:
-    """price_limit_pct 必须为正数."""
+def test_trade_state_allows_zero_and_rejects_negative_price_limit_pct() -> None:
+    """price_limit_pct 允许为 0 (无涨跌停), 负数报错."""
+    assert TradeState(price_limit_pct=0.0).price_limit_pct == 0.0
     with pytest.raises(ValueError, match="price_limit_pct"):
-        TradeState(price_limit_pct=0.0)
+        TradeState(price_limit_pct=-0.1)
 
 
 def test_state_provider_attaches_trade_state_and_receives_timestamp() -> None:
@@ -461,8 +474,11 @@ def test_state_provider_attaches_trade_state_and_receives_timestamp() -> None:
         seen.append((symbol, timestamp))
         return TradeState(tradeable=False, reason="停牌一天", board="main")
 
-    rules = CNStockBoardRules(state_provider=provider)
+    rules = MarketRulesResolver(
+        MarketRulesConfig(state_provider=provider, rule_tables=(CNStockRules(),))
+    )
     rule = rules.resolve_rule("600000.SH", "2025-01-02")
+    assert rule is not None
     assert rule.min_quantity == 100 and rule.quantity_step == 100
     assert rule.trade_state == TradeState(
         tradeable=False, reason="停牌一天", board="main"
@@ -476,11 +492,17 @@ def test_state_provider_missing_state_non_strict_vs_strict() -> None:
     def provider(symbol: str, timestamp: Any) -> Optional[TradeState]:
         return None
 
-    relaxed = CNStockBoardRules(state_provider=provider)
-    assert relaxed.resolve_rule("600000.SH").trade_state is None
+    relaxed = MarketRulesResolver(MarketRulesConfig(state_provider=provider))
+    assert relaxed.resolve_rule("600000.SH") is None
     assert trade_state_reject_reason(resolve_trade_state(relaxed, "600000.SH")) is None
 
-    strict = CNStockBoardRules(state_provider=provider, strict=True)
+    strict = MarketRulesResolver(
+        MarketRulesConfig(
+            state_provider=provider,
+            state_provider_strict=True,
+            rule_tables=(CNStockRules(),),
+        )
+    )
     state = resolve_trade_state(strict, "600000.SH")
     assert state is not None and not state.tradeable
     reason = trade_state_reject_reason(state)
@@ -518,7 +540,7 @@ def _run_state_backtest(
         symbols="600000.SH",
         fill_policy=CurrentClose(),
         broker_profile="cn_stock_standard",
-        board_rules=rules,
+        market_rules=_market_rules_for(rules),
         show_progress=False,
     )
     return result
@@ -537,7 +559,7 @@ def test_halted_day_rejects_new_order_and_is_classified() -> None:
             return TradeState(tradeable=False, reason="临时停牌")
         return TradeState(tradeable=True)
 
-    result = _run_state_backtest(CNStockBoardRules(state_provider=provider), days=1)
+    result = _run_state_backtest(MarketRulesConfig(state_provider=provider), days=1)
     row = result.orders_df.iloc[0]
     assert str(row["status"]).lower() == "rejected"
     reason = str(row["reject_reason"] or "")
@@ -558,7 +580,7 @@ def test_trade_state_resolved_per_trading_day() -> None:
             return TradeState(tradeable=False, reason="停牌")
         return TradeState(tradeable=True)
 
-    result = _run_state_backtest(CNStockBoardRules(state_provider=provider), days=2)
+    result = _run_state_backtest(MarketRulesConfig(state_provider=provider), days=2)
     statuses = result.orders_df["status"].str.lower().tolist()
     assert statuses == ["rejected", "filled"], result.orders_df[
         ["status", "reject_reason"]
@@ -572,12 +594,12 @@ def test_strict_missing_state_rejects_but_non_strict_passes() -> None:
         return None
 
     strict_result = _run_state_backtest(
-        CNStockBoardRules(state_provider=provider, strict=True), days=1
+        MarketRulesConfig(state_provider=provider, state_provider_strict=True), days=1
     )
     assert str(strict_result.orders_df.iloc[0]["status"]).lower() == "rejected"
 
     relaxed_result = _run_state_backtest(
-        CNStockBoardRules(state_provider=provider), days=1
+        MarketRulesConfig(state_provider=provider), days=1
     )
     assert str(relaxed_result.orders_df.iloc[0]["status"]).lower() == "filled"
 
@@ -600,7 +622,7 @@ def test_custom_resolver_trade_state_is_honoured() -> None:
 
 def test_live_pre_trade_checks_trade_state() -> None:
     """实盘(paper)预检同样按交易状态拒单."""
-    rules = CNStockBoardRules(
+    rules = MarketRulesConfig(
         state_provider=lambda symbol, timestamp: TradeState(tradeable=False)
     )
     strategy = _FirstBarOrder(100)
@@ -613,7 +635,7 @@ def test_live_pre_trade_checks_trade_state() -> None:
         cash=1_000_000.0,
         show_progress=False,
         duration="60s",
-        board_rules=rules,
+        market_rules=rules,
     )
     assert strategy.orders, "未产生订单记录"
     order = next(iter(strategy.orders.values()))
@@ -634,8 +656,8 @@ def test_derive_price_limits_formula_and_rounding() -> None:
 
     up, down = derive_price_limits(
         [10.05, 10.05, 10.0],
-        ["d1", "d2", "d3"],
-        CNStockBoardRules(state_provider=provider),
+        ["2025-01-02", "2025-01-03", "2025-01-06"],
+        MarketRulesResolver(MarketRulesConfig(state_provider=provider)),
         "600000.SH",
     )
     assert up[0] is None and down[0] is None
@@ -651,6 +673,7 @@ def _limit_feed(
     bars: List[tuple[float, float, float, float]],
     *,
     limits: Optional[tuple[float, float]] = None,
+    symbol: str = "600008.SH",
 ) -> pd.DataFrame:
     """构造带 symbol 列的日线 DataFrame; ``limits`` 给定则附 limit_up/down 列."""
     frame = pd.DataFrame(
@@ -663,7 +686,7 @@ def _limit_feed(
             "low": [b[2] for b in bars],
             "close": [b[3] for b in bars],
             "volume": 1_000_000.0,
-            "symbol": "600008.SH",
+            "symbol": symbol,
         }
     )
     if limits is not None:
@@ -684,26 +707,27 @@ def _run_limit_backtest(
     *,
     enforce: bool,
     pct: Optional[float] = 0.10,
+    symbol: str = "600008.SH",
 ) -> Any:
     """第一根 bar 买 100 股; 可选择开启涨跌停拦截并注入状态提供者."""
-    rules = CNStockBoardRules(
+    rules = MarketRulesConfig(
+        enforce_price_limit=enforce,
         state_provider=lambda symbol, timestamp: (
             TradeState(tradeable=True, price_limit_pct=pct) if pct is not None else None
-        )
+        ),
     )
     config = BacktestConfig(
         strategy_config=StrategyConfig(initial_cash=100_000.0, commission_rate=0.0),
         instruments_config=[
-            InstrumentConfig(symbol="600008.SH", asset_type="STOCK", tick_size=0.01)
+            InstrumentConfig(symbol=symbol, asset_type="STOCK", tick_size=0.01)
         ],
-        china_stock=ChinaStockConfig(enforce_price_limit=enforce),
+        market_rules=rules,
     )
     return run_backtest(
         data=frame,
         strategy=_FirstBarOrder(100),
-        symbols="600008.SH",
+        symbols=symbol,
         broker_profile="cn_stock_standard",
-        board_rules=rules,
         config=config,
         show_progress=False,
     )
@@ -736,9 +760,9 @@ def test_derived_price_limit_keeps_existing_columns() -> None:
 
 
 def test_derived_price_limit_missing_pct_passes() -> None:
-    """状态未给出 price_limit_pct 时不推导, 撮合放行."""
-    frame = _limit_feed(_LIMIT_UP_BARS)
-    result = _run_limit_backtest(frame, enforce=True, pct=None)
+    """状态与规则表都未给出比例时不推导, 撮合放行(基金无内置涨跌停比例)."""
+    frame = _limit_feed(_LIMIT_UP_BARS, symbol="510300.SH")
+    result = _run_limit_backtest(frame, enforce=True, pct=None, symbol="510300.SH")
     assert len(result.executions_df) == 1
 
 
@@ -762,8 +786,8 @@ def test_quantity_rule_from_snapshot_parses_and_falls_back() -> None:
     assert quantity_rule_from_snapshot(both, lot_size=100) == (200.0, 1.0)
 
 
-class _BoardRulesProbe(Strategy):
-    """第一根 K 线记录 ``self.board_rules``."""
+class _MarketRulesProbe(Strategy):
+    """第一根 K 线记录 ``self.market_rules_resolver``."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -772,30 +796,35 @@ class _BoardRulesProbe(Strategy):
     def on_bar(self, bar: Bar) -> None:
         """记录本次运行生效的规则对象."""
         if not self.seen:
-            self.seen.append(self.board_rules)
+            self.seen.append(self.market_rules_resolver)
 
 
-def test_strategy_board_rules_public_property() -> None:
-    """``board_rules`` 是策略公开只读属性: 未配置为 None, 运行中为解析后的规则对象."""
-    standalone = _BoardRulesProbe()
-    assert standalone.board_rules is None
-    probe = _BoardRulesProbe()
+def test_strategy_market_rules_public_property() -> None:
+    """``market_rules`` / ``market_rules_resolver`` 是策略公开只读属性."""
+    standalone = _MarketRulesProbe()
+    assert standalone.market_rules_resolver is None
+    assert standalone.market_rules is None
+    probe = _MarketRulesProbe()
     run_backtest(
         data=_bars("600000.SH"),
         strategy=probe,
         symbols="600000.SH",
         broker_profile="cn_stock_standard",
-        board_rules="cn_stock",
+        market_rules=MarketRulesConfig(rule_tables=(CNStockRules(),)),
         show_progress=False,
     )
     assert len(probe.seen) == 1
-    assert isinstance(probe.seen[0], CNStockBoardRules)
+    assert isinstance(probe.seen[0], MarketRulesResolver)
+    assert probe.market_rules is not None
+    assert probe.market_rules.enforce_price_limit is True
 
 
-def test_trade_state_accepts_decimal_price_limit_pct() -> None:
-    """``TradeState.price_limit_pct`` 也接受 Decimal 并正常推导涨跌停价."""
-    rules = CNStockBoardRules(
-        state_provider=lambda symbol, ts: TradeState(price_limit_pct=Decimal("0.1"))
+def test_trade_state_accepts_float_price_limit_pct() -> None:
+    """``TradeState.price_limit_pct`` 接受 float 并正常推导涨跌停价."""
+    rules = MarketRulesResolver(
+        MarketRulesConfig(
+            state_provider=lambda symbol, ts: TradeState(price_limit_pct=0.1)
+        )
     )
     stamps = [pd.Timestamp("2025-01-02"), pd.Timestamp("2025-01-03")]
     up, down = derive_price_limits([10.0, 10.0], stamps, rules, "600000.SH")
@@ -821,7 +850,7 @@ def test_live_trade_state_resolution_failure_logs_and_rejects(
             raise RuntimeError("boom")
 
     fake = SimpleNamespace(
-        board_rules=_BrokenRules(),
+        market_rules_resolver=_BrokenRules(),
         now=None,
         _framework_is_live=True,
     )
@@ -854,7 +883,8 @@ def test_live_trade_state_resolution_failure_logs_and_rejects(
 )
 def test_python_rule_check_matches_engine_outcome(symbol: str, quantity: float) -> None:
     """Python 预检的 quantity_rule_violation 与引擎实际成交/拒单结论一致."""
-    rule = CNStockBoardRules().resolve_rule(symbol)
+    rule = CNStockRules().resolve_rule(symbol)
+    assert rule is not None
     reason = quantity_rule_violation(rule, "buy", quantity, lot_size=100)
     result = _run(symbol, quantity)
     status = str(result.orders_df.iloc[0]["status"]).lower()
@@ -933,7 +963,8 @@ def test_main_board_odd_lot_sell_rules(
     allowed: bool,
 ) -> None:
     """主板/创业板零股卖出: 剩余 0 或整手合法, 未知持仓交给柜台, 开仓卖单严格."""
-    rule = CNStockBoardRules().resolve_rule(symbol)
+    rule = CNStockRules().resolve_rule(symbol)
+    assert rule is not None
     reason = quantity_rule_violation(
         rule,
         "sell",
@@ -958,7 +989,8 @@ def test_step_one_boards_odd_lot_sell(
     symbol: str, quantity: float, closable: float
 ) -> None:
     """步长为 1 的科创板/北交所卖出始终按 1 股粒度校验."""
-    rule = CNStockBoardRules().resolve_rule(symbol)
+    rule = CNStockRules().resolve_rule(symbol)
+    assert rule is not None
     assert (
         quantity_rule_violation(rule, "sell", quantity, closable_quantity=closable)
         is None
@@ -967,8 +999,9 @@ def test_step_one_boards_odd_lot_sell(
 
 def test_open_sell_uses_strict_buy_side_rules() -> None:
     """显式开仓卖单按买入侧最低量与步长校验(不再享受卖出豁免)."""
-    star = CNStockBoardRules().resolve_rule("688001.SH")
-    main = CNStockBoardRules().resolve_rule("600519.SH")
+    star = CNStockRules().resolve_rule("688001.SH")
+    main = CNStockRules().resolve_rule("600519.SH")
+    assert star is not None and main is not None
     assert quantity_rule_violation(star, "sell", 1, position_effect="open")
     assert quantity_rule_violation(star, "sell", 200, position_effect="open") is None
     assert quantity_rule_violation(main, "sell", 79, position_effect="open")
@@ -1010,7 +1043,8 @@ def test_resolve_legal_quantity_matches_rule_semantics(
     expected: float,
 ) -> None:
     """取整结果与判定口径一致: 合法零股原样返回, 否则按规则向下取整."""
-    rule = CNStockBoardRules().resolve_rule("600519.SH")
+    rule = CNStockRules().resolve_rule("600519.SH")
+    assert rule is not None
     result = resolve_legal_quantity(
         rule,
         side,
@@ -1024,7 +1058,8 @@ def test_resolve_legal_quantity_matches_rule_semantics(
 
 def test_resolve_legal_quantity_invariant_over_grid() -> None:
     """遍历持仓/请求量/步长: 取整结果合法且是对应规则下不超过请求量的最大值."""
-    rule = CNStockBoardRules().resolve_rule("600519.SH")
+    rule = CNStockRules().resolve_rule("600519.SH")
+    assert rule is not None
     for closable in (0, 79, 121, 179, 279):
         for desired in (0, 39, 79, 100, 150, 179, 200, 279):
             for effect in ("auto", "open"):
@@ -1220,7 +1255,7 @@ def _run_split_script(script: Any) -> Any:
         freq="1d",
         fill_policy=aq.NextOpen(),
         default_sellable_after_days=1,
-        board_rules="cn_stock",
+        market_rules=MarketRulesConfig(rule_tables=(CNStockRules(),)),
         analyzer_plugins=[_RegisterAction(action)],
         initial_cash=500_000.0,
         show_progress=False,

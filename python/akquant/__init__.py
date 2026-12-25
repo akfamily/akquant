@@ -8,7 +8,7 @@ try:
 except metadata.PackageNotFoundError:
     __version__ = "0.0.0+unknown"
 
-__engine_rule_version__ = "2.9.0"  # Increment on behavior-changing updates
+__engine_rule_version__ = "3.0.0"  # Increment on behavior-changing updates
 
 from . import akquant as _akquant
 from . import log as _log
@@ -35,15 +35,9 @@ from .bar_batch import BarBatch
 from .bar_generator import BarGenerator
 from .checkpoint import load_checkpoint, save_checkpoint
 from .config import (
+    _REMOVED_CONFIG_CLASSES,
     CN_STOCK_STAMP_TAX_SCHEDULE,
     BacktestConfig,
-    ChinaFuturesConfig,
-    ChinaFuturesFeeConfig,
-    ChinaFuturesInstrumentTemplateConfig,
-    ChinaFuturesValidationConfig,
-    ChinaOptionsConfig,
-    ChinaOptionsFeeConfig,
-    ChinaStockConfig,
     InstrumentAssetTypeEnum,
     InstrumentConfig,
     InstrumentOptionMarginModelEnum,
@@ -79,6 +73,7 @@ from .normalize import (
     write_canonical_parquet,
 )
 from .optimize import OptimizationResult, run_grid_search, run_walk_forward
+from .order_rules import MarketRulesResolver
 from .params import (
     BoolParam,
     ChoiceParam,
@@ -100,6 +95,22 @@ from .params_adapter import (
 from .plot import plot_indicators, plot_result
 from .pre_trade import PreTradeCheck, PreTradeOrder
 from .precomputed import PrecomputedIndicator
+from .rules import (
+    BUILTIN_BROKER_PROFILES,
+    BrokerProfile,
+    CNFuturesRules,
+    CNOptionsRules,
+    CNStockPriceLimitTable,
+    CNStockRules,
+    FuturesFeeRule,
+    FuturesInstrumentTemplate,
+    FuturesValidationRule,
+    InstrumentRule,
+    InstrumentRuleResolver,
+    MarketRulesConfig,
+    OptionsFeeRule,
+    resolve_broker_profile,
+)
 from .sizer import AllInSizer, FixedSize, PercentSizer, Sizer
 from .state_store import JsonFileStateStore, StateStore
 from .strategy import InstrumentSnapshot, Strategy, StrategyRuntimeConfig
@@ -176,14 +187,22 @@ if hasattr(_akquant, "__all__"):  # noqa: F405
         "register_logger",
         "set_log_level",
         "strategy_config",
-        "ChinaFuturesConfig",
-        "ChinaFuturesFeeConfig",
-        "ChinaFuturesInstrumentTemplateConfig",
-        "ChinaFuturesValidationConfig",
-        "ChinaOptionsConfig",
-        "ChinaOptionsFeeConfig",
-        "ChinaStockConfig",
         "CN_STOCK_STAMP_TAX_SCHEDULE",
+        "BUILTIN_BROKER_PROFILES",
+        "BrokerProfile",
+        "CNFuturesRules",
+        "CNOptionsRules",
+        "CNStockPriceLimitTable",
+        "CNStockRules",
+        "FuturesFeeRule",
+        "FuturesInstrumentTemplate",
+        "FuturesValidationRule",
+        "InstrumentRule",
+        "InstrumentRuleResolver",
+        "MarketRulesConfig",
+        "OptionsFeeRule",
+        "MarketRulesResolver",
+        "resolve_broker_profile",
         "PrecomputedIndicator",
         "IndicatorBinding",
         "IndicatorDeclaration",
@@ -299,10 +318,22 @@ else:
         "register_logger",
         "set_log_level",
         "strategy_config",
-        "ChinaOptionsConfig",
-        "ChinaOptionsFeeConfig",
-        "ChinaStockConfig",
         "CN_STOCK_STAMP_TAX_SCHEDULE",
+        "BUILTIN_BROKER_PROFILES",
+        "BrokerProfile",
+        "CNFuturesRules",
+        "CNOptionsRules",
+        "CNStockPriceLimitTable",
+        "CNStockRules",
+        "FuturesFeeRule",
+        "FuturesInstrumentTemplate",
+        "FuturesValidationRule",
+        "InstrumentRule",
+        "InstrumentRuleResolver",
+        "MarketRulesConfig",
+        "OptionsFeeRule",
+        "MarketRulesResolver",
+        "resolve_broker_profile",
         "PrecomputedIndicator",
         "IndicatorBinding",
         "IndicatorDeclaration",
@@ -390,7 +421,9 @@ _REMOVED_SESSION_CONFIG_CLASSES = {
 
 
 def __getattr__(name: str) -> object:
-    """已删除的时段配置类给出中文迁移提示，其余名字保持默认的属性错误."""
+    """已删除的配置类给出中文迁移提示，其余名字保持默认的属性错误."""
+    if name in _REMOVED_CONFIG_CLASSES:
+        raise TypeError(f"{name} 已删除：{_REMOVED_CONFIG_CLASSES[name]}")
     if name in _REMOVED_SESSION_CONFIG_CLASSES:
         raise ImportError(
             f"{name} 已删除（原用于 {_REMOVED_SESSION_CONFIG_CLASSES[name]}）："

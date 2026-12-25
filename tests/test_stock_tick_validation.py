@@ -3,10 +3,9 @@
 from typing import Any
 
 import pandas as pd
-from akquant import Strategy, run_backtest
+from akquant import MarketRulesConfig, Strategy, run_backtest
 from akquant.config import (
     BacktestConfig,
-    ChinaStockConfig,
     InstrumentConfig,
     StrategyConfig,
 )
@@ -52,7 +51,7 @@ def _config(enforce: bool = True) -> BacktestConfig:
         instruments_config=[
             InstrumentConfig(symbol="600008.SH", asset_type="STOCK", tick_size=0.01)
         ],
-        china_stock=ChinaStockConfig(enforce_tick_size=enforce),
+        market_rules=MarketRulesConfig(enforce_tick_size=enforce),
     )
 
 

@@ -1,6 +1,7 @@
 """A 股分板块申报数量规则: 最低买入量与递增单位分离.
 
-``run_backtest(board_rules="cn_stock")`` 按证券代码套用竞价买入数量约束:
+``market_rules=MarketRulesConfig(rule_tables=(CNStockRules(),))`` 按证券代码
+套用竞价买入数量约束:
 
 - 沪深主板、创业板: 100 股起, 步长 100;
 - 科创板(688/689): 200 股起, 步长 1(201 股合法);
@@ -8,7 +9,7 @@
 
 本示例用合成日线逐笔验证 issue #540 的数量边界、卖出零股豁免、目标仓位取整与
 拒单分类, 并演示第二期的按交易日交易状态校验(停牌日拒单、复牌日放行)。
-预期结果在断言中写明; 不启用 ``board_rules`` 时保持旧的 ``lot_size`` 整除行为,
+预期结果在断言中写明; 不启用规则表时保持旧的 ``lot_size`` 整除行为,
 也不内置历史 ST / 停复牌数据, 交易状态由数据侧通过 ``state_provider`` 注入。
 适用版本 0.4.30 及之后的开发版。
 """
@@ -17,8 +18,16 @@ from typing import Any, List, Optional, Tuple
 
 import akquant as aq
 import pandas as pd
-from akquant import Bar, BoolParam, CurrentClose, FloatParam, Strategy
-from akquant.order_rules import CNStockBoardRules, TradeState
+from akquant import (
+    Bar,
+    BoolParam,
+    CNStockRules,
+    CurrentClose,
+    FloatParam,
+    MarketRulesConfig,
+    Strategy,
+)
+from akquant.order_rules import TradeState
 
 
 def make_bars(symbol: str, days: int = 2) -> List[Bar]:
@@ -62,7 +71,7 @@ def run_case(symbol: str, quantity: float, *, sell_on_second: bool = False) -> A
         symbols=symbol,
         fill_policy=CurrentClose(),
         broker_profile="cn_stock_standard",
-        board_rules="cn_stock",
+        market_rules=MarketRulesConfig(rule_tables=(CNStockRules(),)),
         quantity=quantity,
         sell_on_second=sell_on_second,
         show_progress=False,
@@ -131,14 +140,17 @@ def demo_trade_state() -> None:
             return TradeState(tradeable=False, reason="临时停牌", board="main")
         return TradeState(tradeable=True, board="main")
 
-    rules = CNStockBoardRules(state_provider=provider)
+    market_rules = MarketRulesConfig(
+        state_provider=provider,
+        rule_tables=(CNStockRules(),),
+    )
     result = aq.run_backtest(
         data=make_bars("600000.SH", days=2),
         strategy=EveryBarOrder(),
         symbols="600000.SH",
         fill_policy=CurrentClose(),
         broker_profile="cn_stock_standard",
-        board_rules=rules,
+        market_rules=market_rules,
         show_progress=False,
     )
     rows = result.orders_df[["status", "reject_reason"]]

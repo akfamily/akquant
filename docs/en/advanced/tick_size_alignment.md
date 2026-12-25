@@ -53,10 +53,45 @@ InstrumentConfig(symbol="113050.SH", asset_type="CONVERTIBLE_BOND")
 ```
 
 This models trading and fees only (T+0, lot of 10, no stamp duty). Conversion, put, call and first-day
-suspension are not modeled, and AKQuant has no price-limit (limit up/down) mechanism.
+suspension are not modeled. Price-limit interception (`MarketRulesConfig(enforce_price_limit=True)`,
+on by default) only reads `limit_up` / `limit_down` columns or derives ratios from the built-in
+A-share stock board table; convertible bonds are not in that table, so the exchange's ±20% band
+(first day ±57.3%/±44.5%) is not applied automatically — with no limit columns the order passes (with
+a warning under the default `price_limit_missing="warn"`). Supply `limit_up` / `limit_down` columns
+or set `InstrumentConfig.price_limit_pct` explicitly to model convertible-bond limits.
 
 ## Disabling validation
 
-`ChinaStockConfig(enforce_tick_size=False)` for stocks/funds and
-`ChinaFuturesValidationConfig(symbol_prefix=..., enforce_tick_size=False)` for futures. Not recommended:
-the broker or exchange will reject the order later, where it is more expensive to diagnose.
+Tick validation is on by default; the master switch is `MarketRulesConfig.enforce_tick_size`. Setting it to `False` disables validation globally. Granularity:
+
+- Run-level `MarketRulesConfig.enforce_tick_size=False`: immediately disables tick validation for every instrument; per-instrument switches cannot turn it back on;
+- Run-level `MarketRulesConfig(enforce_lot_size=False)`: disables quantity (whole-lot) validation globally, including for stocks;
+- Futures prefix rule `FuturesValidationRule(enforce_tick_size=False)` (`CNFuturesRules.validation_by_symbol_prefix`): disables validation per product prefix (`CNFuturesRules.enforce_tick_size` is a table-level default, bounded by the master switch too);
+- Per-instrument `InstrumentConfig.enforce_tick_size=False` (or a prebuilt `Instrument(enforce_tick_size=False)`): written onto the `Instrument` and enforced per instrument in the matching layer for backtests, checkpoint resume and live paper matching; with the global switch on, disabling it for an instrument skips tick validation for that instrument. The same applies to per-instrument `enforce_lot_size` / `enforce_price_limit`; explicit `enforce_price_limit=False` also suppresses price-limit derivation and missing-column handling (see the [Runtime Config Guide](runtime_config.md)).
+
+```python
+from akquant import BacktestConfig, MarketRulesConfig, StrategyConfig
+
+config = BacktestConfig(
+    strategy_config=StrategyConfig(initial_cash=100000.0),
+    market_rules=MarketRulesConfig(enforce_tick_size=False),  # disable tick validation globally
+)
+```
+
+To disable only one futures product prefix:
+
+```python
+from akquant import CNFuturesRules, FuturesValidationRule, MarketRulesConfig
+
+market_rules = MarketRulesConfig(
+    rule_tables=(
+        CNFuturesRules(
+            validation_by_symbol_prefix=(
+                FuturesValidationRule(symbol_prefix="rb", enforce_tick_size=False),
+            ),
+        ),
+    ),
+)
+```
+
+Not recommended: the broker or exchange will reject the order later, where it is more expensive to diagnose. Local paper / replay matching reads the per-instrument switches described above; the broker-side gateway check `_validate_price_tick` still has no separate off switch and only skips when the instrument is unregistered, `tick_size <= 0`, or the asset type is not `STOCK` / `FUND`.

@@ -78,7 +78,7 @@ impl RiskRule for StockAvailablePositionRule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::instrument::{InstrumentEnum, StockInstrument};
+    use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
     use crate::model::{AssetType, Instrument, OrderRole, OrderType, TimeInForce};
     use crate::portfolio::Portfolio;
     use crate::risk::RiskConfig;
@@ -145,17 +145,23 @@ mod tests {
         };
 
         let instrument = Instrument {
-            asset_type: AssetType::Stock,
-            market: None,
-            inner: InstrumentEnum::Stock(StockInstrument {
+            core: InstrumentCore {
                 symbol: symbol.clone(),
+                asset_type: AssetType::Stock,
+                market: None,
+                board: None,
+                multiplier: Decimal::ONE,
+                margin_ratio: Decimal::ONE,
+                tick_size: Decimal::new(1, 2),
                 lot_size: Decimal::from(100),
                 min_quantity: None,
                 quantity_step: None,
-                tick_size: Decimal::new(1, 2),
-                expiry_date: None,
                 sellable_after_days: Some(1),
-            }),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Stock {
+                expiry_date: None,
+            },
         };
 
         let mut instruments = HashMap::new();
@@ -207,17 +213,23 @@ mod tests {
         };
 
         let instrument = Instrument {
-            asset_type: AssetType::Stock,
-            market: None,
-            inner: InstrumentEnum::Stock(StockInstrument {
+            core: InstrumentCore {
                 symbol: symbol.clone(),
+                asset_type: AssetType::Stock,
+                market: None,
+                board: None,
+                multiplier: Decimal::ONE,
+                margin_ratio: Decimal::ONE,
+                tick_size: Decimal::new(1, 2),
                 lot_size: Decimal::from(100),
                 min_quantity: None,
                 quantity_step: None,
-                tick_size: Decimal::new(1, 2),
-                expiry_date: None,
                 sellable_after_days: Some(1),
-            }),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Stock {
+                expiry_date: None,
+            },
         };
 
         let mut instruments = HashMap::new();
@@ -266,17 +278,23 @@ mod tests {
         };
 
         let instrument = Instrument {
-            asset_type: AssetType::Stock,
-            market: None,
-            inner: InstrumentEnum::Stock(StockInstrument {
+            core: InstrumentCore {
                 symbol: symbol.clone(),
+                asset_type: AssetType::Stock,
+                market: None,
+                board: None,
+                multiplier: Decimal::ONE,
+                margin_ratio: Decimal::ONE,
+                tick_size: Decimal::new(1, 2),
                 lot_size: Decimal::from(100),
                 min_quantity: None,
                 quantity_step: None,
-                tick_size: Decimal::new(1, 2),
-                expiry_date: None,
                 sellable_after_days: Some(1),
-            }),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Stock {
+                expiry_date: None,
+            },
         };
 
         let mut instruments = HashMap::new();

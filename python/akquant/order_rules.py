@@ -1,23 +1,27 @@
-"""申报数量规则: 最低买入量与递增单位分离, 以及 A 股分板块预设.
+"""申报数量规则与数量计算工具; 规则表与解析器见 ``akquant.rules``.
 
 规则按 ``resolve_rule(symbol, timestamp)`` 协议解析, 返回 :class:`InstrumentRule`.
-``run_backtest(board_rules="cn_stock")`` 时按证券代码套用交易所竞价买入数量约束,
-并写入标的的 ``min_quantity`` / ``quantity_step`` (下单取整与撮合校验共用);
-也接受实现了 ``resolve_rule`` 的自定义规则对象。未启用时保持旧的 ``lot_size``
-整除行为。
+回测与实盘通过 ``market_rules=MarketRulesConfig(rule_tables=(CNStockRules(),))``
+按证券代码套用交易所竞价买入数量约束, 并写入标的的 ``min_quantity`` /
+``quantity_step`` (下单取整与撮合校验共用); 也接受实现了 ``resolve_rule`` 的
+自定义规则对象。未启用时保持旧的 ``lot_size`` 整除行为。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal, InvalidOperation
-from typing import Any, Callable, Mapping, Optional, Sequence, Tuple, Union, cast
+from dataclasses import replace
+from decimal import ROUND_FLOOR, Decimal, InvalidOperation
+from typing import Any, Optional, Tuple, Union, cast
+
+from .rules.config import MarketRulesConfig
+from .rules.models import InstrumentRule, TradeState
+from .rules.price_limits import derive_price_limits
+from .rules.state import resolve_trade_state, trade_state_reject_reason
 
 __all__ = [
     "InstrumentRule",
     "TradeState",
-    "CNStockBoardRules",
-    "resolve_board_rules",
+    "MarketRulesResolver",
     "resolve_trade_state",
     "trade_state_reject_reason",
     "derive_price_limits",
@@ -30,55 +34,6 @@ __all__ = [
 
 _VALID_ORDER_SIDES = ("buy", "sell")
 _VALID_POSITION_EFFECTS = ("auto", "open", "close", "close_today", "close_yesterday")
-
-
-@dataclass(frozen=True)
-class TradeState:
-    """标的在某个交易日的交易状态(由数据侧按日提供).
-
-    :param tradeable: ``False`` 表示当日停牌, 不可新申报.
-    :param price_limit_mode: 涨跌幅规则标记(如 ``"main"`` / ``"st"`` / ``"star"``),
-        仅作记录, 框架不据此拦截.
-    :param price_limit_pct: 当日涨跌幅限制比例(小数, 如 ``0.10``; 也接受
-        ``Decimal``), 仅作记录.
-    :param board: 板块标记(如 ``"main"`` / ``"star"`` / ``"bse"``).
-    :param reason: 不可交易时的说明(写入拒单原因).
-    """
-
-    tradeable: bool = True
-    price_limit_mode: Optional[str] = None
-    price_limit_pct: Optional[Union[float, Decimal]] = None
-    board: Optional[str] = None
-    reason: Optional[str] = None
-
-    def __post_init__(self) -> None:
-        """校验涨跌幅比例必须为正数."""
-        if self.price_limit_pct is not None and float(self.price_limit_pct) <= 0:
-            raise ValueError(f"price_limit_pct must be > 0, got {self.price_limit_pct}")
-
-
-@dataclass(frozen=True)
-class InstrumentRule:
-    """标的的数量规则.
-
-    :param min_quantity: 单笔委托最小数量(买入侧生效); ``None`` 表示未设置.
-    :param quantity_step: 数量递增单位(可为小数); ``None`` 表示未设置.
-    :param sell_odd_lot_exempt: 卖出是否豁免最低量与整手约束(默认豁免). 豁免整手时
-        仅允许一次性卖出零股余额, 使剩余持仓为 0 或整手; 显式开仓卖单不豁免.
-    :param trade_state: 该标的当日的交易状态; ``None`` 表示无状态约束.
-    """
-
-    min_quantity: Optional[float] = None
-    quantity_step: Optional[float] = None
-    sell_odd_lot_exempt: bool = True
-    trade_state: Optional[TradeState] = None
-
-    def __post_init__(self) -> None:
-        """校验数量字段必须为正数."""
-        for name in ("min_quantity", "quantity_step"):
-            value = getattr(self, name)
-            if value is not None and float(value) <= 0:
-                raise ValueError(f"{name} must be > 0, got {value}")
 
 
 def quantity_rule_from_snapshot(
@@ -237,131 +192,75 @@ def quantity_rule_violation(
     return None
 
 
-@dataclass(frozen=True)
-class CNStockBoardRules:
-    """A 股分板块竞价买入数量预设.
+class MarketRulesResolver:
+    """组合 ``MarketRulesConfig`` 的每日状态与数量规则表."""
 
-    沪深主板、创业板 100 股起、步长 100; 科创板(688/689) 200 股起、步长 1;
-    北交所(920 及旧 4/8 开头代码) 100 股起、步长 1. ``overrides`` 可按完整代码
-    覆盖单个标的.
-
-    ``state_provider`` 可选, 由下游按交易日注入交易状态表:
-    ``state_provider(symbol, timestamp) -> TradeState | None``(``timestamp`` 为
-    下单时的行情时间, 回测为当根 bar 时间, 无则 ``None``). 框架不内置历史 ST /
-    停复牌数据. 非严格模式(默认)下提供者返回 ``None`` 视为无约束; ``strict=True``
-    时提供者返回 ``None`` 视为不可交易.
-    """
-
-    overrides: Mapping[str, InstrumentRule] = field(default_factory=dict)
-    state_provider: Optional[Callable[[str, Any], Optional[TradeState]]] = None
-    strict: bool = False
+    def __init__(self, market_rules: MarketRulesConfig) -> None:
+        """保存运行级市场规则配置."""
+        self.market_rules = market_rules
 
     def resolve_trade_state(
         self, symbol: str, timestamp: Any = None
     ) -> Optional[TradeState]:
-        """按交易日解析交易状态; 未配置提供者返回 ``None``."""
-        if self.state_provider is None:
-            if self.strict:
-                return TradeState(
-                    tradeable=False, reason="trade state provider is not configured"
+        """按提供者与规则表顺序解析当日交易状态."""
+        provider = self.market_rules.state_provider
+        if provider is not None:
+            state = cast(Optional[TradeState], provider(symbol, timestamp))
+            if state is not None and not isinstance(state, TradeState):
+                raise TypeError(
+                    "state_provider must return TradeState or None, got "
+                    f"{type(state).__name__}"
                 )
-            return None
-        state = self.state_provider(symbol, timestamp)
-        if state is not None and not isinstance(state, TradeState):
-            raise TypeError(
-                "state_provider must return TradeState or None, got "
-                f"{type(state).__name__}"
-            )
-        if state is None and self.strict:
+            if state is None and self.market_rules.state_provider_strict:
+                return TradeState(
+                    tradeable=False,
+                    reason="trade state unavailable for this trading day",
+                )
+            return state
+        for table in self.market_rules.rule_tables:
+            state_fn = getattr(table, "resolve_trade_state", None)
+            if callable(state_fn):
+                state = cast(Optional[TradeState], state_fn(symbol, timestamp))
+                if state is not None:
+                    return state
+        for table in self.market_rules.rule_tables:
+            rule_fn = getattr(table, "resolve_rule", None)
+            if callable(rule_fn):
+                candidate = cast(Optional[InstrumentRule], rule_fn(symbol, timestamp))
+                state = cast(
+                    Optional[TradeState],
+                    getattr(candidate, "trade_state", None),
+                )
+                if state is not None:
+                    return state
+        if self.market_rules.state_provider_strict:
             return TradeState(
-                tradeable=False, reason="trade state unavailable for this trading day"
+                tradeable=False, reason="trade state provider is not configured"
             )
-        return state
+        return None
 
-    def resolve_rule(self, symbol: str, timestamp: Any = None) -> InstrumentRule:
-        """按证券代码与交易时间解析行情数量规则与当日交易状态."""
-        override = self.overrides.get(symbol)
-        if override is not None:
-            base = override
-        else:
-            code = str(symbol).split(".")[0].strip()
-            if code.startswith(("688", "689")):
-                base = InstrumentRule(min_quantity=200, quantity_step=1)
-            elif code.startswith("920") or (
-                len(code) == 6 and code[0] in ("4", "8") and code.isdigit()
-            ):
-                base = InstrumentRule(min_quantity=100, quantity_step=1)
-            else:
-                base = InstrumentRule(min_quantity=100, quantity_step=100)
-        if base.trade_state is not None or (
-            self.state_provider is None and not self.strict
-        ):
-            return base
+    def resolve_rule(
+        self, symbol: str, timestamp: Any = None
+    ) -> Optional[InstrumentRule]:
+        """解析数量规则并合并当日交易状态; 均无结果时返回 ``None``."""
+        quantity: Optional[InstrumentRule] = None
+        for table in self.market_rules.rule_tables:
+            rule_fn = getattr(table, "resolve_rule", None)
+            if callable(rule_fn):
+                candidate = rule_fn(symbol, timestamp)
+                if candidate is not None:
+                    quantity = candidate
+                    break
+        if quantity is not None and quantity.trade_state is not None:
+            return quantity
         state = self.resolve_trade_state(symbol, timestamp)
+        if quantity is None and state is None:
+            return None
+        if quantity is None:
+            quantity = InstrumentRule()
         if state is None:
-            return base
-        return InstrumentRule(
-            min_quantity=base.min_quantity,
-            quantity_step=base.quantity_step,
-            sell_odd_lot_exempt=base.sell_odd_lot_exempt,
-            trade_state=state,
-        )
-
-
-_BUILTIN_BOARD_RULES = {
-    "cn_stock": CNStockBoardRules,
-}
-
-
-def resolve_trade_state(
-    resolver: Any, symbol: str, timestamp: Any = None
-) -> Optional[TradeState]:
-    """从规则对象解析某标的在 ``timestamp`` 的交易状态; 无规则或无约束返回 ``None``.
-
-    优先调用 ``resolve_trade_state``; 只实现 ``resolve_rule`` 的自定义规则对象
-    则读取返回值的 ``trade_state`` 属性.
-    """
-    if resolver is None:
-        return None
-    state_fn = getattr(resolver, "resolve_trade_state", None)
-    if callable(state_fn):
-        return cast(Optional[TradeState], state_fn(symbol, timestamp))
-    rule = resolver.resolve_rule(symbol, timestamp)
-    return cast(Optional[TradeState], getattr(rule, "trade_state", None))
-
-
-def trade_state_reject_reason(state: Optional[TradeState]) -> Optional[str]:
-    """交易状态不可交易时返回拒单原因(含 ``trade state``), 否则返回 ``None``."""
-    if state is None or state.tradeable:
-        return None
-    detail = f": {state.reason}" if state.reason else ""
-    return f"Order rejected by trade state: trading halted{detail}"
-
-
-def resolve_board_rules(board_rules: Any) -> Any:
-    """把 ``board_rules`` 入参归一成规则对象, 未传返回 ``None``.
-
-    :param board_rules: ``None`` / 内置预设名字符串 / 实现了 ``resolve_rule`` 的对象.
-    :raises ValueError: 未知的预设名或不满足协议的对象.
-    """
-    if board_rules is None:
-        return None
-    if isinstance(board_rules, str):
-        key = board_rules.strip().lower()
-        factory = _BUILTIN_BOARD_RULES.get(key)
-        if factory is None:
-            available = ", ".join(sorted(_BUILTIN_BOARD_RULES))
-            raise ValueError(
-                f"Unsupported board_rules: {board_rules!r}; available: {available}"
-            )
-        return factory()
-    resolver = getattr(board_rules, "resolve_rule", None)
-    if not callable(resolver):
-        raise ValueError(
-            "board_rules must be a preset name or an object with resolve_rule(symbol, "
-            f"timestamp), got {type(board_rules).__name__}"
-        )
-    return board_rules
+            return quantity
+        return replace(quantity, trade_state=state)
 
 
 def resolve_legal_quantity(
@@ -400,57 +299,3 @@ def resolve_legal_quantity(
     if steps <= 0:
         return float(base) if base > 0 and qty >= base else 0.0
     return float(base + steps * step)
-
-
-def _round_to_tick(value: Decimal, tick_size: Decimal) -> Decimal:
-    """按最小变动价位四舍五入(ROUND_HALF_UP, 与交易所涨跌停价取整口径一致)."""
-    return (value / tick_size).quantize(
-        Decimal("1"), rounding=ROUND_HALF_UP
-    ) * tick_size
-
-
-def derive_price_limits(
-    closes: Sequence[Optional[float]],
-    timestamps: Sequence[Any],
-    resolver: Any,
-    symbol: str,
-    *,
-    tick_size: float = 0.01,
-) -> Tuple[list[Optional[float]], list[Optional[float]]]:
-    """按前收盘价与当日 ``TradeState.price_limit_pct`` 推导每行涨跌停价.
-
-    口径: ``limit_up = round(prev_close * (1 + pct))``,
-    ``limit_down = round(prev_close * (1 - pct))``, 按 ``tick_size`` 四舍五入.
-    第 0 行没有前收盘价, 或当日状态缺失 / 未给出 ``price_limit_pct``, 或前收盘价
-    无效时, 对应涨跌停价为 ``None``(撮合层对缺失的一侧放行).
-
-    :param closes: 与 ``timestamps`` 等长的收盘价序列(按时间升序).
-    :param timestamps: 每行的行情时间, 原样传给 ``resolve_trade_state``.
-    :param resolver: 规则对象(``resolve_trade_state`` 或 ``resolve_rule`` 协议).
-    :param symbol: 标的代码.
-    :param tick_size: 最小变动价位, 必须为正数.
-    :return: ``(limit_up, limit_down)`` 两个与输入等长的列表.
-    """
-    tick = _to_decimal(tick_size)
-    if tick is None or tick <= 0:
-        raise ValueError(f"tick_size must be > 0, got {tick_size}")
-    count = len(closes)
-    limit_up: list[Optional[float]] = [None] * count
-    limit_down: list[Optional[float]] = [None] * count
-    for index in range(1, count):
-        prev_raw = closes[index - 1]
-        if prev_raw is None:
-            continue
-        prev_close = _to_decimal(prev_raw)
-        if prev_close is None or prev_close <= 0:
-            continue
-        state = resolve_trade_state(resolver, symbol, timestamps[index])
-        if state is None or state.price_limit_pct is None:
-            continue
-        pct = _to_decimal(state.price_limit_pct)
-        if pct is None or pct <= 0:
-            continue
-        one = Decimal(1)
-        limit_up[index] = float(_round_to_tick(prev_close * (one + pct), tick))
-        limit_down[index] = float(_round_to_tick(prev_close * (one - pct), tick))
-    return limit_up, limit_down

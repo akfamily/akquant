@@ -22,6 +22,7 @@ from ..akquant import AssetType, Bar, DataFeed, Tick
 from ..config import BacktestConfig, RiskConfig
 from ..feed_adapter import DataFeedAdapter
 from ..indicator_recording import IndicatorSink
+from ..rules import BrokerProfile, MarketRulesConfig
 from ..strategy import Strategy, StrategyRuntimeConfig
 from .fill_mode import CurrentClose as CurrentClose
 from .fill_mode import FillMode as FillMode
@@ -165,12 +166,13 @@ def run_backtest(
     risk_budget_reset_daily: bool = ...,
     on_event: Optional[Callable[[BacktestStreamEvent], None]] = ...,
     indicator_recorder: Optional[IndicatorSink] = ...,
-    broker_profile: Optional[str] = ...,
+    broker_profile: Optional[Union[str, BrokerProfile]] = ...,
     fill_policy: Optional[FillMode] = ...,
     stream_mode: Literal["observability", "audit"] = ...,
     strict_strategy_params: bool = True,
     run_info: Optional[Mapping[str, Any]] = ...,
     pre_trade_checks: Optional[Sequence[Callable[[Any, Any], Optional[str]]]] = ...,
+    market_rules: Optional[MarketRulesConfig] = ...,
     **kwargs: Any,
 ) -> BacktestResult: ...
 def run_from_checkpoint(
@@ -205,6 +207,8 @@ def run_from_checkpoint(
     on_event: Optional[Callable[[BacktestStreamEvent], None]] = ...,
     indicator_recorder: Optional[IndicatorSink] = ...,
     config: Optional[BacktestConfig] = ...,
+    market_rules: Optional[MarketRulesConfig] = ...,
+    broker_profile: Optional[Union[str, BrokerProfile]] = ...,
     run_info: Optional[Mapping[str, Any]] = ...,
     pre_trade_checks: Optional[Sequence[Callable[[Any, Any], Optional[str]]]] = ...,
     default_sellable_after_days: Optional[int] = ...,

@@ -90,13 +90,15 @@ def run_backtest(
     analyzer_plugins: Optional[Sequence[AnalyzerPlugin]] = None,
     on_event: Optional[Callable[[BacktestStreamEvent], None]] = None,
     indicator_recorder: Optional[IndicatorSink] = None,
-    broker_profile: Optional[str] = None,
+    broker_profile: Optional[Union[str, BrokerProfile]] = None,
     fill_policy: Optional[FillMode] = None,
     strict_strategy_params: bool = True,
     simulate_ticks: bool = False,
     zero_volume_orders: Literal["reject", "keep_intraday"] = "reject",
     run_info: Optional[Mapping[str, Any]] = None,
     pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
+    market_rules: Optional[MarketRulesConfig] = None,
+    window_preload: Optional[Union[Mapping[str, Any], Callable[[List[str], str, int], Any]]] = None,
     stop_flag: Optional[StopFlag] = None,
     **kwargs: Any,
 ) -> BacktestResult
@@ -118,7 +120,7 @@ def run_backtest(
     *   `{"type": "fixed", "value": 3.0}`: a fixed amount charged on each fill.
     *   `{"type": "per_unit", "value": 0.01}`: charged linearly by filled quantity, i.e. `fill_quantity * 0.01`.
     *   When explicitly provided, it takes precedence over `commission_rate`; `commission_rate` remains as a backward-compatible shorthand for percent mode.
-*   **Fee scope**: `commission_policy` / `commission_rate` / `transfer_fee_rate` / `min_commission` apply to both stocks and funds (ETFs). Stocks, funds, futures and options use ChinaMarket by default, where `stamp_tax_rate` is charged on stock sells only and funds pay no stamp tax; only Crypto/Forex (SimpleMarket) share one fee schedule across all assets. Futures and options fees are configured separately (`china_futures` / `china_options`). Use `InstrumentConfig.commission_rate` and related fields for per-instrument fees.
+*   **Fee scope**: `commission_policy` / `commission_rate` / `transfer_fee_rate` / `min_commission` apply to both stocks and funds (ETFs). Stocks, funds, futures and options use ChinaMarket by default, where `stamp_tax_rate` is charged on stock sells only and funds pay no stamp tax; only Crypto/Forex (SimpleMarket) share one fee schedule across all assets. Futures and options fees are configured separately (`market_rules=MarketRulesConfig(rule_tables=(CNFuturesRules(...),))` / `(...(CNOptionsRules(...),))`). Use `InstrumentConfig.commission_rate` and related fields for per-instrument fees.
 *   `stamp_tax_schedule`: Stamp tax schedule `[(effective_date, rate), ...]`, default `None`. Each fill uses the last entry whose effective date is not later than its trade date (the date in the backtest timezone); trades before the first entry use the first entry. Effective dates may be `"YYYY-MM-DD"` strings, `date` or `pd.Timestamp`, in any order. For A-shares use `aq.CN_STOCK_STAMP_TAX_SCHEDULE` (0.1% from 2008-09-19, 0.05% from 2023-08-28, sell side only); the three A-share `broker_profile` templates carry it by default. Precedence: explicit schedule > explicit `stamp_tax_rate` (fixed for the whole run, no lookup) > the template's schedule; passing both `stamp_tax_rate` and `stamp_tax_schedule` raises an error. With a schedule in force the strategy's `self.stamp_tax_rate` is the latest entry. `InstrumentConfig.stamp_tax_rate` remains a fixed per-instrument rate. `run_from_checkpoint` keeps the schedule stored in the checkpoint unless a new one is passed.
 *   Legacy price-basis parameter: Removed.
 *   Legacy timer-temporal parameter: Removed.
@@ -188,11 +190,12 @@ def run_backtest(
     2) strategy-map level (`strategy_*`, keyed by `strategy_id/slot`);
     3) run-level (`run_backtest` args);
     4) market defaults (built-in market-model defaults).
-*   T+1 scope note: `default_sellable_after_days` is the run-level global default; per-instrument rules use `InstrumentConfig.sellable_after_days` (0 = T+0, 1 = T+1). Priority: explicit instrument setting > `run_backtest(default_sellable_after_days=...)` > market/asset-class default (STOCK/FUND in the CN market (explicit `market="CN"`, `.SH`/`.SZ`/`.BJ` suffix, or China-timezone fallback) are T+1; everything else is T+0). It is still not a per-`strategy_id` layered setting. The parsed per-instrument rules are reported in `resolved_config["instrument_rules"]` with their source.
+*   T+1 scope note: `default_sellable_after_days` is the run-level global default; per-instrument rules use `InstrumentConfig.sellable_after_days` (0 = T+0, 1 = T+1). Priority: explicit instrument setting > `run_backtest(default_sellable_after_days=...)` > market/asset-class default (STOCK/FUND in the CN market (explicit `market="CN"`, `.SH`/`.SZ`/`.BJ` suffix, or China-timezone fallback) are T+1; everything else is T+0). It is still not a per-`strategy_id` layered setting. The parsed per-instrument rules are reported in `resolved_config["instrument_rules"]` with their source (structure: see the [Runtime Config Guide](../advanced/runtime_config.md)).
 *   `risk_budget_mode` / `risk_budget_reset_daily`: Risk budget accounting mode and reset policy.
 *   `analyzer_plugins`: Optional analyzer plugin list. Plugins receive `on_start/on_bar/on_trade/on_finish` callbacks and final outputs are stored in `result.analyzer_outputs`.
 *   `on_event`: Optional stream callback. When omitted, an internal no-op callback keeps legacy blocking return semantics; when provided, runtime events are emitted.
-*   `broker_profile`: Optional broker template preset for quick defaults (fees/slippage/lot size/T+1); explicit arguments take precedence (for slippage too: to override the template's slippage you must pass an explicit `slippage={"type": "zero"}` or another policy dict; omitting it or passing `None` leaves the template's slippage in effect). Built-ins: `cn_stock_standard`, `cn_stock_t1_low_fee`, `cn_stock_sim_high_slippage`.
+*   `broker_profile`: Optional broker cost/execution template for quick defaults (fees/slippage/minimum commission/lot size); explicit arguments take precedence (for slippage too: to override the template's slippage you must pass an explicit `slippage={"type": "zero"}` or another policy dict; omitting it or passing `None` leaves the template's slippage in effect). Built-in names: `cn_stock_standard`, `cn_stock_t1_low_fee`, `cn_stock_sim_high_slippage`; a `BrokerProfile(...)` object is also accepted. Templates carry no market rules (T+1 is resolved by market/asset class) and dict templates are no longer accepted (passing a dict raises `TypeError`).
+*   `market_rules`: run-level `MarketRulesConfig` (`enforce_tick_size` / `enforce_lot_size` / `enforce_price_limit` / `price_limit_mode` / `price_limit_missing` / `limit_up_key` / `limit_down_key` / `slippage_price_bounds` / `state_provider` / `state_provider_strict` / `rule_tables` / `price_limit_table`); see `akquant.MarketRulesConfig` below and the [Runtime Config Guide](../advanced/runtime_config.md).
 
 **Recommended fill_policy examples (primary path):**
 
@@ -332,6 +335,8 @@ def run_from_checkpoint(
     on_event: Optional[Callable[[BacktestStreamEvent], None]] = None,
     indicator_recorder: Optional[IndicatorSink] = None,
     config: Optional[BacktestConfig] = None,
+    market_rules: Optional[MarketRulesConfig] = None,
+    broker_profile: Optional[Union[str, BrokerProfile]] = None,
     sessions: Optional[SessionsArg] = None,
     trading_calendar: Optional[Iterable[Any]] = None,
     run_info: Optional[Mapping[str, Any]] = None,
@@ -353,6 +358,8 @@ For these fields, priority is:
 `run_from_checkpoint` does not accept `simulate_ticks`: simulated ticks do not support checkpoint resume. Passing the parameter (whether true or false), or resuming a checkpoint taken from a `simulate_ticks=True` backtest, raises `ValueError`.
 
 `run_info` means the same as in `run_backtest`, but the checkpoint does not store it: a resumed run uses the value passed to this call, and the strategy sees an empty mapping when none is passed — never the value from the run before the checkpoint.
+
+`market_rules` / `broker_profile` priority: explicit argument > `config.market_rules` / `config.broker_profile` > resolved configuration stored in the checkpoint > rule tables/defaults. The checkpoint schema is now v3 (`CHECKPOINT_SCHEMA_VERSION = 3`): snapshots write `schema_version`, `instrument_specs`, `market_rules` and `broker_profile`, and engine state bytes carry an `AKQS` magic + u32 little-endian schema version header; v2-or-earlier (or headerless) checkpoints are rejected with `ValueError` — read them with the old version or rerun the backtest to regenerate. `save_checkpoint(engine, strategy, path, config=result)` requires `config=result` (or a `resolved_config` dict containing `instrument_rules`) and raises `ValueError` otherwise.
 
 `pre_trade_checks` ([Pre-Trade Checks](#pre-trade-checks)) means the same as in `run_backtest` and is not stored in the checkpoint either: pass it again when resuming; without it the resumed segment has no checks.
 
@@ -518,9 +525,8 @@ class BacktestConfig:
     end_time: Optional[str] = None
     instruments: Optional[List[str]] = None
     instruments_config: Optional[Union[List[InstrumentConfig], Dict[str, InstrumentConfig]]] = None
-    china_futures: Optional[ChinaFuturesConfig] = None
-    china_stock: Optional[ChinaStockConfig] = None
-    china_options: Optional[ChinaOptionsConfig] = None
+    market_rules: Optional[MarketRulesConfig] = None
+    broker_profile: Optional[Union[str, BrokerProfile]] = None
     benchmark: Optional[str] = None
     timezone: str = "Asia/Shanghai"
     show_progress: bool = True
@@ -531,40 +537,6 @@ class BacktestConfig:
     bootstrap_sample_size: Optional[int] = None
     analysis_config: Optional[Dict[str, Any]] = None
 ```
-
-### `akquant.ChinaStockConfig`
-
-Stock/fund matching validation options, passed as `BacktestConfig.china_stock`. They are stored in checkpoints and re-applied by `run_from_checkpoint`; a `config.china_stock` passed on resume takes precedence:
-
-| Field | Default | Description |
-|---|---|---|
-| `enforce_tick_size` | `True` | Reject non-tick-aligned order prices before matching (mirrors `ChinaFuturesConfig.enforce_tick_size`) |
-| `enforce_price_limit` | `False` | Intercept matching at the daily price limit, see below |
-| `price_limit_mode` | `"strict"` | `"strict"` blocks fills once the trade price touches the limit (RQAlpha `price_limit` semantics); `"one_word"` only blocks when the whole bar sits at the limit |
-| `limit_up_key` / `limit_down_key` | `"limit_up"` / `"limit_down"` | Column names of the per-bar price limits in the market data frame; numeric extra columns reach the engine through `Bar.extra` |
-| `slippage_price_bounds` | `"limit_only"` | `"limit_only"`: the slipped fill price is bounded only by the price limits, so on a narrow bar it may leave the bar's high/low (treated as impact cost). `"bar_hl"`: the fill price is clamped into the bar's `[low, high]`, and slippage is zero on a one-price bar. Stock/fund bar matching only |
-
-```python
-from akquant import BacktestConfig, ChinaStockConfig, StrategyConfig
-
-config = BacktestConfig(
-    strategy_config=StrategyConfig(initial_cash=100000.0),
-    china_stock=ChinaStockConfig(
-        enforce_tick_size=False,   # disable tick alignment rejection
-        enforce_price_limit=True,  # enable price-limit interception
-        price_limit_mode="strict",
-    ),
-)
-```
-
-`enforce_price_limit` is off by default so existing backtests are unchanged. When enabled, the `limit_up` / `limit_down` numeric columns (configurable names) provide the per-bar price limits:
-
-* A buy whose trade price reaches `limit_up`, or a sell whose trade price reaches `limit_down`, does not fill on that bar. The trade price is first clamped to `[limit_down, limit_up]`, so slippage never produces an out-of-band price.
-* A blocked order is not rejected: `Day` orders stay working for later bars, `IOC` / `FOK` orders are cancelled on that bar.
-* A missing, `NaN`, or non-positive limit on that side passes through; queue position / sealed size are not simulated.
-* `"strict"` (default) blocks on any touch of the limit; `"one_word"` only blocks when `bar.low` is still at `limit_up` (buys) or `bar.high` is still at `limit_down` (sells), i.e. the bar never left the board.
-* Bar matching only: tick events and simulated ticks (`simulate_ticks`) carry no price-limit information and are not intercepted.
-* Stock and fund instruments only: futures, options and other asset types are never intercepted, even if their data carries columns with the same names.
 
 ### `akquant.StrategyConfig`
 
@@ -622,50 +594,48 @@ A data class used to configure the properties of a single instrument.
 @dataclass
 class InstrumentConfig:
     symbol: str
-    asset_type: Union[
-        Literal["STOCK", "FUTURES", "FUND", "OPTION"],
-        Literal["ETF_OPTION", "CONVERTIBLE_BOND"],  # product presets, expand to OPTION / FUND
-        InstrumentAssetTypeEnum
-    ] = InstrumentAssetTypeEnum.STOCK
-    multiplier: float = None   # Contract multiplier; filled from preset or 1.0
-    margin_ratio: float = None # Margin ratio (0.1 means 10% margin); filled from preset or 1.0
-    tick_size: Optional[float] = None  # Minimum price variation; filled from preset or asset type
-    lot_size: Optional[int] = None
+    asset_type: Any = UNSET   # "STOCK"/"FUTURES"/"FUND"/"OPTION" or preset "ETF_OPTION"/"CONVERTIBLE_BOND"
+    multiplier: Any = UNSET
+    margin_ratio: Any = UNSET
+    tick_size: Any = UNSET
+    lot_size: Any = UNSET
+    min_quantity: Any = UNSET
+    quantity_step: Any = UNSET
 
     # Costs & Execution (Asset Specific; override global rates; options unaffected under ChinaMarket)
-    commission_rate: Optional[float] = None
-    min_commission: Optional[float] = None
-    stamp_tax_rate: Optional[float] = None
-    transfer_fee_rate: Optional[float] = None
-    slippage: Optional[Dict[str, Any]] = None
+    commission_rate: Any = UNSET
+    min_commission: Any = UNSET
+    stamp_tax_rate: Any = UNSET
+    transfer_fee_rate: Any = UNSET
+    slippage: Any = UNSET
 
     # Option specific
-    option_type: Optional[
-        Union[Literal["CALL", "PUT"], InstrumentOptionTypeEnum]
-    ] = None
+    option_type: Optional[InstrumentOptionTypeInput] = None
     strike_price: Optional[float] = None
     expiry_date: Optional[Union[int, date, datetime]] = None
     underlying_symbol: Optional[str] = None
-    option_margin_model: Optional[InstrumentOptionMarginModelEnum] = None
+    option_margin_model: Optional[InstrumentOptionMarginModelInput] = None
     implied_volatility: Optional[float] = None
     reference_volatility: Optional[float] = None
-    settlement_type: Optional[
-        Union[
-            Literal["cash", "settlement_price", "force_close"],
-            InstrumentSettlementTypeEnum
-        ]
-    ] = None
+    settlement_type: Optional[InstrumentSettlementTypeInput] = None
     settlement_price: Optional[float] = None  # options: underlying settlement price on expiry day
-    sellable_after_days: Optional[int] = None
-    market: Optional[str] = None
+    sellable_after_days: Any = UNSET
+    market: Any = UNSET
+    board: Any = UNSET
+    price_limit_pct: Any = UNSET
+    enforce_tick_size: Any = UNSET
+    enforce_lot_size: Any = UNSET
+    enforce_price_limit: Any = UNSET
+    session_template: Any = UNSET
     static_attrs: Dict[str, Union[str, int, float, bool]] = field(default_factory=dict)
 
     # Filled by __post_init__, not constructor arguments
     product_preset: Optional[str]      # preset name before expansion, None if unused
-    defaulted_fields: FrozenSet[str]   # names of fields filled from defaults
 ```
 
-`sellable_after_days` declares the number of trading days after a buy before shares become sellable: `0` for T+0 (sellable the same day), `1` for T+1 (sellable on the next trading day); only these two values are allowed. Setting `1` on `FUTURES` / `OPTION` raises `ValueError` when constructing `InstrumentConfig` (setting `0` is allowed); `STOCK` / `FUND` support T+1. When omitted (`None`), the run-level default applies (`run_backtest(default_sellable_after_days=...)` > market/asset-class default: STOCK/FUND in the CN market (explicit `market="CN"`, `.SH`/`.SZ`/`.BJ` suffix, or China-timezone fallback) are T+1; HK/US/OTHER and futures/options are T+0). `market` is an optional market classification (`"CN"` / `"HK"` / `"US"` / `"OTHER"`) resolved as explicit `market` > symbol suffix > timezone fallback; it decides default trading rules and is not the same as an exchange. `run_backtest` / `run_from_checkpoint` write the resolved rules to `resolved_config["instrument_rules"]` (including `sellable_after_days`, `market`, `market_source` and `source`), and resume reuses them by default; strategies can read `self.get_instrument(symbol).sellable_after_days`. `SimpleMarket` and `ChinaMarket` share the same freeze/unfreeze settlement logic.
+`InstrumentConfig` is a **pure override object**: every optional field defaults to `UNSET` (`akquant.rules.UNSET`), construction validates only explicitly passed values, and product presets plus framework defaults are expanded at resolution time by `InstrumentRuleResolver` (`product_preset` records the preset name; there is no `defaulted_fields` any more).
+
+`sellable_after_days` declares the number of trading days after a buy before shares become sellable: `0` for T+0 (sellable the same day), `1` for T+1 (sellable on the next trading day); only these two values are allowed. Setting `1` on `FUTURES` / `OPTION` raises `ValueError` when constructing `InstrumentConfig` (setting `0` is allowed); `STOCK` / `FUND` support T+1. When omitted (`None`), the run-level default applies (`run_backtest(default_sellable_after_days=...)` > market/asset-class default: STOCK/FUND in the CN market (explicit `market="CN"`, `.SH`/`.SZ`/`.BJ` suffix, or China-timezone fallback) are T+1; HK/US/OTHER and futures/options are T+0). `market` is an optional market classification (`"CN"` / `"HK"` / `"US"` / `"OTHER"`) resolved as explicit `market` > symbol suffix > timezone fallback; it decides default trading rules and is not the same as an exchange. `board` is an optional board override with values `"main"` / `"star"` / `"chinext"` / `"bse"` / `"fund"` / `"bond"` / `"other"`; when omitted it is inferred from the A-share symbol prefix (e.g. `688`/`689` -> `star`, `300`/`301` -> `chinext`, `920` and 6-digit codes starting with 4/8 -> `bse`, `600`/`601`/`603`/`605`/`000`/`001`/`002`/`003` -> `main`). `price_limit_pct` overrides the daily price-limit ratio and must be in `[0, 1)` (e.g. `0.10` for the main board, `0.20` for STAR / ChiNext after registration reform); explicit `0` disables price limits for the instrument, and when omitted the effective-date board rule table is queried using the first trading day. Priority: explicit `price_limit_pct` > the day's `TradeState.price_limit_pct` > effective-date board rule table. `enforce_tick_size` / `enforce_lot_size` / `enforce_price_limit` are per-instrument validation switches: they are resolved into `trading.validation` and carried on the `Instrument` into the matching layer (backtest, resume and live paper all enforce them per instrument); the run-level `MarketRulesConfig.enforce_*` switches are upper bounds, so a per-instrument switch cannot turn validation back on when the global switch is off. Explicit `enforce_price_limit=False` also suppresses price-limit derivation, missing-column handling and matching-level interception. Futures validation priority: explicit `InstrumentConfig` > futures template / prefix `FuturesValidationRule` > `CNFuturesRules.enforce_*` table-level default > `True` (applies only to the tick/quantity switches `enforce_tick_size` / `enforce_lot_size`, not to `enforce_price_limit`). `trading.validation.price_limit` means "this instrument may gate on limit prices": an instrument with `price_limit_pct=None` (e.g. a fund with no built-in ratio) can still be gated by `limit_up` / `limit_down` columns in the data; only an explicit or day-state `price_limit_pct=0` disables interception. The audit's `trading.validation` records the resolved effective switches. `run_backtest` / `run_from_checkpoint` write the resolved rules to `resolved_config["instrument_rules"]` (per-instrument full spec: `identity` / `contract` / `trading` / `cost` / `execution` / `sources` / `rule_ids` / `rule_version` / `explicit_switches`; see the [Runtime Config Guide](../advanced/runtime_config.md)), and resume reuses them by default; strategies can read `self.get_instrument(symbol).sellable_after_days`. `SimpleMarket` and `ChinaMarket` share the same freeze/unfreeze settlement logic.
 
 Product presets (explicitly passed fields always win):
 
@@ -688,9 +658,9 @@ Fund sub-type presets (all expand to `FUND`, `tick_size=0.001`, `lot_size=100`; 
 
 Generic `FUND` defaults to equity-ETF behaviour (T+1 in CN); use the matching preset or set `sellable_after_days=0` explicitly for bond, gold, cross-border and money-market ETFs.
 
-`commission_rate` / `min_commission` / `stamp_tax_rate` / `transfer_fee_rate` override market rates per symbol in `run_backtest` and `run_from_checkpoint` (ChinaMarket: all four for stocks/funds, only `commission_rate` for futures; SimpleMarket: all four for every asset). Under ChinaMarket, options are charged per contract and unaffected by these fields; but with an explicit `use_china_market=False` (SimpleMarket), the overrides apply to options too, same as any other asset. `slippage` is honored during matching; resolution order: order-level `slippage=` > per-instrument `InstrumentConfig.slippage` > strategy-level `strategy_slippage` > global `StrategyConfig.slippage`; `run_from_checkpoint` resolves it the same way. `run_from_checkpoint` now forwards option market rules (`china_options`, exercise fee) and per-instrument fee / slippage overrides to the resumed segment. Known limitations: if the second phase call passes no `instruments` at all, an option re-registered from stage-one data keys is misclassified as STOCK; futures market rules (`ChinaFuturesConfig`, futures prefix fee rules) are still not re-applied on resume (`sessions` / `trading_calendar` are saved in the checkpoint and reused when not passed); resume reuses each instrument's `sellable_after_days` from the checkpoint's `instrument_rules`; checkpoints without that field fall back to the market/asset-class default (the removed `t_plus_one` field is no longer read).
+`commission_rate` / `min_commission` / `stamp_tax_rate` / `transfer_fee_rate` override market rates per symbol in `run_backtest` and `run_from_checkpoint` (ChinaMarket: all four for stocks/funds, only `commission_rate` for futures; SimpleMarket: all four for every asset). Under ChinaMarket, options are charged per contract and unaffected by these fields; but with an explicit `use_china_market=False` (SimpleMarket), the overrides apply to options too, same as any other asset. `slippage` is honored during matching; resolution order: order-level `slippage=` > per-instrument `InstrumentConfig.slippage` > strategy-level `strategy_slippage` > global `StrategyConfig.slippage`; `run_from_checkpoint` resolves it the same way. On resume, rule priority is: explicit new config (`market_rules` / `broker_profile` / `config`) > checkpoint-saved rules (`instrument_specs`, `market_rules`, `broker_profile`) > rule tables/defaults; an explicitly passed new `broker_profile` overrides the saved template and re-resolves global fees/slippage/volume limit and per-instrument cost, while without re-passing config the saved per-instrument fee overrides and slippage are still re-dispatched to the engine; option per-contract fees (`CNOptionsRules`), futures prefix templates/fees/validation (`CNFuturesRules`) and per-instrument fee / slippage overrides are all re-applied from the checkpoint (`sessions` / `trading_calendar` are saved and reused when not passed). Known limitation: if the second phase call passes no `instruments` at all, an option re-registered from stage-one data keys is misclassified as STOCK. Checkpoint schema is v3; older checkpoints (v2 or earlier) raise `ValueError` on read, telling you to read them with an older version or regenerate them.
 
-Option fees (`ChinaOptionsConfig`, CNY per contract): `commission_per_contract=5.0` (renamed from `fee_per_contract`), `exchange_fee_per_contract=1.3`, `clearing_fee_per_contract=0.3`, `exercise_fee_per_contract=0.6` (ITM long only, reported in `ExpiryEvent.fee` and included in `total_commission`), `sell_open_exempt=True` (sell-to-open pays commission only). These defaults are the SSE/SZSE ETF-option schedule only; commodity futures options / index options (e.g. RB, MO, IO) use different rates — set them explicitly via `fee_by_symbol_prefix`. Any option instrument in a backtest selects ChinaMarket unless `ChinaOptionsConfig(use_china_market=False)`; in the same backtest, futures keep the user's percent commission rate (a non-percent commission policy cannot be applied to ChinaMarket futures and falls back to the futures default rate, with a warning logged). Expiry settles in the end-of-day settlement at the close of the expiry day, using the expiry-day close; see the Chinese API reference and textbook chapter 8 for details.
+Option fees (`CNOptionsRules` in `MarketRulesConfig.rule_tables`, CNY per contract): `commission_per_contract=5.0` (renamed from `fee_per_contract`), `exchange_fee_per_contract=1.3`, `clearing_fee_per_contract=0.3`, `exercise_fee_per_contract=0.6` (ITM long only, reported in `ExpiryEvent.fee` and included in `total_commission`), `sell_open_exempt=True` (sell-to-open pays commission only). These defaults are the SSE/SZSE ETF-option schedule only; commodity futures options / index options (e.g. RB, MO, IO) use different rates — set them explicitly via `fee_by_symbol_prefix` (`OptionsFeeRule` entries). Any option instrument in a backtest selects ChinaMarket unless `CNOptionsRules(use_china_market=False)`; in the same backtest, futures keep the user's percent commission rate (a non-percent commission policy cannot be applied to ChinaMarket futures and falls back to the futures default rate, with a warning logged). Expiry settles in the end-of-day settlement at the close of the expiry day, using the expiry-day close; see the Chinese API reference and textbook chapter 8 for details.
 
 Expiry settlement is recorded as a synthetic closing trade in `trades_df` (`order_tag="__expiry__"`, `order_id="expiry:<symbol>:<trading_date>"`); fill price is per-unit intrinsic value for options and the settlement price otherwise, and the fee is the exercise fee. Win rate and other trade metrics therefore include expiry closes, but that row's `mae`/`mfe` are always `0` (no price history is replayed for it). The synthetic trade does **not** appear in `orders_df` / `executions` — it isn't an order. For margin-account futures, `ExpiryEvent.cash_flow` is the realized close-out P&L (matching what is actually booked); cash-account futures, stocks, and options still book the gross expiry cash flow (`cash_flow - fee`).
 
@@ -742,6 +712,147 @@ Notes:
 *   Snapshot data is available in `on_start`.
 *   Prefer `get_instrument` / `get_instrument_config` / `get_instrument_field` in strategy code.
 *   **Field coverage differs between backtest and live.** Backtest snapshots are populated from `InstrumentConfig` and carry every field. Live (`run_live`) only accepts `Instrument` objects, whose readable fields fill the snapshot: `symbol` / `asset_type` / `multiplier` / `margin_ratio` / `tick_size` / `lot_size` / `option_margin_model` / `option_type` / `strike_price` / `expiry_date` / `underlying_symbol` / `implied_volatility` / `reference_volatility`. `settlement_type` / `settlement_price` / `static_attrs` are still `None` (or empty) in live snapshots. Option strategies that depend on those three must pass them in via strategy params or `context`.
+
+### `akquant.MarketRulesConfig`
+
+Run-level market rules configuration (`run_backtest(market_rules=...)` / `BacktestConfig.market_rules` / `run_live` / `run_from_checkpoint`). It carries no per-instrument values, only switches, providers and rule-table entry points.
+
+```python
+@dataclass(frozen=True)
+class MarketRulesConfig:
+    enforce_tick_size: bool = True
+    enforce_lot_size: bool = True
+    enforce_price_limit: bool = True
+    price_limit_mode: str = "strict"          # "strict" | "one_word"
+    price_limit_missing: str = "warn"         # "allow" | "warn" | "error"
+    limit_up_key: str = "limit_up"
+    limit_down_key: str = "limit_down"
+    slippage_price_bounds: str = "limit_only" # "limit_only" | "bar_hl"
+    state_provider: Any = None                # fn(symbol, timestamp) -> TradeState | None
+    state_provider_strict: bool = False
+    rule_tables: Tuple[Any, ...] = ()         # CNStockRules / CNFuturesRules / CNOptionsRules / custom
+    price_limit_table: Any = CNStockPriceLimitTable()
+```
+
+Invalid enum values, an empty column name, a non-callable `state_provider`, or non-bool switches raise `ValueError` at construction. `rule_tables` is empty by default (no board-level quantity rules). `policy_dict()` / `to_dict()` return the serializable policy (without `state_provider`); `from_policy_dict(payload, state_provider=..., rule_tables=...)` rebuilds it on resume.
+
+### `akquant.BrokerProfile`
+
+Broker/cost template (`broker_profile=BrokerProfile(...)` or a built-in template name) carrying cost and execution defaults only, never market rules.
+
+```python
+@dataclass(frozen=True)
+class BrokerProfile:
+    name: str
+    commission_rate: Optional[float] = None
+    stamp_tax_rate: Optional[float] = None
+    transfer_fee_rate: Optional[float] = None
+    stamp_tax_schedule: Tuple[Tuple[str, float], ...] = ()
+    min_commission: Optional[float] = None
+    slippage: Optional[Mapping[str, Any]] = None
+    volume_limit_pct: Optional[float] = None
+    lot_size: Optional[int] = None
+```
+
+Built-in templates: `cn_stock_standard`, `cn_stock_t1_low_fee`, `cn_stock_sim_high_slippage` (`BUILTIN_BROKER_PROFILES`). `broker_profile` no longer accepts dicts (raises `TypeError`); the old name `cn_stock_miniqmt` raises `ValueError` pointing to `cn_stock_standard`. `BrokerProfile.lot_size` currently only serves as the run-level `lot_size` fallback in backtests/resume for instruments without an explicit lot size (source `broker_profile`); live resolution uses `Instrument.lot_size`, and it is not dispatched to matching on its own. Live paper matching fees/slippage are still controlled by `run_live(commission_rate=..., slippage=...)`; `broker_profile` currently participates only in live instrument-spec resolution and the strategy-side snapshot.
+
+### `akquant.CNStockRules`
+
+A-share board order-quantity rule table (no daily state), passed in `MarketRulesConfig.rule_tables`:
+
+```python
+@dataclass(frozen=True)
+class CNStockRules:
+    price_limit_table: CNStockPriceLimitTable = CNStockPriceLimitTable()
+    overrides: Mapping[str, InstrumentRule] = {}
+    version: str = "2026-12-24"
+
+    def resolve_rule(self, symbol: str, timestamp: Any = None) -> Optional[InstrumentRule]: ...
+```
+
+Defaults: main board / ChiNext minimum 100 shares, step 100; STAR Market (`688`/`689`) minimum 200 shares, step 1; BSE (`920` and legacy codes starting with 4/8) minimum 100 shares, step 1. `overrides` overrides per symbol. `to_dict()` / `from_dict()` are used by checkpoints.
+
+### `akquant.CNFuturesRules`
+
+China futures rule table (prefix templates, fees and validation switches), passed in `MarketRulesConfig.rule_tables`:
+
+```python
+@dataclass(frozen=True)
+class CNFuturesRules:
+    instrument_templates_by_symbol_prefix: Tuple[FuturesInstrumentTemplate, ...] = ()
+    fee_by_symbol_prefix: Tuple[FuturesFeeRule, ...] = ()
+    validation_by_symbol_prefix: Tuple[FuturesValidationRule, ...] = ()
+    enforce_tick_size: bool = True
+    enforce_lot_size: bool = True
+    use_china_futures_market: bool = True
+    version: str = "2026-12-24"
+```
+
+Prefixes merge templates, fees and validation switches by longest match; duplicate prefixes within one list raise `ValueError`. When the run-level `MarketRulesConfig.enforce_*` is off, per-instrument/prefix switches cannot turn it back on.
+
+- `FuturesInstrumentTemplate(symbol_prefix, multiplier=None, margin_ratio=None, tick_size=None, lot_size=None, commission_rate=None, enforce_tick_size=None, enforce_lot_size=None)`: prefix template; numeric fields must be positive, `commission_rate >= 0`, `symbol_prefix` is stripped/uppercased and must be non-empty.
+- `FuturesFeeRule(symbol_prefix, commission_rate)`: per-prefix commission rate as a percentage of turnover.
+- `FuturesValidationRule(symbol_prefix, enforce_tick_size=None, enforce_lot_size=None)`: at least one switch must be set.
+
+### `akquant.CNOptionsRules`
+
+China option fee table (CNY per contract), passed in `MarketRulesConfig.rule_tables`:
+
+```python
+@dataclass(frozen=True)
+class CNOptionsRules:
+    commission_per_contract: float = 5.0
+    exchange_fee_per_contract: float = 1.3
+    clearing_fee_per_contract: float = 0.3
+    exercise_fee_per_contract: float = 0.6
+    sell_open_exempt: bool = True
+    fee_by_symbol_prefix: Tuple[OptionsFeeRule, ...] = ()
+    use_china_market: bool = True
+    version: str = "2026-12-24"
+
+@dataclass(frozen=True)
+class OptionsFeeRule:
+    symbol_prefix: str
+    commission_per_contract: float
+    exchange_fee_per_contract: float = 1.3
+    clearing_fee_per_contract: float = 0.3
+    exercise_fee_per_contract: float = 0.6
+    sell_open_exempt: bool = True
+```
+
+Prefixes override the global fees by longest match; duplicate prefixes raise `ValueError`, non-`OptionsFeeRule` items raise `TypeError`.
+
+### `akquant.MarketRulesResolver`
+
+Resolver combining `MarketRulesConfig`'s daily state and quantity rule tables (also exported from `akquant.rules`):
+
+```python
+class MarketRulesResolver:
+    def __init__(self, market_rules: MarketRulesConfig) -> None: ...
+    def resolve_trade_state(self, symbol: str, timestamp: Any = None) -> Optional[TradeState]: ...
+    def resolve_rule(self, symbol: str, timestamp: Any = None) -> Optional[InstrumentRule]: ...
+```
+
+`resolve_trade_state` calls `state_provider` first, then asks each rule table's `resolve_trade_state` / `resolve_rule().trade_state`; with `state_provider_strict=True` a missing state means non-tradeable. `resolve_rule` returns the quantity rule merged with the day's trade state, or `None` when nothing matches.
+
+### Removed legacy config classes (migration)
+
+`ChinaStockConfig`, `ChinaFuturesConfig`, `ChinaFuturesInstrumentTemplateConfig`, `ChinaFuturesFeeConfig`, `ChinaFuturesValidationConfig`, `ChinaOptionsConfig` and `ChinaOptionsFeeConfig` have been removed; accessing them from `akquant` / `akquant.config` raises `TypeError` with a migration hint. `BacktestConfig.china_stock` / `china_futures` / `china_options` and the `board_rules` argument of `run_backtest` / `run_from_checkpoint` / `run_live` raise `TypeError` as well. `Strategy.board_rules`, `order_rules.CNStockBoardRules` and `order_rules.resolve_board_rules` are deleted outright with no compatibility alias (accessing them raises `AttributeError` / importing them raises `ImportError`). Migration map:
+
+| Old | New |
+|---|---|
+| `ChinaStockConfig(...)` | `MarketRulesConfig(...)` |
+| `ChinaFuturesConfig(...)` | `MarketRulesConfig(rule_tables=(CNFuturesRules(...),))` |
+| `ChinaFuturesInstrumentTemplateConfig(...)` | `FuturesInstrumentTemplate(...)` |
+| `ChinaFuturesFeeConfig(...)` | `FuturesFeeRule(...)` |
+| `ChinaFuturesValidationConfig(...)` | `FuturesValidationRule(...)` |
+| `ChinaOptionsConfig(...)` | `MarketRulesConfig(rule_tables=(CNOptionsRules(...),))` |
+| `ChinaOptionsFeeConfig(...)` | `OptionsFeeRule(...)` |
+| `board_rules="cn_stock"` | `MarketRulesConfig(rule_tables=(CNStockRules(),))` |
+| `CNStockBoardRules(state_provider=fn, strict=True)` | `MarketRulesConfig(state_provider=fn, state_provider_strict=True)` |
+| `broker_profile={...}` | `BrokerProfile(name=..., ...)` |
+
+See section 15 of the [Runtime Config Guide](../advanced/runtime_config.md).
 
 ### Configuration System Explained
 
@@ -1620,23 +1731,35 @@ bundle = create_gateway_bundle(
 
 ### `akquant.Instrument`
 
-Contract definition.
+Contract definition (used by the low-level backtest engine and `run_live(instruments=[...])`; in most cases it is built by resolving an `InstrumentConfig`).
 
 ```python
 Instrument(
-    symbol="AAPL",
+    symbol="600000.SH",
     asset_type=AssetType.Stock,
     multiplier=1.0,
     margin_ratio=1.0,
     tick_size=0.01,
-    option_type=None,
-    strike_price=None,
-    expiry_date=None,
-    lot_size=1,
-    underlying_symbol=None,
-    settlement_type=None
+    lot_size=100,
+    ...
+    market=None,                 # "CN" / "HK" / "US" / "OTHER"
+    board=None,                  # "main" / "star" / "chinext" / "bse" / "fund" / "bond" / "other"
+    enforce_tick_size=None,      # None means True
+    enforce_lot_size=None,       # None means True
+    enforce_price_limit=None,    # None means True
 )
 ```
+
+Read-only properties:
+
+*   `board`: board name; stripped and lower-cased on construction, blank becomes `None`.
+*   `enforce_tick_size` / `enforce_lot_size` / `enforce_price_limit`: the per-instrument validation switches read by the matching layer (all default to `True`); passing `None` to the constructor means `True`, and an explicit `False` disables that validation for the instrument (still bounded by the run-level `MarketRulesConfig.enforce_*` switches).
+*   Other common read-only properties: `symbol` / `asset_type` / `multiplier` / `margin_ratio` / `tick_size` / `lot_size` / `min_quantity` / `quantity_step` / `sellable_after_days` / `sellable_after_days_explicit` / `market`.
+
+Methods:
+
+*   `with_sellable_after_days(sellable_after_days) -> Instrument`: return a copy with the resolved T+N rule (the original object is unchanged; applies to stocks/funds only).
+*   `with_validation_flags(tick_size, lot_size, price_limit, board) -> Instrument`: return a copy with the resolved validation switches and board (the original object is unchanged); `board` may be `None` and is normalized the same way as in the constructor, with blank treated as `None`.
 
 ## 5. Portfolio & Risk
 

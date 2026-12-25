@@ -29,7 +29,7 @@ impl SettlementHandler for ExpirySettlementHandler {
             let Some(instr) = instruments.get(symbol) else {
                 continue;
             };
-            if instr.asset_type != AssetType::Stock && instr.asset_type != AssetType::Futures {
+            if instr.asset_type() != AssetType::Stock && instr.asset_type() != AssetType::Futures {
                 continue;
             }
             let Some(expiry_date_int) = instr.expiry_date() else {
@@ -40,7 +40,7 @@ impl SettlementHandler for ExpirySettlementHandler {
             if current_date_int <= expiry_date_int {
                 continue;
             }
-            let maybe_price = if instr.asset_type == AssetType::Futures {
+            let maybe_price = if instr.asset_type() == AssetType::Futures {
                 match instr.settlement_type().unwrap_or(SettlementType::Cash) {
                     SettlementType::Cash => instr
                         .settlement_price()
@@ -57,12 +57,12 @@ impl SettlementHandler for ExpirySettlementHandler {
             let cash_flow = *qty * settle_price * instr.multiplier();
             tasks.push(SettlementTask {
                 symbol: symbol.clone(),
-                asset_type: instr.asset_type,
+                asset_type: instr.asset_type(),
                 expiry_date: Some(expiry_date_int),
                 quantity: *qty,
                 cash_flow,
                 fee: Decimal::ZERO,
-                settlement_type: match instr.asset_type {
+                settlement_type: match instr.asset_type() {
                     AssetType::Futures => Some(
                         match instr.settlement_type().unwrap_or(SettlementType::Cash) {
                             SettlementType::Cash => {
@@ -94,7 +94,7 @@ impl SettlementHandler for ExpirySettlementHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::instrument::{FuturesInstrument, InstrumentEnum, StockInstrument};
+    use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
     use crate::model::types::AssetType;
     use chrono::NaiveDate;
     use rust_decimal_macros::dec;
@@ -114,17 +114,23 @@ mod tests {
         instruments.insert(
             "STK_EXP".to_string(),
             Instrument {
-                asset_type: AssetType::Stock,
-                market: None,
-                inner: InstrumentEnum::Stock(StockInstrument {
+                core: InstrumentCore {
                     symbol: "STK_EXP".to_string(),
+                    asset_type: AssetType::Stock,
+                    market: None,
+                    board: None,
+                    multiplier: Decimal::ONE,
+                    margin_ratio: Decimal::ONE,
+                    tick_size: dec!(0.01),
                     lot_size: dec!(1),
                     min_quantity: None,
                     quantity_step: None,
-                    tick_size: dec!(0.01),
-                    expiry_date: Some(20260131),
                     sellable_after_days: Some(1),
-                }),
+                    validation: ValidationFlags::default(),
+                },
+                kind: InstrumentKind::Stock {
+                    expiry_date: Some(20260131),
+                },
             },
         );
         let mut prices = HashMap::new();
@@ -153,17 +159,25 @@ mod tests {
         instruments.insert(
             "FUT_EXP".to_string(),
             Instrument {
-                asset_type: AssetType::Futures,
-                market: None,
-                inner: InstrumentEnum::Futures(FuturesInstrument {
+                core: InstrumentCore {
                     symbol: "FUT_EXP".to_string(),
+                    asset_type: AssetType::Futures,
+                    market: None,
+                    board: None,
                     multiplier: dec!(10),
                     margin_ratio: dec!(0.1),
                     tick_size: dec!(0.2),
+                    lot_size: Decimal::ONE,
+                    min_quantity: None,
+                    quantity_step: None,
+                    sellable_after_days: Some(0),
+                    validation: ValidationFlags::default(),
+                },
+                kind: InstrumentKind::Futures {
                     expiry_date: Some(20260131),
                     settlement_type: None,
                     settlement_price: None,
-                }),
+                },
             },
         );
         let mut prices = HashMap::new();
@@ -192,17 +206,25 @@ mod tests {
         instruments.insert(
             "FUT_SETTLE".to_string(),
             Instrument {
-                asset_type: AssetType::Futures,
-                market: None,
-                inner: InstrumentEnum::Futures(FuturesInstrument {
+                core: InstrumentCore {
                     symbol: "FUT_SETTLE".to_string(),
+                    asset_type: AssetType::Futures,
+                    market: None,
+                    board: None,
                     multiplier: dec!(10),
                     margin_ratio: dec!(0.1),
                     tick_size: dec!(0.2),
+                    lot_size: Decimal::ONE,
+                    min_quantity: None,
+                    quantity_step: None,
+                    sellable_after_days: Some(0),
+                    validation: ValidationFlags::default(),
+                },
+                kind: InstrumentKind::Futures {
                     expiry_date: Some(20260131),
                     settlement_type: Some(SettlementType::Cash),
                     settlement_price: Some(dec!(88)),
-                }),
+                },
             },
         );
         let mut prices = HashMap::new();
@@ -231,17 +253,25 @@ mod tests {
         instruments.insert(
             "FUT_EXP".to_string(),
             Instrument {
-                asset_type: AssetType::Futures,
-                market: None,
-                inner: InstrumentEnum::Futures(FuturesInstrument {
+                core: InstrumentCore {
                     symbol: "FUT_EXP".to_string(),
+                    asset_type: AssetType::Futures,
+                    market: None,
+                    board: None,
                     multiplier: dec!(10),
                     margin_ratio: dec!(0.1),
                     tick_size: dec!(0.2),
+                    lot_size: Decimal::ONE,
+                    min_quantity: None,
+                    quantity_step: None,
+                    sellable_after_days: Some(0),
+                    validation: ValidationFlags::default(),
+                },
+                kind: InstrumentKind::Futures {
                     expiry_date: Some(20260131),
                     settlement_type: None,
                     settlement_price: None,
-                }),
+                },
             },
         );
         let mut prices = HashMap::new();

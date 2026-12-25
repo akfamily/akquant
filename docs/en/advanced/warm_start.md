@@ -25,7 +25,7 @@ result1 = run_backtest(data=data_phase1, strategy=MyStrategy, ...)
 
 # Save snapshot file
 checkpoint_file = "checkpoint_phase1.pkl"
-save_checkpoint(result1.engine, result1.strategy, checkpoint_file)
+save_checkpoint(result1.engine, result1.strategy, checkpoint_file, config=result1)
 print(f"Snapshot saved to {checkpoint_file}")
 ```
 
@@ -33,7 +33,7 @@ print(f"Snapshot saved to {checkpoint_file}")
 
 Use `run_from_checkpoint` with the snapshot path and phase-2 data.
 
-Important: snapshots only store dynamic runtime state (`Portfolio`, `Orders`, strategy attributes). Static configuration (`Instrument`, `MarketModel`) is not persisted and must be reconfigured on resume.
+Important: snapshots store dynamic runtime state (`Portfolio`, `Orders`, strategy attributes) and the resolved configuration (`instrument_specs`, `market_rules`, `broker_profile`, fees and risk settings); on resume they are restored and merged with priority "explicit new config > checkpoint config > defaults". The `MarketModel` object itself is not persisted (resolved fee settings are restored from `resolved_config`), and runtime parameters such as `pre_trade_checks` must still be passed again to `run_from_checkpoint`. The checkpoint schema is currently v3 (`CHECKPOINT_SCHEMA_VERSION = 3`); v2-or-earlier (or headerless) checkpoints raise `ValueError` on read, telling you to use an older AKQuant or rerun to regenerate.
 
 ```python
 import akquant as aq
@@ -127,7 +127,7 @@ Built-in indicators (`SMA`, `EMA`, etc.) support pickle serialization. For custo
 ## 4. Notes
 
 1. **Instrument re-registration**: `run_from_checkpoint` auto-registers default instrument info for symbols in new data. If your strategy depends on custom `lot_size` or `multiplier`, verify and override in `on_start`. **Note**: if a `symbols` whitelist is passed, data for symbols outside it is never loaded at all, so no default instrument registration happens for them either — `symbols` means "only run these symbols", and anything not in it simply does not exist in this resumed run.
-2. **MarketModel reset**: Fee settings are not persisted in snapshots. Re-pass them via explicit args or `config.strategy_config` on resume, including `commission_policy` / `commission_rate`, taxes, and transfer-fee settings. Per-instrument T+1 rules (`sellable_after_days`) are persisted in the checkpoint's `resolved_config["instrument_rules"]` and reused on resume; an explicit `InstrumentConfig.sellable_after_days` or prebuilt `Instrument.sellable_after_days` overrides the checkpoint; when unset, the checkpoint rule is reused, and checkpoints without that field fall back to the market/asset-class default (the removed `t_plus_one` field is no longer read).
+2. **Fees and rules restored from the checkpoint**: fee settings (`commission_policy` / `commission_rate`, `stamp_tax_rate`, `transfer_fee_rate`, `min_commission`) plus `market_rules` / `broker_profile` are persisted in `resolved_config` and restored on resume; explicit arguments (or `config.strategy_config`) and an explicitly passed new `broker_profile` take precedence over the checkpoint, and omitted ones fall back to it. Without re-passing config, per-instrument fee overrides and slippage saved in the checkpoint are still re-dispatched to the engine (source labelled `checkpoint`); when an explicit new `broker_profile` is passed, its global fees/slippage/volume limit and per-instrument cost override the saved template (source labelled `broker_profile`). Per-instrument T+1 rules (`sellable_after_days`) are persisted in the checkpoint's `resolved_config["instrument_rules"]` (the per-instrument full-spec audit structure; see the [Runtime Config Guide](runtime_config.md)) and reused on resume; an explicit `InstrumentConfig.sellable_after_days` or prebuilt `Instrument.sellable_after_days` overrides the checkpoint; when unset, the checkpoint rule is reused, and checkpoints without that field fall back to the market/asset-class default (the removed `t_plus_one` field is no longer read). Per-instrument validation switches explicitly disabled in the checkpoint (tick/quantity/price-limit checks) stay disabled by default on resume, and explicit new configuration takes precedence. New symbols added on resume resolve from this call's explicit defaults (`commission_rate` / `min_commission` / `slippage` / `volume_limit_pct`, etc.), and the audit matches the engine's actual values.
 3. **Initial cash display**: `result2.metrics.initial_cash` is adjusted to resumed-phase starting cash, so phase-2 return metrics remain interpretable.
 4. **Data continuity**: Keep phase-1 end and phase-2 start continuous to avoid indicator jumps.
 5. **`get_history()` continuity**: New snapshots also persist the history buffer, so `get_history()` and `get_history_map()` resume with the phase-1 rolling window intact. In the normal warm-start path you no longer need to manually prepend extra lookback bars.
@@ -136,6 +136,10 @@ Built-in indicators (`SMA`, `EMA`, etc.) support pickle serialization. For custo
 8. **Default timezone**: If `timezone` is not explicitly provided to `run_from_checkpoint`, default is `Asia/Shanghai`.
 9. **`self.I(factory=...)` factories must be picklable**: the snapshot serializes the strategy instance, and a local `lambda` cannot be pickled. Use a module-level function plus `functools.partial`.
 10. **`get_order` cannot see pre-checkpoint open orders until the first bar**: in `on_resume` / `on_start`, `get_order` for an order that was still open at checkpoint time returns `None` (just as `get_open_orders()` returns an empty list at that moment); it becomes queryable again from the first bar. Do not treat that `None` as "the order is gone" and submit it again.
+11. **`state_provider` is not serialized with the checkpoint**: `MarketRulesConfig.state_provider` is a callable; `policy_dict()` / the checkpoint store only the policy fields (`state_provider_strict`, etc.), not the function itself. If phase 1 used a `state_provider` (for example a provider of daily price-limit ratios or sellable quantities), resume must pass `market_rules=MarketRulesConfig(state_provider=...)` (or `config.market_rules`) again; without it, resume resolves with `state_provider=None` and dynamic `TradeState` supplied by the provider is missing.
+12. **A custom `price_limit_table` is not serialized with the checkpoint**: `MarketRulesConfig.price_limit_table` likewise lives only in memory; `policy_dict()` records only `price_limit_table_version` (the default table carries a version), not the custom table object, and rebuilding always uses the default `CNStockPriceLimitTable`. When using a custom price-limit rule table, re-pass `market_rules=MarketRulesConfig(price_limit_table=...)` on resume; otherwise the default table is used.
+13. **Live paper fees are still controlled by `run_live` arguments**: in live trading `BrokerProfile` mainly participates in instrument-spec resolution and the strategy-side snapshot; simulated matching fees/slippage under `run_live(..., trading_mode="paper")` are still controlled by `run_live(commission_rate=..., slippage=...)` and are not automatically taken from `broker_profile` into matching.
+14. **`BrokerProfile.lot_size` is currently a backtest fallback only**: it only acts as the run-level `lot_size` fallback in backtests/resume for instruments without an explicit lot size (source labelled `broker_profile`) and is not dispatched to matching on its own; live resolution uses `Instrument.lot_size`.
 
 ## 5. Full Example
 
@@ -156,7 +160,7 @@ class MyStrategy(Strategy):
         self.sma = self.I(factory=partial(_make_sma, 10), name="sma", source="close")
 
 # ... run phase 1 ...
-save_checkpoint(engine, strategy, "checkpoint.pkl")
+save_checkpoint(engine, strategy, "checkpoint.pkl", config=result)
 
 # ... run phase 2 ...
 run_from_checkpoint("checkpoint.pkl", data_new, ...)
@@ -172,7 +176,7 @@ concatenation loop:
 import akquant as aq
 
 r1 = aq.run_backtest(data=phase1, strategy=MyStrategy, symbols="X", initial_cash=1e6)
-aq.save_checkpoint(r1.engine, r1.strategy, "ckpt.pkl")
+aq.save_checkpoint(r1.engine, r1.strategy, "ckpt.pkl", config=r1)
 r2 = aq.run_from_checkpoint("ckpt.pkl", data=phase2, symbols="X")
 
 merged = aq.merge_results(r1, r2)

@@ -7,9 +7,7 @@
 
 use super::{MarginCalculator, OptionMarginCalculator};
 use crate::model::Instrument;
-use crate::model::instrument::{
-    FuturesInstrument, InstrumentEnum, OptionInstrument, StockInstrument,
-};
+use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
 use crate::model::types::{AssetType, OptionMarginModel, OptionType};
 use rust_decimal::Decimal;
 use std::str::FromStr;
@@ -127,23 +125,31 @@ const ROWS: &[Row] = &[
 
 fn option_instrument(row: &Row, model: OptionMarginModel) -> Instrument {
     Instrument {
-        asset_type: AssetType::Option,
-        market: None,
-        inner: InstrumentEnum::Option(OptionInstrument {
+        core: InstrumentCore {
             symbol: "OPT".to_string(),
+            asset_type: AssetType::Option,
+            market: None,
+            board: None,
             multiplier: d(row.multiplier),
             margin_ratio: d(row.margin_ratio),
             tick_size: Decimal::new(1, 2),
+            lot_size: Decimal::ONE,
+            min_quantity: None,
+            quantity_step: None,
+            sellable_after_days: Some(0),
+            validation: ValidationFlags::default(),
+        },
+        kind: InstrumentKind::Option {
             option_margin_model: model,
             option_type: row.option_type,
             strike_price: d(row.strike),
-            expiry_date: 20260101,
+            expiry_date: Some(20260101),
             underlying_symbol: "UL".to_string(),
             settlement_type: None,
             settlement_price: None,
             implied_volatility: row.implied_volatility.map(d),
             reference_volatility: row.reference_volatility.map(d),
-        }),
+        },
     }
 }
 
@@ -176,30 +182,44 @@ fn option_margin_matches_pinned_values_for_every_model() {
 #[test]
 fn option_margin_without_option_type_matches_pinned_values() {
     let futures = Instrument {
-        asset_type: AssetType::Futures,
-        market: None,
-        inner: InstrumentEnum::Futures(FuturesInstrument {
+        core: InstrumentCore {
             symbol: "FUT".to_string(),
+            asset_type: AssetType::Futures,
+            market: None,
+            board: None,
             multiplier: d("10"),
             margin_ratio: d("0.1"),
             tick_size: Decimal::ONE,
-            expiry_date: None,
-            settlement_type: None,
-            settlement_price: None,
-        }),
-    };
-    let stock = Instrument {
-        asset_type: AssetType::Stock,
-        market: None,
-        inner: InstrumentEnum::Stock(StockInstrument {
-            symbol: "STK".to_string(),
             lot_size: Decimal::ONE,
             min_quantity: None,
             quantity_step: None,
-            tick_size: Decimal::new(1, 2),
+            sellable_after_days: Some(0),
+            validation: ValidationFlags::default(),
+        },
+        kind: InstrumentKind::Futures {
             expiry_date: None,
+            settlement_type: None,
+            settlement_price: None,
+        },
+    };
+    let stock = Instrument {
+        core: InstrumentCore {
+            symbol: "STK".to_string(),
+            asset_type: AssetType::Stock,
+            market: None,
+            board: None,
+            multiplier: Decimal::ONE,
+            margin_ratio: Decimal::ONE,
+            tick_size: Decimal::new(1, 2),
+            lot_size: Decimal::ONE,
+            min_quantity: None,
+            quantity_step: None,
             sellable_after_days: Some(1),
-        }),
+            validation: ValidationFlags::default(),
+        },
+        kind: InstrumentKind::Stock {
+            expiry_date: None,
+        },
     };
     // (名称, 合约, 数量, 价格, 标的价格, 期望)
     #[rustfmt::skip]

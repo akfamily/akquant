@@ -28,6 +28,7 @@ from ..backtest import BacktestStreamEvent
 from ..indicator_recording import IndicatorSink
 from ..indicator_script import Indicator, merge_indicators_into_slots
 from ..pre_trade import PreTradeCheck
+from ..rules import BrokerProfile, MarketRulesConfig
 from ..sessions_config import SessionsArg
 from ..state_store import StateStore
 from ..strategy import Strategy, StrategyRuntimeConfig, reconcile_strategy_id
@@ -117,6 +118,8 @@ def run_live(
     history_refresh_timeout: float = 20.0,
     pre_trade_checks: Optional[Sequence[PreTradeCheck]] = None,
     board_rules: Optional[Any] = None,
+    market_rules: Optional[MarketRulesConfig] = None,
+    broker_profile: Optional[Union[str, BrokerProfile]] = None,
     stop_flag: Optional[StopFlag] = None,
     state_store: Optional[Union[str, "os.PathLike[str]", StateStore]] = None,
 ) -> None:
@@ -398,12 +401,13 @@ def run_live(
                              处理、``paper`` 模式下外部信号通道送入的委托与撤单
                              不经过检查。元素不可调用时在连接网关之前抛
                              ``TypeError``
-    :param board_rules: 可选的申报数量规则，与 ``run_backtest`` 同名同义：传
-                             ``"cn_stock"`` 或实现 ``resolve_rule(symbol, timestamp)``
-                             的对象。只用于策略快照取整(``order_target*`` / sizer)
-                             与下单前预检拒单，不改写交给网关的 ``Instrument``；
-                             ``Instrument`` 上显式设置的 ``min_quantity`` /
-                             ``quantity_step`` 优先。
+    :param market_rules: 可选的运行级市场规则配置，与 ``run_backtest`` 同义：
+                             ``MarketRulesConfig(state_provider=...,
+                             rule_tables=[CNStockRules()])``。用于解析各标的的
+                             数量规则、交易日状态与期权元数据；``Instrument`` 上
+                             显式设置的字段优先。传其他类型抛 ``TypeError``。
+    :param broker_profile: 可选的券商成本/执行模板，``BrokerProfile`` 对象或内置
+                             模板名；未知名称抛 ``ValueError``。
     :param stop_flag: 可编程停止标志（``akquant.StopFlag``）。任意线程调用它的
                       ``set()`` 后，会话在主循环的下一次管线步进时按正常路径结束
                       （行情停摆时最多等一个等待超时，约 1 秒）：flush 尾部窗口、
@@ -419,6 +423,11 @@ def run_live(
                         否则启动时报错。持仓、资金与委托以柜台为准，不在此保存。
                         缺省 ``None`` 不启用；回测入口没有这个参数
     """
+    if board_rules is not None:
+        raise TypeError(
+            "run_live.board_rules 已删除：请改用 market_rules=MarketRulesConfig("
+            "state_provider=..., rule_tables=[CNStockRules()])"
+        )
     if instruments is None:
         raise ValueError("run_live requires instruments")
 
@@ -494,7 +503,8 @@ def run_live(
         history_refresh=history_refresh,
         history_refresh_timeout=history_refresh_timeout,
         pre_trade_checks=pre_trade_checks,
-        board_rules=board_rules,
+        market_rules=market_rules,
+        broker_profile=broker_profile,
         state_store=state_store,
         stop_flag=stop_flag,
     )

@@ -25,12 +25,16 @@ def _daily(symbol: str, days: list[str], closes: list[float]) -> pd.DataFrame:
     )
 
 
-def _zero_fee_options() -> akquant.ChinaOptionsConfig:
-    return akquant.ChinaOptionsConfig(
-        commission_per_contract=0.0,
-        exchange_fee_per_contract=0.0,
-        clearing_fee_per_contract=0.0,
-        exercise_fee_per_contract=0.0,
+def _zero_fee_rules() -> akquant.MarketRulesConfig:
+    return akquant.MarketRulesConfig(
+        rule_tables=(
+            akquant.CNOptionsRules(
+                commission_per_contract=0.0,
+                exchange_fee_per_contract=0.0,
+                clearing_fee_per_contract=0.0,
+                exercise_fee_per_contract=0.0,
+            ),
+        )
     )
 
 
@@ -72,12 +76,12 @@ def _run(
     strategy: Strategy,
     data: dict[str, pd.DataFrame],
     instruments: list[akquant.InstrumentConfig],
-    china_options: Any = None,
+    market_rules: Any = None,
 ) -> Any:
     config = akquant.BacktestConfig(
         strategy_config=akquant.StrategyConfig(initial_cash=100_000.0),
         instruments_config=instruments,
-        china_options=china_options or _zero_fee_options(),
+        market_rules=market_rules or _zero_fee_rules(),
     )
     # 夹具是打 15:00 戳的日线：声明 freq="1d"，否则按 15:00 前 1ns 判为收盘竞价
     return akquant.run_backtest(
@@ -220,11 +224,15 @@ def test_option_without_expiry_date_never_expires() -> None:
 def test_exercise_fee_reported_and_deducted() -> None:
     """行权结算费 0.6/张: 事件里报 fee, 现金流是毛额, 期末权益扣除费用."""
     strat = _ExpiryRecorder()
-    options = akquant.ChinaOptionsConfig(
-        commission_per_contract=0.0,
-        exchange_fee_per_contract=0.0,
-        clearing_fee_per_contract=0.0,
-        exercise_fee_per_contract=0.6,
+    rules = akquant.MarketRulesConfig(
+        rule_tables=(
+            akquant.CNOptionsRules(
+                commission_per_contract=0.0,
+                exchange_fee_per_contract=0.0,
+                clearing_fee_per_contract=0.0,
+                exercise_fee_per_contract=0.6,
+            ),
+        )
     )
     result = _run(
         strat,
@@ -233,7 +241,7 @@ def test_exercise_fee_reported_and_deducted() -> None:
             "UL": _daily("UL", DAYS, [100.0, 101.0, 120.0, 120.0]),
         },
         [_call(), akquant.InstrumentConfig(symbol="UL", asset_type="STOCK")],
-        china_options=options,
+        market_rules=rules,
     )
     event = strat.expiries[0]
     assert event["cash_flow"] == pytest.approx(2000.0)

@@ -128,7 +128,12 @@ def scenario_warm_start_override_true() -> None:
         symbols="TEST",
         show_progress=False,
     )
-    aq.save_checkpoint(result1.engine, result1.strategy, checkpoint_path)  # type: ignore[arg-type]
+    aq.save_checkpoint(
+        result1.engine,  # type: ignore[arg-type]
+        result1.strategy,
+        checkpoint_path,
+        config=result1,
+    )
 
     result2 = aq.run_from_checkpoint(
         checkpoint_path=checkpoint_path,

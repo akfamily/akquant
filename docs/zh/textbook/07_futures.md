@@ -47,23 +47,25 @@ python examples/textbook/ch07_futures_functional.py
 
 ## 7.0 AKQuant 中国期货配置速览
 
-`AKQuant` 在 `BacktestConfig` 下提供了 `china_futures` 配置入口，可同时管理：
+`AKQuant` 通过 `run_backtest(market_rules=...)`（或 `BacktestConfig.market_rules`）里的规则表 `CNFuturesRules` 管理期货前缀级规则：
 
-- 品种前缀模板（乘数、保证金、tick、手数）
-- 品种前缀费率覆盖
-- 品种前缀校验开关（tick 对齐、手数整数倍）
+- 品种前缀模板（乘数、保证金、tick、手数、费率），条目为 `FuturesInstrumentTemplate`
+- 品种前缀费率覆盖，条目为 `FuturesFeeRule`
+- 品种前缀校验开关（tick 对齐、手数整数倍），条目为 `FuturesValidationRule`
 
-交易时段不在 `china_futures` 中配置，改由 `run_backtest(sessions=...)` 指定（见下文）。
+交易时段不在规则表里配置，改由 `run_backtest(sessions=...)` 指定（见下文）。
 
 示例：
 
 ```python
 from akquant import (
     BacktestConfig,
-    ChinaFuturesConfig,
-    ChinaFuturesInstrumentTemplateConfig,
-    ChinaFuturesValidationConfig,
+    CNFuturesRules,
+    FuturesFeeRule,
+    FuturesInstrumentTemplate,
+    FuturesValidationRule,
     InstrumentConfig,
+    MarketRulesConfig,
     StrategyConfig,
 )
 
@@ -72,24 +74,28 @@ config = BacktestConfig(
     instruments_config=[
         InstrumentConfig(symbol="RB2310", asset_type="FUTURES")
     ],
-    china_futures=ChinaFuturesConfig(
-        instrument_templates_by_symbol_prefix=[
-            ChinaFuturesInstrumentTemplateConfig(
-                symbol_prefix="RB",
-                multiplier=10.0,
-                margin_ratio=0.1,
-                tick_size=1.0,
-                lot_size=1.0,
-                commission_rate=0.0001,
-            )
-        ],
-        validation_by_symbol_prefix=[
-            ChinaFuturesValidationConfig(
-                symbol_prefix="RB",
-                enforce_tick_size=False,
-                enforce_lot_size=True,
-            )
-        ],
+    market_rules=MarketRulesConfig(
+        rule_tables=(
+            CNFuturesRules(
+                instrument_templates_by_symbol_prefix=(
+                    FuturesInstrumentTemplate(
+                        symbol_prefix="RB",
+                        multiplier=10.0,
+                        margin_ratio=0.1,
+                        tick_size=1.0,
+                        lot_size=1.0,
+                        commission_rate=0.0001,
+                    ),
+                ),
+                validation_by_symbol_prefix=(
+                    FuturesValidationRule(
+                        symbol_prefix="RB",
+                        enforce_tick_size=False,
+                        enforce_lot_size=True,
+                    ),
+                ),
+            ),
+        ),
     ),
 )
 ```
@@ -101,7 +107,7 @@ config = BacktestConfig(
 - 模板和前缀规则里的 `commission_rate` 必须大于等于 0
 - `validation_by_symbol_prefix` 每条规则至少设置一个开关
 - 同一列表内前缀重复会报错，并定位到冲突项索引
-- 交易时段不再由 `ChinaFuturesConfig` 配置（`enforce_sessions` / `session_profile` / `sessions` 已删除，传入会报带迁移方法的 `TypeError`），改用 `run_backtest(sessions=...)`：按品种前缀指定时段模板，如 `sessions={"rb": "CN_FUTURES_NIGHT_23"}`；可选模板有 `CN_FUTURES_DAY`(商品日盘) / `CN_FUTURES_CFFEX_STOCK_INDEX_DAY` / `CN_FUTURES_CFFEX_BOND_DAY` / `CN_FUTURES_NIGHT_23 / CN_FUTURES_NIGHT_01 / CN_FUTURES_NIGHT_0230`；不受时段约束用 `sessions={"default": "ALWAYS_OPEN"}`
+- 交易时段不在规则表里配置，改用 `run_backtest(sessions=...)`：按品种前缀指定时段模板，如 `sessions={"rb": "CN_FUTURES_NIGHT_23"}`；可选模板有 `CN_FUTURES_DAY`(商品日盘) / `CN_FUTURES_CFFEX_STOCK_INDEX_DAY` / `CN_FUTURES_CFFEX_BOND_DAY` / `CN_FUTURES_NIGHT_23 / CN_FUTURES_NIGHT_01 / CN_FUTURES_NIGHT_0230`；不受时段约束用 `sessions={"default": "ALWAYS_OPEN"}`
   - `sessions` 的键按代码前缀匹配（更长前缀优先，可带交易所前缀如 `shfe.au`），`"default"` 为全局默认；键去空格、转小写后不得重复（如同时写 `"RB"` 与 `"rb"` 会报错），也不能为空
   - 值除模板名外，也可以写自定义时段表：段序列 `(start, end, session[, anchor])`，如 `sessions={"xx": [("21:00", "02:30", "continuous"), ("09:00", "11:30", "continuous"), ("13:30", "15:00", "continuous")]}`。`start` / `end` 须为严格两位的 `HH:MM`（`"9:30"` 会报错，应写 `"09:30"`）；`session` 取 `continuous` / `opening_auction` / `auction_hold` / `closing_auction` / `break` / `post_close`，段外即闭市，不要写 `closed`
   - 锚定规则：未写第 4 项时，`start >= "18:00"` 的段视为前一交易日的夜盘，其余段属交易日当天；可用第 4 项 `"prev"` / `"day"` 显式指定。`"prev"` 锚定的是前一**交易日**而非前一自然日，所以周一交易日的夜盘段落在周五晚上；CME 式“周日晚开盘”这类按自然日锚定的时段写不出来。全天交易请直接用 `ALWAYS_OPEN`，不要手写 `00:00-24:00`。`end <= start` 表示跨午夜，只允许夜盘段；同一锚定内、夜盘展开后与当日段之间都不得重叠
@@ -114,8 +120,8 @@ config = BacktestConfig(
 |---|---|---|---|
 | 合约参数（乘数/保证金/tick/手数） | `InstrumentConfig` 显式字段 | `instrument_templates_by_symbol_prefix` | `run_backtest` 默认参数 |
 | 前缀费率 | `fee_by_symbol_prefix` | 模板里的 `commission_rate` | `StrategyConfig.commission_rate` |
-| 前缀校验开关 | `validation_by_symbol_prefix` | 模板里的 `enforce_tick_size / enforce_lot_size` | `ChinaFuturesConfig` 全局 `enforce_*` |
-| 市场选择 | `use_china_futures_market=False` 或混合资产触发中国市场 | `use_china_futures_market=True` 且纯期货资产 | `use_simple_market` |
+| 前缀校验开关 | `validation_by_symbol_prefix` | 模板里的 `enforce_tick_size / enforce_lot_size` | `CNFuturesRules` 全局 `enforce_*`（并受 `MarketRulesConfig.enforce_*` 总开关约束） |
+| 市场选择 | `CNFuturesRules.use_china_futures_market=False` 或混合资产触发中国市场 | `CNFuturesRules.use_china_futures_market=True` 且纯期货资产 | `use_simple_market` |
 
 说明：
 

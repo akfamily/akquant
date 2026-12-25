@@ -18,6 +18,7 @@ from akquant import (
     BacktestConfig,
     BacktestStreamEvent,
     InstrumentConfig,
+    MarketRulesConfig,
     StrategyConfig,
     run_backtest,
 )
@@ -25,8 +26,10 @@ from akquant.backtest.result import BacktestResult
 
 sys.path.append(str(Path(__file__).parent / "strategies"))
 
+from cn_multi_board_price_limit import CnMultiBoardPriceLimitStrategy  # noqa: E402
 from futures_margin import FutureMarginStrategy  # noqa: E402
 from futures_night_weekend import FuturesNightWeekendStrategy  # noqa: E402
+from multi_market_multi_fee import MultiMarketMultiFeeStrategy  # noqa: E402
 from option_basic import OptionBasicStrategy  # noqa: E402
 from order_cancel import OrderCancelStrategy  # noqa: E402
 from stock_minute_auction import StockMinuteAuctionStrategy  # noqa: E402
@@ -76,7 +79,7 @@ def futures_night_weekend_config() -> Dict[str, Any]:
     }
 
 
-# 八个 golden 场景: (test_name, strategy_cls, data_file, config)。基线比对、流式一致性、
+# 十个 golden 场景: (test_name, strategy_cls, data_file, config)。基线比对、流式一致性、
 # simulate_ticks 不变量三个套件共用这一份, 不各自抄配置。
 # 其中的配置对象(dict、InstrumentConfig)在套件间共用, 必须当作只读, 不得原地修改。
 _SCENARIOS: List[Tuple[str, Any, str, Dict[str, Any]]] = [
@@ -176,6 +179,9 @@ _SCENARIOS: List[Tuple[str, Any, str, Dict[str, Any]]] = [
     # and strategy as ``stock_t1``. The engine must recognise them as daily bars
     # and fill ``timestamp - 24h`` intervals, so NextOpen market orders fill at
     # the next bar's open instead of its close (closing-auction price).
+    # 合成行情沿用 stock_t1 的涨跌停日价格(600000.SH 数字代码能推导 ±10%),
+    # 场景主题是收盘戳而非涨跌停, 关闭拦截以保持第二期冻结的基线;
+    # 多板块涨跌停 golden 场景按 spec 留第三期新增。
     (
         "stock_daily_close_stamp",
         StockT1Strategy,
@@ -186,18 +192,89 @@ _SCENARIOS: List[Tuple[str, Any, str, Dict[str, Any]]] = [
             "min_commission": 5.0,
             "stamp_tax_rate": 0.001,
             "transfer_fee_rate": 0.00002,
+            "enforce_price_limit": False,
         },
     ),
     # A-share template with the stamp tax schedule (rule 2.9.0): daily bars
     # across 2023-08-28 under ``broker_profile="cn_stock_standard"``. The sell
     # filled on 08-25 pays 0.1% stamp tax, the one filled on 08-29 pays 0.05%.
+    # 同 stock_daily_close_stamp: 合成行情按涨跌停日构造, 场景主题是印花税,
+    # 关闭拦截以保持第二期冻结的基线; 多板块涨跌停 golden 场景按 spec 留第三期新增。
     (
         "stock_stamp_tax_schedule",
         StockT1Strategy,
         "stock_stamp_tax_schedule.parquet",
-        {"broker_profile": "cn_stock_standard"},
+        {
+            "broker_profile": "cn_stock_standard",
+            "enforce_price_limit": False,
+        },
+    ),
+    # CN 多板块涨跌停: 主板 10% / 科创 20% / 创业 20% / 北交所 30% 按板块规则推导,
+    # 基金无内置比例、走行情显式 limit_up/limit_down 列。买入单在 day1 一字涨停
+    # 被拦、day2 开盘成交; 卖出单在 day3 一字跌停被拦、day4 开盘成交。
+    (
+        "cn_multi_board_price_limit",
+        CnMultiBoardPriceLimitStrategy,
+        "cn_multi_board_price_limit.parquet",
+        {
+            "lot_size": 100,
+            "commission_rate": 0.0003,
+            "min_commission": 5.0,
+            "stamp_tax_rate": 0.001,
+            "transfer_fee_rate": 0.00002,
+        },
+    ),
+    # 多市场多费率: CN(T+1) / HK(T+0) / US(T+0), 各标的显式费率与最小佣金.
+    # 每标的每日 3 根日内 bar(10:00/14:00/14:30): 10:00 买单在 14:00 开盘成交,
+    # 14:00 卖单在 14:30 开盘成交; day0 CN 卖单因 T+1 被拒, HK/US 同日成交.
+    (
+        "multi_market_multi_fee",
+        MultiMarketMultiFeeStrategy,
+        "multi_market_multi_fee.parquet",
+        {
+            "lot_size": 1,
+            "commission_rate": 0.0,
+            "min_commission": 0.0,
+            "stamp_tax_rate": 0.0,
+            "transfer_fee_rate": 0.0,
+            "instruments_config": [
+                InstrumentConfig(
+                    symbol="600000.SH",
+                    asset_type="STOCK",
+                    tick_size=0.01,
+                    lot_size=100,
+                    commission_rate=0.0003,
+                    min_commission=5.0,
+                    stamp_tax_rate=0.001,
+                    transfer_fee_rate=0.00002,
+                ),
+                InstrumentConfig(
+                    symbol="00700.HK",
+                    asset_type="STOCK",
+                    tick_size=0.01,
+                    lot_size=100,
+                    commission_rate=0.001,
+                    min_commission=10.0,
+                ),
+                InstrumentConfig(
+                    symbol="AAPL.US",
+                    asset_type="STOCK",
+                    tick_size=0.01,
+                    lot_size=1,
+                    commission_rate=0.005,
+                    min_commission=1.0,
+                ),
+            ],
+        },
     ),
 ]
+
+
+def _market_rules_for(config: Dict[str, Any]) -> MarketRulesConfig:
+    """按场景决定涨跌停拦截: 默认走 ``MarketRulesConfig()``(开启拦截)."""
+    if config.get("enforce_price_limit", True):
+        return MarketRulesConfig()
+    return MarketRulesConfig(enforce_price_limit=False)
 
 
 def _cost_kwargs(config: Dict[str, Any]) -> Dict[str, Any]:
@@ -401,9 +478,11 @@ def compare_results(baseline_dir: Path, current_dir: Path) -> List[str]:
 
 
 # 逐笔比对的订单列; 订单 UUID 每次随机, 按下单时刻等确定性字段排序后比对。
+# 含 ``symbol``: 多标的场景同一时刻会同时下单, 少了它排序不唯一, 会退回 UUID 顺序。
 ORDER_DETAIL_COLUMNS = [
     "created_at",
     "updated_at",
+    "symbol",
     "side",
     "order_type",
     "quantity",
@@ -414,7 +493,14 @@ ORDER_DETAIL_COLUMNS = [
     "status",
     "time_in_force",
 ]
-ORDER_SORT_COLUMNS = ["created_at", "side", "order_type", "quantity", "limit_price"]
+ORDER_SORT_COLUMNS = [
+    "created_at",
+    "symbol",
+    "side",
+    "order_type",
+    "quantity",
+    "limit_price",
+]
 
 
 def _order_details(orders_path: Path) -> List[Dict[str, Any]]:
@@ -535,6 +621,7 @@ def run_test(
     bc_config = BacktestConfig(
         strategy_config=StrategyConfig(initial_cash=initial_cash),
         instruments_config=instr_configs,
+        market_rules=_market_rules_for(config),
     )
 
     # 默认交易制度由资产类别/市场推导; 场景可显式覆盖 default_sellable_after_days.
@@ -600,6 +687,7 @@ def run_stream_consistency_test(
     bc_config = BacktestConfig(
         strategy_config=StrategyConfig(initial_cash=initial_cash),
         instruments_config=instr_configs,
+        market_rules=_market_rules_for(config),
     )
     run_kwargs: Dict[str, Any] = {
         "data": df,
@@ -694,6 +782,7 @@ def run_simulated_tick_invariance_test(
             initial_cash=config.get("initial_cash", 100000.0)
         ),
         instruments_config=config.get("instruments_config", []),
+        market_rules=_market_rules_for(config),
     )
     delivered = {"ticks": 0}
 

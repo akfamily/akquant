@@ -6,10 +6,11 @@ import pytest
 from akquant import (
     BacktestConfig,
     Bar,
-    ChinaFuturesConfig,
-    ChinaFuturesInstrumentTemplateConfig,
+    CNFuturesRules,
     CurrentClose,
+    FuturesInstrumentTemplate,
     InstrumentConfig,
+    MarketRulesConfig,
     Strategy,
     StrategyConfig,
     run_backtest,
@@ -750,17 +751,21 @@ def test_futures_margin_account_snapshot_uses_margin_accounting() -> None:
                     allow_force_liquidation=True,
                 ),
             ),
-            china_futures=ChinaFuturesConfig(
-                instrument_templates_by_symbol_prefix=[
-                    ChinaFuturesInstrumentTemplateConfig(
-                        symbol_prefix="RB",
-                        multiplier=10.0,
-                        margin_ratio=0.1,
-                        commission_rate=0.0,
-                        tick_size=1.0,
-                        lot_size=1.0,
-                    )
-                ],
+            market_rules=MarketRulesConfig(
+                rule_tables=(
+                    CNFuturesRules(
+                        instrument_templates_by_symbol_prefix=(
+                            FuturesInstrumentTemplate(
+                                symbol_prefix="RB",
+                                multiplier=10.0,
+                                margin_ratio=0.1,
+                                commission_rate=0.0,
+                                tick_size=1.0,
+                                lot_size=1.0,
+                            ),
+                        ),
+                    ),
+                ),
             ),
         ),
     )
@@ -848,17 +853,21 @@ def test_futures_short_overnight_avoids_spurious_liquidation() -> None:
                     liquidation_priority="long_first",
                 ),
             ),
-            china_futures=ChinaFuturesConfig(
-                instrument_templates_by_symbol_prefix=[
-                    ChinaFuturesInstrumentTemplateConfig(
-                        symbol_prefix="RB",
-                        multiplier=10.0,
-                        margin_ratio=0.1,
-                        commission_rate=0.0,
-                        tick_size=1.0,
-                        lot_size=1.0,
-                    )
-                ],
+            market_rules=MarketRulesConfig(
+                rule_tables=(
+                    CNFuturesRules(
+                        instrument_templates_by_symbol_prefix=(
+                            FuturesInstrumentTemplate(
+                                symbol_prefix="RB",
+                                multiplier=10.0,
+                                margin_ratio=0.1,
+                                commission_rate=0.0,
+                                tick_size=1.0,
+                                lot_size=1.0,
+                            ),
+                        ),
+                    ),
+                ),
             ),
         ),
     )
@@ -959,17 +968,21 @@ def test_futures_force_liquidation_emits_callbacks_and_realizes_pnl_only() -> No
                     liquidation_priority="long_first",
                 ),
             ),
-            china_futures=ChinaFuturesConfig(
-                instrument_templates_by_symbol_prefix=[
-                    ChinaFuturesInstrumentTemplateConfig(
-                        symbol_prefix="RB",
-                        multiplier=10.0,
-                        margin_ratio=0.1,
-                        commission_rate=0.0,
-                        tick_size=1.0,
-                        lot_size=1.0,
-                    )
-                ],
+            market_rules=MarketRulesConfig(
+                rule_tables=(
+                    CNFuturesRules(
+                        instrument_templates_by_symbol_prefix=(
+                            FuturesInstrumentTemplate(
+                                symbol_prefix="RB",
+                                multiplier=10.0,
+                                margin_ratio=0.1,
+                                commission_rate=0.0,
+                                tick_size=1.0,
+                                lot_size=1.0,
+                            ),
+                        ),
+                    ),
+                ),
             ),
         ),
     )
@@ -1070,17 +1083,21 @@ def test_futures_margin_portfolio_update_can_read_account_metrics() -> None:
                     allow_force_liquidation=True,
                 ),
             ),
-            china_futures=ChinaFuturesConfig(
-                instrument_templates_by_symbol_prefix=[
-                    ChinaFuturesInstrumentTemplateConfig(
-                        symbol_prefix="RB",
-                        multiplier=10.0,
-                        margin_ratio=0.1,
-                        commission_rate=0.0,
-                        tick_size=1.0,
-                        lot_size=1.0,
-                    )
-                ],
+            market_rules=MarketRulesConfig(
+                rule_tables=(
+                    CNFuturesRules(
+                        instrument_templates_by_symbol_prefix=(
+                            FuturesInstrumentTemplate(
+                                symbol_prefix="RB",
+                                multiplier=10.0,
+                                margin_ratio=0.1,
+                                commission_rate=0.0,
+                                tick_size=1.0,
+                                lot_size=1.0,
+                            ),
+                        ),
+                    ),
+                ),
             ),
         ),
     )

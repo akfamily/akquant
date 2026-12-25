@@ -260,7 +260,7 @@ def test_run_from_checkpoint_rewrites_and_validates(tmp_path: Path) -> None:
         show_progress=False,
     )
     ckpt = tmp_path / "c.pkl"
-    save_checkpoint(first.engine, first.strategy, str(ckpt))  # type: ignore[arg-type]
+    save_checkpoint(first.engine, first.strategy, str(ckpt), config=first)  # type: ignore[arg-type]
 
     with pytest.raises(ValueError, match="未知时段模板"):
         run_from_checkpoint(
@@ -910,7 +910,7 @@ def test_resume_after_weekend_settles_each_day_once(tmp_path: Any) -> None:
     )
     ckpt = tmp_path / "c.pkl"
     assert part1.engine is not None
-    save_checkpoint(part1.engine, part1.strategy, str(ckpt))
+    save_checkpoint(part1.engine, part1.strategy, str(ckpt), config=part1)
     part2 = run_from_checkpoint(
         checkpoint_path=str(ckpt),
         data=_intraday_frame(
@@ -979,7 +979,7 @@ def test_resume_same_day_does_not_reopen_or_resettle(tmp_path: Any) -> None:
     assert part1.positions["600000.SH"].iloc[-1] == 100.0
 
     ckpt = tmp_path / "c.pkl"
-    save_checkpoint(part1.engine, part1.strategy, str(ckpt))
+    save_checkpoint(part1.engine, part1.strategy, str(ckpt), config=part1)
     part2 = run_from_checkpoint(
         checkpoint_path=str(ckpt),
         data=_intraday_frame(
@@ -1036,7 +1036,7 @@ def _frozen_position_checkpoint(tmp_path: Any) -> Path:
     assert portfolio.positions.get("600000.SH") == 100.0
     assert portfolio.available_positions.get("600000.SH", 0.0) == 0.0
     ckpt = tmp_path / "c.pkl"
-    save_checkpoint(part1.engine, part1.strategy, str(ckpt))
+    save_checkpoint(part1.engine, part1.strategy, str(ckpt), config=part1)
     return Path(ckpt)
 
 
@@ -2010,7 +2010,7 @@ def _save_part1(tmp_path: Path, bars: List[Bar], symbol: str, **kwargs: Any) -> 
     )
     assert part1.engine is not None
     ckpt = tmp_path / "c.pkl"
-    save_checkpoint(part1.engine, part1.strategy, str(ckpt))
+    save_checkpoint(part1.engine, part1.strategy, str(ckpt), config=part1)
     return str(ckpt)
 
 
@@ -2254,9 +2254,7 @@ def _margin_ny_kwargs() -> Dict[str, Any]:
     )
 
 
-def _save_margin_ny_checkpoint(
-    tmp_path: Any, *, with_config: bool = True
-) -> Tuple[Any, str]:
+def _save_margin_ny_checkpoint(tmp_path: Any) -> Tuple[Any, str]:
     """跑前三天并存档；返回（连续跑五天的结果，存档路径）."""
     kw = _margin_ny_kwargs()
     full = run_backtest(
@@ -2267,9 +2265,7 @@ def _save_margin_ny_checkpoint(
     )
     ckpt = str(tmp_path / "c.pkl")
     assert part1.engine is not None
-    save_checkpoint(
-        part1.engine, part1.strategy, ckpt, config=part1 if with_config else None
-    )
+    save_checkpoint(part1.engine, part1.strategy, ckpt, config=part1)
     return full, ckpt
 
 
@@ -2340,23 +2336,15 @@ def test_chained_resume_keeps_risk_config_and_timezone(tmp_path: Any) -> None:
     assert part3.engine.current_trading_day == dt.date(2024, 1, 9)
 
 
-def test_resume_old_archive_without_config_keeps_old_behavior(
-    tmp_path: Any, caplog: pytest.LogCaptureFixture
-) -> None:
-    """存档未传 config=：续跑不报错、不告警，退回默认时区与默认（现金）风控."""
-    _, ckpt = _save_margin_ny_checkpoint(tmp_path, with_config=False)
-    with caplog.at_level("WARNING", logger="akquant"):
-        part2 = run_from_checkpoint(
-            checkpoint_path=ckpt,
-            data=_ny_frame(_NY_DAYS[3:]),
-            symbols="AAPL",
-            show_progress=False,
-        )
-    assert _resume_warnings(caplog) == []
-    assert part2.engine is not None
-    assert part2.engine.risk_manager.config.account_mode == "cash"
-    assert part2.strategy is not None
-    assert part2.strategy.timezone == "Asia/Shanghai"
+def test_save_checkpoint_without_config_is_rejected(tmp_path: Any) -> None:
+    """存档未传 config=：schema v2 必须保存 InstrumentSpec 与规则配置."""
+    kw = _margin_ny_kwargs()
+    part1 = run_backtest(
+        data=_ny_frame(_NY_DAYS[:3]), strategy=_BorrowOnce, initial_cash=10000.0, **kw
+    )
+    assert part1.engine is not None
+    with pytest.raises(ValueError, match="config=result"):
+        save_checkpoint(part1.engine, part1.strategy, str(tmp_path / "c.pkl"))
 
 
 def test_resume_explicit_differing_risk_and_timezone_warn_once_each(
@@ -3019,7 +3007,7 @@ def test_resumed_run_without_calendar_does_not_warn(
         show_progress=False,
     )
     ckpt = tmp_path / "c.pkl"
-    save_checkpoint(first.engine, first.strategy, str(ckpt))  # type: ignore[arg-type]
+    save_checkpoint(first.engine, first.strategy, str(ckpt), config=first)  # type: ignore[arg-type]
     caplog.clear()
     with caplog.at_level(logging.WARNING):
         run_from_checkpoint(

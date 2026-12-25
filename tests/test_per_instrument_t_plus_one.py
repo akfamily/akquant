@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pickle
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -132,10 +133,10 @@ def test_mixed_instruments_override_default_rule(default_days: int) -> None:
     assert "T+1" in reject_reason
 
     rules = result.resolved_config["instrument_rules"]["instruments"]
-    assert rules["AAA"]["sellable_after_days"] == 1
-    assert rules["AAA"]["source"] == "instrument_config"
-    assert rules["BBB"]["sellable_after_days"] == 0
-    assert rules["BBB"]["source"] == "instrument_config"
+    assert rules["AAA"]["trading"]["sellable_after_days"] == 1
+    assert rules["AAA"]["sources"]["sellable_after_days"] == "instrument_config"
+    assert rules["BBB"]["trading"]["sellable_after_days"] == 0
+    assert rules["BBB"]["sources"]["sellable_after_days"] == "instrument_config"
 
 
 def test_snapshot_exposes_resolved_sellable_after_days() -> None:
@@ -168,11 +169,11 @@ def test_asset_class_default_overridden_per_instrument() -> None:
     resolved_config = result.resolved_config
     assert resolved_config is not None
     rules = resolved_config["instrument_rules"]["instruments"]
-    assert rules["AAA"]["sellable_after_days"] == 1
-    assert rules["AAA"]["market"] == "CN"
-    assert rules["AAA"]["market_source"] == "timezone_fallback"
-    assert rules["AAA"]["source"] == "timezone_fallback"
-    assert rules["BBB"]["source"] == "instrument_config"
+    assert rules["AAA"]["trading"]["sellable_after_days"] == 1
+    assert rules["AAA"]["identity"]["market"] == "CN"
+    assert rules["AAA"]["sources"]["market"] == "timezone_fallback"
+    assert rules["AAA"]["sources"]["sellable_after_days"] == "timezone_fallback"
+    assert rules["BBB"]["sources"]["sellable_after_days"] == "instrument_config"
 
 
 def test_explicit_default_rule_overrides_asset_class_default() -> None:
@@ -200,7 +201,10 @@ def test_explicit_default_rule_overrides_asset_class_default() -> None:
     rules = resolved_config["instrument_rules"]
     assert rules["default_sellable_after_days"] == 0
     assert rules["default_source"] == "explicit_default"
-    assert rules["instruments"]["AAA"]["source"] == "explicit_default"
+    assert (
+        rules["instruments"]["AAA"]["sources"]["sellable_after_days"]
+        == "explicit_default"
+    )
 
 
 def test_asset_class_defaults_by_market_and_asset_type() -> None:
@@ -340,8 +344,8 @@ def test_checkpoint_persists_resolved_per_instrument_rules(tmp_path: Path) -> No
     resolved_config = part2.resolved_config
     assert resolved_config is not None
     rules = resolved_config["instrument_rules"]["instruments"]
-    assert rules["AAA"]["sellable_after_days"] == 1
-    assert rules["BBB"]["sellable_after_days"] == 0
+    assert rules["AAA"]["trading"]["sellable_after_days"] == 1
+    assert rules["BBB"]["trading"]["sellable_after_days"] == 0
     strategy = part2.strategy
     assert strategy is not None
     assert strategy.get_instrument("AAA").sellable_after_days == 1
@@ -440,10 +444,10 @@ def test_resolved_rule_records_market_and_source() -> None:
     )
     assert result.resolved_config is not None
     rules = result.resolved_config["instrument_rules"]["instruments"]
-    assert rules["AAPL"]["market"] == "US"
-    assert rules["AAPL"]["market_source"] == "explicit_market"
-    assert rules["AAPL"]["sellable_after_days"] == 0
-    assert rules["AAPL"]["source"] == "market_default"
+    assert rules["AAPL"]["identity"]["market"] == "US"
+    assert rules["AAPL"]["sources"]["market"] == "explicit_market"
+    assert rules["AAPL"]["trading"]["sellable_after_days"] == 0
+    assert rules["AAPL"]["sources"]["sellable_after_days"] == "market_default"
 
 
 def test_symbol_suffix_infers_market() -> None:
@@ -459,12 +463,12 @@ def test_symbol_suffix_infers_market() -> None:
     assert result.resolved_config is not None
     rules = result.resolved_config["instrument_rules"]["instruments"]
     for sym in ("600000.SH", "000001.SZ", "830001.BJ"):
-        assert rules[sym]["market"] == "CN"
-        assert rules[sym]["market_source"] == "symbol_suffix"
-        assert rules[sym]["sellable_after_days"] == 1
-    assert rules["00700.HK"]["market"] == "HK"
-    assert rules["00700.HK"]["market_source"] == "symbol_suffix"
-    assert rules["00700.HK"]["sellable_after_days"] == 0
+        assert rules[sym]["identity"]["market"] == "CN"
+        assert rules[sym]["sources"]["market"] == "symbol_suffix"
+        assert rules[sym]["trading"]["sellable_after_days"] == 1
+    assert rules["00700.HK"]["identity"]["market"] == "HK"
+    assert rules["00700.HK"]["sources"]["market"] == "symbol_suffix"
+    assert rules["00700.HK"]["trading"]["sellable_after_days"] == 0
 
 
 def test_prebuilt_instrument_unset_resolves_by_market() -> None:
@@ -483,8 +487,8 @@ def test_prebuilt_instrument_unset_resolves_by_market() -> None:
     )
     assert result_us.resolved_config is not None
     rules_us = result_us.resolved_config["instrument_rules"]["instruments"]
-    assert rules_us["AAPL"]["sellable_after_days"] == 0
-    assert rules_us["AAPL"]["source"] == "timezone_fallback"
+    assert rules_us["AAPL"]["trading"]["sellable_after_days"] == 0
+    assert rules_us["AAPL"]["sources"]["sellable_after_days"] == "timezone_fallback"
 
     result_cn = run_backtest(
         data={"600000.SH": _daily_frame("600000.SH", ["2025-01-02"])},
@@ -496,9 +500,9 @@ def test_prebuilt_instrument_unset_resolves_by_market() -> None:
     )
     assert result_cn.resolved_config is not None
     rules_cn = result_cn.resolved_config["instrument_rules"]["instruments"]
-    assert rules_cn["600000.SH"]["sellable_after_days"] == 1
-    assert rules_cn["600000.SH"]["market"] == "CN"
-    assert rules_cn["600000.SH"]["source"] == "market_default"
+    assert rules_cn["600000.SH"]["trading"]["sellable_after_days"] == 1
+    assert rules_cn["600000.SH"]["identity"]["market"] == "CN"
+    assert rules_cn["600000.SH"]["sources"]["sellable_after_days"] == "market_default"
 
 
 def test_prebuilt_instrument_explicit_value_preserved() -> None:
@@ -513,8 +517,8 @@ def test_prebuilt_instrument_explicit_value_preserved() -> None:
     )
     assert result.resolved_config is not None
     rules = result.resolved_config["instrument_rules"]["instruments"]
-    assert rules["600000.SH"]["sellable_after_days"] == 0
-    assert rules["600000.SH"]["source"] == "instrument_object"
+    assert rules["600000.SH"]["trading"]["sellable_after_days"] == 0
+    assert rules["600000.SH"]["sources"]["sellable_after_days"] == "instrument_object"
 
 
 def test_fund_presets_default_trading_rules() -> None:
@@ -527,10 +531,13 @@ def test_fund_presets_default_trading_rules() -> None:
         "MONEY_ETF": 0,
         "CONVERTIBLE_BOND": 0,
     }
+    from akquant.rules import resolve_instrument_config
+
     for preset, expected in cases.items():
         conf = InstrumentConfig(symbol="X", asset_type=preset)  # type: ignore[arg-type]
-        assert conf.asset_type == "FUND"
-        assert conf.sellable_after_days == expected
+        spec = resolve_instrument_config(conf)
+        assert spec.identity.asset_type == "FUND"
+        assert spec.trading.sellable_after_days == expected
 
 
 def test_direct_engine_unset_instrument_defaults_t0() -> None:
@@ -602,10 +609,10 @@ def test_checkpoint_resume_unconfigured_instrument_resolves_by_market(
     )
     assert part2.resolved_config is not None
     rule = part2.resolved_config["instrument_rules"]["instruments"]["000001.SZ"]
-    assert rule["market"] == "CN"
-    assert rule["market_source"] == "symbol_suffix"
-    assert rule["sellable_after_days"] == 1
-    assert rule["source"] == "market_default"
+    assert rule["identity"]["market"] == "CN"
+    assert rule["sources"]["market"] == "symbol_suffix"
+    assert rule["trading"]["sellable_after_days"] == 1
+    assert rule["sources"]["sellable_after_days"] == "market_default"
 
     part3 = run_from_checkpoint(
         checkpoint_path=str(ckpt),
@@ -621,10 +628,10 @@ def test_checkpoint_resume_unconfigured_instrument_resolves_by_market(
     )
     assert part3.resolved_config is not None
     us_rule = part3.resolved_config["instrument_rules"]["instruments"]["AAPL"]
-    assert us_rule["market"] == "US"
-    assert us_rule["market_source"] == "explicit_market"
-    assert us_rule["sellable_after_days"] == 0
-    assert us_rule["source"] == "market_default"
+    assert us_rule["identity"]["market"] == "US"
+    assert us_rule["sources"]["market"] == "explicit_market"
+    assert us_rule["trading"]["sellable_after_days"] == 0
+    assert us_rule["sources"]["sellable_after_days"] == "market_default"
 
 
 def test_checkpoint_resume_prebuilt_instrument_unset_resolves_by_market(
@@ -654,10 +661,10 @@ def test_checkpoint_resume_prebuilt_instrument_unset_resolves_by_market(
     )
     assert part2.resolved_config is not None
     rule = part2.resolved_config["instrument_rules"]["instruments"]["600000.SH"]
-    assert rule["market"] == "CN"
-    assert rule["market_source"] == "symbol_suffix"
-    assert rule["sellable_after_days"] == 1
-    assert rule["source"] == "market_default"
+    assert rule["identity"]["market"] == "CN"
+    assert rule["sources"]["market"] == "symbol_suffix"
+    assert rule["trading"]["sellable_after_days"] == 1
+    assert rule["sources"]["sellable_after_days"] == "market_default"
     strategy = part2.strategy
     assert strategy is not None
     assert strategy.get_instrument("600000.SH").sellable_after_days == 1
@@ -694,8 +701,8 @@ def test_checkpoint_resume_prebuilt_unset_reuses_persisted_rule(
     )
     assert part2.resolved_config is not None
     rule = part2.resolved_config["instrument_rules"]["instruments"]["600000.SH"]
-    assert rule["sellable_after_days"] == 0
-    assert rule["source"] == "instrument_config"
+    assert rule["trading"]["sellable_after_days"] == 0
+    assert rule["sources"]["sellable_after_days"] == "checkpoint"
 
     part3 = run_from_checkpoint(
         checkpoint_path=str(ckpt),
@@ -710,8 +717,8 @@ def test_checkpoint_resume_prebuilt_unset_reuses_persisted_rule(
     explicit_rule = part3.resolved_config["instrument_rules"]["instruments"][
         "600000.SH"
     ]
-    assert explicit_rule["sellable_after_days"] == 1
-    assert explicit_rule["source"] == "instrument_object"
+    assert explicit_rule["trading"]["sellable_after_days"] == 1
+    assert explicit_rule["sources"]["sellable_after_days"] == "instrument_object"
 
 
 def test_live_snapshots_unset_instrument_resolves_by_market() -> None:
@@ -759,12 +766,12 @@ def test_checkpoint_ignores_removed_t_plus_one_and_writes_new_config(
     )
     ckpt = tmp_path / "legacy_config.pkl"
     assert part1.engine is not None
-    save_checkpoint(
-        part1.engine,
-        part1.strategy,
-        str(ckpt),
-        config={"t_plus_one": True, "timezone": "America/New_York"},
-    )
+    save_checkpoint(part1.engine, part1.strategy, str(ckpt), config=part1)
+    with open(ckpt, "rb") as fh:
+        snapshot = pickle.load(fh)
+    snapshot["backtest_config"]["t_plus_one"] = True
+    with open(ckpt, "wb") as fh:
+        pickle.dump(snapshot, fh)
     part2 = run_from_checkpoint(
         checkpoint_path=str(ckpt),
         data={"AAPL": _daily_frame("AAPL", ["2025-01-03"])},
@@ -777,5 +784,7 @@ def test_checkpoint_ignores_removed_t_plus_one_and_writes_new_config(
     assert part2.resolved_config["default_sellable_after_days"] is None
     rules = part2.resolved_config["instrument_rules"]
     assert rules["default_source"] == "market_default"
-    assert rules["instruments"]["AAPL"]["sellable_after_days"] == 0
-    assert rules["instruments"]["AAPL"]["source"] == "timezone_fallback"
+    assert rules["instruments"]["AAPL"]["trading"]["sellable_after_days"] == 0
+    assert (
+        rules["instruments"]["AAPL"]["sources"]["sellable_after_days"] == "checkpoint"
+    )

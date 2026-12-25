@@ -1460,7 +1460,7 @@ result = akquant.run_backtest(
 )
 ```
 
-`broker_profile` 只负责费率与执行成本，不再包含 T+1；`default_sellable_after_days` 只决定默认规则，不改变市场模型：股票/基金/期货/期权默认走 ChinaMarket，Crypto/Forex 走 SimpleMarket；两种市场模型共用同一套可用持仓冻结/解冻结算。解析结果见 `result.resolved_config["instrument_rules"]`（含 `market` 与 `market_source`），策略里可读 `self.get_instrument(symbol).sellable_after_days`。市场归属优先取显式 `market`，其次代码后缀（`.SH`/`.SZ`/`.BJ` -> CN，`.HK` -> HK），最后才按时区兜底；基金子类可用 `STOCK_ETF` / `BOND_ETF` / `GOLD_ETF` / `CROSS_BORDER_ETF` / `MONEY_ETF` / `CONVERTIBLE_BOND` 预设。
+`broker_profile` 只负责费率与执行成本，不再包含 T+1；`default_sellable_after_days` 只决定默认规则，不改变市场模型：股票/基金/期货/期权默认走 ChinaMarket，Crypto/Forex 走 SimpleMarket；两种市场模型共用同一套可用持仓冻结/解冻结算。解析结果见 `result.resolved_config["instrument_rules"]`（按品种的完整规格审计结构，`identity` 含 `market`、`sources` 给出字段来源，详见 [Runtime Config 指南](../advanced/runtime_config.md)），策略里可读 `self.get_instrument(symbol).sellable_after_days`。市场归属优先取显式 `market`，其次代码后缀（`.SH`/`.SZ`/`.BJ` -> CN，`.HK` -> HK），最后才按时区兜底；基金子类可用 `STOCK_ETF` / `BOND_ETF` / `GOLD_ETF` / `CROSS_BORDER_ETF` / `MONEY_ETF` / `CONVERTIBLE_BOND` 预设。
 
 #### 对策略逻辑的影响
 启用 T+1 后，你需要区分**总持仓**和**可用持仓**：

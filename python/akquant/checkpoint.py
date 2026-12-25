@@ -9,6 +9,22 @@ from .log import get_logger
 
 logger = get_logger("checkpoint")
 
+#: 当前 checkpoint 快照 schema 版本 (v3：引擎状态带 AKQS 版本头，Instrument 改为
+#: core + kind 布局)。旧版本存档不再支持静默推断。
+CHECKPOINT_SCHEMA_VERSION = 3
+
+
+def _ensure_supported_schema(schema_version: Any) -> None:
+    """校验存档 schema 版本; 不兼容时给出重新生成存档的提示."""
+    if schema_version != CHECKPOINT_SCHEMA_VERSION:
+        raise ValueError(
+            "Checkpoint schema 版本不兼容："
+            f"存档为 {schema_version!r}，当前需要 {CHECKPOINT_SCHEMA_VERSION}。"
+            "旧存档不再支持静默推断，请用旧版本 AKQuant 读取，"
+            "或重新运行回测生成 checkpoint"
+        )
+
+
 try:
     _VERSION = metadata.version("akquant")
 except metadata.PackageNotFoundError:
@@ -62,12 +78,12 @@ def save_checkpoint(
     :param engine: akquant.Engine 实例
     :param strategy: 策略实例
     :param filepath: 保存路径 (包含文件名)
-    :param config: 可选。已解析运行时配置来源，用于热启动自动继承滑点/费率/
-        fill_policy 等 (issue #282)。可传 BacktestResult (自动读取
-        result.resolved_config) 或直接传配置 dict。为 None 时快照不含配置，
-        热启动降级到逐项推导 (向后兼容)。续跑要继承风控配置 (RiskConfig) 与
-        时区，须传 ``config=result``：引擎状态本身不含这两项，不传时续跑落回
-        默认的现金账户与 Asia/Shanghai。
+    :param config: 必传。已解析运行时配置来源，用于保存 `InstrumentSpec`、
+        `MarketRulesConfig` 与 broker_profile 等，续跑时据此继承规则 (issue #282)。
+        可传 BacktestResult (自动读取 ``result.resolved_config``) 或含
+        ``instrument_rules.instruments`` 的配置 dict；为 None 或缺少品种规格时抛
+        ``ValueError``。续跑要继承风控配置 (RiskConfig) 与时区，须传
+        ``config=result``：引擎状态本身不含这两项。
     """
     # 1. Get binary state from Rust Engine
     # Note: engine.get_state_bytes returns bytes directly in Python
@@ -112,8 +128,25 @@ def save_checkpoint(
         slot_ids.insert(0, default_strategy_id)
 
     backtest_config = _extract_resolved_config(config)
+    instrument_specs: dict[str, Any] = {}
+    market_rules_payload: Any = None
+    broker_profile_payload: Any = None
+    if isinstance(backtest_config, dict):
+        rules_payload = backtest_config.get("instrument_rules")
+        if isinstance(rules_payload, dict) and isinstance(
+            rules_payload.get("instruments"), dict
+        ):
+            instrument_specs = dict(rules_payload["instruments"])
+        market_rules_payload = backtest_config.get("market_rules")
+        broker_profile_payload = backtest_config.get("broker_profile")
+    if not instrument_specs:
+        raise ValueError(
+            "save_checkpoint 需要传入 config=result（或含 instrument_rules 的 "
+            "resolved_config 字典）以保存 InstrumentSpec 与 MarketRulesConfig"
+        )
 
     snapshot = {
+        "schema_version": CHECKPOINT_SCHEMA_VERSION,
         "engine_state": engine_bytes,
         "strategy": strategy,
         "strategy_topology": {
@@ -139,6 +172,9 @@ def save_checkpoint(
             "volume_limit_explicit": True,
         },
         "backtest_config": backtest_config,
+        "instrument_specs": instrument_specs,
+        "market_rules": market_rules_payload,
+        "broker_profile": broker_profile_payload,
         "version": _VERSION,
     }
 
@@ -178,6 +214,9 @@ def load_checkpoint(
 
     with open(filepath, "rb") as f:
         snapshot = pickle.load(f)
+
+    schema_version = snapshot.get("schema_version")
+    _ensure_supported_schema(schema_version)
 
     # 1. Restore Strategy
     strategy = snapshot["strategy"]
@@ -267,6 +306,7 @@ def load_checkpoint(
         if normalized_slot_ids:
             setattr(strategy, "_strategy_slot_ids", normalized_slot_ids)
     setattr(strategy, "_warm_start_snapshot_features", dict(snapshot_features))
+    setattr(strategy, "_warm_start_checkpoint_schema", schema_version)
     # 携带检查点持久化的运行时配置，供 run_from_checkpoint 自动继承 (issue #282)
     restored_config = snapshot.get("backtest_config")
     setattr(

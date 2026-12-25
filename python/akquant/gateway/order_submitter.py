@@ -617,7 +617,7 @@ class BrokerOrderSubmitter:
 
     def _trade_state_reject_reason(self, symbol: str) -> str | None:
         """按当日交易状态(停牌等)预检, 可交易或无规则时返回 None."""
-        resolver = getattr(self._strategy, "board_rules", None)
+        resolver = getattr(self._strategy, "market_rules_resolver", None)
         if resolver is None:
             return None
         try:

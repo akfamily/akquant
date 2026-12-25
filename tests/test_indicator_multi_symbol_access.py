@@ -397,7 +397,7 @@ def test_pinned_binding_survives_checkpoint(tmp_path: Path) -> None:
     """.of() 固定的标的随存档恢复."""
     result = _run(_Pinned())
     path = tmp_path / "pinned.pkl"
-    save_checkpoint(result.engine, result.strategy, str(path))  # type: ignore[arg-type]
+    save_checkpoint(result.engine, result.strategy, str(path), config=result)  # type: ignore[arg-type]
     _, restored = load_checkpoint(str(path))
     assert restored.mom_a[0] == pytest.approx(1.0)
     assert restored.dif_b[0] == pytest.approx(1.0)

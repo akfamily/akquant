@@ -1391,10 +1391,10 @@ def quantity_rule_reject_reason(
 def _trade_state_reject_reason(strategy: Any, symbol: str) -> Optional[str]:
     """下单前按当日交易状态检查(停牌等); 无规则、无约束或可交易时返回 ``None``.
 
-    规则对象经 ``strategy.board_rules`` 读取, 按当前行情时间解析,
+    规则对象经 ``strategy.market_rules_resolver`` 读取, 按当前行情时间解析,
     因此同一标的在不同交易日可得到不同结论.
     """
-    resolver = getattr(strategy, "board_rules", None)
+    resolver = getattr(strategy, "market_rules_resolver", None)
     if resolver is None:
         return None
     now = getattr(strategy, "now", None)

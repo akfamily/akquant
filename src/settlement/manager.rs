@@ -642,7 +642,7 @@ impl Default for SettlementManager {
 mod tests {
     use super::*;
     use crate::analysis::TradeTracker;
-    use crate::model::instrument::{InstrumentEnum, StockInstrument};
+    use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
     use crate::model::types::AssetType;
 
     /// Shared empty exemption set for settlement tests that carry no Day orders.
@@ -654,17 +654,23 @@ mod tests {
 
     fn stock_instrument(symbol: &str) -> Instrument {
         Instrument {
-            asset_type: AssetType::Stock,
-            market: None,
-            inner: InstrumentEnum::Stock(StockInstrument {
+            core: InstrumentCore {
                 symbol: symbol.to_string(),
+                asset_type: AssetType::Stock,
+                market: None,
+                board: None,
+                multiplier: Decimal::ONE,
+                margin_ratio: Decimal::ONE,
+                tick_size: Decimal::new(1, 2),
                 lot_size: Decimal::ONE,
                 min_quantity: None,
                 quantity_step: None,
-                tick_size: Decimal::new(1, 2),
-                expiry_date: None,
                 sellable_after_days: Some(1),
-            }),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Stock {
+                expiry_date: None,
+            },
         }
     }
 
@@ -967,28 +973,36 @@ mod tests {
 
     #[test]
     fn exercise_fee_charged_only_on_itm_long() {
-        use crate::model::instrument::{InstrumentEnum, OptionInstrument};
+        use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
         use crate::model::types::{AssetType, OptionType};
         use rust_decimal_macros::dec;
 
         let make = |symbol: &str, option_type: OptionType| Instrument {
-            asset_type: AssetType::Option,
-            market: None,
-            inner: InstrumentEnum::Option(OptionInstrument {
+            core: InstrumentCore {
                 symbol: symbol.to_string(),
+                asset_type: AssetType::Option,
+                market: None,
+                board: None,
                 multiplier: dec!(100),
                 margin_ratio: dec!(0.2),
                 tick_size: dec!(0.0001),
+                lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Option {
                 option_margin_model: crate::model::OptionMarginModel::ChinaSingleLeg,
-                option_type,
+                option_type: option_type,
                 strike_price: dec!(100),
-                expiry_date: 20240101,
+                expiry_date: Some(20240101),
                 underlying_symbol: "UL".to_string(),
                 settlement_type: None,
                 settlement_price: None,
                 implied_volatility: None,
                 reference_volatility: None,
-            }),
+            },
         };
         let mut instruments = HashMap::new();
         instruments.insert("ITM_LONG".to_string(), make("ITM_LONG", OptionType::Call));
@@ -1034,24 +1048,32 @@ mod tests {
 
     #[test]
     fn margin_futures_expiry_books_realized_pnl_not_notional() {
-        use crate::model::instrument::{FuturesInstrument, InstrumentEnum};
+        use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
         use rust_decimal_macros::dec;
 
         let mut instruments = HashMap::new();
         instruments.insert(
             "F".to_string(),
             Instrument {
-                asset_type: AssetType::Futures,
-                market: None,
-                inner: InstrumentEnum::Futures(FuturesInstrument {
+                core: InstrumentCore {
                     symbol: "F".to_string(),
+                    asset_type: AssetType::Futures,
+                    market: None,
+                    board: None,
                     multiplier: dec!(10),
                     margin_ratio: dec!(0.1),
                     tick_size: dec!(1),
+                    lot_size: Decimal::ONE,
+                    min_quantity: None,
+                    quantity_step: None,
+                    sellable_after_days: Some(0),
+                    validation: ValidationFlags::default(),
+                },
+                kind: InstrumentKind::Futures {
                     expiry_date: Some(20260130),
                     settlement_type: None,
                     settlement_price: None,
-                }),
+                },
             },
         );
         let mut tracker = TradeTracker::new();
@@ -1107,17 +1129,23 @@ mod tests {
         instruments.insert(
             "STK".to_string(),
             Instrument {
-                asset_type: AssetType::Stock,
-                market: None,
-                inner: InstrumentEnum::Stock(StockInstrument {
+                core: InstrumentCore {
                     symbol: "STK".to_string(),
+                    asset_type: AssetType::Stock,
+                    market: None,
+                    board: None,
+                    multiplier: Decimal::ONE,
+                    margin_ratio: Decimal::ONE,
+                    tick_size: dec!(0.01),
                     lot_size: Decimal::ONE,
                     min_quantity: None,
                     quantity_step: None,
-                    tick_size: dec!(0.01),
-                    expiry_date: Some(20231201),
                     sellable_after_days: Some(1),
-                }),
+                    validation: ValidationFlags::default(),
+                },
+                kind: InstrumentKind::Stock {
+                    expiry_date: Some(20231201),
+                },
             },
         );
         let mut positions = HashMap::new();

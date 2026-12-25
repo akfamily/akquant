@@ -18,7 +18,7 @@ impl RiskRule for FuturesMarginRule {
     fn check(&self, order: &Order, ctx: &RiskCheckContext) -> Result<(), AkQuantError> {
         if !ctx.config.check_cash
             || !ctx.config.is_margin_account()
-            || ctx.instrument.asset_type != AssetType::Futures
+            || ctx.instrument.asset_type() != AssetType::Futures
         {
             return Ok(());
         }
@@ -142,7 +142,7 @@ fn apply_order_to_portfolio(
 mod tests {
     use super::*;
     use crate::analysis::TradeTracker;
-    use crate::model::instrument::{FuturesInstrument, InstrumentEnum};
+    use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
     use crate::model::{Instrument, OrderType, TimeInForce};
     use crate::risk::RiskConfig;
     use rust_decimal::prelude::FromStr;
@@ -150,17 +150,25 @@ mod tests {
 
     fn make_futures_instrument(symbol: &str) -> Instrument {
         Instrument {
-            asset_type: AssetType::Futures,
-            market: None,
-            inner: InstrumentEnum::Futures(FuturesInstrument {
+            core: InstrumentCore {
                 symbol: symbol.to_string(),
+                asset_type: AssetType::Futures,
+                market: None,
+                board: None,
                 multiplier: Decimal::from(10),
                 margin_ratio: Decimal::from_str("0.1").expect("decimal"),
                 tick_size: Decimal::from_str("0.2").expect("decimal"),
+                lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Futures {
                 expiry_date: None,
                 settlement_type: None,
                 settlement_price: None,
-            }),
+            },
         }
     }
 

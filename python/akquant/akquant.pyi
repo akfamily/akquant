@@ -1299,40 +1299,6 @@ class Engine:
         """
         ...
 
-    def set_futures_validation_options(
-        self, enforce_tick_size: bool, enforce_lot_size: bool
-    ) -> None:
-        r"""
-        设置期货撮合前校验开关.
-
-        :param enforce_tick_size: 是否启用最小变动价位校验
-        :param enforce_lot_size: 是否启用手数整数倍校验
-        """
-        ...
-
-    def set_futures_validation_options_by_prefix(
-        self,
-        symbol_prefix: str,
-        enforce_tick_size: typing.Optional[bool],
-        enforce_lot_size: typing.Optional[bool],
-    ) -> None:
-        r"""
-        设置期货品种前缀校验开关.
-
-        :param symbol_prefix: 品种前缀 (如 RB, IF)
-        :param enforce_tick_size: 覆盖最小变动价位校验, None 表示沿用默认
-        :param enforce_lot_size: 覆盖手数整数倍校验, None 表示沿用默认
-        """
-        ...
-
-    def set_stock_validation_options(self, enforce_tick_size: bool) -> None:
-        r"""
-        设置股票/基金撮合前校验开关.
-
-        :param enforce_tick_size: 是否启用最小变动价位校验
-        """
-        ...
-
     def set_stock_stamp_tax_schedule(
         self,
         schedule: typing.Sequence[typing.Tuple[datetime.date, float]],
@@ -1614,6 +1580,10 @@ class Instrument:
     :ivar multiplier: 合约乘数
     :ivar margin_ratio: 保证金比率
     :ivar tick_size: 最小变动价位
+    :ivar board: 板块
+    :ivar enforce_tick_size: 是否执行最小变动价位校验
+    :ivar enforce_lot_size: 是否执行最小交易单位校验
+    :ivar enforce_price_limit: 是否执行涨跌停校验
     """
 
     asset_type: akquant.AssetType
@@ -1630,6 +1600,10 @@ class Instrument:
     sellable_after_days: typing.Optional[int]
     sellable_after_days_explicit: bool
     market: typing.Optional[str]
+    board: typing.Optional[str]
+    enforce_tick_size: bool
+    enforce_lot_size: bool
+    enforce_price_limit: bool
     underlying_symbol: typing.Optional[str]
     option_type: typing.Optional[OptionType]
     strike_price: typing.Optional[float]
@@ -1655,8 +1629,19 @@ class Instrument:
         min_quantity: typing.Optional[float] = ...,
         quantity_step: typing.Optional[float] = ...,
         market: typing.Optional[str] = ...,
+        board: typing.Optional[str] = ...,
+        enforce_tick_size: typing.Optional[bool] = ...,
+        enforce_lot_size: typing.Optional[bool] = ...,
+        enforce_price_limit: typing.Optional[bool] = ...,
     ) -> "Instrument": ...
     def with_sellable_after_days(self, sellable_after_days: int) -> "Instrument": ...
+    def with_validation_flags(
+        self,
+        tick_size: bool,
+        lot_size: bool,
+        price_limit: bool,
+        board: typing.Optional[str],
+    ) -> "Instrument": ...
 
 class LiveTradeStats:
     r"""

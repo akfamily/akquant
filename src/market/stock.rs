@@ -111,19 +111,25 @@ mod tests {
     use crate::model::{AssetType, Instrument};
 
     fn create_stock_instrument(symbol: &str) -> Instrument {
-        use crate::model::instrument::{InstrumentEnum, StockInstrument};
+        use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
         Instrument {
-            asset_type: AssetType::Stock,
-            market: None,
-            inner: InstrumentEnum::Stock(StockInstrument {
+            core: InstrumentCore {
                 symbol: symbol.to_string(),
+                asset_type: AssetType::Stock,
+                market: None,
+                board: None,
+                multiplier: Decimal::ONE,
+                margin_ratio: Decimal::ONE,
+                tick_size: Decimal::from_str("0.01").unwrap(),
                 lot_size: Decimal::from(100),
                 min_quantity: None,
                 quantity_step: None,
-                tick_size: Decimal::from_str("0.01").unwrap(),
-                expiry_date: None,
                 sellable_after_days: Some(1),
-            }),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Stock {
+                expiry_date: None,
+            },
         }
     }
 

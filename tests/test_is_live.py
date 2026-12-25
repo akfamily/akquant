@@ -197,7 +197,7 @@ def test_run_from_checkpoint_sees_false(tmp_path: Any) -> None:
     """run_from_checkpoint 续跑的回调里是 False."""
     first = _backtest(_Resume, data=_frame(2))
     path = tmp_path / "run.ckpt"
-    aq.save_checkpoint(first.engine, first.strategy, str(path))
+    aq.save_checkpoint(first.engine, first.strategy, str(path), config=first)
     _RESUME_LOG.clear()
     aq.run_from_checkpoint(
         str(path), data=_frame(4).iloc[2:], symbols=SYM, show_progress=False

@@ -41,38 +41,12 @@ def test_engine_has_no_set_market_sessions() -> None:
 
 
 @pytest.mark.parametrize(
-    "kwargs",
-    [
-        {"enforce_sessions": False},
-        {"session_profile": "CN_FUTURES_NIGHT_23"},
-        {"sessions": []},
-    ],
+    "name", ["ChinaFuturesConfig", "ChinaOptionsConfig", "ChinaStockConfig"]
 )
-def test_removed_futures_session_fields_give_migration_error(kwargs: dict) -> None:
-    """已删除的期货时段字段给出中文迁移报错而非默认的 unexpected keyword."""
-    with pytest.raises(TypeError, match="sessions="):
-        aq.ChinaFuturesConfig(**kwargs)
-
-
-def test_session_profile_error_suggests_template() -> None:
-    """session_profile 的报错带上传入的模板名."""
-    with pytest.raises(TypeError, match="CN_FUTURES_NIGHT_23"):
-        aq.ChinaFuturesConfig(
-            session_profile="CN_FUTURES_NIGHT_23"  # type: ignore[call-arg]
-        )
-
-
-def test_removed_options_sessions_field() -> None:
-    """期权 sessions 字段已删除."""
-    with pytest.raises(TypeError, match="sessions="):
-        aq.ChinaOptionsConfig(sessions=[])  # type: ignore[call-arg]
-
-
-def test_futures_config_other_fields_still_work() -> None:
-    """保留字段（含位置参数）不受拦截影响."""
-    cfg = aq.ChinaFuturesConfig(False, enforce_lot_size=False)
-    assert cfg.use_china_futures_market is False
-    assert cfg.enforce_lot_size is False
+def test_removed_config_classes_raise_type_error(name: str) -> None:
+    """已删除的配置类给出中文迁移报错."""
+    with pytest.raises(TypeError, match="market_rules|CNFuturesRules|CNOptionsRules"):
+        getattr(aq, name)
 
 
 @pytest.mark.parametrize(

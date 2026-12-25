@@ -345,6 +345,135 @@ def gen_stock_stamp_tax_schedule_data() -> None:
     save_parquet_with_hash(pd.DataFrame(data), "stock_stamp_tax_schedule.parquet")
 
 
+def gen_cn_multi_board_price_limit_data() -> None:
+    """CN 多板块涨跌停: 主板/科创/创业/北交所按板块推导, 基金走显式行情列."""
+    days = ["2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05", "2024-01-08"]
+    stock_rows = {
+        "600000.SH": [
+            (10.00, 10.00, 10.00, 10.00),
+            (11.00, 11.00, 11.00, 11.00),
+            (10.50, 10.80, 10.30, 10.60),
+            (9.54, 9.54, 9.54, 9.54),
+            (9.80, 9.95, 9.60, 9.90),
+        ],
+        "688001.SH": [
+            (10.00, 10.00, 10.00, 10.00),
+            (12.00, 12.00, 12.00, 12.00),
+            (11.00, 11.50, 10.50, 11.20),
+            (8.96, 8.96, 8.96, 8.96),
+            (9.20, 9.40, 9.00, 9.30),
+        ],
+        "300750.SZ": [
+            (10.00, 10.00, 10.00, 10.00),
+            (12.00, 12.00, 12.00, 12.00),
+            (11.00, 11.50, 10.50, 11.20),
+            (8.96, 8.96, 8.96, 8.96),
+            (9.20, 9.40, 9.00, 9.30),
+        ],
+        "920001.BJ": [
+            (10.00, 10.00, 10.00, 10.00),
+            (13.00, 13.00, 13.00, 13.00),
+            (11.50, 12.00, 11.00, 11.60),
+            (8.12, 8.12, 8.12, 8.12),
+            (8.50, 8.70, 8.30, 8.60),
+        ],
+    }
+    fund_rows = [
+        (1.000, 1.000, 1.000, 1.000, 1.100, 0.900),
+        (1.100, 1.100, 1.100, 1.100, 1.210, 0.990),
+        (1.050, 1.080, 1.030, 1.060, 1.210, 0.990),
+        (0.954, 0.954, 0.954, 0.954, 1.166, 0.954),
+        (0.980, 0.995, 0.960, 0.990, 1.049, 0.859),
+    ]
+    data = []
+    for symbol, rows in stock_rows.items():
+        for day, (o, h, low, c) in zip(days, rows):
+            data.append(
+                {
+                    "timestamp": pd.Timestamp(day),
+                    "open": o,
+                    "high": h,
+                    "low": low,
+                    "close": c,
+                    "volume": 100_000,
+                    "symbol": symbol,
+                    "limit_up": float("nan"),
+                    "limit_down": float("nan"),
+                }
+            )
+    for day, (o, h, low, c, up, down) in zip(days, fund_rows):
+        data.append(
+            {
+                "timestamp": pd.Timestamp(day),
+                "open": o,
+                "high": h,
+                "low": low,
+                "close": c,
+                "volume": 100_000,
+                "symbol": "510300.SH",
+                "limit_up": up,
+                "limit_down": down,
+            }
+        )
+    df = pd.DataFrame(data).sort_values(["timestamp", "symbol"]).reset_index(drop=True)
+    save_parquet_with_hash(df, "cn_multi_board_price_limit.parquet")
+
+
+def gen_multi_market_multi_fee_data() -> None:
+    """多市场(CN/HK/US)多费率: 三标的各 2 个交易日 × 3 根日内 bar.
+
+    每标的每日 3 根 bar（10:00、14:00、14:30），买卖分属不同 bar，NextOpen 下
+    不会同批撮合，从而绕开同批 reduce-first（先卖后买）排序，能够区分 CN(T+1)
+    与 HK/US(T+0) 的当日可卖差异。每根 bar 的 high > low 以保证 simulate_ticks
+    能生成模拟 tick。
+    """
+    days = ["2024-01-02", "2024-01-03"]
+    times = ["10:00", "14:00", "14:30"]
+    rows = {
+        "600000.SH": [
+            (10.00, 10.20, 9.90, 10.10),
+            (10.10, 10.30, 10.00, 10.20),
+            (10.20, 10.40, 10.10, 10.30),
+            (10.30, 10.50, 10.20, 10.40),
+            (10.40, 10.60, 10.30, 10.50),
+            (10.50, 10.70, 10.40, 10.60),
+        ],
+        "00700.HK": [
+            (300.00, 302.00, 298.00, 301.00),
+            (301.00, 304.00, 300.00, 303.00),
+            (303.00, 306.00, 302.00, 305.00),
+            (305.00, 308.00, 304.00, 307.00),
+            (307.00, 310.00, 306.00, 309.00),
+            (309.00, 312.00, 308.00, 311.00),
+        ],
+        "AAPL.US": [
+            (150.00, 151.00, 149.00, 150.50),
+            (150.50, 152.00, 150.00, 151.50),
+            (151.50, 153.00, 151.00, 152.50),
+            (152.50, 154.00, 152.00, 153.50),
+            (153.50, 155.00, 153.00, 154.50),
+            (154.50, 156.00, 154.00, 155.50),
+        ],
+    }
+    stamps = [pd.Timestamp(f"{day} {clock}") for day in days for clock in times]
+    data = []
+    for symbol, bars in rows.items():
+        for ts, (o, h, low, c) in zip(stamps, bars):
+            data.append(
+                {
+                    "timestamp": ts,
+                    "open": o,
+                    "high": h,
+                    "low": low,
+                    "close": c,
+                    "volume": 100_000,
+                    "symbol": symbol,
+                }
+            )
+    df = pd.DataFrame(data).sort_values(["timestamp", "symbol"]).reset_index(drop=True)
+    save_parquet_with_hash(df, "multi_market_multi_fee.parquet")
+
+
 if __name__ == "__main__":
     gen_stock_data()
     gen_future_data()
@@ -354,3 +483,5 @@ if __name__ == "__main__":
     gen_futures_night_weekend_data()
     gen_stock_daily_close_stamp_data()
     gen_stock_stamp_tax_schedule_data()
+    gen_cn_multi_board_price_limit_data()
+    gen_multi_market_multi_fee_data()

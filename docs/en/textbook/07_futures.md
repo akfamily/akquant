@@ -14,12 +14,12 @@ This chapter is currently maintained in Chinese first.
 
 ## China futures config highlights
 
-`BacktestConfig.china_futures` supports prefix-level futures templates and validation:
+`CNFuturesRules` (passed via `market_rules=MarketRulesConfig(rule_tables=(CNFuturesRules(...),))` or `BacktestConfig.market_rules`) supports prefix-level futures templates and validation:
 
-- Prefix template fields: `multiplier`, `margin_ratio`, `tick_size`, `lot_size`
-- Prefix commission override: `commission_rate`
-- Prefix validation switches: `enforce_tick_size`, `enforce_lot_size`
-- Trading sessions are no longer configured here (`enforce_sessions` / `session_profile` / `sessions` were removed and raise a migration `TypeError`); use `run_backtest(sessions=...)`, e.g. `sessions={"rb": "CN_FUTURES_NIGHT_23"}`, or `sessions={"default": "ALWAYS_OPEN"}` for no session constraint
+- Prefix templates (`FuturesInstrumentTemplate`): `multiplier`, `margin_ratio`, `tick_size`, `lot_size`
+- Prefix commission override (`FuturesFeeRule`): `commission_rate`
+- Prefix validation switches (`FuturesValidationRule`): `enforce_tick_size`, `enforce_lot_size`
+- Trading sessions are not configured in the rule table; use `run_backtest(sessions=...)`, e.g. `sessions={"rb": "CN_FUTURES_NIGHT_23"}`, or `sessions={"default": "ALWAYS_OPEN"}` for no session constraint
   - Keys match by symbol prefix (longest prefix wins; exchange-qualified keys such as `shfe.au` work), `"default"` is the global default; keys must be non-empty and unique after trimming and lower-casing (`"RB"` together with `"rb"` is rejected)
   - Besides a template name, a value can be a custom schedule: a sequence of `(start, end, session[, anchor])`, e.g. `sessions={"xx": [("21:00", "02:30", "continuous"), ("09:00", "11:30", "continuous"), ("13:30", "15:00", "continuous")]}`. `start` / `end` must be strict two-digit `HH:MM` (`"9:30"` is rejected, write `"09:30"`); `session` is one of `continuous` / `opening_auction` / `auction_hold` / `closing_auction` / `break` / `post_close`; anything outside the segments is closed, so never write `closed`
   - Anchoring: without a 4th item, segments with `start >= "18:00"` are the previous trading day's night session and the rest belong to the trading day itself; override with `"prev"` / `"day"`. `"prev"` means the previous trading day, not the previous calendar day; use `ALWAYS_OPEN` for round-the-clock trading. `end <= start` means crossing midnight and is only allowed for night segments; segments must not overlap within one anchor, nor once night segments are laid onto the trading day
@@ -41,8 +41,8 @@ For complete examples and explanations, refer to the Chinese chapter section
 |---|---|---|---|
 | Contract fields (`multiplier`, `margin_ratio`, `tick_size`, `lot_size`) | Explicit `InstrumentConfig` fields | `instrument_templates_by_symbol_prefix` | `run_backtest` defaults |
 | Prefix commission | `fee_by_symbol_prefix` | Template `commission_rate` | `StrategyConfig.commission_rate` |
-| Prefix validation switches | `validation_by_symbol_prefix` | Template `enforce_tick_size` / `enforce_lot_size` | Global `ChinaFuturesConfig.enforce_*` |
-| Market selection | `use_china_futures_market=False` or mixed-asset fallback | `use_china_futures_market=True` with futures-only set | `use_simple_market` |
+| Prefix validation switches | `validation_by_symbol_prefix` | Template `enforce_tick_size` / `enforce_lot_size` | Global `CNFuturesRules.enforce_*` (bounded by `MarketRulesConfig.enforce_*`) |
+| Market selection | `CNFuturesRules.use_china_futures_market=False` or mixed-asset fallback | `CNFuturesRules.use_china_futures_market=True` with futures-only set | `use_simple_market` |
 
 Notes:
 

@@ -74,20 +74,25 @@ pub fn calculate_commission(
 mod tests {
     use super::*;
     use crate::model::AssetType;
-    use crate::model::instrument::{FundInstrument, InstrumentEnum};
+    use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
 
     fn fund_instrument() -> Instrument {
         Instrument {
-            asset_type: AssetType::Fund,
-            market: None,
-            inner: InstrumentEnum::Fund(FundInstrument {
+            core: InstrumentCore {
                 symbol: "510300".to_string(),
+                asset_type: AssetType::Fund,
+                market: None,
+                board: None,
+                multiplier: Decimal::ONE,
+                margin_ratio: Decimal::ONE,
+                tick_size: Decimal::from_str("0.001").unwrap(),
                 lot_size: Decimal::from(100),
                 min_quantity: None,
                 quantity_step: None,
-                tick_size: Decimal::from_str("0.001").unwrap(),
                 sellable_after_days: Some(1),
-            }),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Fund,
         }
     }
 
