@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.35] - 2026-12-25
+
 ### Added
 
 - **paper 模式接受 `broker_profile`**：`run_live` 的 paper 会话与回测共用同一套费率解析（显式参数 > 模板 > 默认零成本），模板的滑点、成交量限制与印花税时间表一并生效；`broker_live` 下仍不接受显式费率参数，传 `broker_profile` 不报错但忽略。
