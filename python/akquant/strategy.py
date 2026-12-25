@@ -47,6 +47,43 @@ from .indicator_recording import IndicatorRecorder
 from .params import ParamModel, ParamSpec, legacy_init_warning_message
 from .sizer import Sizer
 from .state_store import STATE_SESSION_ATTR
+from .strategy_cost_config import (
+    get_commission_policy as _get_commission_policy_impl,
+)
+from .strategy_cost_config import (
+    get_commission_rate as _get_commission_rate_impl,
+)
+from .strategy_cost_config import (
+    get_lot_size as _get_lot_size_impl,
+)
+from .strategy_cost_config import (
+    get_min_commission as _get_min_commission_impl,
+)
+from .strategy_cost_config import (
+    get_stamp_tax_rate as _get_stamp_tax_rate_impl,
+)
+from .strategy_cost_config import (
+    get_transfer_fee_rate as _get_transfer_fee_rate_impl,
+)
+from .strategy_cost_config import inject_cost_config as _inject_cost_config_impl
+from .strategy_cost_config import (
+    set_commission_policy as _set_commission_policy_impl,
+)
+from .strategy_cost_config import (
+    set_commission_rate as _set_commission_rate_impl,
+)
+from .strategy_cost_config import (
+    set_lot_size as _set_lot_size_impl,
+)
+from .strategy_cost_config import (
+    set_min_commission as _set_min_commission_impl,
+)
+from .strategy_cost_config import (
+    set_stamp_tax_rate as _set_stamp_tax_rate_impl,
+)
+from .strategy_cost_config import (
+    set_transfer_fee_rate as _set_transfer_fee_rate_impl,
+)
 from .strategy_events import (
     _close_forming_drawings,
 )
@@ -3028,19 +3065,15 @@ class Strategy:
         lot_size: Any = None,
     ) -> None:
         """框架内部写入成本/手数配置(绕过费率只读 setter)。None 表示不覆盖既有值."""
-        cfg = self._cost_config
-        if commission_policy is not None:
-            cfg["commission_policy"] = dict(commission_policy)
-        if min_commission is not None:
-            cfg["min_commission"] = float(min_commission)
-        if stamp_tax_rate is not None:
-            cfg["stamp_tax_rate"] = float(stamp_tax_rate)
-        if stamp_tax_schedule is not None:
-            cfg["stamp_tax_schedule"] = list(stamp_tax_schedule)
-        if transfer_fee_rate is not None:
-            cfg["transfer_fee_rate"] = float(transfer_fee_rate)
-        if lot_size is not None:
-            cfg["lot_size"] = lot_size
+        _inject_cost_config_impl(
+            self,
+            commission_policy=commission_policy,
+            min_commission=min_commission,
+            stamp_tax_rate=stamp_tax_rate,
+            stamp_tax_schedule=stamp_tax_schedule,
+            transfer_fee_rate=transfer_fee_rate,
+            lot_size=lot_size,
+        )
 
     @property
     def commission_policy(self) -> Dict[str, Any]:
@@ -3048,15 +3081,11 @@ class Strategy:
 
         经 run_backtest/BacktestConfig 配置。
         """
-        return cast(Dict[str, Any], self._cost_config["commission_policy"])
+        return _get_commission_policy_impl(self)
 
     @commission_policy.setter
     def commission_policy(self, value: Any) -> None:
-        raise AttributeError(
-            "commission_policy 是回测配置项，请用 "
-            'run_backtest(commission_policy={"type":"percent","value":0.0003}) '
-            "或 BacktestConfig 设置，不要写 self.commission_policy。"
-        )
+        _set_commission_policy_impl(self, value)
 
     @property
     def commission_rate(self) -> float:
@@ -3064,29 +3093,20 @@ class Strategy:
 
         写请用 run_backtest(commission_rate=)。
         """
-        policy = self._cost_config["commission_policy"]
-        if str(policy.get("type", "percent")).strip().lower() == "percent":
-            return float(policy.get("value", 0.0) or 0.0)
-        return 0.0
+        return _get_commission_rate_impl(self)
 
     @commission_rate.setter
     def commission_rate(self, value: Any) -> None:
-        raise AttributeError(
-            "commission_rate 是回测配置项，请用 run_backtest(commission_rate=0.0003) "
-            "或 BacktestConfig 设置，不要写 self.commission_rate。"
-        )
+        _set_commission_rate_impl(self, value)
 
     @property
     def min_commission(self) -> float:
         """最低佣金(只读)。经 run_backtest(min_commission=)/BacktestConfig 配置."""
-        return float(self._cost_config["min_commission"])
+        return _get_min_commission_impl(self)
 
     @min_commission.setter
     def min_commission(self, value: Any) -> None:
-        raise AttributeError(
-            "min_commission 是回测配置项，请用 run_backtest(min_commission=) "
-            "或 BacktestConfig 设置，不要写 self.min_commission。"
-        )
+        _set_min_commission_impl(self, value)
 
     @property
     def stamp_tax_rate(self) -> float:
@@ -3097,44 +3117,29 @@ class Strategy:
         查表时返回**当前 bar 成交日**适用的税率; 还没有 bar(如 ``on_start``)时
         返回时间表最新一档。
         """
-        schedule = self._cost_config.get("stamp_tax_schedule") or ()
-        now = self.now
-        if schedule and now is not None:
-            day = now.date()
-            rate = None
-            for effective, value in schedule:
-                if effective <= day:
-                    rate = float(value)
-            return rate if rate is not None else float(schedule[0][1])
-        return float(self._cost_config["stamp_tax_rate"])
+        return _get_stamp_tax_rate_impl(self)
 
     @stamp_tax_rate.setter
     def stamp_tax_rate(self, value: Any) -> None:
-        raise AttributeError(
-            "stamp_tax_rate 是回测配置项，请用 run_backtest(stamp_tax_rate=) "
-            "或 BacktestConfig 设置，不要写 self.stamp_tax_rate。"
-        )
+        _set_stamp_tax_rate_impl(self, value)
 
     @property
     def transfer_fee_rate(self) -> float:
         """过户费率(只读)。经 run_backtest(transfer_fee_rate=)/BacktestConfig 配置."""
-        return float(self._cost_config["transfer_fee_rate"])
+        return _get_transfer_fee_rate_impl(self)
 
     @transfer_fee_rate.setter
     def transfer_fee_rate(self, value: Any) -> None:
-        raise AttributeError(
-            "transfer_fee_rate 是回测配置项，请用 run_backtest(transfer_fee_rate=) "
-            "或 BacktestConfig 设置，不要写 self.transfer_fee_rate。"
-        )
+        _set_transfer_fee_rate_impl(self, value)
 
     @property
     def lot_size(self) -> Any:
         """最小交易单位(可写; int 或 Dict[str, int])。默认 1(美股/加密), A股设 100."""
-        return self._cost_config["lot_size"]
+        return _get_lot_size_impl(self)
 
     @lot_size.setter
     def lot_size(self, value: Any) -> None:
-        self._cost_config["lot_size"] = value
+        _set_lot_size_impl(self, value)
 
     @property
     def freq(self) -> Optional[str]:

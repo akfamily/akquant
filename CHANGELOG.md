@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`run_backtest` 结果装配段抽为 `_run_helpers._assemble_backtest_result`**：`BacktestResult` 构造、运行时元数据挂载、已解析配置快照（`resolved_config`）与分析器插件输出合并移至 `backtest/_run_helpers.py`；`engine.py` 保留原名导出，行为不变；`engine.py` 约 3960 行降至约 3934 行。
 - **`Strategy` 构造与 pickle 状态方法抽为 `strategy_state.py`**：`__new__`、`__getstate__`、`__setstate__` 的实现移至 `new_strategy_instance`、`strategy_getstate`、`strategy_setstate`，`Strategy` 保留同名方法委托；`strategy.py` 约 4097 行降至约 3695 行。
 - **`Strategy` 指标点记录方法抽为 `strategy_recording.py`**：`record_indicator`、`_record_indicator_point`、`_sink_accepts`、`_resolve_record_timestamp` 的实现移至 `record_indicator`、`record_indicator_point`、`sink_accepts`、`resolve_record_timestamp`，`Strategy` 保留同名方法委托；`strategy.py` 约 3695 行降至约 3603 行。
+- **`Strategy` 成本配置属性组抽为 `strategy_cost_config.py`**：`_inject_cost_config` 与 `commission_policy`/`commission_rate`/`min_commission`/`stamp_tax_rate`/`transfer_fee_rate`/`lot_size` 只读视图/校验 setter 的实现移至 `inject_cost_config`、`get_*`/`set_*` 函数，`Strategy` 保留同名属性与方法委托；`strategy.py` 约 3603 行增至约 3617 行（属性包装保留 docstring）。
 
 ## [0.4.35] - 2026-12-25
 
