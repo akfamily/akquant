@@ -370,11 +370,10 @@ import akquant as aq
 
 base = aq.CSVFeedAdapter(path_template="/data/{symbol}.csv")
 
-feed_15m = base.resample(freq="15min", emit_partial=False)
+feed_15m = base.resample(freq="15min", emit_partial=False)  # engine window aggregation, same as subscribe_bars
 feed_replay = base.replay(
     freq="1h",
-    align="session",            # session | day | global
-    day_mode="trading",         # effective only when align='day': trading | calendar
+    align="session",            # session (engine windows) | global (pandas wall clock)
     emit_partial=False,
     session_windows=[("09:30", "11:30"), ("13:00", "15:00")],  # session only
 )
@@ -387,9 +386,8 @@ result = aq.run_backtest(
 )
 ```
 
-*   `align="session"`: Partition by trading day, optionally with `session_windows`.
-*   `align="day"`: Partition by day without `session_windows`; `day_mode` supports `trading/calendar`.
-*   `align="global"`: Aggregate on the full timeline without day partitioning.
+*   `resample` and `align="session"` use the engine window aggregator (same implementation as `subscribe_bars`): intraday windows are split by trading day and trading block, day/week/month windows by trading day; `freq` accepts `Nmin`/`Nh`/`1d`/`1w`/`1mon` (also `1D`/`1W`/`1ME`) and is fixed to right-closed, right-labelled windows; `session_windows` overrides the session table.
+*   `align="global"`: Aggregate on the pandas wall clock in the request timezone without trading-day/session partitioning; accepts any pandas frequency and `label`/`closed`, and rejects session-related options.
 *   Parameter recommendation: always use `symbols`. `run_backtest`/`run_from_checkpoint` no longer accept `symbol`.
 *   Migration status: `symbol` has been removed from `run_backtest`/`run_from_checkpoint`; migrate all calls to `symbols`.
 

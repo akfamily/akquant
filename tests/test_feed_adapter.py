@@ -1,3 +1,5 @@
+from typing import Any, cast
+
 import akquant
 import pandas as pd
 import pytest
@@ -97,8 +99,8 @@ def test_feed_replay_session_align_drops_partial_each_day() -> None:
     assert float(result.iloc[1]["volume"]) == 600.0
 
 
-def test_feed_replay_session_windows_split_midday() -> None:
-    """Replay session windows should split intra-day aggregation buckets."""
+def test_feed_replay_session_windows_override_session_table() -> None:
+    """Manual session_windows are passed to the engine window aggregator."""
     morning_times = pd.date_range(
         "2024-01-01 11:10:00",
         periods=20,
@@ -124,11 +126,10 @@ def test_feed_replay_session_windows_split_midday() -> None:
         }
     )
     adapter = InMemoryFeedAdapter(frame)
+    request = akquant.FeedSlice(symbol="SH", timezone="Asia/Shanghai")
 
     replay_default = adapter.replay(freq="15min", align="session", emit_partial=False)
-    default_result = replay_default.load(
-        akquant.FeedSlice(symbol="SH", timezone="Asia/Shanghai")
-    )
+    default_result = replay_default.load(request)
 
     replay_split = adapter.replay(
         freq="15min",
@@ -136,12 +137,25 @@ def test_feed_replay_session_windows_split_midday() -> None:
         emit_partial=False,
         session_windows=[("09:30", "11:30"), ("13:00", "15:00")],
     )
-    split_result = replay_split.load(
-        akquant.FeedSlice(symbol="SH", timezone="Asia/Shanghai")
-    )
+    split_result = replay_split.load(request)
 
-    assert len(default_result) == 3
-    assert len(split_result) == 2
+    replay_merged = adapter.replay(
+        freq="1h",
+        align="session",
+        emit_partial=False,
+        session_windows=[("09:30", "15:00")],
+    )
+    merged_result = replay_merged.load(request)
+
+    assert list(pd.DatetimeIndex(default_result.index).strftime("%H:%M")) == [
+        "11:15",
+        "11:30",
+        "13:00",
+    ]
+    assert split_result.equals(default_result)
+    # 手写时段覆盖时段表：午休不再切块，11 点后的数据并入 12:00 窗口
+    merged_labels = pd.DatetimeIndex(merged_result.index).strftime("%H:%M")
+    assert list(merged_labels) == ["12:00", "13:00"]
 
 
 def test_feed_replay_session_windows_naive_data_defaults_to_shanghai() -> None:
@@ -172,7 +186,8 @@ def test_feed_replay_session_windows_naive_data_defaults_to_shanghai() -> None:
         akquant.FeedSlice(symbol="SH_NAIVE", timezone="Asia/Shanghai")
     )
 
-    assert len(result) == 2
+    labels = pd.DatetimeIndex(result.index).strftime("%H:%M")
+    assert list(labels) == ["11:15", "11:30", "13:00"]
 
 
 def test_feed_slice_time_range_respects_request_timezone_on_naive_input() -> None:
@@ -251,9 +266,9 @@ def test_feed_replay_rejects_session_windows_when_align_not_session() -> None:
         )
 
 
-def test_feed_replay_day_mode_calendar_vs_trading() -> None:
-    """Day mode should support calendar-day and trading-day partitioning."""
-    # 日盘 14:00 与夜盘 21:30（北京时间）同属 UTC 1 月 2 日，但夜盘归下一交易日。
+def test_feed_trading_day_vs_global_calendar_day() -> None:
+    """Trading-day resample vs global clock day (replay align='global')."""
+    # 日盘 14:00 与夜盘 21:30（北京时间）同属自然日 1 月 2 日，但夜盘归下一交易日。
     timestamps = pd.DatetimeIndex(
         [
             pd.Timestamp("2024-01-02 14:00:00", tz="Asia/Shanghai"),
@@ -272,35 +287,34 @@ def test_feed_replay_day_mode_calendar_vs_trading() -> None:
         }
     )
     adapter = InMemoryFeedAdapter(frame)
+    request = akquant.FeedSlice(symbol="DAY", timezone="Asia/Shanghai")
 
-    trading_result = adapter.replay(
+    trading_result = adapter.resample(
         freq="1D",
-        align="day",
-        day_mode="trading",
         emit_partial=True,
         sessions={"DAY": "CN_FUTURES_NIGHT_0230"},
         asset_type="futures",
-    ).load(akquant.FeedSlice(symbol="DAY", timezone="Asia/Shanghai"))
+    ).load(request)
     calendar_result = adapter.replay(
         freq="1D",
-        align="day",
-        day_mode="calendar",
+        align="global",
         emit_partial=True,
-    ).load(akquant.FeedSlice(symbol="DAY", timezone="Asia/Shanghai"))
+    ).load(request)
 
-    assert len(trading_result) == 2
+    trading_labels = pd.DatetimeIndex(trading_result.index).strftime("%m-%d %H:%M")
+    assert list(trading_labels) == [
+        "01-02 15:00",
+        "01-03 15:00",
+    ]
     assert len(calendar_result) == 1
+    assert calendar_result.index[0].strftime("%m-%d %H:%M") == "01-03 00:00"
 
 
-def test_feed_replay_rejects_day_mode_when_align_not_day() -> None:
-    """Replay should reject non-default day_mode unless align is day."""
+def test_feed_replay_rejects_removed_day_align() -> None:
+    """align='day' was removed: trading day is align='session', calendar day global."""
     adapter = InMemoryFeedAdapter(_make_minute_frame("BAD_DAY"))
-    with pytest.raises(ValueError, match="day_mode"):
-        adapter.replay(
-            freq="5min",
-            align="global",
-            day_mode="calendar",
-        )
+    with pytest.raises(ValueError, match="align"):
+        adapter.replay(freq="5min", align=cast(Any, "day"))
 
 
 def test_run_backtest_accepts_resampled_adapter() -> None:
@@ -327,40 +341,8 @@ def test_run_backtest_accepts_resampled_adapter() -> None:
     assert set(result.orders_df["symbol"].astype(str)) == {"RBK"}
 
 
-def test_replay_partition_keys_localize_naive_input_in_timezone() -> None:
-    """Partition helpers localize naive input in the given timezone."""
-    from akquant.feed_adapter import (
-        _calendar_partition_keys,
-        _session_partition_keys,
-        _session_window_partition_keys,
-    )
-
-    index = pd.DatetimeIndex(
-        pd.to_datetime(
-            [
-                "2024-01-02 10:00:00",
-                "2024-01-02 21:00:00",
-                "2024-01-03 02:00:00",
-            ]
-        )
-    )
-    ny = "America/New_York"
-    keys = _session_partition_keys(index, ny)
-    assert [k.day for k in keys] == [2, 2, 3]
-    assert str(keys.tz) == ny
-
-    windows = [("09:30", "12:00"), ("20:00", "23:59")]
-    wkeys, keep = _session_window_partition_keys(index, ny, windows)
-    assert keep == [True, True, False]
-    assert [(k.day, k.hour, k.minute) for k in wkeys[:2]] == [(2, 9, 30), (2, 20, 0)]
-
-    # calendar mode partitions by UTC day of the New York-localized instant.
-    ckeys = _calendar_partition_keys(index, ny)
-    assert [k.day for k in ckeys] == [2, 3, 3]
-
-
 def test_feed_replay_naive_input_follows_request_timezone() -> None:
-    """Replay by trading day groups naive data by New York local days."""
+    """Session replay localizes naive input in the request timezone (New York)."""
     times = pd.to_datetime(
         [
             "2024-01-02 20:00:00",
@@ -381,7 +363,7 @@ def test_feed_replay_naive_input_follows_request_timezone() -> None:
         }
     )
     replay = InMemoryFeedAdapter(frame).replay(
-        freq="1D", align="day", emit_partial=True
+        freq="1D", align="session", emit_partial=True
     )
     out = replay.load(akquant.FeedSlice(symbol="NY", timezone="America/New_York"))
     assert out["volume"].tolist() == [2.0, 2.0]
@@ -413,15 +395,20 @@ def test_feed_replay_global_align_respects_request_timezone() -> None:
     replayed = adapter.replay(freq="1D", align="global", emit_partial=True).load(
         request
     )
-    resampled = adapter.resample(freq="1D", emit_partial=True).load(request)
+    session_result = adapter.resample(freq="1D", emit_partial=True).load(request)
 
+    # 全局时钟按请求时区的自然日分桶：上海 1 月 2 日 01:00 与 23:00 同桶，
+    # 标签 1 月 3 日 00:00
     assert len(replayed) == 1
     assert str(replayed.index[0].tz) == "UTC"
-    assert replayed.equals(resampled)
+    assert replayed.index[0] == pd.Timestamp("2024-01-02 16:00:00", tz="UTC")
+    assert float(replayed.iloc[0]["volume"]) == 300.0
+    # resample 走引擎交易日切分（非交易时段的数据按引擎口径归属），口径不同
+    assert session_result["volume"].tolist() == [100.0, 200.0]
 
 
-def test_feed_resample_with_sessions_matches_replay_session() -> None:
-    """Session-aware resample should match replay(align='session')."""
+def test_feed_resample_uses_engine_session_aggregation() -> None:
+    """Resample always aggregates on engine session windows (same as replay session)."""
     morning = pd.date_range(
         "2024-01-02 09:31:00", periods=60, freq="min", tz="Asia/Shanghai"
     )
@@ -457,13 +444,17 @@ def test_feed_resample_with_sessions_matches_replay_session() -> None:
         asset_type="stock",
     ).load(request)
     plain = adapter.resample(freq="1h", emit_partial=False).load(request)
+    global_clock = adapter.replay(freq="1h", align="global", emit_partial=False).load(
+        request
+    )
 
     assert resampled.equals(replayed)
+    assert plain.equals(resampled)
     assert list(resampled.index) == [
         pd.Timestamp("2024-01-02 10:30:00", tz="Asia/Shanghai"),
         pd.Timestamp("2024-01-02 14:00:00", tz="Asia/Shanghai"),
     ]
-    assert list(plain.index) == [
+    assert list(global_clock.index) == [
         pd.Timestamp("2024-01-02 10:00:00", tz="Asia/Shanghai"),
         pd.Timestamp("2024-01-02 11:00:00", tz="Asia/Shanghai"),
         pd.Timestamp("2024-01-02 14:00:00", tz="Asia/Shanghai"),
@@ -475,3 +466,89 @@ def test_feed_resample_rejects_non_positive_base_interval_min() -> None:
     adapter = InMemoryFeedAdapter(_make_minute_frame("BAD_INT"))
     with pytest.raises(ValueError, match="base_interval_min"):
         adapter.resample(freq="5min", base_interval_min=0)
+
+
+def test_feed_resample_supports_week_and_month() -> None:
+    """Resample maps pandas week/month frequencies onto engine windows."""
+    days = pd.bdate_range("2024-01-02", periods=15, tz="Asia/Shanghai")
+    timestamps = [
+        ts
+        for day in days
+        for ts in pd.date_range(
+            day + pd.Timedelta(hours=9, minutes=31), periods=120, freq="min"
+        )
+    ]
+    frame = pd.DataFrame(
+        {
+            "timestamp": timestamps,
+            "open": 1.0,
+            "high": 1.0,
+            "low": 1.0,
+            "close": 1.0,
+            "volume": 1.0,
+            "symbol": ["600000"] * len(timestamps),
+        }
+    )
+    adapter = InMemoryFeedAdapter(frame)
+    request = akquant.FeedSlice(symbol="600000", timezone="Asia/Shanghai")
+
+    weekly = adapter.resample(freq="1W", emit_partial=True).load(request)
+    monthly = adapter.resample(freq="1ME", emit_partial=True).load(request)
+
+    weekly_labels = pd.DatetimeIndex(weekly.index).strftime("%m-%d %H:%M")
+    assert list(weekly_labels) == [
+        "01-05 15:00",
+        "01-12 15:00",
+        "01-19 15:00",
+        "01-26 15:00",
+    ]
+    assert list(weekly["volume"]) == [480.0, 600.0, 600.0, 120.0]
+    monthly_labels = pd.DatetimeIndex(monthly.index).strftime("%m-%d %H:%M")
+    assert list(monthly_labels) == ["01-31 15:00"]
+    assert float(monthly.iloc[0]["volume"]) == 1800.0
+
+
+def test_feed_session_aggregation_rejects_unsupported_combos() -> None:
+    """Session aggregation rejects unsupported freq/label/closed; points to global."""
+    adapter = InMemoryFeedAdapter(_make_minute_frame("REJ"))
+    with pytest.raises(ValueError, match="align='global'"):
+        adapter.resample(freq="30s")
+    with pytest.raises(ValueError, match="align='global'"):
+        adapter.resample(freq="2D")
+    with pytest.raises(ValueError, match="align='global'"):
+        adapter.resample(freq="5min", label="left")
+    with pytest.raises(ValueError, match="align='global'"):
+        adapter.resample(freq="5min", closed="left")
+    with pytest.raises(ValueError, match="align='global'"):
+        adapter.replay(freq="5min", align="session", label="left")
+
+    global_result = adapter.replay(
+        freq="30s",
+        align="global",
+        label="left",
+        closed="left",
+        emit_partial=False,
+    ).load(akquant.FeedSlice(symbol="REJ"))
+    global_labels = pd.DatetimeIndex(global_result.index).strftime("%H:%M:%S")
+    assert list(global_labels) == [
+        "09:31:00",
+        "09:32:00",
+        "09:33:00",
+        "09:34:00",
+        "09:35:00",
+    ]
+
+
+def test_feed_replay_global_rejects_session_params() -> None:
+    """Global alignment is a pure clock resample and rejects session options."""
+    adapter = InMemoryFeedAdapter(_make_minute_frame("GLB_SESS"))
+    with pytest.raises(ValueError, match="sessions"):
+        adapter.replay(freq="5min", align="global", sessions={"GLB_SESS": "CN_STOCK"})
+    with pytest.raises(ValueError, match="base_interval_min"):
+        adapter.replay(freq="5min", align="global", base_interval_min=1)
+    with pytest.raises(ValueError, match="session_windows"):
+        adapter.replay(
+            freq="5min",
+            align="global",
+            session_windows=[("09:30", "11:30")],
+        )

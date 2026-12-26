@@ -3,10 +3,10 @@
 - ``align="session"``(默认): 与引擎 ``subscribe_bars`` 同一个窗口聚合器, 按品种
   时段表的交易块切分(A 股 09:30-11:30、13:00-15:00), 标签为区间终点、不超过块
   结束, 窗口不跨午休拼接。
-- ``session_windows=``: 手写时段, 走 pandas ``resample`` 按手写时段分区。
-- ``align="global"``: 不分时段, 按自然时钟对齐。
-- ``align="day"``: ``day_mode="trading"`` 按交易日聚合(夜盘归下一交易日), 标签为
-  交易日收盘时刻; ``day_mode="calendar"`` 按本地自然日聚合。
+- ``session_windows=``: 手写时段, 同样交给引擎聚合器(覆盖时段表)。
+- ``align="global"``: 按 pandas 全局时钟在请求时区分桶, 不分交易日/时段。
+- 日线: ``align="session"`` + ``freq="1D"`` 按交易日聚合(夜盘归下一交易日),
+  标签为交易日收盘时刻; ``align="global"`` 按自然日聚合。
 
 示例数据都落在交易时段内(bar 时间戳为区间终点), 起点避开元旦。
 """
@@ -63,7 +63,7 @@ def _make_session_frame(symbol: str) -> pd.DataFrame:
     )
 
 
-def _make_day_mode_frame(symbol: str) -> pd.DataFrame:
+def _make_trading_day_frame(symbol: str) -> pd.DataFrame:
     """期货日盘、夜盘、次日日盘各一根: 夜盘 21:30 属于下一交易日."""
     timestamps = pd.DatetimeIndex(
         [
@@ -98,7 +98,7 @@ if __name__ == "__main__":
     symbol = "ALIGN"
     session_adapter = InMemoryAdapter(_make_session_frame(symbol))
     futures_symbol = "rb2405"
-    day_mode_adapter = InMemoryAdapter(_make_day_mode_frame(futures_symbol))
+    trading_day_adapter = InMemoryAdapter(_make_trading_day_frame(futures_symbol))
 
     session_default = session_adapter.replay(
         freq="15min",
@@ -117,24 +117,23 @@ if __name__ == "__main__":
         emit_partial=False,
     ).load(FeedSlice(symbol=symbol, timezone="Asia/Shanghai"))
 
-    day_trading = day_mode_adapter.replay(
+    day_trading = trading_day_adapter.replay(
         freq="1D",
-        align="day",
-        day_mode="trading",
+        align="session",
         emit_partial=True,
         sessions={"rb": "CN_FUTURES_NIGHT_23"},
+        asset_type="futures",
     ).load(FeedSlice(symbol=futures_symbol, timezone="Asia/Shanghai"))
-    day_calendar = day_mode_adapter.replay(
+    day_calendar = trading_day_adapter.replay(
         freq="1D",
-        align="day",
-        day_mode="calendar",
+        align="global",
         emit_partial=True,
     ).load(FeedSlice(symbol=futures_symbol, timezone="Asia/Shanghai"))
 
     _print_frame("session align (default)", session_default)
     _print_frame("session align + session_windows", session_split)
     _print_frame("global align", global_result)
-    _print_frame("day align + trading mode", day_trading)
-    _print_frame("day align + calendar mode", day_calendar)
+    _print_frame("session align + 1D (trading day)", day_trading)
+    _print_frame("global align + 1D (calendar day)", day_calendar)
 
     print("\nDone.")

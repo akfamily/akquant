@@ -270,7 +270,7 @@ def test_custom_sessions_bar_generator_and_replay_agree() -> None:
     )
     daily = src.replay(
         "1D",
-        align="day",
+        align="session",
         emit_partial=True,
         sessions=_CUSTOM_NIGHT,
         asset_type=aq.AssetType.Futures,
