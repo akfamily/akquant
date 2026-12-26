@@ -10,8 +10,8 @@ from .akquant import AssetType, Bar, SessionResolver, WindowAggregator
 from .log import get_logger
 from .sessions_config import (
     SessionsArg,
+    build_session_resolver,
     normalize_sessions,
-    normalize_trading_calendar,
 )
 from .utils import load_bar_from_df
 
@@ -40,8 +40,7 @@ class DataFeedAdapter(Protocol):
 
 LabelKind = Literal["right", "left"]
 SessionWindow = tuple[str, str]
-AlignKind = Literal["session", "day", "global"]
-DayModeKind = Literal["trading", "calendar"]
+AlignKind = Literal["session", "global"]
 AssetTypeArg = Union[AssetType, str, Mapping[str, Union[AssetType, str]], None]
 DEFAULT_INPUT_TIMEZONE = "Asia/Shanghai"
 
@@ -101,8 +100,32 @@ class BasePandasFeedAdapter:
         label: LabelKind = "right",
         closed: LabelKind = "right",
         emit_partial: bool = True,
+        sessions: SessionsArg | None = None,
+        trading_calendar: Iterable[Any] | None = None,
+        asset_type: AssetTypeArg = None,
+        base_interval_min: int | None = None,
     ) -> "ResampledFeedAdapter":
-        """Create a resampled adapter view."""
+        """按引擎窗口聚合器把源数据聚合到低频.
+
+        与 ``replay(align="session")``、引擎 ``subscribe_bars``、``BarGenerator``
+        走同一个窗口聚合器(:class:`akquant.WindowAggregator`): 日内窗口按
+        (交易日, 交易块)切分, 日/周/月窗口按交易日切分(夜盘归下一交易日), 窗口
+        右闭右标。``freq`` 支持整数分钟(``Nmin``)、整数小时(``Nh``)、``1d``/``1D``、
+        ``1w``/``1W`` 与 ``1mon``/``1ME``; ``label``/``closed`` 只支持 ``"right"``。
+        需要按 pandas ``resample`` 的全局时钟口径(其他周期、其他 label/closed)
+        请用 ``replay(freq, align="global", ...)``。
+
+        :param sessions: 代码前缀 → 时段模板名或自定义时段表, 同 ``run_backtest``
+            的 ``sessions``。
+        :param trading_calendar: 交易日列表, 同 ``run_backtest`` 的
+            ``trading_calendar``。
+        :param asset_type: 资产类型(决定默认时段表), 同 ``run_backtest``, 默认股票;
+            也可传 ``{symbol: asset_type}``, 未列出的品种按股票。
+        :param base_interval_min: 源数据 bar 周期(分钟); 不传时按相邻时间戳间隔的
+            众数推断。
+        :param emit_partial: ``False`` 时丢弃数据未到达标签的窗口中, 位于该交易日
+            最后的那一个。
+        """
         return ResampledFeedAdapter(
             source=self,
             freq=freq,
@@ -110,13 +133,16 @@ class BasePandasFeedAdapter:
             label=label,
             closed=closed,
             emit_partial=emit_partial,
+            sessions=sessions,
+            trading_calendar=trading_calendar,
+            asset_type=asset_type,
+            base_interval_min=base_interval_min,
         )
 
     def replay(
         self,
         freq: str,
         align: AlignKind = "session",
-        day_mode: DayModeKind = "trading",
         emit_partial: bool = False,
         agg: Mapping[str, str] | None = None,
         label: LabelKind = "right",
@@ -129,18 +155,23 @@ class BasePandasFeedAdapter:
     ) -> "ReplayFeedAdapter":
         """Create a replay adapter view.
 
-        ``align="session"``（未给 ``session_windows``）与 ``align="day"`` +
-        ``day_mode="trading"`` 用引擎 ``subscribe_bars`` 同一个窗口聚合器
+        ``align="session"``（默认）用引擎 ``subscribe_bars`` 同一个窗口聚合器
         (:class:`akquant.WindowAggregator`) 切分, 对同一数据、同一时段表产出相同的
         窗口: 日内窗口按(交易日, 交易块)切分, 股票、基金、期权的内置时段表从块内
         连续竞价起点起算(A 股 1h: 10:30、11:30、14:00、15:00), 其余时段表的标签为本地
-        时钟 ceil 到周期但不超过块结束; 日线窗口按交易日切分(夜盘
-        归下一交易日)、标签为交易日收盘时刻。
+        时钟 ceil 到周期但不超过块结束; 日/周/月窗口按交易日切分(夜盘归下一交易日),
+        标签为周期最后一个交易日的收盘时刻。手写 ``session_windows`` 同样交给该
+        聚合器(覆盖时段表, 不与引擎窗口错位)。
 
-        交易块截断只对默认 ``label="right", closed="right"`` 且 ``freq`` 为
-        ``Nmin`` / ``Nh`` / ``1D`` 时生效; 其余情况(含 ``align="global"``、
-        ``day_mode="calendar"``、手写 ``session_windows``)沿用 pandas ``resample``
-        按本地日期(或手写时段)分区的旧实现。
+        ``align="global"`` 按 pandas ``resample`` 的全局时钟在请求时区
+        (``FeedSlice.timezone``, 缺省 ``Asia/Shanghai``)分桶, 不做交易时段/交易日
+        切分, 支持任意 pandas 周期与 ``label``/``closed``; 不接受时段相关参数
+        (``session_windows``/``sessions``/``trading_calendar``/``asset_type``/
+        ``base_interval_min``)。
+
+        ``align="session"`` 只支持整数分钟(``Nmin``)、整数小时(``Nh``)、
+        ``1d``/``1D``、``1w``/``1W`` 与 ``1mon``/``1ME`` 周期及
+        ``label="right", closed="right"``。
 
         :param sessions: 代码前缀 → 时段模板名或自定义时段表, 同 ``run_backtest``
             的 ``sessions``。
@@ -163,7 +194,6 @@ class BasePandasFeedAdapter:
             source=self,
             freq=freq,
             align=align,
-            day_mode=day_mode,
             emit_partial=emit_partial,
             agg=agg,
             label=label,
@@ -313,78 +343,13 @@ def _normalize_request_boundary(
     return boundary
 
 
-def _session_partition_keys(
-    index: pd.DatetimeIndex,
-    timezone: str | None,
-) -> pd.DatetimeIndex:
-    localized = _localize_input_index(index, timezone)
-    if timezone:
-        localized = localized.tz_convert(timezone)
-    return localized.normalize()
-
-
-def _calendar_partition_keys(
-    index: pd.DatetimeIndex, timezone: str | None = None
-) -> pd.DatetimeIndex:
-    localized = _localize_input_index(index, timezone).tz_convert("UTC")
-    return localized.normalize()
-
-
-def _parse_hhmm_to_minutes(value: str) -> int:
-    parts = str(value).split(":")
-    if len(parts) != 2:
-        raise ValueError(f"invalid session time format: {value!r}")
-    hour = int(parts[0])
-    minute = int(parts[1])
-    if hour < 0 or hour > 23 or minute < 0 or minute > 59:
-        raise ValueError(f"invalid session time value: {value!r}")
-    return hour * 60 + minute
-
-
-def _session_window_partition_keys(
-    index: pd.DatetimeIndex,
-    timezone: str | None,
-    session_windows: list[SessionWindow],
-) -> tuple[pd.DatetimeIndex, list[bool]]:
-    localized = _localize_input_index(index, timezone)
-    if timezone:
-        localized = localized.tz_convert(timezone)
-
-    parsed_windows = [
-        (_parse_hhmm_to_minutes(start), _parse_hhmm_to_minutes(end))
-        for start, end in session_windows
-    ]
-    key_values: list[pd.Timestamp] = []
-    keep_mask: list[bool] = []
-    for ts in localized:
-        minute_of_day = ts.hour * 60 + ts.minute
-        matched_key: pd.Timestamp | None = None
-        for start, end in parsed_windows:
-            if start <= minute_of_day < end:
-                matched_key = ts.normalize() + pd.Timedelta(minutes=start)
-                break
-            # 终点早于起点表示跨午夜(如 21:00～次日 02:30): 午夜后的部分归前一天的段
-            if end < start and minute_of_day >= start:
-                matched_key = ts.normalize() + pd.Timedelta(minutes=start)
-                break
-            if end < start and minute_of_day < end:
-                matched_key = (
-                    ts.normalize() - pd.Timedelta(days=1) + pd.Timedelta(minutes=start)
-                )
-                break
-        if matched_key is None:
-            keep_mask.append(False)
-            key_values.append(pd.Timestamp("1970-01-01", tz=localized.tz))
-        else:
-            keep_mask.append(True)
-            key_values.append(matched_key)
-    return pd.DatetimeIndex(key_values), keep_mask
-
-
 def _engine_window_freq(freq: str) -> str | None:
-    """把 pandas 频率转成窗口聚合器的写法(Nmin/Nh/1d); 不支持的返回 None."""
+    """把频率写法转成窗口聚合器的 Nmin/Nh/1d/1w/1mon; 不支持的返回 None."""
+    text_freq = str(freq).strip()
+    if text_freq.lower() == "1mon":
+        return "1mon"
     try:
-        offset = to_offset(freq)
+        offset = to_offset(text_freq)
     except (TypeError, ValueError):
         return None
     n = int(getattr(offset, "n", 0))
@@ -396,7 +361,27 @@ def _engine_window_freq(freq: str) -> str | None:
         return f"{n}h"
     if isinstance(offset, pd.offsets.Day) and n == 1:
         return "1d"
+    if (
+        isinstance(offset, pd.offsets.Week)
+        and n == 1
+        and getattr(offset, "weekday", None) == 6
+    ):
+        return "1w"
+    if isinstance(offset, pd.offsets.MonthEnd) and n == 1:
+        return "1mon"
     return None
+
+
+def _engine_freq_or_raise(freq: str) -> str:
+    """解析按时段/交易日聚合支持的周期; 不支持时报错并指向 align="global"."""
+    window_freq = _engine_window_freq(freq)
+    if window_freq is None:
+        raise ValueError(
+            f"freq={freq!r} 不支持按时段/交易日聚合：只支持整数分钟(Nmin)、"
+            "整数小时(Nh)、日线(1d/1D)、周线(1w/1W)与月线(1mon/1ME)；"
+            f"按 pandas 全局时钟重采样请用 replay(freq={freq!r}, align='global')"
+        )
+    return window_freq
 
 
 def _resolve_asset_type(asset_type: AssetTypeArg, symbol: str) -> AssetType:
@@ -436,6 +421,7 @@ def _engine_windows_for_symbol(
     resolver: SessionResolver,
     asset_type: AssetType,
     base_interval_min: int | None,
+    session_windows: list[SessionWindow] | None = None,
 ) -> pd.DataFrame:
     """用引擎窗口聚合器把单品种基础 bar 聚合成窗口(与 subscribe_bars 同口径).
 
@@ -462,6 +448,7 @@ def _engine_windows_for_symbol(
     )
     aggregator = WindowAggregator(
         window_freq,
+        session_windows=session_windows or None,
         base_interval_min=base,
         resolver=resolver,
         timezone=timezone,
@@ -557,13 +544,10 @@ def _replay_engine_frame(
     asset_type: AssetTypeArg,
     base_interval_min: int | None,
     symbol: str,
+    session_windows: list[SessionWindow] | None = None,
 ) -> pd.DataFrame:
     tz = timezone or DEFAULT_INPUT_TIMEZONE
-    resolver = SessionResolver(
-        sessions=normalize_sessions(sessions),
-        trading_calendar=normalize_trading_calendar(trading_calendar),
-        timezone=tz,
-    )
+    resolver = build_session_resolver(sessions, trading_calendar, tz)
     agg_map = dict(_default_agg_mapping())
     if agg:
         agg_map.update(dict(agg))
@@ -591,6 +575,7 @@ def _replay_engine_frame(
             resolver,
             _resolve_asset_type(asset_type, sym_name),
             base_interval_min,
+            session_windows=session_windows,
         )
         if out.empty:
             continue
@@ -615,36 +600,12 @@ def _replay_ohlcv_frame(
     emit_partial: bool = False,
     timezone: str | None = None,
     session_windows: list[SessionWindow] | None = None,
-    day_mode: DayModeKind = "trading",
     sessions: SessionsArg | None = None,
     trading_calendar: Iterable[Any] | None = None,
     asset_type: AssetTypeArg = None,
     base_interval_min: int | None = None,
     symbol: str = "",
 ) -> pd.DataFrame:
-    window_freq = _engine_window_freq(freq)
-    engine_path = (
-        window_freq is not None
-        and label == "right"
-        and closed == "right"
-        and (
-            (align == "session" and not session_windows)
-            or (align == "day" and day_mode == "trading" and window_freq == "1d")
-        )
-    )
-    if engine_path and not frame.empty:
-        return _replay_engine_frame(
-            frame,
-            cast(str, window_freq),
-            agg,
-            emit_partial,
-            timezone,
-            sessions,
-            trading_calendar,
-            asset_type,
-            base_interval_min,
-            symbol,
-        )
     if align == "global":
         return _resample_ohlcv_frame(
             frame=frame,
@@ -653,114 +614,37 @@ def _replay_ohlcv_frame(
             label=label,
             closed=closed,
             emit_partial=emit_partial,
+            timezone=timezone,
+        )
+    window_freq = _engine_freq_or_raise(freq)
+    if label != "right" or closed != "right":
+        raise ValueError(
+            "align='session' 走引擎窗口聚合，只支持 label='right', closed='right'；"
+            "其他口径请用 align='global'"
         )
     if frame.empty:
         return cast(pd.DataFrame, frame.copy())
-
-    agg_map = dict(_default_agg_mapping())
-    if agg:
-        agg_map.update(dict(agg))
-
-    if "symbol" in frame.columns:
-        by_symbol = frame.groupby(frame["symbol"].astype(str), sort=False)
-    else:
-        by_symbol = [("", frame)]  # type: ignore
-
-    chunks: list[pd.DataFrame] = []
-    for sym, group in by_symbol:
-        source = group.drop(columns=["symbol"]) if "symbol" in group.columns else group
-        source = source.sort_index()
-        used_agg = {k: v for k, v in agg_map.items() if k in source.columns}
-        if align == "day":
-            if day_mode == "calendar":
-                keys = _calendar_partition_keys(
-                    pd.DatetimeIndex(source.index), timezone
-                )
-            else:
-                keys = _session_partition_keys(pd.DatetimeIndex(source.index), timezone)
-        elif session_windows:
-            keys, keep_mask = _session_window_partition_keys(
-                pd.DatetimeIndex(source.index),
-                timezone,
-                session_windows,
-            )
-            source = source.loc[keep_mask]
-            keys = keys[keep_mask]
-        else:
-            keys = _session_partition_keys(pd.DatetimeIndex(source.index), timezone)
-        if source.empty:
-            continue
-
-        grouped_sessions = source.groupby(keys, sort=True)
-        for _, session_source in grouped_sessions:
-            resampled = session_source.resample(freq, label=label, closed=closed).agg(
-                cast(Any, used_agg)
-            )
-            if not emit_partial:
-                resampled = _drop_partial_tail(
-                    frame=resampled,
-                    last_timestamp=session_source.index.max(),
-                    freq=freq,
-                    label=label,
-                )
-            marker_cols = [
-                c for c in ("open", "high", "low", "close") if c in resampled
-            ]
-            if marker_cols:
-                resampled = resampled[resampled[marker_cols].notna().any(axis=1)]
-            resampled = resampled.dropna(how="all")
-            if resampled.empty:
-                continue
-            if "symbol" in frame.columns:
-                resampled["symbol"] = str(sym)
-            chunks.append(resampled)
-
-    if not chunks:
-        return cast(pd.DataFrame, frame.iloc[0:0].copy())
-    result = pd.concat(chunks, axis=0)
-    result = result.sort_index()
-    return result
+    return _replay_engine_frame(
+        frame,
+        window_freq,
+        agg,
+        emit_partial,
+        timezone,
+        sessions,
+        trading_calendar,
+        asset_type,
+        base_interval_min,
+        symbol,
+        session_windows=session_windows,
+    )
 
 
-class ResampledFeedAdapter(BasePandasFeedAdapter):
-    """Adapter view that aggregates source feed by target frequency."""
+class ReplayFeedAdapter(BasePandasFeedAdapter):
+    """Adapter view that replays high-frequency data on lower-frequency clock.
 
-    name = "resampled"
-
-    def __init__(
-        self,
-        source: Any,
-        freq: str,
-        agg: Mapping[str, str] | None = None,
-        label: LabelKind = "right",
-        closed: LabelKind = "right",
-        emit_partial: bool = True,
-    ) -> None:
-        """Initialize resample view."""
-        self.source = source
-        self.freq = freq
-        self.agg = dict(agg or {})
-        self.label = label
-        self.closed = closed
-        self.emit_partial = emit_partial
-
-    def load(self, request: FeedSlice) -> pd.DataFrame:
-        """Load source data and aggregate to target frequency."""
-        frame = self.source.load(request)
-        normalized = self.normalize(frame, request.symbol)
-        return _resample_ohlcv_frame(
-            normalized,
-            freq=self.freq,
-            agg=self.agg,
-            label=self.label,
-            closed=self.closed,
-            emit_partial=self.emit_partial,
-            timezone=request.timezone,
-        )
-
-
-class ReplayFeedAdapter(ResampledFeedAdapter):
-    """Adapter view that replays high-frequency data on lower-frequency clock."""
+    ``align="session"``(默认)走引擎窗口聚合器(按交易日与交易块切分);
+    ``align="global"`` 按 pandas ``resample`` 的全局时钟在请求时区分桶。
+    """
 
     name = "replay"
 
@@ -769,7 +653,6 @@ class ReplayFeedAdapter(ResampledFeedAdapter):
         source: Any,
         freq: str,
         align: AlignKind = "session",
-        day_mode: DayModeKind = "trading",
         emit_partial: bool = False,
         agg: Mapping[str, str] | None = None,
         label: LabelKind = "right",
@@ -781,35 +664,55 @@ class ReplayFeedAdapter(ResampledFeedAdapter):
         base_interval_min: int | None = None,
     ) -> None:
         """Initialize replay view."""
-        if align not in ("session", "day", "global"):
-            raise ValueError("align must be one of: session/day/global")
-        if day_mode not in ("trading", "calendar"):
-            raise ValueError("day_mode must be one of: trading/calendar")
-        if align != "day" and day_mode != "trading":
-            raise ValueError("day_mode is only effective when align='day'")
-        if session_windows and align != "session":
-            raise ValueError("session_windows is only supported when align='session'")
-        self.align = align
-        self.day_mode = day_mode
-        self.session_windows = list(session_windows or [])
-        if base_interval_min is not None and base_interval_min <= 0:
+        if align not in ("session", "global"):
             raise ValueError(
-                "base_interval_min 必须为正整数（源数据 bar 的分钟数），不知道时不传"
+                "align must be one of: session/global（交易日聚合用 align='session' + "
+                "freq='1D'，自然日聚合用 align='global'）"
             )
+        if align == "global":
+            session_args = [
+                name
+                for name, value in (
+                    ("session_windows", session_windows),
+                    ("sessions", sessions),
+                    ("trading_calendar", trading_calendar),
+                    ("asset_type", asset_type),
+                    ("base_interval_min", base_interval_min),
+                )
+                if value is not None
+            ]
+            if session_args:
+                raise ValueError(
+                    "align='global' 按全局时钟分桶，不接受 "
+                    + "、".join(session_args)
+                    + "；需要按时段/交易日聚合请用 align='session'"
+                )
+        else:
+            _engine_freq_or_raise(freq)
+            if label != "right" or closed != "right":
+                raise ValueError(
+                    "align='session' 走引擎窗口聚合，只支持 label='right', "
+                    "closed='right'；其他口径请用 align='global'"
+                )
+            if base_interval_min is not None and base_interval_min <= 0:
+                raise ValueError(
+                    "base_interval_min 必须为正整数（源数据 bar 的分钟数），"
+                    "不知道时不传"
+                )
+        self.source = source
+        self.freq = freq
+        self.agg = dict(agg or {})
+        self.align = align
+        self.label = label
+        self.closed = closed
+        self.emit_partial = emit_partial
+        self.session_windows = list(session_windows or [])
         self.sessions = normalize_sessions(sessions)
         self.trading_calendar = (
             list(trading_calendar) if trading_calendar is not None else None
         )
         self.asset_type = asset_type
         self.base_interval_min = base_interval_min
-        super().__init__(
-            source=source,
-            freq=freq,
-            agg=agg,
-            label=label,
-            closed=closed,
-            emit_partial=emit_partial,
-        )
 
     def load(self, request: FeedSlice) -> pd.DataFrame:
         """Load source data and replay by configured alignment."""
@@ -825,12 +728,46 @@ class ReplayFeedAdapter(ResampledFeedAdapter):
             emit_partial=self.emit_partial,
             timezone=request.timezone,
             session_windows=self.session_windows,
-            day_mode=self.day_mode,
             sessions=self.sessions,
             trading_calendar=self.trading_calendar,
             asset_type=self.asset_type,
             base_interval_min=self.base_interval_min,
             symbol=str(request.symbol),
+        )
+
+
+class ResampledFeedAdapter(ReplayFeedAdapter):
+    """按引擎窗口聚合器聚合源数据(``replay(align="session")`` 的便捷封装)."""
+
+    name = "resampled"
+
+    def __init__(
+        self,
+        source: Any,
+        freq: str,
+        agg: Mapping[str, str] | None = None,
+        label: LabelKind = "right",
+        closed: LabelKind = "right",
+        emit_partial: bool = True,
+        sessions: SessionsArg | None = None,
+        trading_calendar: Iterable[Any] | None = None,
+        asset_type: AssetTypeArg = None,
+        base_interval_min: int | None = None,
+    ) -> None:
+        """Initialize resample view."""
+        super().__init__(
+            source=source,
+            freq=freq,
+            align="session",
+            emit_partial=emit_partial,
+            agg=agg,
+            label=label,
+            closed=closed,
+            session_windows=None,
+            sessions=sessions,
+            trading_calendar=trading_calendar,
+            asset_type=asset_type,
+            base_interval_min=base_interval_min,
         )
 
 

@@ -365,11 +365,10 @@ import akquant as aq
 
 base = aq.CSVFeedAdapter(path_template="/data/{symbol}.csv")
 
-feed_15m = base.resample(freq="15min", emit_partial=False)
+feed_15m = base.resample(freq="15min", emit_partial=False)  # 引擎窗口聚合，与 subscribe_bars 一致
 feed_replay = base.replay(
     freq="1h",
-    align="session",            # session | day | global
-    day_mode="trading",         # 仅 align='day' 时生效: trading | calendar
+    align="session",            # session（引擎窗口聚合）| global（pandas 全局时钟）
     emit_partial=False,
     session_windows=[("09:30", "11:30"), ("13:00", "15:00")],  # 仅 align='session'
 )
@@ -382,9 +381,8 @@ result = aq.run_backtest(
 )
 ```
 
-*   `align="session"`: 按交易日分区，可叠加 `session_windows`。
-*   `align="day"`: 按日分区，不接收 `session_windows`；`day_mode` 支持 `trading/calendar`。
-*   `align="global"`: 按全局时间轴聚合，不按交易日切段。
+*   `resample` 与 `align="session"` 走引擎窗口聚合器（与 `subscribe_bars` 同一实现）：日内按交易日与交易块切分，日/周/月按交易日切分；`freq` 支持 `Nmin`/`Nh`/`1d`/`1w`/`1mon`（也接受 `1D`/`1W`/`1ME`），固定右闭右标；`session_windows` 可覆盖时段表。
+*   `align="global"`: 按 pandas 全局时钟在请求时区聚合，不按交易日/时段切段，支持任意 pandas 周期与 `label`/`closed`；不接受时段相关参数。
 *   参数建议：统一使用 `symbols`。`run_backtest`/`run_from_checkpoint` 已不再接受 `symbol` 参数。
 
 **兼容与迁移说明:**

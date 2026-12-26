@@ -132,11 +132,10 @@ import akquant as aq
 
 base = aq.CSVFeedAdapter(path_template="/data/{symbol}.csv")
 
-feed_15m = base.resample(freq="15min", emit_partial=False)
+feed_15m = base.resample(freq="15min", emit_partial=False)  # 引擎窗口聚合，与 subscribe_bars 一致
 feed_1h = base.replay(
     freq="1h",
-    align="session",            # session | day | global
-    day_mode="trading",         # 仅 align='day' 时生效: trading | calendar
+    align="session",            # session（引擎窗口聚合）| global（pandas 全局时钟）
     emit_partial=False,
     # 不传 session_windows：按品种时段表的交易块切分，与 subscribe_bars 一致
 )
@@ -151,9 +150,9 @@ result = aq.run_backtest(
 
 参数语义：
 
-*   `align="session"`：按交易日与交易块分区（默认按品种时段表）；也可手写 `session_windows` 覆盖，但手写时段不与引擎窗口逐根对齐。
-*   `align="day"`：按日分区，不接收 `session_windows`；`day_mode` 支持 `trading/calendar`。
-*   `align="global"`：按全局时间轴聚合，不按交易日切段。
+*   `resample` 与 `align="session"` 走引擎窗口聚合器（与 `subscribe_bars`、`BarGenerator` 同一实现）：日内按交易日与交易块切分，日/周/月按交易日切分；`freq` 支持 `Nmin`/`Nh`/`1d`/`1w`/`1mon`（也接受 `1D`/`1W`/`1ME`），固定右闭右标。
+*   `align="session"`：按交易日与交易块分区（默认按品种时段表）；手写 `session_windows` 同样交给引擎聚合器（覆盖时段表）。
+*   `align="global"`：按 pandas 全局时钟在请求时区聚合，不按交易日/时段切段，支持任意 pandas 周期与 `label`/`closed`；不接受时段相关参数。
 
 ### 2.5 直接使用 `DataFeed`
 
@@ -283,7 +282,7 @@ result = aq.run_backtest(
 
 传入 `freq` 后，原始 tick 仍照常投递给 `on_tick`，同时把 tick 聚合成 bar 投递给 `on_bar`，从而拿到完整 OHLC 语义与全部指标（含 ATR 等 H/L 类）。要点：
 
-*   词汇与 `feed_adapter.resample(freq=...)` 一致，但 tick 聚合**只支持整数分钟**（`"1min"` / `"5min"` / `"1h"`）；`"30s"` 等非整分周期会抛 `ValueError` 并指向 `feed_adapter.resample`，不会静默取整。（bar 数据传 `freq` 是声明周期，还支持 `"1d"` 与 `"1w"`、`"1mon"`、`"1q"`、`"1y"`，见本页 1.1 节。）
+*   词汇与 `feed_adapter.resample(freq=...)` 一致，但 tick 聚合**只支持整数分钟**（`"1min"` / `"5min"` / `"1h"`）；`"30s"` 等非整分周期会抛 `ValueError` 并指向 `feed_adapter.replay(freq=..., align="global")`，不会静默取整。（bar 数据传 `freq` 是声明周期，还支持 `"1d"` 与 `"1w"`、`"1mon"`、`"1q"`、`"1y"`，见本页 1.1 节。）
 *   适配层按**单笔口径**声明 `volume`（即每个 `Tick.volume` 就是这一笔的成交量，不是累计量），聚合器把区间内所有 tick 的 volume 直接求和写入合成 bar 的 `volume`。
 *   分桶右闭：区间为 `(S, E]`，恰在整分 `E` 的 tick 归以它结尾的 bar（09:31:00 的 tick 属于 09:30～09:31 这根）。桶边界按交易时段切：股票、基金、期权从连续竞价起点（09:30、13:00）起算、不跨午休，`freq="60min"` 得到 10:30、11:30、14:00、15:00 四根，与 `subscribe_bars("1h")`、实盘网关合成的 bar 一致；开盘集合竞价的 tick 并入首根，`freq="1min"` 时单独成一根 09:30 的 bar。期货与自定义时段表、交易时段之外的 tick 按整点切。合成 bar 的时间戳打在**区间终点 E**，并带 `interval_start = S`，而非区间起点：回测把合成 bar 与源 tick 放进同一个 feed 再按时间戳排序，若用区间起点，bar 会排到形成它的 tick **之前**，策略读到的 high/low/close 会是尚未发生的未来数据；打在区间终点保证 bar 不早于其所有源 tick。
 *   回测里数据在区间中途结束时，末尾未满一个周期的 tick 不会产生 bar（回测不做收尾 flush）。实盘网关迟迟没有下一区间的 tick 时，在区间终点后宽限 2 秒补发；收盘那根 bar 例外，会并入收盘后 `day_close_delay − 5` 秒内的 tick，在这段宽限结束后 2 秒补发（见 [API 参考](../reference/api.md#live-timezone-sessions)）。tick 与 bar 双流下，同品种的宽限 tick 先于这根收盘 bar 推给策略，于是收盘 bar（时间戳为收盘）晚于时间戳更大的宽限 tick 到达，回调里看到的时间戳会倒退一次。

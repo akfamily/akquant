@@ -8,6 +8,12 @@ from typing import Any, List
 import akquant as aq
 import pandas as pd
 import pytest
+from akquant.sessions_config import (
+    DEFAULT_SESSION_TIMEZONE,
+    build_session_resolver,
+    normalize_sessions,
+    normalize_trading_calendar,
+)
 
 TZ = "Asia/Shanghai"
 
@@ -270,7 +276,7 @@ def test_custom_sessions_bar_generator_and_replay_agree() -> None:
     )
     daily = src.replay(
         "1D",
-        align="day",
+        align="session",
         emit_partial=True,
         sessions=_CUSTOM_NIGHT,
         asset_type=aq.AssetType.Futures,
@@ -1064,3 +1070,28 @@ def test_run_live_timezone_none_falls_back_to_shanghai() -> None:
         timezone=None,
     )
     assert seen == [("Asia/Shanghai", dt.date(2024, 1, 3))]
+
+
+def test_build_session_resolver_normalizes_and_defaults_timezone() -> None:
+    """build_session_resolver 统一规范化与缺省时区，对已规范化输入幂等."""
+    assert DEFAULT_SESSION_TIMEZONE == TZ
+    raw_sessions = {"rb": "CN_FUTURES_NIGHT_23"}
+    days = ["2024-01-04", "2024-01-05", "2024-01-08"]
+    ts = _ns("2024-01-05 22:00")
+    resolver = build_session_resolver(sessions=raw_sessions, trading_calendar=days)
+    day, session = resolver.resolve_instant("rb2405", ts, aq.AssetType.Futures)
+    assert day == dt.date(2024, 1, 8)
+    assert session == aq.TradingSession.Continuous
+
+    normalized = build_session_resolver(
+        normalize_sessions(raw_sessions),
+        normalize_trading_calendar(days),
+        TZ,
+    )
+    assert normalized.resolve_instant("rb2405", ts, aq.AssetType.Futures) == (
+        day,
+        session,
+    )
+
+    with pytest.raises(ValueError, match="时区"):
+        build_session_resolver(timezone="Not/AZone")

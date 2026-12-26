@@ -41,7 +41,7 @@
 - [34_multi_strategy_demo.py](./34_multi_strategy_demo.py): 多策略 slot 与策略级风控对照示例。
 - [35_custom_broker_registry_demo.py](./35_custom_broker_registry_demo.py): 自定义 Broker 注册与工厂创建示例。
 - [36_trailing_orders.py](./36_trailing_orders.py): Trailing Stop/StopLimit 助手示例。
-- [37_feed_replay_alignment_demo.py](./37_feed_replay_alignment_demo.py): replay 的 session/day/global 与 day_mode 对齐差异示例。
+- [37_feed_replay_alignment_demo.py](./37_feed_replay_alignment_demo.py): replay 的 session/global 对齐差异与交易日/全局日线示例。
 - [38_live_functional_strategy_demo.py](./38_live_functional_strategy_demo.py): run_live 函数式策略入口示例。
 - [39_live_mixed_broker_demo.py](./39_live_mixed_broker_demo.py): 行情源与交易源分开指定（market_broker / trader_broker）示例。
 - [39_live_broker_submit_order_demo.py](./39_live_broker_submit_order_demo.py): broker_live 下函数式 submit_order 最小闭环示例。

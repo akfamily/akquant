@@ -125,11 +125,10 @@ import akquant as aq
 
 base = aq.CSVFeedAdapter(path_template="/data/{symbol}.csv")
 
-feed_15m = base.resample(freq="15min", emit_partial=False)
+feed_15m = base.resample(freq="15min", emit_partial=False)  # engine window aggregation, same as subscribe_bars
 feed_1h = base.replay(
     freq="1h",
-    align="session",            # session | day | global
-    day_mode="trading",         # effective only when align='day': trading | calendar
+    align="session",            # session (engine windows) | global (pandas wall clock)
     emit_partial=False,
     # No session_windows: split by the symbol's session-table trading blocks, same as subscribe_bars
 )
@@ -144,9 +143,9 @@ result = aq.run_backtest(
 
 Parameter semantics:
 
-*   `align="session"`: Partition by trading day and trading block (by the symbol's session table by default); hand-written `session_windows` can override it, but manual sessions are not aligned bar for bar with engine windows.
-*   `align="day"`: Partition by day without `session_windows`; `day_mode` supports `trading/calendar`.
-*   `align="global"`: Aggregate on the full timeline without day partitioning.
+*   `resample` and `align="session"` use the engine window aggregator (the same implementation as `subscribe_bars` and `BarGenerator`): intraday windows are split by trading day and trading block, day/week/month windows by trading day; `freq` accepts `Nmin`/`Nh`/`1d`/`1w`/`1mon` (also `1D`/`1W`/`1ME`) and is fixed to right-closed, right-labelled windows.
+*   `align="session"`: Partition by trading day and trading block (by the symbol's session table by default); hand-written `session_windows` are also passed to the engine aggregator (overriding the session table).
+*   `align="global"`: Aggregate on the pandas wall clock in the request timezone without trading-day/session partitioning; accepts any pandas frequency and `label`/`closed`, and rejects session-related options.
 
 ### 2.5 Using `DataFeed` Directly
 
@@ -278,7 +277,7 @@ result = aq.run_backtest(
 
 With `freq`, the raw ticks still reach `on_tick` as usual, and the aggregated bars additionally reach `on_bar` — giving you full OHLC semantics and every indicator, including H/L-dependent ones like ATR. Key points:
 
-*   The vocabulary matches `feed_adapter.resample(freq=...)`, but tick aggregation only supports **whole minutes** (`"1min"` / `"5min"` / `"1h"`). Sub-minute or non-integer periods such as `"30s"` raise `ValueError` and point you at `feed_adapter.resample` — no silent rounding. (For bar data, `freq` declares the period and also accepts `"1d"` as well as `"1w"`, `"1mon"`, `"1q"`, `"1y"`; see Section 1.1 of this page.)
+*   The vocabulary matches `feed_adapter.resample(freq=...)`, but tick aggregation only supports **whole minutes** (`"1min"` / `"5min"` / `"1h"`). Sub-minute or non-integer periods such as `"30s"` raise `ValueError` and point you at `feed_adapter.replay(freq=..., align="global")` — no silent rounding. (For bar data, `freq` declares the period and also accepts `"1d"` as well as `"1w"`, `"1mon"`, `"1q"`, `"1y"`; see Section 1.1 of this page.)
 *   The adapter declares **per-trade** volume semantics (each `Tick.volume` is that single trade's volume, not a running total), and the aggregator sums every tick's volume in the interval directly into the synthesized bar's `volume`.
 *   Buckets are right-closed: the interval is `(S, E]`, so a tick exactly on the minute `E` belongs to the bar ending there (a 09:31:00 tick belongs to the 09:30–09:31 bar). Bucket edges follow trading sessions: stocks, funds and options count from the start of continuous trading (09:30, 13:00) and never span the lunch break, so `freq="60min"` yields 10:30, 11:30, 14:00 and 15:00 — the same bars as `subscribe_bars("1h")` and the live gateways. Opening call auction ticks join the first bar; with `freq="1min"` they form their own bar stamped 09:30. Futures, custom session tables and ticks outside trading sessions are bucketed on the clock. A synthesized bar is stamped at the **interval end E** and carries `interval_start = S`, not at the start. Backtests put synthesized bars and their source ticks into the same feed and then sort by timestamp; with an interval-start stamp the bar would sort **ahead of** the ticks that formed it, and the strategy would read high/low/close values from trades that had not happened yet. Stamping at the interval end guarantees the bar is never earlier than any of its source ticks.
 *   In a backtest whose data ends mid-interval, trailing ticks that do not complete a full period produce no bar (backtests do no final flush). When a live gateway sees no tick of the next interval for a while, it emits the bar 2 seconds after the interval end; the closing bar is the exception: it also takes ticks within `day_close_delay − 5` seconds after the close and is emitted 2 seconds after that window ends (see the [API Reference](../reference/api.md#live-timezone-sessions)). With dual tick + bar streams, the symbol's grace ticks reach the strategy before this closing bar, so the closing bar (stamped at the close) arrives after ticks with later timestamps and callback timestamps step back once.

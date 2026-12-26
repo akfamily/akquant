@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple, Union, cast
 
 import pandas as pd
 
+from .akquant import SessionResolver
 from .execution.asset_type import (
     parse_asset_type_name as _parse_asset_type_name_impl,
 )
@@ -33,6 +34,9 @@ _SEGMENT_HINT = (
 )
 
 AssetTypeName = Literal["futures", "stock", "fund", "option"]
+
+#: 时段解析器的缺省时区（与 Rust ``SessionResolver`` 的默认值一致）。
+DEFAULT_SESSION_TIMEZONE = "Asia/Shanghai"
 
 
 def normalize_sessions(value: Any) -> Optional[SessionsMap]:
@@ -106,3 +110,21 @@ def normalize_trading_calendar(value: Any) -> Optional[List[dt.date]]:
 def parse_asset_type_name(value: Any) -> AssetTypeName:
     """把 ``AssetType`` 或字符串解析为资产类型名；不支持的类型报 ValueError."""
     return cast(AssetTypeName, _parse_asset_type_name_impl(value))
+
+
+def build_session_resolver(
+    sessions: Any = None,
+    trading_calendar: Any = None,
+    timezone: str | None = None,
+) -> SessionResolver:
+    """构造时段解析器：统一 ``sessions``/``trading_calendar`` 规范化与缺省时区.
+
+    ``sessions`` 与 ``trading_calendar`` 接受未规范化或已规范化的值（规范化幂等）；
+    ``timezone`` 为 ``None`` 或空串时用 ``DEFAULT_SESSION_TIMEZONE``。取值校验
+    （未知模板名、空日历、非法时区）由 Rust ``SessionResolver`` 构造时完成。
+    """
+    return SessionResolver(
+        sessions=normalize_sessions(sessions),
+        trading_calendar=normalize_trading_calendar(trading_calendar),
+        timezone=timezone or DEFAULT_SESSION_TIMEZONE,
+    )

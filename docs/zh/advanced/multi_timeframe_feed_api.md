@@ -154,43 +154,37 @@ self.daily_sma = self.I(
 resampled = feed.resample(
     freq="15min",
     agg={"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"},
-    label="right",
-    closed="right",
+    emit_partial=False,
 )
 
 replayed = feed.replay(
     freq="1h",
     align="session",
-    day_mode="trading",
     emit_partial=False,
 )
 ```
 
-推荐不传 `session_windows`：按品种时段表的交易块切分，与 `subscribe_bars` 逐根一致；手写 `session_windows` 会走旧实现，不与引擎窗口对齐。
+`resample` 与 `replay(align="session")` 是同一套引擎窗口聚合；需要 pandas 全局时钟口径（任意周期、`label`/`closed`）时用 `replay(..., align="global")`。
 
 ### 当前落地（最小可用）
 
 - `BasePandasFeedAdapter` 已支持：
-  - `resample(freq, agg=None, label="right", closed="right", emit_partial=True)`
+  - `resample(freq, agg=None, label="right", closed="right", emit_partial=True, sessions=None, trading_calendar=None, asset_type=None, base_interval_min=None)`
   - `replay(freq, align="session", emit_partial=False, agg=None, label="right", closed="right", session_windows=None, sessions=None, trading_calendar=None, asset_type=None, base_interval_min=None)`
 - 两者均返回可直接传入 `run_backtest(data=...)` 的适配器对象。
-- `replay(align="session")`（不传 `session_windows`）与 `replay(align="day", day_mode="trading")` 用引擎 `subscribe_bars` 同一个窗口聚合器切分，对同一数据、同一时段表与 `subscribe_bars`、`BarGenerator` 产出相同的窗口：
+- `resample` 与 `replay(align="session")` 用引擎 `subscribe_bars` 同一个窗口聚合器（`akquant.WindowAggregator`）切分，对同一数据、同一时段表与 `subscribe_bars`、`BarGenerator` 产出相同的窗口：
   - 日内窗口（`Nmin`/`Nh`）按（交易日，交易块）切分：股票、基金、期权的内置时段表从块内连续竞价起点起算，开盘集合竞价并入首个窗口（A 股 1h：10:30、11:30、14:00、15:00，与行情软件一致）；其余时段表（期货、自定义）标签为本地时钟 ceil 到周期但不超过块结束（股指期货 1h：10:00、11:00、11:30、14:00、15:00）。
-  - 日线窗口（`1D`）按交易日切分（夜盘归下一交易日），标签为交易日收盘时刻。
+  - 日线、周线、月线窗口（`1d`/`1w`/`1mon`）按交易日切分（夜盘归下一交易日），标签为周期最后一个交易日的收盘时刻。
   - `sessions`、`trading_calendar`、`asset_type` 与 `run_backtest` 同义（默认股票）；`base_interval_min` 是源数据周期（分钟），不传时按相邻时间戳间隔的众数推断。
   - OHLCV 取聚合器结果；`agg` 里的其他列（或改写了默认聚合方式的列）按聚合器给每行分配的窗口分组计算。
   - `emit_partial=False` 时，数据未到达标签的窗口若是该交易日最后一个窗口（或数据末尾），视为未闭合尾部丢弃。
   - 默认 `align="session"` 在中国时区（请求 `timezone` 缺省即 `Asia/Shanghai`）下按 A 股交易块切分，午休、收盘后的数据不会与交易时段混在一个窗口里。非中国市场或 24 小时数据须显式传 `FeedSlice(timezone=...)`，并按需传 `sessions=`、`asset_type=`（如期货夜盘 `sessions={"au": "CN_FUTURES_NIGHT_0230"}, asset_type="futures"`）。
   - 聚合前会剔除 open/high/low/close 任一为 NaN 的行，volume 的 NaN 按 0 计。
-- 交易块截断只对默认 `label="right", closed="right"` 且 `freq` 为 `Nmin`/`Nh`/`1D` 时生效；其余情况沿用 pandas `resample` 的旧实现（按本地日期分区）。
-- 可通过 `session_windows` 手写日内交易时段分区（例如午休前后分段）；终点早于起点表示跨午夜（如 `("21:00", "02:30")`）。手写时段走旧实现，不与引擎窗口逐根对齐。
-- `align` 当前支持三种语义：
-  - `session`：按交易日与交易块分区，或按手写 `session_windows` 分区。
-  - `day`：按日分区，不接收 `session_windows`，并支持 `day_mode`。
-  - `global`：按全局时间轴聚合，不按交易日切段。
-- `day_mode` 当前支持：
-  - `trading`：按品种时段表的交易日切分（夜盘归下一交易日）。
-  - `calendar`：按 UTC 自然日切分。
+- 上述路径只支持 `freq` 为整数分钟（`Nmin`）、整数小时（`Nh`）、`1d`/`1D`、`1w`/`1W`、`1mon`/`1ME` 且 `label="right", closed="right"`；其他周期或 `label`/`closed` 在构造时抛 `ValueError` 并指向 `replay(align="global")`。
+- 可通过 `session_windows` 手写日内交易时段（例如午休前后分段）；终点早于起点表示跨午夜（如 `("21:00", "02:30")`）。手写时段同样交给引擎聚合器（覆盖时段表），与 `subscribe_bars(session_windows=...)` 逐根一致。
+- `align` 支持两种语义：
+  - `session`：按交易日与交易块分区（或按手写 `session_windows` 分区），走引擎聚合器。
+  - `global`：按 pandas `resample` 的全局时钟在请求时区（`FeedSlice.timezone`，缺省 `Asia/Shanghai`）分桶，不按交易日/时段切段；支持任意 pandas 周期与 `label`/`closed`，不接受 `session_windows`/`sessions`/`trading_calendar`/`asset_type`/`base_interval_min`（传了抛 `ValueError`）。
 
 ### 语义锁定
 

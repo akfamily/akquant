@@ -74,7 +74,8 @@ def parse_freq_to_interval_min(freq: str) -> int:
         raise ValueError(
             f"freq={freq!r} 无法解析为整数分钟: tick 聚合经 BarAggregator, "
             "仅支持形如 '1min' / '5min' / '1h' 的整分周期。"
-            "需要秒级或非整分聚合请改用 akquant.feed_adapter 的 resample()"
+            "需要秒级或非整分聚合请改用 akquant.feed_adapter 的 "
+            "replay(freq=..., align='global')"
         )
 
     value = int(match.group(1))

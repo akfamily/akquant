@@ -14,11 +14,10 @@ from __future__ import annotations
 import weakref
 from typing import Any, Callable, Iterable, Mapping, Optional, Union
 
-from .akquant import AssetType, Bar, SessionResolver, WindowAggregator
+from .akquant import AssetType, Bar, WindowAggregator
 from .sessions_config import (
     SessionsArg,
-    normalize_sessions,
-    normalize_trading_calendar,
+    build_session_resolver,
     parse_asset_type_name,
 )
 
@@ -116,11 +115,7 @@ class BarGenerator:
             self._owner = _find_owner_strategy(on_window_bar, strategy)
         self._fed = False
         tz = timezone or DEFAULT_TIMEZONE
-        resolver = SessionResolver(
-            sessions=normalize_sessions(sessions),
-            trading_calendar=normalize_trading_calendar(trading_calendar),
-            timezone=tz,
-        )
+        resolver = build_session_resolver(sessions, trading_calendar, tz)
         self._symbol_types: dict[str, AssetType] = {}
         self._default_type: Optional[AssetType]
         if isinstance(asset_type, Mapping):

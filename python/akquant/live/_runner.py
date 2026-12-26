@@ -25,7 +25,7 @@ from typing import (
     cast,
 )
 
-from ..akquant import AssetType, Bar, DataFeed, Engine, Instrument, SessionResolver
+from ..akquant import AssetType, Bar, DataFeed, Engine, Instrument
 from ..backtest import BacktestStreamEvent
 from ..config import DEFAULT_INITIAL_CASH
 from ..gateway.broker_event_adapter import map_order_snapshot, map_trade
@@ -60,6 +60,7 @@ from ..schema import DEFAULT_INPUT_TIMEZONE
 from ..sessions_config import (
     SessionsArg,
     SessionsMap,
+    build_session_resolver,
     normalize_sessions,
     normalize_trading_calendar,
     parse_asset_type_name,
@@ -3696,10 +3697,8 @@ class LiveRunner:
         收盘价标记, 宽限 tick 单独成 bar, 可能在结算后到达、提前开下一交易日)。
         传了 ``trading_calendar`` 时不受影响; 中国交易所周末不交易, 实际不会遇到。
         """
-        resolver = SessionResolver(
-            sessions=self.sessions,
-            trading_calendar=self.trading_calendar,
-            timezone=self._session_timezone(),
+        resolver = build_session_resolver(
+            self.sessions, self.trading_calendar, self._session_timezone()
         )
         instruments = list(getattr(self, "instruments", None) or [])
         underlyings: Dict[str, str] = {}

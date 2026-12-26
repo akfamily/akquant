@@ -485,8 +485,8 @@ def test_replay_session_alignment_matches_engine_windows() -> None:
     ]
 
 
-def test_replay_day_alignment_uses_trading_day_for_night_session() -> None:
-    """离线 replay(align='day') 按交易日切分：周五夜盘归下周一，标签为交易日收盘."""
+def test_replay_trading_day_alignment_uses_trading_day_for_night_session() -> None:
+    """离线 replay(align='session', 1D) 按交易日切分：周五夜盘归下周一."""
     df = _minute(
         [
             "2024-01-05 14:00",
@@ -499,7 +499,7 @@ def test_replay_day_alignment_uses_trading_day_for_night_session() -> None:
     )
     adapter = _MemAdapter(df.set_index("timestamp")).replay(
         "1D",
-        align="day",
+        align="session",
         emit_partial=True,
         sessions={"au": "CN_FUTURES_NIGHT_0230"},
         asset_type=aq.AssetType.Futures,
@@ -574,18 +574,26 @@ def test_replay_emit_partial_false_drops_tail_of_each_trading_day() -> None:
 
 
 def test_replay_manual_session_windows_cross_midnight() -> None:
-    """手写时段终点早于起点表示跨午夜：午夜后的部分归前一天的段."""
-    from akquant.feed_adapter import _session_window_partition_keys
-
-    index = pd.DatetimeIndex(
-        pd.to_datetime(["2024-01-02 22:00", "2024-01-03 01:00", "2024-01-03 03:00"])
+    """手写跨午夜时段 ("21:00","02:30") 交给引擎聚合器：午夜前后同属一个交易块."""
+    times = pd.date_range("2024-01-02 23:50:00", periods=20, freq="min", tz=TZ)
+    df = _minute([ts.strftime("%Y-%m-%d %H:%M") for ts in times], symbol="au2406")
+    out = (
+        _MemAdapter(df.set_index("timestamp"))
+        .replay(
+            "1h",
+            align="session",
+            emit_partial=True,
+            session_windows=[("21:00", "02:30")],
+            asset_type=aq.AssetType.Futures,
+        )
+        .load(aq.feed_adapter.FeedSlice(symbol="au2406", timezone=TZ))
     )
-    keys, keep = _session_window_partition_keys(index, TZ, [("21:00", "02:30")])
-    assert keep == [True, True, False]
-    assert [k.strftime("%m-%d %H:%M") for k in keys[:2]] == [
-        "01-02 21:00",
-        "01-02 21:00",
+    local_index = pd.DatetimeIndex(out.index).tz_convert(TZ)
+    assert list(local_index.strftime("%m-%d %H:%M")) == [
+        "01-03 00:00",
+        "01-03 01:00",
     ]
+    assert list(out["volume"]) == [11.0, 9.0]
 
 
 class _OhlcvLog(Strategy):

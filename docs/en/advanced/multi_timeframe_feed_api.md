@@ -245,43 +245,37 @@ engine.
 resampled = feed.resample(
     freq="15min",
     agg={"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"},
-    label="right",
-    closed="right",
+    emit_partial=False,
 )
 
 replayed = feed.replay(
     freq="1h",
     align="session",
-    day_mode="trading",
     emit_partial=False,
 )
 ```
 
-Prefer omitting `session_windows`: windows are then split by the symbol's session-table trading blocks, matching `subscribe_bars` bar for bar; hand-written `session_windows` use the previous implementation and are not aligned with engine windows.
+`resample` and `replay(align="session")` are the same engine window aggregation; use `replay(..., align="global")` when you need the pandas wall-clock semantics (any frequency, `label`/`closed`).
 
 ### Current Minimal Delivery
 
 - `BasePandasFeedAdapter` supports:
-  - `resample(freq, agg=None, label="right", closed="right", emit_partial=True)`
+  - `resample(freq, agg=None, label="right", closed="right", emit_partial=True, sessions=None, trading_calendar=None, asset_type=None, base_interval_min=None)`
   - `replay(freq, align="session", emit_partial=False, agg=None, label="right", closed="right", session_windows=None, sessions=None, trading_calendar=None, asset_type=None, base_interval_min=None)`
 - Both return adapter objects that can be passed directly to `run_backtest(data=...)`.
-- `replay(align="session")` (without `session_windows`) and `replay(align="day", day_mode="trading")` use the same window aggregator as the engine's `subscribe_bars`, so for the same data and session table they produce the same windows as `subscribe_bars` and `BarGenerator`:
+- `resample` and `replay(align="session")` use the same window aggregator as the engine's `subscribe_bars` (`akquant.WindowAggregator`), so for the same data and session table they produce the same windows as `subscribe_bars` and `BarGenerator`:
   - Intraday windows (`Nmin`/`Nh`) are split by (trading day, trading block): the built-in stock, fund and option session tables count from the start of continuous trading in each block and merge the opening call auction into the first window (A-share 1h: 10:30, 11:30, 14:00, 15:00, as charting software does); other session tables (futures, custom) label by the local clock ceiled to the period, never past the block end (index futures 1h: 10:00, 11:00, 11:30, 14:00, 15:00).
-  - Daily windows (`1D`) are split by trading day (night session belongs to the next trading day) and labelled at the trading-day close.
+  - Daily, weekly and monthly windows (`1d`/`1w`/`1mon`) are split by trading day (night session belongs to the next trading day) and labelled at the close of the last trading day of the period.
   - `sessions`, `trading_calendar` and `asset_type` mean the same as in `run_backtest` (default: stock); `base_interval_min` is the source bar period in minutes, inferred from the modal timestamp spacing when omitted.
   - OHLCV comes from the aggregator; other `agg` columns (or columns whose default aggregation is overridden) are grouped by the window the aggregator assigned to each row.
   - With `emit_partial=False`, a window whose data does not reach its label is dropped when it is the last window of its trading day (or of the data).
   - The default `align="session"` cuts by the A-share block table in China timezone (the request `timezone` defaults to `Asia/Shanghai`), so lunch-break and after-close rows are not merged into trading-hour windows. For non-China markets or 24h data, pass `FeedSlice(timezone=...)` explicitly, plus `sessions=` / `asset_type=` as needed (e.g. night futures: `sessions={"au": "CN_FUTURES_NIGHT_0230"}, asset_type="futures"`).
   - Rows with NaN in any of open/high/low/close are dropped before aggregation; NaN volume counts as 0.
-- Block clamping only applies to the default `label="right", closed="right"` with `freq` of `Nmin`/`Nh`/`1D`; anything else keeps the previous pandas `resample` implementation (partitioned by local date).
-- `session_windows` hand-writes intraday sessions (for example, before/after lunch break); an end earlier than the start means the session crosses midnight (e.g. `("21:00", "02:30")`). Manual sessions use the previous implementation and are not aligned bar-for-bar with engine windows.
-- `align` currently supports:
-  - `session`: partition by trading day and trading block, or by manual `session_windows`.
-  - `day`: partition by day without `session_windows`, with configurable `day_mode`.
-  - `global`: aggregate on the full timeline without day/session partitioning.
-- `day_mode` currently supports:
-  - `trading`: partition by the symbol's trading day (night session belongs to the next trading day).
-  - `calendar`: partition by UTC calendar day.
+- These paths only accept `freq` of whole minutes (`Nmin`), whole hours (`Nh`), `1d`/`1D`, `1w`/`1W`, `1mon`/`1ME` with `label="right", closed="right"`; other frequencies or `label`/`closed` raise `ValueError` at construction and point to `replay(align="global")`.
+- `session_windows` hand-writes intraday sessions (for example, before/after lunch break); an end earlier than the start means the session crosses midnight (e.g. `("21:00", "02:30")`). Manual sessions are also passed to the engine aggregator (overriding the session table), matching `subscribe_bars(session_windows=...)` bar for bar.
+- `align` supports two modes:
+  - `session`: partition by trading day and trading block (or by manual `session_windows`), using the engine aggregator.
+  - `global`: bucket on the pandas `resample` wall clock in the request timezone (`FeedSlice.timezone`, default `Asia/Shanghai`) without trading-day/session partitioning; accepts any pandas frequency and `label`/`closed`, and rejects `session_windows`/`sessions`/`trading_calendar`/`asset_type`/`base_interval_min` (raising `ValueError`).
 
 ### Semantics
 
