@@ -840,27 +840,19 @@ def _apply_futures_global_fee_policy(
     futures_rules: Optional[CNFuturesRules],
     has_futures_instruments: bool,
     commission_policy: CommissionPolicy,
-    logger: logging.Logger,
 ) -> None:
     """ChinaMarket 下未配置 ``CNFuturesRules`` 时, 把全局费率下发到期货.
 
     市场模型与 T+1 解耦后, 期货默认也走 ChinaMarket(与股票/基金同一市场配置)。
-    ChinaMarket 的期货费率只支持按成交额百分比; 没有 ``CNFuturesRules`` 时
-    用全局 ``commission_policy`` 的百分比费率, 否则沿用 ``FuturesConfig`` 缺省。
+    没有 ``CNFuturesRules`` 时沿用全局 ``commission_policy``: 类型与数值原样
+    下发到期货(``per_unit`` 即元/手, ``fixed`` 每笔固定金额, ``percent`` 按
+    成交额比例); 有 ``CNFuturesRules`` 时期货费率由前缀规则/模板决定。
     """
     if not has_futures_instruments or futures_rules is not None:
         return
-    if commission_policy["type"] == "percent":
-        engine.set_futures_fee_rules(float(commission_policy["value"]))
-    else:
-        logger.warning(
-            "ChinaMarket futures fees only support a percent rate; "
-            "commission_policy type %r cannot be applied to futures, "
-            "which fall back to the default futures rate. Configure "
-            "CNFuturesRules.fee_by_symbol_prefix or "
-            "InstrumentConfig.commission_rate for futures explicitly.",
-            commission_policy["type"],
-        )
+    engine.set_futures_fee_rules(
+        float(commission_policy["value"]), commission_policy["type"]
+    )
 
 
 def _apply_option_fee_rules(

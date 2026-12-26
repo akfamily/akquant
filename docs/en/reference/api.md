@@ -120,7 +120,7 @@ def run_backtest(
     *   `{"type": "fixed", "value": 3.0}`: a fixed amount charged on each fill.
     *   `{"type": "per_unit", "value": 0.01}`: charged linearly by filled quantity, i.e. `fill_quantity * 0.01`.
     *   When explicitly provided, it takes precedence over `commission_rate`; `commission_rate` remains as a backward-compatible shorthand for percent mode.
-*   **Fee scope**: `commission_policy` / `commission_rate` / `transfer_fee_rate` / `min_commission` apply to both stocks and funds (ETFs). Stocks, funds, futures and options use ChinaMarket by default, where `stamp_tax_rate` is charged on stock sells only and funds pay no stamp tax; only Crypto/Forex (SimpleMarket) share one fee schedule across all assets. Futures and options fees are configured separately (`market_rules=MarketRulesConfig(rule_tables=(CNFuturesRules(...),))` / `(...(CNOptionsRules(...),))`). Use `InstrumentConfig.commission_rate` and related fields for per-instrument fees.
+*   **Fee scope**: `commission_policy` / `commission_rate` / `transfer_fee_rate` / `min_commission` apply to both stocks and funds (ETFs). Stocks, funds, futures and options use ChinaMarket by default, where `stamp_tax_rate` is charged on stock sells only and funds pay no stamp tax; only Crypto/Forex (SimpleMarket) share one fee schedule across all assets. Without `CNFuturesRules`, the global `commission_policy` applies to futures as-is (`percent` of turnover / `fixed` per fill / `per_unit` per lot in CNY); options fees are configured separately (`market_rules=MarketRulesConfig(rule_tables=(CNOptionsRules(...),))`). Use `InstrumentConfig.commission_rate` and related fields for per-instrument fees.
 *   `stamp_tax_schedule`: Stamp tax schedule `[(effective_date, rate), ...]`, default `None`. Each fill uses the last entry whose effective date is not later than its trade date (the date in the backtest timezone); trades before the first entry use the first entry. Effective dates may be `"YYYY-MM-DD"` strings, `date` or `pd.Timestamp`, in any order. For A-shares use `aq.CN_STOCK_STAMP_TAX_SCHEDULE` (0.1% from 2008-09-19, 0.05% from 2023-08-28, sell side only); the three A-share `broker_profile` templates carry it by default. Precedence: explicit schedule > explicit `stamp_tax_rate` (fixed for the whole run, no lookup) > the template's schedule; passing both `stamp_tax_rate` and `stamp_tax_schedule` raises an error. With a schedule in force the strategy's `self.stamp_tax_rate` is the latest entry. `InstrumentConfig.stamp_tax_rate` remains a fixed per-instrument rate. `run_from_checkpoint` keeps the schedule stored in the checkpoint unless a new one is passed.
 *   Legacy price-basis parameter: Removed.
 *   Legacy timer-temporal parameter: Removed.
@@ -184,7 +184,7 @@ def run_backtest(
 
     *   `percent`: percentage of turnover.
     *   `fixed`: fixed amount per fill.
-    *   `per_unit`: linear by filled quantity, suitable for per-share / per-lot / per-unit fee models.
+    *   `per_unit`: linear by filled quantity, suitable for per-share / per-lot / per-unit fee models; for futures the quantity unit is lots, so `per_unit` means a fixed CNY amount per lot.
 *   Configuration layers (recommended mental model):
     1) order-level (`buy/sell/submit_order` args);
     2) strategy-map level (`strategy_*`, keyed by `strategy_id/slot`);
@@ -787,8 +787,8 @@ class CNFuturesRules:
 
 Prefixes merge templates, fees and validation switches by longest match; duplicate prefixes within one list raise `ValueError`. When the run-level `MarketRulesConfig.enforce_*` is off, per-instrument/prefix switches cannot turn it back on.
 
-- `FuturesInstrumentTemplate(symbol_prefix, multiplier=None, margin_ratio=None, tick_size=None, lot_size=None, commission_rate=None, enforce_tick_size=None, enforce_lot_size=None)`: prefix template; numeric fields must be positive, `commission_rate >= 0`, `symbol_prefix` is stripped/uppercased and must be non-empty.
-- `FuturesFeeRule(symbol_prefix, commission_rate)`: per-prefix commission rate as a percentage of turnover.
+- `FuturesInstrumentTemplate(symbol_prefix, multiplier=None, margin_ratio=None, tick_size=None, lot_size=None, commission_rate=None, commission_type=None, enforce_tick_size=None, enforce_lot_size=None)`: prefix template; numeric fields must be positive, `commission_rate >= 0`, `commission_type` defaults to `percent`, `symbol_prefix` is stripped/uppercased and must be non-empty.
+- `FuturesFeeRule(symbol_prefix, commission_rate, commission_type="percent")`: per-prefix fee rule; `commission_type` is `percent` (share of turnover), `fixed` (fixed amount per fill) or `per_unit` (per unit; for futures one unit is one lot, i.e. CNY per lot).
 - `FuturesValidationRule(symbol_prefix, enforce_tick_size=None, enforce_lot_size=None)`: at least one switch must be set.
 
 ### `akquant.CNOptionsRules`

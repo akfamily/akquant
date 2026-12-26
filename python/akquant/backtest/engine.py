@@ -521,6 +521,8 @@ def run_backtest(
                               {"type": "fixed", "value": 3.0}、
                               {"type": "per_unit", "value": 0.01}。
                               显式传入时优先级高于 commission_rate。
+                              期货未配置 CNFuturesRules 时同样按该口径计费，
+                              per_unit 即每手固定金额（元/手）。
     :param commission_rate: 佣金率 (默认 0.0)
     :param stamp_tax_rate: 印花税率 (仅卖出, 默认 0.0)。全程固定; 显式传入时不再
                            按 broker_profile 模板的时间表查。

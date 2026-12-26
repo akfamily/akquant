@@ -498,7 +498,8 @@ class StrategyConfig:
     :param initial_cash: Initial capital for the backtest. Default 100,000.0.
     :param commission_rate: Default commission rate (e.g., 0.0003).
     :param commission_policy: Optional default commission policy dict.
-                              Supported types: `percent`, `fixed`, `per_unit`.
+                              Supported types: `percent`, `fixed`, `per_unit`
+                              (futures `per_unit` means CNY per lot).
                               When provided, it takes precedence over
                               `commission_rate`.
     :param stamp_tax_rate: Default stamp tax rate (sell side).

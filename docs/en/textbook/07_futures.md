@@ -16,8 +16,8 @@ This chapter is currently maintained in Chinese first.
 
 `CNFuturesRules` (passed via `market_rules=MarketRulesConfig(rule_tables=(CNFuturesRules(...),))` or `BacktestConfig.market_rules`) supports prefix-level futures templates and validation:
 
-- Prefix templates (`FuturesInstrumentTemplate`): `multiplier`, `margin_ratio`, `tick_size`, `lot_size`
-- Prefix commission override (`FuturesFeeRule`): `commission_rate`
+- Prefix templates (`FuturesInstrumentTemplate`): `multiplier`, `margin_ratio`, `tick_size`, `lot_size`, `commission_rate`, `commission_type`
+- Prefix commission override (`FuturesFeeRule`): `commission_rate`, `commission_type` (`percent` of turnover, `fixed` per fill, `per_unit` per lot in CNY)
 - Prefix validation switches (`FuturesValidationRule`): `enforce_tick_size`, `enforce_lot_size`
 - Trading sessions are not configured in the rule table; use `run_backtest(sessions=...)`, e.g. `sessions={"rb": "CN_FUTURES_NIGHT_23"}`, or `sessions={"default": "ALWAYS_OPEN"}` for no session constraint
   - Keys match by symbol prefix (longest prefix wins; exchange-qualified keys such as `shfe.au` work), `"default"` is the global default; keys must be non-empty and unique after trimming and lower-casing (`"RB"` together with `"rb"` is rejected)
@@ -52,7 +52,8 @@ Notes:
 Low-level Engine API naming:
 
 - Futures fee APIs are standardized as `set_futures_fee_rules` and
-  `set_futures_fee_rules_by_prefix`.
+  `set_futures_fee_rules_by_prefix`; both accept an optional `commission_type`
+  (`percent` / `fixed` / `per_unit`, default `percent`).
 - Legacy singular names `set_future_fee_rules*` are removed.
 
 ## Futures Margin Account Snapshot Semantics

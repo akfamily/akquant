@@ -219,10 +219,11 @@ def _apply_futures_rules_config(
     """
     if futures_rules is None or not has_futures_instruments:
         return
-    for prefix, commission_rate_value in futures_rules.fee_rules_by_prefix().items():
+    fee_rules = futures_rules.fee_rules_by_prefix()
+    for prefix, (commission_type, commission_rate_value) in fee_rules.items():
         if hasattr(engine, "set_futures_fee_rules_by_prefix"):
             cast(Any, engine).set_futures_fee_rules_by_prefix(
-                prefix, commission_rate_value
+                prefix, commission_rate_value, commission_type
             )
         else:
             logger.warning(

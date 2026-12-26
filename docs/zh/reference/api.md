@@ -258,9 +258,9 @@ def run_from_checkpoint(
 *   `commission_policy`: 运行级默认佣金策略。支持三种模式：
     *   `{"type": "percent", "value": 0.0003}`: 按成交额比例收费。
     *   `{"type": "fixed", "value": 3.0}`: 每次成交固定收取 3 元。
-    *   `{"type": "per_unit", "value": 0.01}`: 按成交数量线性收费，即 `fill_quantity * 0.01`。
+    *   `{"type": "per_unit", "value": 0.01}`: 按成交数量线性收费，即 `fill_quantity * 0.01`；期货数量以手计，`per_unit` 即每手固定金额（元/手）。
     *   若显式提供，优先级高于 `commission_rate`；`commission_rate` 仍保留为兼容入口。
-*   **费率作用范围**：`commission_policy` / `commission_rate` / `transfer_fee_rate` / `min_commission` 同时作用于股票与基金（ETF）；股票、基金、期货、期权默认走 ChinaMarket，此时 `stamp_tax_rate` 只在股票卖出时收取，基金不收印花税；只有 Crypto/Forex 走 SimpleMarket 时所有资产共用一份费率。期货、期权的费率另有配置（`market_rules=MarketRulesConfig(rule_tables=(CNFuturesRules(...),))` / `(...(CNOptionsRules(...),))`）。按品种不同费率用 `InstrumentConfig.commission_rate` 等字段覆盖。
+*   **费率作用范围**：`commission_policy` / `commission_rate` / `transfer_fee_rate` / `min_commission` 同时作用于股票与基金（ETF）；股票、基金、期货、期权默认走 ChinaMarket，此时 `stamp_tax_rate` 只在股票卖出时收取，基金不收印花税；只有 Crypto/Forex 走 SimpleMarket 时所有资产共用一份费率。期货未配置 `CNFuturesRules` 时全局 `commission_policy` 的三种口径原样作用于期货（按成交额比例 / 每笔固定 / 按手即元/手）；期权的费率另有配置（`market_rules=MarketRulesConfig(rule_tables=(CNOptionsRules(...),))`）。按品种不同费率用 `InstrumentConfig.commission_rate` 等字段覆盖。
 *   `stamp_tax_schedule`: 印花税时间表 `[(生效日, 税率), ...]`，默认 `None`。按每笔成交的成交日（回测时区下的日期）取生效日不晚于它的最后一项，早于第一项的取第一项；生效日可写 `"YYYY-MM-DD"`、`date` 或 `pd.Timestamp`，顺序不限。A 股用 `aq.CN_STOCK_STAMP_TAX_SCHEDULE`（2008-09-19 起 0.1%、2023-08-28 起 0.05%，卖出单边），三个 A 股 `broker_profile` 模板默认带它。优先级：显式时间表 > 显式 `stamp_tax_rate`（全程固定、不查表）> 模板的时间表；`stamp_tax_rate` 与 `stamp_tax_schedule` 同时传会报错。使用时间表时策略读到的 `self.stamp_tax_rate` 是最新一档。`InstrumentConfig.stamp_tax_rate` 按品种覆盖的仍是固定税率。`run_from_checkpoint` 续跑沿用存档里的时间表，也可以重新传。
 *   legacy 价格基准参数：已移除。
 *   legacy 时序参数：已移除。
@@ -747,8 +747,8 @@ class CNFuturesRules:
 
 前缀按最长匹配合并模板、费率与校验开关；同一列表内前缀重复抛 `ValueError`。运行级 `MarketRulesConfig.enforce_*` 关闭时，品种级/前缀开关不能单独打开。
 
-- `FuturesInstrumentTemplate(symbol_prefix, multiplier=None, margin_ratio=None, tick_size=None, lot_size=None, commission_rate=None, enforce_tick_size=None, enforce_lot_size=None)`：前缀模板；数值须为正，`commission_rate >= 0`，`symbol_prefix` 去空格大写且非空。
-- `FuturesFeeRule(symbol_prefix, commission_rate)`：按成交额百分比的品种前缀费率。
+- `FuturesInstrumentTemplate(symbol_prefix, multiplier=None, margin_ratio=None, tick_size=None, lot_size=None, commission_rate=None, commission_type=None, enforce_tick_size=None, enforce_lot_size=None)`：前缀模板；数值须为正，`commission_rate >= 0`，`commission_type` 缺省按 `percent`，`symbol_prefix` 去空格大写且非空。
+- `FuturesFeeRule(symbol_prefix, commission_rate, commission_type="percent")`：品种前缀费率；`commission_type` 取 `percent`（按成交额比例）、`fixed`（每笔固定金额）、`per_unit`（按数量；期货以手计，即元/手）。
 - `FuturesValidationRule(symbol_prefix, enforce_tick_size=None, enforce_lot_size=None)`：至少设置一个开关。
 
 ### `akquant.CNOptionsRules`
@@ -1710,8 +1710,8 @@ run_live(strategy_cls=MyStrategy, ..., state_store="state/my_strategy.json")
 *   `use_china_futures_market()`: 启用中国期货市场。
 *   `set_stock_fee_rules(commission, stamp_tax, transfer_fee, min_commission)`: 设置股票费率。
 *   `set_stock_fee_policy(type, value, stamp_tax, transfer_fee, min_commission)`: 设置股票佣金模式与费率。
-*   `set_futures_fee_rules(commission_rate)`: 设置期货费率。
-*   `set_futures_fee_rules_by_prefix(symbol_prefix, commission_rate)`: 设置期货品种前缀费率。
+*   `set_futures_fee_rules(commission_rate, commission_type=None)`: 设置期货费率；`commission_type` 取 `percent`（缺省，按成交额比例）、`fixed`（每笔固定金额）、`per_unit`（按手，元/手）。
+*   `set_futures_fee_rules_by_prefix(symbol_prefix, commission_rate, commission_type=None)`: 设置期货品种前缀费率，`commission_type` 含义同上。
 *   `set_fund_fee_rules(...)`: 设置基金费率。
 *   `set_option_fee_rules(commission_per_contract, exchange_fee_per_contract, clearing_fee_per_contract, exercise_fee_per_contract, sell_open_exempt)`: 设置期权费率（元/张）。
 *   `set_options_fee_rules_by_prefix(symbol_prefix, commission_per_contract, exchange_fee_per_contract, clearing_fee_per_contract, exercise_fee_per_contract, sell_open_exempt)`: 设置期权品种前缀费率。

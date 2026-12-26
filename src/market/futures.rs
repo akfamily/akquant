@@ -3,20 +3,30 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::*;
 use std::collections::HashMap;
 
+use super::stock::CommissionMode;
+
 #[derive(Clone, Debug)]
 pub struct FuturesConfig {
+    /// 佣金口径: `Percent` 按成交额比例, `Fixed` 每笔固定金额,
+    /// `PerUnit` 按数量(期货数量单位是手, 即元/手).
+    pub commission_mode: CommissionMode,
+    /// 佣金数值, 含义随 `commission_mode` 变化.
     pub commission_rate: Decimal,
 }
 
 impl Default for FuturesConfig {
     fn default() -> Self {
         Self {
+            commission_mode: CommissionMode::Percent,
             commission_rate: Decimal::from_str("0.000023").unwrap(),
         }
     }
 }
 
 /// 计算期货交易费用
+///
+/// `Percent`: 成交额(价格 × 数量 × 乘数) × 费率; `Fixed`: 每笔固定金额;
+/// `PerUnit`: 数量 × 费率(期货按手计, 即每手固定金额, 元/手).
 pub fn calculate_commission(
     config: &FuturesConfig,
     _instrument: &Instrument,
@@ -25,8 +35,11 @@ pub fn calculate_commission(
     quantity: Decimal,
     multiplier: Decimal,
 ) -> Decimal {
-    let transaction_value = price * quantity * multiplier;
-    transaction_value * config.commission_rate
+    match config.commission_mode {
+        CommissionMode::Percent => price * quantity * multiplier * config.commission_rate,
+        CommissionMode::Fixed => config.commission_rate,
+        CommissionMode::PerUnit => quantity * config.commission_rate,
+    }
 }
 
 /// 更新期货可用持仓 (T+0)
@@ -102,5 +115,60 @@ mod tests {
             OrderSide::Buy,
         );
         assert_eq!(*available.get("IF2206").unwrap(), Decimal::from(1));
+    }
+
+    #[test]
+    fn test_futures_commission_percent_mode_default() {
+        let config = FuturesConfig::default();
+        let instr = create_future_instrument("IF2206");
+        // 3500 × 2 × 10 × 0.000023 = 1.61
+        let fee = calculate_commission(
+            &config,
+            &instr,
+            OrderSide::Buy,
+            Decimal::from(3500),
+            Decimal::from(2),
+            Decimal::from(10),
+        );
+        assert_eq!(fee, Decimal::from_str("1.61").unwrap());
+    }
+
+    #[test]
+    fn test_futures_commission_per_unit_mode_charges_per_lot() {
+        let config = FuturesConfig {
+            commission_mode: CommissionMode::PerUnit,
+            commission_rate: Decimal::from_str("1.5").unwrap(),
+        };
+        let instr = create_future_instrument("IF2206");
+        // 每手 1.5 元 × 2 手 = 3 元, 与价格、乘数无关; 开平仓同口径
+        for side in [OrderSide::Buy, OrderSide::Sell] {
+            let fee = calculate_commission(
+                &config,
+                &instr,
+                side,
+                Decimal::from(3500),
+                Decimal::from(2),
+                Decimal::from(300),
+            );
+            assert_eq!(fee, Decimal::from_str("3.0").unwrap());
+        }
+    }
+
+    #[test]
+    fn test_futures_commission_fixed_mode_charges_per_fill() {
+        let config = FuturesConfig {
+            commission_mode: CommissionMode::Fixed,
+            commission_rate: Decimal::from(10),
+        };
+        let instr = create_future_instrument("IF2206");
+        let fee = calculate_commission(
+            &config,
+            &instr,
+            OrderSide::Buy,
+            Decimal::from(3500),
+            Decimal::from(3),
+            Decimal::from(10),
+        );
+        assert_eq!(fee, Decimal::from(10));
     }
 }

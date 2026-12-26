@@ -5,12 +5,23 @@ from typing import Any, Dict, Mapping, Optional, Tuple
 
 CN_FUTURES_RULES_VERSION = "2026-12-24"
 
+COMMISSION_TYPES = ("percent", "fixed", "per_unit")
+
 
 def _normalize_prefix(value: Any, owner: str) -> str:
     prefix = str(value).strip().upper()
     if not prefix:
         raise ValueError(f"{owner}.symbol_prefix must not be empty")
     return prefix
+
+
+def _normalize_commission_type(value: Any, owner: str) -> str:
+    mode = str(value).strip().lower()
+    if mode not in COMMISSION_TYPES:
+        raise ValueError(
+            f"{owner}.commission_type must be one of: {', '.join(COMMISSION_TYPES)}"
+        )
+    return mode
 
 
 def _positive_or_none(name: str, value: Optional[float]) -> None:
@@ -28,6 +39,7 @@ class FuturesInstrumentTemplate:
     tick_size: Optional[float] = None
     lot_size: Optional[float] = None
     commission_rate: Optional[float] = None
+    commission_type: Optional[str] = None
     enforce_tick_size: Optional[bool] = None
     enforce_lot_size: Optional[bool] = None
 
@@ -42,6 +54,14 @@ class FuturesInstrumentTemplate:
             _positive_or_none(name, getattr(self, name))
         if self.commission_rate is not None and float(self.commission_rate) < 0:
             raise ValueError("commission_rate must be >= 0")
+        if self.commission_type is not None:
+            object.__setattr__(
+                self,
+                "commission_type",
+                _normalize_commission_type(
+                    self.commission_type, "FuturesInstrumentTemplate"
+                ),
+            )
 
     def to_dict(self) -> Dict[str, Any]:
         """序列化为 checkpoint / 审计用字典."""
@@ -53,6 +73,7 @@ class FuturesInstrumentTemplate:
             "tick_size": self.tick_size,
             "lot_size": self.lot_size,
             "commission_rate": self.commission_rate,
+            "commission_type": self.commission_type,
             "enforce_tick_size": self.enforce_tick_size,
             "enforce_lot_size": self.enforce_lot_size,
         }
@@ -67,6 +88,7 @@ class FuturesInstrumentTemplate:
             tick_size=payload.get("tick_size"),
             lot_size=payload.get("lot_size"),
             commission_rate=payload.get("commission_rate"),
+            commission_type=payload.get("commission_type"),
             enforce_tick_size=payload.get("enforce_tick_size"),
             enforce_lot_size=payload.get("enforce_lot_size"),
         )
@@ -74,13 +96,18 @@ class FuturesInstrumentTemplate:
 
 @dataclass(frozen=True)
 class FuturesFeeRule:
-    """期货按品种前缀的费率规则（按成交额百分比）."""
+    """期货按品种前缀的费率规则.
+
+    ``commission_type`` 决定 ``commission_rate`` 的口径: ``percent`` 按成交额比例;
+    ``fixed`` 每笔固定金额; ``per_unit`` 按数量(期货以手计, 即元/手).
+    """
 
     symbol_prefix: str
     commission_rate: float
+    commission_type: str = "percent"
 
     def __post_init__(self) -> None:
-        """校验前缀与费率."""
+        """校验前缀、费率与口径."""
         object.__setattr__(
             self,
             "symbol_prefix",
@@ -88,6 +115,11 @@ class FuturesFeeRule:
         )
         if float(self.commission_rate) < 0:
             raise ValueError("commission_rate must be >= 0")
+        object.__setattr__(
+            self,
+            "commission_type",
+            _normalize_commission_type(self.commission_type, "FuturesFeeRule"),
+        )
 
     def to_dict(self) -> Dict[str, Any]:
         """序列化为字典."""
@@ -95,14 +127,16 @@ class FuturesFeeRule:
             "type": "futures_fee_rule",
             "symbol_prefix": self.symbol_prefix,
             "commission_rate": float(self.commission_rate),
+            "commission_type": self.commission_type,
         }
 
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> "FuturesFeeRule":
-        """从字典重建规则."""
+        """从字典重建规则; 旧存档缺 ``commission_type`` 时按 percent 处理."""
         return cls(
             symbol_prefix=str(payload["symbol_prefix"]),
             commission_rate=float(payload["commission_rate"]),
+            commission_type=str(payload.get("commission_type", "percent")),
         )
 
 
@@ -212,6 +246,7 @@ class CNFuturesRules:
         updates: Dict[str, Any] = {}
         if fee is not None:
             updates["commission_rate"] = float(fee.commission_rate)
+            updates["commission_type"] = fee.commission_type
         if validation is not None:
             if validation.enforce_tick_size is not None:
                 updates["enforce_tick_size"] = validation.enforce_tick_size
@@ -219,14 +254,24 @@ class CNFuturesRules:
                 updates["enforce_lot_size"] = validation.enforce_lot_size
         return replace(base, **updates) if updates else base
 
-    def fee_rules_by_prefix(self) -> Dict[str, float]:
-        """模板费率与前缀费率合并后的前缀费率表（前缀规则覆盖模板）."""
-        merged: Dict[str, float] = {}
+    def fee_rules_by_prefix(self) -> Dict[str, Tuple[str, float]]:
+        """模板费率与前缀费率合并后的前缀费率表（前缀规则覆盖模板）.
+
+        返回 ``{prefix: (commission_type, commission_rate)}``, 模板未设
+        ``commission_type`` 时按 ``percent`` 处理。
+        """
+        merged: Dict[str, Tuple[str, float]] = {}
         for template in self.instrument_templates_by_symbol_prefix:
             if template.commission_rate is not None:
-                merged[template.symbol_prefix] = float(template.commission_rate)
+                merged[template.symbol_prefix] = (
+                    template.commission_type or "percent",
+                    float(template.commission_rate),
+                )
         for fee in self.fee_by_symbol_prefix:
-            merged[fee.symbol_prefix] = float(fee.commission_rate)
+            merged[fee.symbol_prefix] = (
+                fee.commission_type,
+                float(fee.commission_rate),
+            )
         return merged
 
     def validation_rules_by_prefix(

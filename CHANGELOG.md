@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **期货佣金支持「元/手」等口径**：`FuturesConfig` 新增 `commission_mode`（`CommissionMode::Percent` / `Fixed` / `PerUnit`，缺省 `Percent` 保持原行为）；`per_unit` 按数量计，期货数量以手计即每手固定金额（元/手），`fixed` 每笔固定金额。`Engine.set_futures_fee_rules(commission_rate, commission_type=None)` 与 `set_futures_fee_rules_by_prefix(symbol_prefix, commission_rate, commission_type=None)` 均加可选 `commission_type`；`FuturesFeeRule` / `FuturesInstrumentTemplate` 新增 `commission_type`（缺省 `percent`，旧存档缺字段按 `percent` 读入），`CNFuturesRules.fee_rules_by_prefix()` 改为返回 `{prefix: (commission_type, commission_rate)}`；全局 `commission_policy` 的 `fixed` / `per_unit` 不再告警回退，直接下发到期货。`InstrumentConfig.commission_rate` 按品种覆盖数值时沿用该品种当前口径。
+
 ### Changed
 
 - **Rust `ChinaMarket` 前缀费率最长匹配抽公共函数**：`futures_config_for_symbol` 与 `resolve_option_config` 两段同构循环抽为 `longest_prefix_match`（归一化、空前缀忽略、等长保留先出现项，行为不变），并补 2 个 Rust 单元测试。
