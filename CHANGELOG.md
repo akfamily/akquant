@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Rust `ChinaMarket` 前缀费率最长匹配抽公共函数**：`futures_config_for_symbol` 与 `resolve_option_config` 两段同构循环抽为 `longest_prefix_match`（归一化、空前缀忽略、等长保留先出现项，行为不变），并补 2 个 Rust 单元测试。
+
 ## [0.4.36] - 2026-12-26
 
 ### Added
