@@ -101,8 +101,18 @@ class BasePandasFeedAdapter:
         label: LabelKind = "right",
         closed: LabelKind = "right",
         emit_partial: bool = True,
+        sessions: SessionsArg | None = None,
+        trading_calendar: Iterable[Any] | None = None,
+        asset_type: AssetTypeArg = None,
+        base_interval_min: int | None = None,
     ) -> "ResampledFeedAdapter":
-        """Create a resampled adapter view."""
+        """Create a resampled adapter view.
+
+        默认按 pandas ``resample`` 的全局时钟分桶(label/closed 默认 right);
+        传 ``sessions``/``trading_calendar``/``asset_type``/``base_interval_min``
+        任一项时改走与 ``replay(align="session")`` 相同的窗口聚合路径(按交易日与
+        交易块切分, 参数含义同 ``run_backtest``); 都不传时行为与旧版一致。
+        """
         return ResampledFeedAdapter(
             source=self,
             freq=freq,
@@ -110,6 +120,10 @@ class BasePandasFeedAdapter:
             label=label,
             closed=closed,
             emit_partial=emit_partial,
+            sessions=sessions,
+            trading_calendar=trading_calendar,
+            asset_type=asset_type,
+            base_interval_min=base_interval_min,
         )
 
     def replay(
@@ -653,6 +667,7 @@ def _replay_ohlcv_frame(
             label=label,
             closed=closed,
             emit_partial=emit_partial,
+            timezone=timezone,
         )
     if frame.empty:
         return cast(pd.DataFrame, frame.copy())
@@ -723,7 +738,13 @@ def _replay_ohlcv_frame(
 
 
 class ResampledFeedAdapter(BasePandasFeedAdapter):
-    """Adapter view that aggregates source feed by target frequency."""
+    """Adapter view that aggregates source feed by target frequency.
+
+    默认按 pandas ``resample`` 的全局时钟分桶(按请求时区换算后再转回原时区);
+    传 ``sessions``/``trading_calendar``/``asset_type``/``base_interval_min``
+    任一项时改走 ``replay(align="session")`` 同一条窗口聚合路径(引擎
+    ``WindowAggregator``, 按交易日与交易块切分)。
+    """
 
     name = "resampled"
 
@@ -735,6 +756,10 @@ class ResampledFeedAdapter(BasePandasFeedAdapter):
         label: LabelKind = "right",
         closed: LabelKind = "right",
         emit_partial: bool = True,
+        sessions: SessionsArg | None = None,
+        trading_calendar: Iterable[Any] | None = None,
+        asset_type: AssetTypeArg = None,
+        base_interval_min: int | None = None,
     ) -> None:
         """Initialize resample view."""
         self.source = source
@@ -743,11 +768,41 @@ class ResampledFeedAdapter(BasePandasFeedAdapter):
         self.label = label
         self.closed = closed
         self.emit_partial = emit_partial
+        if base_interval_min is not None and base_interval_min <= 0:
+            raise ValueError(
+                "base_interval_min 必须为正整数（源数据 bar 的分钟数），不知道时不传"
+            )
+        self.sessions = normalize_sessions(sessions)
+        self.trading_calendar = (
+            list(trading_calendar) if trading_calendar is not None else None
+        )
+        self.asset_type = asset_type
+        self.base_interval_min = base_interval_min
+        self._session_aware = any(
+            value is not None
+            for value in (sessions, trading_calendar, asset_type, base_interval_min)
+        )
 
     def load(self, request: FeedSlice) -> pd.DataFrame:
         """Load source data and aggregate to target frequency."""
         frame = self.source.load(request)
         normalized = self.normalize(frame, request.symbol)
+        if self._session_aware:
+            return _replay_ohlcv_frame(
+                frame=normalized,
+                freq=self.freq,
+                align="session",
+                agg=self.agg,
+                label=self.label,
+                closed=self.closed,
+                emit_partial=self.emit_partial,
+                timezone=request.timezone,
+                sessions=self.sessions,
+                trading_calendar=self.trading_calendar,
+                asset_type=self.asset_type,
+                base_interval_min=self.base_interval_min,
+                symbol=str(request.symbol),
+            )
         return _resample_ohlcv_frame(
             normalized,
             freq=self.freq,
@@ -792,16 +847,6 @@ class ReplayFeedAdapter(ResampledFeedAdapter):
         self.align = align
         self.day_mode = day_mode
         self.session_windows = list(session_windows or [])
-        if base_interval_min is not None and base_interval_min <= 0:
-            raise ValueError(
-                "base_interval_min 必须为正整数（源数据 bar 的分钟数），不知道时不传"
-            )
-        self.sessions = normalize_sessions(sessions)
-        self.trading_calendar = (
-            list(trading_calendar) if trading_calendar is not None else None
-        )
-        self.asset_type = asset_type
-        self.base_interval_min = base_interval_min
         super().__init__(
             source=source,
             freq=freq,
@@ -809,6 +854,10 @@ class ReplayFeedAdapter(ResampledFeedAdapter):
             label=label,
             closed=closed,
             emit_partial=emit_partial,
+            sessions=sessions,
+            trading_calendar=trading_calendar,
+            asset_type=asset_type,
+            base_interval_min=base_interval_min,
         )
 
     def load(self, request: FeedSlice) -> pd.DataFrame:

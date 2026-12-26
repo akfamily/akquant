@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`feed.resample()` 支持按交易时段/交易日聚合**：`BasePandasFeedAdapter.resample()` 与 `ResampledFeedAdapter` 新增可选参数 `sessions`、`trading_calendar`、`asset_type`、`base_interval_min`（含义同 `run_backtest`）；传任一项即委托与 `replay(align="session")` 相同的引擎窗口聚合路径（按交易日与交易块切分，如 A 股 1h 标签 10:30/11:30/14:00/15:00），都不传时保持原有 pandas 全局时钟分桶行为不变。
+
+### Fixed
+
+- **`feed.replay(align="global")` 按请求时区对带时区数据分桶**：此前未把 `FeedSlice.timezone` 传入重采样，tz-aware 源（如 UTC）按自身时区分桶，与 `feed.resample()` 不一致；现与 `feed.resample()` 相同，按请求时区换算后再转回源时区。
+
 ### Changed
 
 - **`engine.py` 辅助函数继续拆分内部模块**：会话/交易日历/续跑配置辅助移至 `backtest/_session_helpers.py`，期权与资产类型解析规范化移至 `backtest/_option_helpers.py`，symbols 归一化与策略参数拆分移至 `backtest/_strategy_args.py`；`engine.py` 保留原名导出，外部导入与行为不变。`engine.py` 约 7280 行降至约 6400 行。

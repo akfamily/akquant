@@ -171,9 +171,11 @@ replayed = feed.replay(
 ### 当前落地（最小可用）
 
 - `BasePandasFeedAdapter` 已支持：
-  - `resample(freq, agg=None, label="right", closed="right", emit_partial=True)`
+  - `resample(freq, agg=None, label="right", closed="right", emit_partial=True, sessions=None, trading_calendar=None, asset_type=None, base_interval_min=None)`
   - `replay(freq, align="session", emit_partial=False, agg=None, label="right", closed="right", session_windows=None, sessions=None, trading_calendar=None, asset_type=None, base_interval_min=None)`
 - 两者均返回可直接传入 `run_backtest(data=...)` 的适配器对象。
+- `resample` 默认按 pandas `resample` 的全局时钟分桶（按请求时区换算后再转回原时区），不做交易时段分区；传 `sessions`/`trading_calendar`/`asset_type`/`base_interval_min` 任一项时改走与 `replay(align="session")` 同一条窗口聚合路径（按交易日与交易块切分，参数含义同 `run_backtest`），都不传时行为不变。
+- `replay(align="global")` 与 `resample` 一样按请求时区对带时区索引分桶（不再按源数据自身时区）。
 - `replay(align="session")`（不传 `session_windows`）与 `replay(align="day", day_mode="trading")` 用引擎 `subscribe_bars` 同一个窗口聚合器切分，对同一数据、同一时段表与 `subscribe_bars`、`BarGenerator` 产出相同的窗口：
   - 日内窗口（`Nmin`/`Nh`）按（交易日，交易块）切分：股票、基金、期权的内置时段表从块内连续竞价起点起算，开盘集合竞价并入首个窗口（A 股 1h：10:30、11:30、14:00、15:00，与行情软件一致）；其余时段表（期货、自定义）标签为本地时钟 ceil 到周期但不超过块结束（股指期货 1h：10:00、11:00、11:30、14:00、15:00）。
   - 日线窗口（`1D`）按交易日切分（夜盘归下一交易日），标签为交易日收盘时刻。

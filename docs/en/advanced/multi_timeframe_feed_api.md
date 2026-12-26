@@ -262,9 +262,11 @@ Prefer omitting `session_windows`: windows are then split by the symbol's sessio
 ### Current Minimal Delivery
 
 - `BasePandasFeedAdapter` supports:
-  - `resample(freq, agg=None, label="right", closed="right", emit_partial=True)`
+  - `resample(freq, agg=None, label="right", closed="right", emit_partial=True, sessions=None, trading_calendar=None, asset_type=None, base_interval_min=None)`
   - `replay(freq, align="session", emit_partial=False, agg=None, label="right", closed="right", session_windows=None, sessions=None, trading_calendar=None, asset_type=None, base_interval_min=None)`
 - Both return adapter objects that can be passed directly to `run_backtest(data=...)`.
+- By default `resample` buckets on the pandas `resample` wall clock (converted to the request timezone and back to the source timezone), with no trading-session partitioning; passing any of `sessions`/`trading_calendar`/`asset_type`/`base_interval_min` routes it through the same window aggregator as `replay(align="session")` (split by trading day and trading block, parameters mean the same as in `run_backtest`). Leaving them all unset keeps the previous behavior.
+- `replay(align="global")` buckets timezone-aware input in the request timezone, matching `resample` (no longer in the source's own timezone).
 - `replay(align="session")` (without `session_windows`) and `replay(align="day", day_mode="trading")` use the same window aggregator as the engine's `subscribe_bars`, so for the same data and session table they produce the same windows as `subscribe_bars` and `BarGenerator`:
   - Intraday windows (`Nmin`/`Nh`) are split by (trading day, trading block): the built-in stock, fund and option session tables count from the start of continuous trading in each block and merge the opening call auction into the first window (A-share 1h: 10:30, 11:30, 14:00, 15:00, as charting software does); other session tables (futures, custom) label by the local clock ceiled to the period, never past the block end (index futures 1h: 10:00, 11:00, 11:30, 14:00, 15:00).
   - Daily windows (`1D`) are split by trading day (night session belongs to the next trading day) and labelled at the trading-day close.

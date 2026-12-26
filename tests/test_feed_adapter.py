@@ -385,3 +385,93 @@ def test_feed_replay_naive_input_follows_request_timezone() -> None:
     )
     out = replay.load(akquant.FeedSlice(symbol="NY", timezone="America/New_York"))
     assert out["volume"].tolist() == [2.0, 2.0]
+
+
+def test_feed_replay_global_align_respects_request_timezone() -> None:
+    """Global align should bucket tz-aware input in the request timezone."""
+    # UTC 1 月 1 日 17:00 与 1 月 2 日 15:00 分属两个 UTC 日, 但同属上海 1 月 2 日。
+    times = pd.DatetimeIndex(
+        [
+            pd.Timestamp("2024-01-01 17:00:00", tz="UTC"),
+            pd.Timestamp("2024-01-02 15:00:00", tz="UTC"),
+        ]
+    )
+    frame = pd.DataFrame(
+        {
+            "timestamp": times,
+            "open": [10.0, 11.0],
+            "high": [10.5, 11.5],
+            "low": [9.5, 10.5],
+            "close": [10.2, 11.2],
+            "volume": [100.0, 200.0],
+            "symbol": ["GLB_TZ", "GLB_TZ"],
+        }
+    )
+    request = akquant.FeedSlice(symbol="GLB_TZ", timezone="Asia/Shanghai")
+    adapter = InMemoryFeedAdapter(frame)
+
+    replayed = adapter.replay(freq="1D", align="global", emit_partial=True).load(
+        request
+    )
+    resampled = adapter.resample(freq="1D", emit_partial=True).load(request)
+
+    assert len(replayed) == 1
+    assert str(replayed.index[0].tz) == "UTC"
+    assert replayed.equals(resampled)
+
+
+def test_feed_resample_with_sessions_matches_replay_session() -> None:
+    """Session-aware resample should match replay(align='session')."""
+    morning = pd.date_range(
+        "2024-01-02 09:31:00", periods=60, freq="min", tz="Asia/Shanghai"
+    )
+    afternoon = pd.date_range(
+        "2024-01-02 13:01:00", periods=60, freq="min", tz="Asia/Shanghai"
+    )
+    timestamps = list(morning) + list(afternoon)
+    frame = pd.DataFrame(
+        {
+            "timestamp": timestamps,
+            "open": 1.0,
+            "high": 1.0,
+            "low": 1.0,
+            "close": 1.0,
+            "volume": 1.0,
+            "symbol": ["600000"] * len(timestamps),
+        }
+    )
+    adapter = InMemoryFeedAdapter(frame)
+    request = akquant.FeedSlice(symbol="600000", timezone="Asia/Shanghai")
+
+    resampled = adapter.resample(
+        freq="1h",
+        emit_partial=False,
+        sessions={"600000": "CN_STOCK"},
+        asset_type="stock",
+    ).load(request)
+    replayed = adapter.replay(
+        freq="1h",
+        align="session",
+        emit_partial=False,
+        sessions={"600000": "CN_STOCK"},
+        asset_type="stock",
+    ).load(request)
+    plain = adapter.resample(freq="1h", emit_partial=False).load(request)
+
+    assert resampled.equals(replayed)
+    assert list(resampled.index) == [
+        pd.Timestamp("2024-01-02 10:30:00", tz="Asia/Shanghai"),
+        pd.Timestamp("2024-01-02 14:00:00", tz="Asia/Shanghai"),
+    ]
+    assert list(plain.index) == [
+        pd.Timestamp("2024-01-02 10:00:00", tz="Asia/Shanghai"),
+        pd.Timestamp("2024-01-02 11:00:00", tz="Asia/Shanghai"),
+        pd.Timestamp("2024-01-02 14:00:00", tz="Asia/Shanghai"),
+    ]
+
+
+def test_feed_resample_rejects_non_positive_base_interval_min() -> None:
+    """base_interval_min must be positive like replay."""
+    adapter = InMemoryFeedAdapter(_make_minute_frame("BAD_INT"))
+    with pytest.raises(ValueError, match="base_interval_min"):
+        adapter.resample(freq="5min", base_interval_min=0)
