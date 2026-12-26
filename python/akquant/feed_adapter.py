@@ -10,8 +10,8 @@ from .akquant import AssetType, Bar, SessionResolver, WindowAggregator
 from .log import get_logger
 from .sessions_config import (
     SessionsArg,
+    build_session_resolver,
     normalize_sessions,
-    normalize_trading_calendar,
 )
 from .utils import load_bar_from_df
 
@@ -547,11 +547,7 @@ def _replay_engine_frame(
     session_windows: list[SessionWindow] | None = None,
 ) -> pd.DataFrame:
     tz = timezone or DEFAULT_INPUT_TIMEZONE
-    resolver = SessionResolver(
-        sessions=normalize_sessions(sessions),
-        trading_calendar=normalize_trading_calendar(trading_calendar),
-        timezone=tz,
-    )
+    resolver = build_session_resolver(sessions, trading_calendar, tz)
     agg_map = dict(_default_agg_mapping())
     if agg:
         agg_map.update(dict(agg))

@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **会话解析器构造统一走 `sessions_config.build_session_resolver`**：`run_backtest`、`run_from_checkpoint`、tick 合成 bar、日期型日线改写、`BarGenerator`、`feed_adapter`、实盘收盘钳制 7 处 `SessionResolver(...)` 构造改为共用工厂（统一 `sessions`/`trading_calendar` 规范化与缺省时区 `DEFAULT_SESSION_TIMEZONE`），行为不变。
 - **（破坏性）`feed.resample()` 默认改为引擎窗口聚合**：此前默认按 pandas `resample` 的全局时钟分桶（不做交易时段分区），传 `sessions` 等参数才切换；现在始终按交易日与交易块切分，不再有隐式双路径。需要纯时钟（pandas）口径请用 `replay(freq, align="global", label=..., closed=...)`。`resample` 与 `replay(align="session")` 只支持 `freq` 为 `Nmin`/`Nh`/`1d`/`1D`/`1w`/`1W`/`1mon`/`1ME` 且 `label="right", closed="right"`，其他组合在构造时抛 `ValueError` 并指向 `align="global"`（不再静默回退到按本地日期分区的 pandas 实现，该回退在周/月频上会按日错分）。
 - **（破坏性）`feed.replay()` 移除 `align="day"` 与 `day_mode`**：交易日聚合用 `align="session"` + `freq="1D"`（标签为交易日收盘时刻）；自然日聚合用 `align="global"`。`align="global"` 不接受 `session_windows`/`sessions`/`trading_calendar`/`asset_type`/`base_interval_min`（传了抛 `ValueError`）。`ResampledFeedAdapter` 改为 `ReplayFeedAdapter` 的子类（`replay(align="session")` 的固定封装）。
 - **`engine.py` 辅助函数继续拆分内部模块**：会话/交易日历/续跑配置辅助移至 `backtest/_session_helpers.py`，期权与资产类型解析规范化移至 `backtest/_option_helpers.py`，symbols 归一化与策略参数拆分移至 `backtest/_strategy_args.py`；`engine.py` 保留原名导出，外部导入与行为不变。`engine.py` 约 7280 行降至约 6400 行。

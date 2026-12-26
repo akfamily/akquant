@@ -24,10 +24,10 @@ from typing import (
 import numpy as np
 import pandas as pd
 
-from ..akquant import AssetType, Bar, SessionResolver, TradingSession
+from ..akquant import AssetType, Bar, TradingSession
 from ..feed_adapter import DEFAULT_INPUT_TIMEZONE
 from ..normalize import resolve_columns
-from ..sessions_config import SessionsMap
+from ..sessions_config import SessionsMap, build_session_resolver
 
 
 def _index_to_local_trading_days(
@@ -899,9 +899,7 @@ def rewrite_date_only_bars_for_session(
     """
     if not bars:
         return list(bars)
-    resolver = SessionResolver(
-        sessions=sessions, trading_calendar=trading_calendar, timezone=timezone
-    )
+    resolver = build_session_resolver(sessions, trading_calendar, timezone)
     asset_types = {str(inst.symbol): inst.asset_type for inst in instruments}
     underlyings = {
         str(inst.symbol): getattr(inst, "underlying_symbol", None)

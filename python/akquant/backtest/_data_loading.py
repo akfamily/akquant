@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 import pandas as pd
 
-from ..akquant import Bar, DataFeed, SessionResolver
+from ..akquant import Bar, DataFeed
 from ..data import ParquetDataCatalog
 from ..feed_adapter import FeedSlice
 from ..normalize import (
@@ -18,6 +18,7 @@ from ..normalize import (
     to_indicator_frame,
 )
 from ..schema import COLUMN_ALIASES
+from ..sessions_config import build_session_resolver
 from ..strategy_framework_hooks import normalize_dual_stream_declaration
 from ._date_rewrite import (
     _activate_session_symbols,
@@ -192,10 +193,8 @@ def _load_backtest_data(
             if freq is not None:
                 # 原始 tick 仍投递, 合成 bar 进同一 feed。合成 bar 按交易时段分桶
                 # (与引擎同配置的解析器), intrabar 临时点的标签用同一个解析器预测。
-                tick_bar_resolver = SessionResolver(
-                    sessions=session_map,
-                    trading_calendar=calendar_days,
-                    timezone=timezone,
+                tick_bar_resolver = build_session_resolver(
+                    session_map, calendar_days, timezone
                 )
                 _activate_session_symbols(
                     tick_bar_resolver,

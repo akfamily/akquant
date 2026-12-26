@@ -27,7 +27,6 @@ from ..akquant import (
     Bar,
     DataFeed,
     Engine,
-    SessionResolver,
     StopFlag,
     Tick,
 )
@@ -64,6 +63,7 @@ from ..rules.snapshot import instrument_snapshot_from_spec
 from ..rules.tables.cn_stock import CNStockPriceLimitTable
 from ..sessions_config import (
     SessionsArg,
+    build_session_resolver,
     normalize_sessions,
     normalize_trading_calendar,
     parse_asset_type_name,
@@ -980,9 +980,7 @@ def run_backtest(
     # 交易时段表与交易日历：在这里构造解析器即完成参数校验(未知模板名/空日历报错)
     calendar_days = _normalize_trading_calendar(trading_calendar)
     session_map = normalize_sessions(sessions)
-    session_resolver = SessionResolver(
-        sessions=session_map, trading_calendar=calendar_days, timezone=timezone
-    )
+    session_resolver = build_session_resolver(session_map, calendar_days, timezone)
 
     # Resolve Show Progress
     if show_progress is None:
@@ -2554,9 +2552,7 @@ def run_from_checkpoint(
     session_map, calendar_days = _merge_saved_session_config(
         engine, session_map, calendar_days, logger
     )
-    session_resolver = SessionResolver(
-        sessions=session_map, trading_calendar=calendar_days, timezone=timezone_name
-    )
+    session_resolver = build_session_resolver(session_map, calendar_days, timezone_name)
     date_only_rewriter = _DateOnlyRewriter(session_resolver, timezone_name, logger)
     daily_inferrer = _StampedDailyInferrer(
         session_resolver, timezone_name, session_asset_type_of, logger
