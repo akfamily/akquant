@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **历史查询时间戳接口（#549）**：新增 `Strategy.get_history_timestamps(count, symbol=None, freq=None) -> pd.DatetimeIndex`，返回与 `get_history` 数值逐行对齐的策略时区标签时间戳；支持基础 bar、tick 与已订阅的全部窗口周期（`Nmin` / `Nh` / `1d` / `1w` / `1mon`），沿用 `get_history` 的自动定档、自动扩容、`previous_view` 与日边界 cutoff 语义，预热不足时左侧补 `NaT`。`get_history_df` 新增仅关键字参数 `include_timestamp=False`：默认输出（OHLCV 五列 + `RangeIndex`）保持不变，`include_timestamp=True` 时在首列增加策略时区的 `timestamp` 列。新增 `StrategyContext.history_timestamps` 并让 `history` / `history_multi` / `history_timestamps` 共用同一套序列来源、可见性截断与切片逻辑。
+
 ### Changed
 
 - **Rust `ChinaMarket` 前缀费率最长匹配抽公共函数**：`futures_config_for_symbol` 与 `resolve_option_config` 两段同构循环抽为 `longest_prefix_match`（归一化、空前缀忽略、等长保留先出现项，行为不变），并补 2 个 Rust 单元测试。
@@ -36,6 +40,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`Strategy` 构造与 pickle 状态方法抽为 `strategy_state.py`**：`__new__`、`__getstate__`、`__setstate__` 的实现移至 `new_strategy_instance`、`strategy_getstate`、`strategy_setstate`，`Strategy` 保留同名方法委托；`strategy.py` 约 4097 行降至约 3695 行。
 - **`Strategy` 指标点记录方法抽为 `strategy_recording.py`**：`record_indicator`、`_record_indicator_point`、`_sink_accepts`、`_resolve_record_timestamp` 的实现移至 `record_indicator`、`record_indicator_point`、`sink_accepts`、`resolve_record_timestamp`，`Strategy` 保留同名方法委托；`strategy.py` 约 3695 行降至约 3603 行。
 - **`Strategy` 成本配置属性组抽为 `strategy_cost_config.py`**：`_inject_cost_config` 与 `commission_policy`/`commission_rate`/`min_commission`/`stamp_tax_rate`/`transfer_fee_rate`/`lot_size` 只读视图/校验 setter 的实现移至 `inject_cost_config`、`get_*`/`set_*` 函数，`Strategy` 保留同名属性与方法委托；`strategy.py` 约 3603 行增至约 3617 行（属性包装保留 docstring）。
+
+### Fixed
+
+- **历史查询在 `previous_view` 路径下严格按 cutoff 截断尾行**：当 `end_before_ns` 落在缓冲区最新一行之前（走上一视图）且可见行不足请求的 `count` 时，旧实现只计算了可见长度却没有截掉截止时刻及之后的尾行，可能多返回不可见行；抽取共享切片时一并改为只返回 `[start, 可见长度)` 区间，`history` / `history_multi` / `history_timestamps` 均生效。
+- **历史查询不再把未闭合窗口预热误报为未登记标的**：`history` / `history_multi` / `history_timestamps` 的 Rust 解析区分「symbol 无任何历史记录」「请求序列尚未建立」「当前无可见行」；未闭合窗口或无可见行返回空数组，不触发缺失告警，真正无记录的 symbol（包括查询窗口周期）仍告警一次。
+- **全 NaT 时间戳索引固定为纳秒精度**：无记录或未闭合窗口路径返回的 `DatetimeIndex` 与正常路径一致为 `datetime64[ns, 策略时区]`，避免 pandas 3.x 下精度随窗口首次闭合变化导致 `merge_asof` 等操作不兼容。
 
 ## [0.4.35] - 2026-12-25
 

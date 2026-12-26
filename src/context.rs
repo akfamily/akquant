@@ -1,6 +1,6 @@
 use crate::analysis::{AppendLog, ClosedTrade, TradeTracker};
 use crate::event::Event;
-use crate::history::HistoryBuffer;
+use crate::history::{HistoryBuffer, HistoryView};
 use crate::market::MarketModel;
 use crate::model::market_data::extract_decimal;
 use crate::model::{
@@ -801,7 +801,7 @@ impl StrategyContext {
     }
 }
 
-/// 按 `freq` 决定 `history`/`history_multi` 该走 bar 还是 tick 容器.
+/// 按 `freq` 决定历史查询该走 bar、tick 还是窗口容器.
 ///
 /// `freq` 缺省(`None`)时若同一 symbol 的 bar 与 tick 历史序列同时非空,说明策略
 /// 同时挂了 `on_bar` 与 `on_tick`,取哪一条无法从调用点本身推断——这里选择显式
@@ -809,9 +809,10 @@ impl StrategyContext {
 /// 混入另一条流的数据且完全没有报错信号,比报错危险得多。未识别的 `freq` 取值
 /// (例如将来的 "1min"/"5min")同样显式报错,不兜底成 bar。
 ///
-/// 注意:此 helper 同时被 `history()` 与 `history_multi()`(以及它们背后更多的
-/// Python 侧入口,如 `get_history_df`/`get_rolling_data`)调用,报错文案里不写
-/// 具体的方法名——写死一个方法名会在从另一个入口触发时指错调用者实际调用的 API。
+/// 注意:此 helper 同时被 `history()` / `history_multi()` / `history_timestamps()`
+/// (以及它们背后更多的 Python 侧入口,如 `get_history_df`/`get_history_timestamps`/
+/// `get_rolling_data`)调用,报错文案里不写具体的方法名——写死一个方法名会在从
+/// 另一个入口触发时指错调用者实际调用的 API。
 /// 历史序列来源。
 enum HistorySource {
     Bar,
@@ -861,6 +862,108 @@ fn resolve_history_source(
                 "不支持的 freq={other:?}; 当前支持 'tick' / 'bar' / 已订阅的窗口周期(如 '5min' / '1h' / '1d' / '1w' / '1mon')"
             ))),
         },
+    }
+}
+
+/// 一次历史查询解析出的只读切片.
+///
+/// 各粒度和 `history()` / `history_multi()` / `history_timestamps()` 共用同一份
+/// 来源、可见性(previous_view + cutoff)与尾部 `count` 截断结果, 避免数值列和时间戳
+/// 列各自复制一套规则后悄悄错位.
+struct HistorySlice<'a> {
+    view: HistoryView<'a>,
+    start: usize,
+    /// 可见行的右开区间终点(不含 cutoff 及之后的行).
+    end: usize,
+    use_tick: bool,
+}
+
+/// 一次历史查询的解析结果.
+///
+/// 区分「该标的没有任何历史记录」与「标的已有记录但这条序列尚未建立」以及
+/// 「序列存在但当前无可见行」, 让 FFI 调用方只在真正未登记标的时告警, 同时避免把
+/// 未闭合窗口的正常预热误报为缺失.
+enum HistoryResolution<'a> {
+    MissingSymbol,
+    MissingSeries,
+    Empty,
+    Slice(HistorySlice<'a>),
+}
+
+/// 解析历史查询, 完整区分缺失序列、无可见行与可读切片.
+///
+/// `freq` 不合法或双流歧义时与 `resolve_history_source` 一样报错.
+fn resolve_history<'a>(
+    buffer: &'a HistoryBuffer,
+    symbol: &str,
+    count: usize,
+    end_before_ns: Option<i64>,
+    freq: Option<&str>,
+) -> PyResult<HistoryResolution<'a>> {
+    let source = resolve_history_source(buffer, symbol, freq)?;
+    let use_tick = matches!(source, HistorySource::Tick);
+    let current = match &source {
+        HistorySource::Tick => buffer.get_tick_history(symbol),
+        HistorySource::Bar => buffer.get_history(symbol),
+        HistorySource::Window(label) => buffer.get_window_history(symbol, label),
+    };
+    let Some(history) = current else {
+        let symbol_known = buffer.has_bar_history(symbol)
+            || buffer.has_tick_history(symbol)
+            || !buffer.window_freqs(symbol).is_empty();
+        return Ok(if symbol_known {
+            HistoryResolution::MissingSeries
+        } else {
+            HistoryResolution::MissingSymbol
+        });
+    };
+    // 截止时刻不早于最新一行时改用上一视图(最近一次写入之前的序列):
+    // 环形缓冲刚挤掉最老的一行, 上一视图还保留着它, 取够 count 行。
+    let view = match end_before_ns {
+        Some(cutoff)
+            if history
+                .timestamps
+                .back()
+                .is_some_and(|timestamp| *timestamp >= cutoff) =>
+        {
+            history.previous_view().unwrap_or_else(|| history.view())
+        }
+        _ => history.view(),
+    };
+    let len = match end_before_ns {
+        Some(cutoff) => view
+            .timestamps()
+            .take_while(|timestamp| *timestamp < cutoff)
+            .count(),
+        None => view.len(),
+    };
+    if len == 0 {
+        return Ok(HistoryResolution::Empty);
+    }
+    Ok(HistoryResolution::Slice(HistorySlice {
+        view,
+        start: len.saturating_sub(count),
+        end: len,
+        use_tick,
+    }))
+}
+
+/// 解析历史查询, 返回与 `count` 对应的只读视图和起始行.
+///
+#[cfg(test)]
+/// 测试用便捷包装: 无记录或 cutoff 过滤后没有可见行时返回 None.
+fn resolve_history_slice<'a>(
+    buffer: &'a HistoryBuffer,
+    symbol: &str,
+    count: usize,
+    end_before_ns: Option<i64>,
+    freq: Option<&str>,
+) -> PyResult<Option<HistorySlice<'a>>> {
+    match resolve_history(buffer, symbol, count, end_before_ns, freq)? {
+        HistoryResolution::Slice(slice) => Ok(Some(slice)),
+        HistoryResolution::MissingSymbol
+        | HistoryResolution::MissingSeries
+        | HistoryResolution::Empty => Ok(None),
     }
 }
 
@@ -1229,10 +1332,12 @@ impl StrategyContext {
     /// :param symbol: 标的代码
     /// :param field: 字段名 (open, high, low, close, volume)
     /// :param count: 获取的数据长度
+    /// :param end_before_ns: 可选,历史可见性截断时间戳 (纳秒)
     /// :param freq: 序列来源,`"tick"` / `"bar"` / 已订阅的窗口周期(如 `"5min"` / `"1h"` /
     ///     `"1d"`) / `None`(缺省时只在 bar/tick 之间解析,若双流序列并存则报错;窗口序列
     ///     永不被隐式选中;其他未识别取值也会报错,不会兜底成 bar)
-    /// :return: numpy array or None
+    /// :return: numpy array; symbol 在历史缓冲中没有任何记录时为 None, 序列尚未
+    ///     建立或当前无可见行时为空数组(左侧补齐由 Python 层处理)
     fn history<'py>(
         &self,
         py: Python<'py>,
@@ -1244,58 +1349,34 @@ impl StrategyContext {
     ) -> PyResult<Option<Bound<'py, PyArray1<f64>>>> {
         if let Some(ref buffer_lock) = self.history_buffer {
             let buffer = buffer_lock.read().unwrap();
-            let source = resolve_history_source(&buffer, &symbol, freq)?;
-            let use_tick = matches!(source, HistorySource::Tick);
-            let current = match &source {
-                HistorySource::Tick => buffer.get_tick_history(&symbol),
-                HistorySource::Bar => buffer.get_history(&symbol),
-                HistorySource::Window(label) => buffer.get_window_history(&symbol, label),
-            };
-            // 截止时刻不早于最新一行时改用上一视图(最近一次写入之前的序列):
-            // 环形缓冲刚挤掉最老的一行, 上一视图还保留着它, 取够 count 行。
-            let history = match (current, end_before_ns) {
-                (Some(history), Some(cutoff))
-                    if history
-                        .timestamps
-                        .back()
-                        .is_some_and(|timestamp| *timestamp >= cutoff) =>
-                {
-                    history.previous_view().unwrap_or_else(|| history.view())
+            let slice = match resolve_history(&buffer, &symbol, count, end_before_ns, freq)? {
+                HistoryResolution::MissingSymbol => return Ok(None),
+                HistoryResolution::MissingSeries | HistoryResolution::Empty => {
+                    return Ok(Some(PyArray1::from_iter(py, std::iter::empty::<f64>())));
                 }
-                (Some(history), _) => history.view(),
-                (None, _) => return Ok(None),
+                HistoryResolution::Slice(slice) => slice,
             };
-            {
-                let len = match end_before_ns {
-                    Some(cutoff) => history
-                        .timestamps()
-                        .take_while(|timestamp| *timestamp < cutoff)
-                        .count(),
-                    None => history.len(),
-                };
-                if len == 0 {
-                    return Ok(None);
-                }
-
-                let start = len.saturating_sub(count);
-                // "price" 是 tick 的自然字段名, 语义 = tick 容器的 close(成交价)。
-                // bar 没有 price 概念, 故仅在实际取的是 tick 容器时放行——
-                // 否则按 extra 列查, 查不到报 Invalid field, 与此前的报错行为一致。
-                let column = match field.as_str() {
-                    "price" if use_tick => "close",
-                    other => other,
-                };
-                let Some(series) = history.field(column) else {
-                    return Err(pyo3::exceptions::PyValueError::new_err(format!(
-                        "Invalid field: '{}'. Available extra fields: {:?}",
-                        field,
-                        history.extra_keys()
-                    )));
-                };
-                let py_array = PyArray1::from_iter(py, series.skip(start));
-
-                return Ok(Some(py_array));
-            }
+            // "price" 是 tick 的自然字段名, 语义 = tick 容器的 close(成交价)。
+            // bar 没有 price 概念, 故仅在实际取的是 tick 容器时放行——
+            // 否则按 extra 列查, 查不到报 Invalid field, 与此前的报错行为一致。
+            let column = match field.as_str() {
+                "price" if slice.use_tick => "close",
+                other => other,
+            };
+            let Some(series) = slice.view.field(column) else {
+                return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                    "Invalid field: '{}'. Available extra fields: {:?}",
+                    field,
+                    slice.view.extra_keys()
+                )));
+            };
+            let py_array = PyArray1::from_iter(
+                py,
+                series
+                    .skip(slice.start)
+                    .take(slice.end.saturating_sub(slice.start)),
+            );
+            return Ok(Some(py_array));
         }
         Ok(None)
     }
@@ -1313,7 +1394,8 @@ impl StrategyContext {
     /// :param freq: 序列来源,`"tick"` / `"bar"` / 已订阅的窗口周期(如 `"5min"` / `"1h"` /
     ///     `"1d"`) / `None`(缺省时只在 bar/tick 之间解析,若双流序列并存则报错;窗口序列
     ///     永不被隐式选中;其他未识别取值也会报错,不会兜底成 bar)
-    /// :return: {field: numpy array} 或 None
+    /// :return: {field: numpy array}; symbol 在历史缓冲中没有任何记录时为 None,
+    ///     序列尚未建立或当前无可见行时各字段为空数组
     fn history_multi<'py>(
         &self,
         py: Python<'py>,
@@ -1325,62 +1407,86 @@ impl StrategyContext {
     ) -> PyResult<Option<HashMap<String, Bound<'py, PyArray1<f64>>>>> {
         if let Some(ref buffer_lock) = self.history_buffer {
             let buffer = buffer_lock.read().unwrap();
-            let source = resolve_history_source(&buffer, &symbol, freq)?;
-            let use_tick = matches!(source, HistorySource::Tick);
-            let current = match &source {
-                HistorySource::Tick => buffer.get_tick_history(&symbol),
-                HistorySource::Bar => buffer.get_history(&symbol),
-                HistorySource::Window(label) => buffer.get_window_history(&symbol, label),
-            };
-            // 截止时刻不早于最新一行时改用上一视图(最近一次写入之前的序列):
-            // 环形缓冲刚挤掉最老的一行, 上一视图还保留着它, 取够 count 行。
-            let history = match (current, end_before_ns) {
-                (Some(history), Some(cutoff))
-                    if history
-                        .timestamps
-                        .back()
-                        .is_some_and(|timestamp| *timestamp >= cutoff) =>
-                {
-                    history.previous_view().unwrap_or_else(|| history.view())
+            let slice = match resolve_history(&buffer, &symbol, count, end_before_ns, freq)? {
+                HistoryResolution::MissingSymbol => return Ok(None),
+                HistoryResolution::MissingSeries | HistoryResolution::Empty => {
+                    let mut out: HashMap<String, Bound<'py, PyArray1<f64>>> =
+                        HashMap::with_capacity(fields.len());
+                    for field in fields {
+                        out.insert(field, PyArray1::from_iter(py, std::iter::empty::<f64>()));
+                    }
+                    return Ok(Some(out));
                 }
-                (Some(history), _) => history.view(),
-                (None, _) => return Ok(None),
+                HistoryResolution::Slice(slice) => slice,
             };
-
-            let len = match end_before_ns {
-                Some(cutoff) => history
-                    .timestamps()
-                    .take_while(|timestamp| *timestamp < cutoff)
-                    .count(),
-                None => history.len(),
-            };
-            if len == 0 {
-                return Ok(None);
-            }
-
-            let start = len.saturating_sub(count);
             let mut out: HashMap<String, Bound<'py, PyArray1<f64>>> =
                 HashMap::with_capacity(fields.len());
             for field in fields {
                 // 与 history() 保持一致: "price" 仅在实际取的是 tick 容器时
                 // 等价于 close; bar 路径按 extra 列查, 查不到报 Invalid field。
                 let column = match field.as_str() {
-                    "price" if use_tick => "close",
+                    "price" if slice.use_tick => "close",
                     other => other,
                 };
-                let Some(series) = history.field(column) else {
+                let Some(series) = slice.view.field(column) else {
                     return Err(pyo3::exceptions::PyValueError::new_err(format!(
                         "Invalid field: '{}'. Available extra fields: {:?}",
                         field,
-                        history.extra_keys()
+                        slice.view.extra_keys()
                     )));
                 };
-                let py_array = PyArray1::from_iter(py, series.skip(start));
+                let py_array = PyArray1::from_iter(
+                    py,
+                    series
+                        .skip(slice.start)
+                        .take(slice.end.saturating_sub(slice.start)),
+                );
                 out.insert(field, py_array);
             }
             return Ok(Some(out));
         }
         Ok(None)
+    }
+
+    /// 获取与历史数值逐行对齐的原始时间戳 (纳秒, UTC 基准).
+    ///
+    /// 与 `history` / `history_multi` 共用 `freq` 来源解析、`end_before_ns` 可见性
+    /// 截断(含 previous_view)与尾部 `count` 截断, 因此第 i 个时间戳严格对应同一
+    /// 查询下数值数组的第 i 行。未做左侧补齐; 该 symbol 没有任何历史记录时返回
+    /// None; 已有记录但请求序列尚未建立(如窗口未闭合)或当前无可见行时返回空数组.
+    ///
+    /// :param symbol: 标的代码
+    /// :param count: 获取的数据长度
+    /// :param end_before_ns: 可选, 历史可见性截断时间戳 (纳秒)
+    /// :param freq: 序列来源, 同 `history`
+    /// :return: int64 numpy array or None
+    fn history_timestamps<'py>(
+        &self,
+        py: Python<'py>,
+        symbol: String,
+        count: usize,
+        end_before_ns: Option<i64>,
+        freq: Option<&str>,
+    ) -> PyResult<Option<Bound<'py, PyArray1<i64>>>> {
+        if let Some(ref buffer_lock) = self.history_buffer {
+            let buffer = buffer_lock.read().unwrap();
+            match resolve_history(&buffer, &symbol, count, end_before_ns, freq)? {
+                HistoryResolution::MissingSymbol => Ok(None),
+                HistoryResolution::MissingSeries | HistoryResolution::Empty => {
+                    Ok(Some(PyArray1::from_iter(py, std::iter::empty::<i64>())))
+                }
+                HistoryResolution::Slice(slice) => Ok(Some(PyArray1::from_iter(
+                    py,
+                    slice
+                        .view
+                        .timestamps()
+                        .skip(slice.start)
+                        .take(slice.end.saturating_sub(slice.start)),
+                ))),
+            }
+        } else {
+            Ok(None)
+        }
     }
 
     #[getter]
@@ -2378,6 +2484,112 @@ mod tests {
         assert_eq!(ctx.bar_history_timestamps("Z"), None);
         let bare = ctx_with(ContextSessions::default(), 0);
         assert_eq!(bare.bar_history_timestamps("X"), None);
+    }
+
+    #[test]
+    fn history_slices_align_base_window_tick_and_cutoff_timestamps() {
+        let ctx = replace_ctx(3);
+        let buffer = ctx.history_buffer.as_ref().unwrap().read().unwrap();
+        let stamps = |slice: &HistorySlice<'_>| -> Vec<i64> {
+            slice
+                .view
+                .timestamps()
+                .skip(slice.start)
+                .take(slice.end - slice.start)
+                .collect()
+        };
+        let closes = |slice: &HistorySlice<'_>| -> Vec<f64> {
+            slice
+                .view
+                .field("close")
+                .unwrap()
+                .skip(slice.start)
+                .take(slice.end - slice.start)
+                .collect()
+        };
+
+        // 基础 bar: 容量 3 已把最早的 4 根挤掉, 返回最后 3 根; 数值与时间戳同切片。
+        let base = resolve_history_slice(&buffer, "X", 3, None, Some("bar"))
+            .unwrap()
+            .unwrap();
+        let base_stamps: Vec<i64> = (4..7).map(|i| REPLACE_BASE + i * REPLACE_MINUTE).collect();
+        assert_eq!(stamps(&base), base_stamps);
+        assert_eq!(closes(&base), vec![14.0, 15.0, 16.0]);
+
+        // tick 与窗口序列走各自容器, 返回各自的时间戳与数值。
+        let tick = resolve_history_slice(&buffer, "X", 3, None, Some("tick"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(stamps(&tick), vec![REPLACE_BASE]);
+        assert_eq!(closes(&tick), vec![9.0]);
+        let window = resolve_history_slice(&buffer, "X", 3, None, Some("5min"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(stamps(&window), vec![REPLACE_BASE + 4 * REPLACE_MINUTE]);
+        assert_eq!(closes(&window), vec![14.0]);
+
+        // cutoff 落在最新一根之前时改用上一视图: 刚被挤掉的 09:34 行仍在,
+        // 09:37 不可见, 返回 [09:34, 09:35, 09:36], 数值 [13, 14, 15]。
+        let cutoff = REPLACE_BASE + 6 * REPLACE_MINUTE;
+        let previous = resolve_history_slice(&buffer, "X", 3, Some(cutoff), Some("bar"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stamps(&previous),
+            (3..6)
+                .map(|i| REPLACE_BASE + i * REPLACE_MINUTE)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(closes(&previous), vec![13.0, 14.0, 15.0]);
+
+        // 可见行不足 count 时只返回已有行(左侧补齐在 Python 层), 不混入不可见行。
+        let mid_cutoff = REPLACE_BASE + 5 * REPLACE_MINUTE;
+        let short = resolve_history_slice(&buffer, "X", 3, Some(mid_cutoff), Some("bar"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stamps(&short),
+            (3..5)
+                .map(|i| REPLACE_BASE + i * REPLACE_MINUTE)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(closes(&short), vec![13.0, 14.0]);
+
+        // 无记录、无可见行: None(与 history/history_multi 的 FFI 返回值一致)。
+        assert!(
+            resolve_history_slice(&buffer, "Z", 3, None, Some("bar"))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            resolve_history_slice(&buffer, "X", 3, Some(REPLACE_BASE), Some("bar"))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            resolve_history_slice(&buffer, "X", 3, None, Some("1h"))
+                .unwrap()
+                .is_none()
+        );
+        // 区分三类空结果: symbol 完全无记录是 MissingSymbol(FFI 返回 None);
+        // 标的已有记录但请求窗口尚未建立是 MissingSeries(返回空数组, 正常预热);
+        // 序列存在但被 cutoff 隐藏全部行是 Empty(返回空数组, 不误报缺失)。
+        assert!(matches!(
+            resolve_history(&buffer, "Z", 3, None, Some("bar")).unwrap(),
+            HistoryResolution::MissingSymbol
+        ));
+        assert!(matches!(
+            resolve_history(&buffer, "Z", 3, None, Some("1w")).unwrap(),
+            HistoryResolution::MissingSymbol
+        ));
+        assert!(matches!(
+            resolve_history(&buffer, "X", 3, Some(REPLACE_BASE), Some("bar")).unwrap(),
+            HistoryResolution::Empty
+        ));
+        assert!(matches!(
+            resolve_history(&buffer, "X", 3, None, Some("1h")).unwrap(),
+            HistoryResolution::MissingSeries
+        ));
     }
 
     #[test]

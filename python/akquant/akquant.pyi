@@ -3446,6 +3446,29 @@ class StrategyContext:
         """
         ...
 
+    def history_timestamps(
+        self,
+        symbol: str,
+        count: int,
+        end_before_ns: typing.Optional[int] = ...,
+        freq: typing.Optional[str] = ...,
+    ) -> typing.Optional[numpy.typing.NDArray[numpy.int64]]:
+        r"""
+        获取与历史数值逐行对齐的原始时间戳 (纳秒, UTC 基准).
+
+        与 `history` / `history_multi` 共用 `freq` 来源解析、`end_before_ns` 可见性
+        截断(含 previous_view)与尾部 `count` 截断, 因此第 i 个时间戳严格对应同一
+        查询下数值数组的第 i 行。未做左侧补齐; 该 symbol 没有任何历史记录时返回
+        None; 已有记录但请求序列尚未建立(如窗口未闭合)或当前无可见行时返回空数组.
+
+        :param symbol: 标的代码
+        :param count: 获取的数据长度
+        :param end_before_ns: 可选, 历史可见性截断时间戳 (纳秒)
+        :param freq: 序列来源, 同 `history`
+        :return: int64 numpy array or None
+        """
+        ...
+
     def schedule(self, timestamp: int, payload: str) -> None:
         r"""
         注册定时器.
