@@ -55,32 +55,19 @@ impl ChinaMarket {
     }
 
     fn futures_config_for_symbol(&self, symbol: &str) -> Option<&futures::FuturesConfig> {
-        let mut best_match: Option<&futures::FuturesConfig> = None;
-        let mut best_len = 0usize;
-        let symbol_upper = symbol.to_uppercase();
-        for (prefix, cfg) in &self.config.futures_fee_by_prefix {
-            let normalized = prefix.trim().to_uppercase();
-            if normalized.is_empty() {
-                continue;
-            }
-            if symbol_upper.starts_with(&normalized) && normalized.len() > best_len {
-                best_match = Some(cfg);
-                best_len = normalized.len();
-            }
-        }
-        best_match
+        longest_prefix_match(&self.config.futures_fee_by_prefix, symbol)
     }
 }
 
-/// 按 symbol 取期权费用配置: 最长前缀匹配优先, 其次全局配置。
-pub(crate) fn resolve_option_config<'a>(
-    config: &'a ChinaMarketConfig,
-    symbol: &str,
-) -> Option<&'a option::OptionConfig> {
-    let mut best_match: Option<&option::OptionConfig> = None;
+/// 按 symbol 取最长前缀匹配的配置项。
+///
+/// `symbol` 与各前缀都转大写比较，前缀先 `trim`；空前缀忽略；长度相同时保留先
+/// 出现的一项（严格 `>` 才替换）。
+fn longest_prefix_match<'a, T>(prefixes: &'a [(String, T)], symbol: &str) -> Option<&'a T> {
+    let mut best_match: Option<&'a T> = None;
     let mut best_len = 0usize;
     let symbol_upper = symbol.to_uppercase();
-    for (prefix, cfg) in &config.options_fee_by_prefix {
+    for (prefix, cfg) in prefixes {
         let normalized = prefix.trim().to_uppercase();
         if normalized.is_empty() {
             continue;
@@ -90,7 +77,15 @@ pub(crate) fn resolve_option_config<'a>(
             best_len = normalized.len();
         }
     }
-    best_match.or(config.option.as_ref())
+    best_match
+}
+
+/// 按 symbol 取期权费用配置: 最长前缀匹配优先, 其次全局配置。
+pub(crate) fn resolve_option_config<'a>(
+    config: &'a ChinaMarketConfig,
+    symbol: &str,
+) -> Option<&'a option::OptionConfig> {
+    longest_prefix_match(&config.options_fee_by_prefix, symbol).or(config.option.as_ref())
 }
 
 impl MarketModel for ChinaMarket {
@@ -282,5 +277,47 @@ impl MarketModel for ChinaMarket {
             available_positions,
             instruments,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn prefixes() -> Vec<(String, u32)> {
+        vec![
+            ("rb".to_string(), 1),
+            (" rb2405 ".to_string(), 2),
+            ("RB2405".to_string(), 3),
+            ("  ".to_string(), 4),
+            ("IF".to_string(), 5),
+        ]
+    }
+
+    #[test]
+    fn longest_prefix_match_prefers_longest_and_is_case_insensitive() {
+        let p = prefixes();
+        // 归一化后 rb2405 与 RB2405 等长（6），保留先出现的第 2 项
+        assert_eq!(longest_prefix_match(&p, "rb2405"), Some(&2));
+        assert_eq!(longest_prefix_match(&p, "RB2405"), Some(&2));
+        // 只匹配 rb 前缀
+        assert_eq!(longest_prefix_match(&p, "rb2501"), Some(&1));
+        assert_eq!(longest_prefix_match(&p, "if2406"), Some(&5));
+        // 空前缀不参与匹配，无匹配返回 None
+        assert_eq!(longest_prefix_match(&p, "cu2406"), None);
+        assert_eq!(longest_prefix_match(&p, ""), None);
+    }
+
+    #[test]
+    fn resolve_option_config_falls_back_to_global() {
+        let mut config = ChinaMarketConfig::default();
+        config.option = Some(option::OptionConfig::default());
+        assert!(resolve_option_config(&config, "10009001").is_some());
+        config.options_fee_by_prefix = vec![
+            ("1000".to_string(), option::OptionConfig::default()),
+            ("100090".to_string(), option::OptionConfig::default()),
+        ];
+        assert!(resolve_option_config(&config, "10009001").is_some());
+        assert!(resolve_option_config(&config, "99999999").is_some());
     }
 }

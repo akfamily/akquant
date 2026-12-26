@@ -213,35 +213,47 @@ impl MarketManager {
 
     /// 设置期货费率规则
     ///
-    /// :param commission_rate: 佣金率 (如 0.0001)
-    pub fn set_futures_fee_rules(&mut self, commission_rate: f64) {
+    /// :param commission_rate: 佣金数值: percent 时为费率(如 0.0001),
+    ///                         fixed 时为每笔固定金额, per_unit 时为每手金额(元/手)
+    /// :param commission_type: 佣金口径: "percent" / "fixed" / "per_unit"
+    pub fn set_futures_fee_rules(&mut self, commission_rate: f64, commission_type: String) {
         if let MarketConfig::China(ref mut c) = self.config {
             let futures = c
                 .futures
                 .get_or_insert_with(futures::FuturesConfig::default);
+            futures.commission_mode = parse_commission_mode(&commission_type);
             futures.commission_rate = Decimal::from_f64(commission_rate).unwrap_or(Decimal::ZERO);
             self.model = self.config.create_model();
         }
     }
 
-    pub fn set_futures_fee_rules_by_prefix(&mut self, symbol_prefix: String, commission_rate: f64) {
+    /// 设置按品种前缀的期货费率规则, `commission_type` 含义同 `set_futures_fee_rules`
+    pub fn set_futures_fee_rules_by_prefix(
+        &mut self,
+        symbol_prefix: String,
+        commission_rate: f64,
+        commission_type: String,
+    ) {
         if let MarketConfig::China(ref mut c) = self.config {
             let prefix = symbol_prefix.trim().to_uppercase();
             if prefix.is_empty() {
                 return;
             }
+            let mode = parse_commission_mode(&commission_type);
+            let rate = Decimal::from_f64(commission_rate).unwrap_or(Decimal::ZERO);
             let mut updated = false;
             for (existing_prefix, cfg) in &mut c.futures_fee_by_prefix {
                 if existing_prefix == &prefix {
-                    cfg.commission_rate =
-                        Decimal::from_f64(commission_rate).unwrap_or(Decimal::ZERO);
+                    cfg.commission_mode = mode.clone();
+                    cfg.commission_rate = rate;
                     updated = true;
                     break;
                 }
             }
             if !updated {
                 let cfg = futures::FuturesConfig {
-                    commission_rate: Decimal::from_f64(commission_rate).unwrap_or(Decimal::ZERO),
+                    commission_mode: mode,
+                    commission_rate: rate,
                 };
                 c.futures_fee_by_prefix.push((prefix, cfg));
             }

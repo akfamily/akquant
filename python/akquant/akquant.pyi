@@ -1280,22 +1280,32 @@ class Engine:
         transfer_fee: float,
         min_commission: float,
     ) -> None: ...
-    def set_futures_fee_rules(self, commission_rate: float) -> None:
+    def set_futures_fee_rules(
+        self, commission_rate: float, commission_type: typing.Optional[str] = None
+    ) -> None:
         r"""
         设置期货费率规则.
 
-        :param commission_rate: 佣金率 (如 0.0001)
+        :param commission_rate: 佣金数值: ``percent`` 时为费率(如 0.0001),
+                                ``fixed`` 时为每笔固定金额(元),
+                                ``per_unit`` 时为每手固定金额(元/手)
+        :param commission_type: 佣金口径: "percent"(按成交额, 缺省) /
+                                "fixed"(每笔) / "per_unit"(按手)
         """
         ...
 
     def set_futures_fee_rules_by_prefix(
-        self, symbol_prefix: str, commission_rate: float
+        self,
+        symbol_prefix: str,
+        commission_rate: float,
+        commission_type: typing.Optional[str] = None,
     ) -> None:
         r"""
         设置期货品种前缀费率规则.
 
         :param symbol_prefix: 品种前缀 (如 RB, IF)
-        :param commission_rate: 佣金率
+        :param commission_rate: 佣金数值, 含义同 ``set_futures_fee_rules``
+        :param commission_type: 佣金口径, 含义同 ``set_futures_fee_rules``
         """
         ...
 

@@ -1558,16 +1558,38 @@ impl Engine {
         self.market_manager.set_stock_stamp_tax_schedule(schedule);
     }
 
-    /// 设置期货费率规则
+    /// 设置期货费率规则.
     ///
-    /// :param commission_rate: 佣金率 (如 0.0001)
-    pub fn set_futures_fee_rules(&mut self, commission_rate: f64) {
-        self.market_manager.set_futures_fee_rules(commission_rate);
+    /// :param commission_rate: 佣金数值: ``percent`` 时为费率(如 0.0001),
+    ///                         ``fixed`` 时为每笔固定金额(元),
+    ///                         ``per_unit`` 时为每手固定金额(元/手)
+    /// :param commission_type: 佣金口径: "percent"(按成交额, 缺省) /
+    ///                         "fixed"(每笔) / "per_unit"(按手)
+    #[pyo3(signature = (commission_rate, commission_type=None))]
+    pub fn set_futures_fee_rules(&mut self, commission_rate: f64, commission_type: Option<String>) {
+        self.market_manager.set_futures_fee_rules(
+            commission_rate,
+            commission_type.unwrap_or_else(|| "percent".to_string()),
+        );
     }
 
-    pub fn set_futures_fee_rules_by_prefix(&mut self, symbol_prefix: String, commission_rate: f64) {
-        self.market_manager
-            .set_futures_fee_rules_by_prefix(symbol_prefix, commission_rate);
+    /// 设置期货品种前缀费率规则.
+    ///
+    /// :param symbol_prefix: 品种前缀 (如 RB, IF)
+    /// :param commission_rate: 佣金数值, 含义同 ``set_futures_fee_rules``
+    /// :param commission_type: 佣金口径, 含义同 ``set_futures_fee_rules``
+    #[pyo3(signature = (symbol_prefix, commission_rate, commission_type=None))]
+    pub fn set_futures_fee_rules_by_prefix(
+        &mut self,
+        symbol_prefix: String,
+        commission_rate: f64,
+        commission_type: Option<String>,
+    ) {
+        self.market_manager.set_futures_fee_rules_by_prefix(
+            symbol_prefix,
+            commission_rate,
+            commission_type.unwrap_or_else(|| "percent".to_string()),
+        );
     }
 
     /// 设置股票/基金含滑点成交价的边界

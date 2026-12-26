@@ -50,7 +50,7 @@ python examples/textbook/ch07_futures_functional.py
 `AKQuant` 通过 `run_backtest(market_rules=...)`（或 `BacktestConfig.market_rules`）里的规则表 `CNFuturesRules` 管理期货前缀级规则：
 
 - 品种前缀模板（乘数、保证金、tick、手数、费率），条目为 `FuturesInstrumentTemplate`
-- 品种前缀费率覆盖，条目为 `FuturesFeeRule`
+- 品种前缀费率覆盖，条目为 `FuturesFeeRule`（`commission_type` 取 `percent` 按成交额比例、`fixed` 每笔固定金额、`per_unit` 按手即元/手）
 - 品种前缀校验开关（tick 对齐、手数整数倍），条目为 `FuturesValidationRule`
 
 交易时段不在规则表里配置，改由 `run_backtest(sessions=...)` 指定（见下文）。
@@ -105,6 +105,7 @@ config = BacktestConfig(
 - `symbol_prefix` 会自动去空格并大写；空值会直接报错
 - 模板里 `multiplier / margin_ratio / tick_size / lot_size` 必须大于 0
 - 模板和前缀规则里的 `commission_rate` 必须大于等于 0
+- 模板和前缀规则里的 `commission_type` 只能是 `percent` / `fixed` / `per_unit`（不写按 `percent`）
 - `validation_by_symbol_prefix` 每条规则至少设置一个开关
 - 同一列表内前缀重复会报错，并定位到冲突项索引
 - 交易时段不在规则表里配置，改用 `run_backtest(sessions=...)`：按品种前缀指定时段模板，如 `sessions={"rb": "CN_FUTURES_NIGHT_23"}`；可选模板有 `CN_FUTURES_DAY`(商品日盘) / `CN_FUTURES_CFFEX_STOCK_INDEX_DAY` / `CN_FUTURES_CFFEX_BOND_DAY` / `CN_FUTURES_NIGHT_23 / CN_FUTURES_NIGHT_01 / CN_FUTURES_NIGHT_0230`；不受时段约束用 `sessions={"default": "ALWAYS_OPEN"}`
@@ -125,12 +126,14 @@ config = BacktestConfig(
 
 说明：
 
+- 佣金口径由 `commission_type` 决定：`percent` 按成交额（价格 × 手数 × 乘数）比例；`fixed` 每笔固定金额；`per_unit` 按数量线性，期货数量以手计，即每手固定金额（元/手），如 `FuturesFeeRule(symbol_prefix="M", commission_rate=1.5, commission_type="per_unit")` 表示豆粕每手 1.5 元。
+- 未配置 `CNFuturesRules` 时，全局 `commission_policy` 的三种口径同样作用于期货（`per_unit` 即元/手），与股票费率策略一致；`InstrumentConfig.commission_rate` 按品种覆盖数值时沿用该品种当前口径。
 - 同一优先级层内按“同名单项覆盖”处理，后定义的显式规则覆盖模板默认。
 - 在撮合校验路径中，前缀匹配采用更具体前缀优先（例如 `RB` 与 `RB2` 同时命中时优先 `RB2`）。
 
 低层引擎 API 命名说明：
 
-- 期货费率相关接口统一为 `set_futures_fee_rules` 与 `set_futures_fee_rules_by_prefix`。
+- 期货费率相关接口统一为 `set_futures_fee_rules` 与 `set_futures_fee_rules_by_prefix`，均可选传 `commission_type`（`percent` / `fixed` / `per_unit`，缺省 `percent`）。
 - 旧命名单数形式 `set_future_fee_rules*` 已移除，迁移时请直接替换为复数接口。
 
 ## 7.1 期货市场机制 (Market Mechanisms)

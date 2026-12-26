@@ -75,6 +75,7 @@ mod tests {
         config.futures_fee_by_prefix.push((
             "RB".to_string(),
             futures::FuturesConfig {
+                commission_mode: stock::CommissionMode::Percent,
                 commission_rate: Decimal::from_str("0.0005").unwrap(),
             },
         ));

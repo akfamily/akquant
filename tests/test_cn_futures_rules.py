@@ -41,9 +41,10 @@ def test_template_longest_prefix_merges_fee_and_validation() -> None:
     assert merged.multiplier == 10.0
     assert merged.tick_size == 1.0
     assert merged.commission_rate == 0.0005
+    assert merged.commission_type == "percent"
     assert merged.enforce_tick_size is None
     assert merged.enforce_lot_size is False
-    assert rules.fee_rules_by_prefix() == {"RB": 0.0005}
+    assert rules.fee_rules_by_prefix() == {"RB": ("percent", 0.0005)}
     assert rules.match_template("CU2401") is None
 
 
@@ -92,7 +93,7 @@ def test_rule_lists_coerced_to_tuple_from_generator() -> None:
     )
     assert isinstance(rules.fee_by_symbol_prefix, tuple)
     assert isinstance(rules.validation_by_symbol_prefix, tuple)
-    assert rules.fee_rules_by_prefix() == {"RB": 0.0005}
+    assert rules.fee_rules_by_prefix() == {"RB": ("percent", 0.0005)}
     merged = rules.match_template("RB2401")
     assert merged is not None
     assert merged.enforce_lot_size is False
@@ -161,7 +162,7 @@ def test_policy_roundtrip_preserves_rule_tables() -> None:
     merged = table.match_template("RB2401")
     assert merged is not None
     assert merged.multiplier == 10.0
-    assert table.fee_rules_by_prefix() == {"RB": 0.0005}
+    assert table.fee_rules_by_prefix() == {"RB": ("percent", 0.0005)}
 
 
 def test_rule_table_from_dict_rejects_unknown_type() -> None:
@@ -172,6 +173,188 @@ def test_rule_table_from_dict_rejects_unknown_type() -> None:
         rule_table_from_dict({"type": "nope"})
     with pytest.raises(TypeError, match="mapping"):
         rule_table_from_dict(["cn_stock"])  # type: ignore[arg-type]
+
+
+def test_futures_fee_rule_commission_type_roundtrip() -> None:
+    """per_unit(元/手)口径经 to_dict/policy_dict 往返保留, 缺失时回退 percent."""
+    rule = FuturesFeeRule(
+        symbol_prefix="m", commission_rate=1.5, commission_type="PER_UNIT"
+    )
+    assert rule.symbol_prefix == "M"
+    assert rule.commission_type == "per_unit"
+    payload = rule.to_dict()
+    assert payload["commission_type"] == "per_unit"
+    assert FuturesFeeRule.from_dict(payload) == rule
+    legacy = FuturesFeeRule.from_dict(
+        {"symbol_prefix": "RB", "commission_rate": 0.0005}
+    )
+    assert legacy.commission_type == "percent"
+
+    template = FuturesInstrumentTemplate(
+        symbol_prefix="M",
+        multiplier=10.0,
+        commission_rate=2.0,
+        commission_type="per_unit",
+    )
+    rules = CNFuturesRules(
+        instrument_templates_by_symbol_prefix=(template,),
+        fee_by_symbol_prefix=(rule,),
+    )
+    restored = CNFuturesRules.from_dict(rules.to_dict())
+    assert restored == rules
+    assert restored.fee_rules_by_prefix() == {
+        "M": ("per_unit", 1.5),
+    }
+    merged = restored.match_template("M2401")
+    assert merged is not None
+    assert merged.commission_type == "per_unit"
+    assert merged.commission_rate == 1.5
+
+    template_only = CNFuturesRules(
+        instrument_templates_by_symbol_prefix=(template,),
+    )
+    assert template_only.fee_rules_by_prefix() == {"M": ("per_unit", 2.0)}
+    no_type = CNFuturesRules(
+        instrument_templates_by_symbol_prefix=(
+            FuturesInstrumentTemplate(symbol_prefix="RB", commission_rate=0.0005),
+        ),
+    )
+    assert no_type.fee_rules_by_prefix() == {"RB": ("percent", 0.0005)}
+
+
+def test_futures_commission_type_rejects_unknown_value() -> None:
+    """未知佣金口径报 ValueError, 不静默按比例处理."""
+    with pytest.raises(ValueError, match="commission_type must be one of"):
+        FuturesFeeRule(symbol_prefix="RB", commission_rate=1.0, commission_type="lot")
+    with pytest.raises(ValueError, match="commission_type must be one of"):
+        FuturesInstrumentTemplate(
+            symbol_prefix="RB", commission_rate=1.0, commission_type="per_lot"
+        )
+
+
+def test_engine_applies_per_unit_prefix_fee() -> None:
+    """前缀 per_unit 规则按手计费, 与价格和成交额无关."""
+    rules = MarketRulesConfig(
+        rule_tables=(
+            CNFuturesRules(
+                instrument_templates_by_symbol_prefix=(
+                    FuturesInstrumentTemplate(
+                        symbol_prefix="RB", multiplier=10.0, tick_size=1.0, lot_size=1
+                    ),
+                ),
+                fee_by_symbol_prefix=(
+                    FuturesFeeRule(
+                        symbol_prefix="RB",
+                        commission_rate=3.0,
+                        commission_type="per_unit",
+                    ),
+                ),
+            ),
+        )
+    )
+    conf = InstrumentConfig(
+        symbol="RB2401",
+        asset_type="FUTURES",
+        margin_ratio=0.1,
+        lot_size=1,
+    )
+    result = _run_futures(rules, [conf], commission_rate=0.001)
+    # 1 手 × 3 元/手 = 3 元(成交额 4000 × 1 × 10 = 40000 不参与)
+    assert _filled_fee(result) == pytest.approx(3.0)
+
+
+def test_engine_applies_per_unit_template_fee_with_quantity() -> None:
+    """模板 per_unit 费率随成交手数线性累加."""
+
+    class _BuyTwoFuture(Strategy):
+        def on_bar(self, bar: Bar) -> None:
+            if self._bar_count == 1:
+                self.buy(bar.symbol, 2)
+
+    rules = MarketRulesConfig(
+        rule_tables=(
+            CNFuturesRules(
+                instrument_templates_by_symbol_prefix=(
+                    FuturesInstrumentTemplate(
+                        symbol_prefix="RB",
+                        multiplier=10.0,
+                        tick_size=1.0,
+                        lot_size=1,
+                        commission_rate=1.5,
+                        commission_type="per_unit",
+                    ),
+                ),
+            ),
+        )
+    )
+    conf = InstrumentConfig(
+        symbol="RB2401",
+        asset_type="FUTURES",
+        margin_ratio=0.1,
+        lot_size=1,
+    )
+    config = BacktestConfig(
+        strategy_config=StrategyConfig(
+            initial_cash=10_000_000.0, commission_rate=0.001
+        ),
+        instruments_config=[conf],
+        market_rules=rules,
+    )
+    result = run_backtest(
+        data=_futures_bars(),
+        strategy=_BuyTwoFuture,
+        config=config,
+        fill_policy=CurrentClose(),
+        show_progress=False,
+    )
+    # 2 手 × 1.5 元/手 = 3 元
+    assert _filled_fee(result) == pytest.approx(3.0)
+
+
+def test_engine_global_commission_policy_per_unit_applies_to_futures() -> None:
+    """无 CNFuturesRules 时全局 per_unit 策略下发到期货(元/手), 不再回退默认费率."""
+    conf = InstrumentConfig(
+        symbol="RB2401",
+        asset_type="FUTURES",
+        multiplier=10.0,
+        margin_ratio=0.1,
+        tick_size=1.0,
+        lot_size=1,
+    )
+    result = _run_futures(
+        MarketRulesConfig(),
+        [conf],
+        commission_policy={"type": "per_unit", "value": 2.5},
+    )
+    assert _filled_fee(result) == pytest.approx(2.5)
+
+
+def test_instrument_override_keeps_per_unit_mode_from_prefix_rule() -> None:
+    """按品种覆盖的 commission_rate 沿用该品种当前佣金口径(per_unit 时即元/手)."""
+    rules = MarketRulesConfig(
+        rule_tables=(
+            CNFuturesRules(
+                fee_by_symbol_prefix=(
+                    FuturesFeeRule(
+                        symbol_prefix="RB",
+                        commission_rate=3.0,
+                        commission_type="per_unit",
+                    ),
+                ),
+            ),
+        )
+    )
+    conf = InstrumentConfig(
+        symbol="RB2401",
+        asset_type="FUTURES",
+        multiplier=10.0,
+        margin_ratio=0.1,
+        tick_size=1.0,
+        lot_size=1,
+        commission_rate=5.0,
+    )
+    result = _run_futures(rules, [conf], commission_rate=0.001)
+    assert _filled_fee(result) == pytest.approx(5.0)
 
 
 def _futures_bars(price: float = 4000.0) -> pd.DataFrame:

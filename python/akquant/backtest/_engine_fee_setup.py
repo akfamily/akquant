@@ -181,7 +181,6 @@ def _apply_global_fee_rules(
             futures_rules=futures_rules,
             has_futures_instruments=has_futures_instruments,
             commission_policy=commission_policy,
-            logger=logger,
         )
     if has_options_instruments:
         # 全局期权费率 + 前缀规则(前缀规则原在下方 sessions 块内, 其间只有期货
