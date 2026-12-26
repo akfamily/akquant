@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.36] - 2026-12-26
+
 ### Added
 
 - **`feed.resample()` 改为按引擎窗口聚合**：`BasePandasFeedAdapter.resample()` 与 `ResampledFeedAdapter` 始终走与 `replay(align="session")`、`subscribe_bars`、`BarGenerator` 相同的引擎窗口聚合器（按交易日与交易块切分，如 A 股 1h 标签 10:30/11:30/14:00/15:00）；`freq` 新增支持 `1w`/`1W`、`1mon`/`1ME`（按交易日切分，标签为周期最后一个交易日收盘时刻）；可选参数 `sessions`、`trading_calendar`、`asset_type`、`base_interval_min`（含义同 `run_backtest`）；`replay(align="session")` 的手写 `session_windows` 同样交给引擎聚合器（覆盖时段表），与 `subscribe_bars(session_windows=...)` 一致。
