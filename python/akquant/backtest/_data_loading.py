@@ -6,6 +6,7 @@ import datetime as dt_module
 import logging
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+import numpy as np
 import pandas as pd
 
 from ..akquant import Bar, DataFeed
@@ -18,10 +19,8 @@ from ..normalize import (
     to_indicator_frame,
 )
 from ..schema import COLUMN_ALIASES
-from ..sessions_config import build_session_resolver
 from ..strategy_framework_hooks import normalize_dual_stream_declaration
 from ._date_rewrite import (
-    _activate_session_symbols,
     _arrays_interval_starts,
     _BarPeriod,
     _boundary_timestamp_to_utc_ns,
@@ -36,7 +35,7 @@ from ._date_rewrite import (
     _rewrite_date_only_multi_symbol_frame,
     _StampedDailyInferrer,
 )
-from ._session_helpers import DEFAULT_TIMEZONE
+from ._session_helpers import DEFAULT_TIMEZONE, _calendar_adjustments_from_data
 from .tick_input import (
     aggregate_ticks_into_feed,
     normalize_market_input,
@@ -135,18 +134,32 @@ def _load_backtest_data(
     end_time: Any,
     timezone: str,
     freq: Any,
-    session_map: Any,
+    session_resolver: Any,
     calendar_days: Any,
     session_asset_type_of: Any,
     session_underlying_of: Any,
     catalog_path: Any,
     logger: logging.Logger,
-) -> Tuple[Any, DataFeed, List[str]]:
+) -> Tuple[
+    Any,
+    DataFeed,
+    List[str],
+    Any,
+    Optional[Tuple[List[dt_module.date], List[dt_module.date]]],
+]:
     """按 data 形态装配 feed / symbols / 指标数据表.
 
     ``data_map_for_indicators``、``filtered_out_symbols``、``catalog_missing_symbols``
     原地写入, 其余被重新赋值的容器经返回值交回调用方。
+
+    返回 ``(data, feed, symbols, session_resolver, calendar_adjustments)``：含 Tick
+    的列表在 ``freq`` 下直接用传入的主解析器聚合 tick（不再另建一份），未传
+    ``trading_calendar`` 时日历修正提前到聚合前算出，此时返回可能已换对象的
+    解析器与算好的修正量；其余输入原样返回传入的解析器与 ``None``。
     """
+    calendar_adjustments: Optional[
+        Tuple[List[dt_module.date], List[dt_module.date]]
+    ] = None
     if data is not None:
         # polars / pyarrow 输入统一转 pandas, 复用既有数据路径(issue #298)
         data = coerce_to_pandas(data)
@@ -190,29 +203,56 @@ def _load_backtest_data(
                 tick_feed.add_bars(bars_part)
             for one_tick in ticks_part:
                 tick_feed.add_tick(one_tick)
+            # 与纯 Bar 列表分支同一判据: 未显式限定标的时, 数据里的标的并入
+            # symbols 并登记合约(否则只登记 BENCHMARK, 对这些标的下单因合约
+            # 未登记被拒)。放在激活解析器之前: 主解析器的在用标的须与引擎登记的
+            # 合约一致。
+            if not symbols or "BENCHMARK" in symbols:
+                for one_symbol in [b.symbol for b in bars_part] + [
+                    t.symbol for t in ticks_part
+                ]:
+                    if one_symbol not in symbols:
+                        symbols.append(one_symbol)
+            # 与主运行共用同一个时段解析器: 引擎按同一份在用标的与日历修正建
+            # 自己的解析器, 这里不再另建一份, 否则在用标的(全部合约)、期权→标的
+            # 映射或日历修正可能与主解析器不一致。
+            date_only_rewriter.activate(
+                symbols,
+                session_asset_type_of,
+                underlying_of=session_underlying_of,
+            )
             if freq is not None:
-                # 原始 tick 仍投递, 合成 bar 进同一 feed。合成 bar 按交易时段分桶
-                # (与引擎同配置的解析器), intrabar 临时点的标签用同一个解析器预测。
-                tick_bar_resolver = build_session_resolver(
-                    session_map, calendar_days, timezone
-                )
-                _activate_session_symbols(
-                    tick_bar_resolver,
-                    sorted({str(one_tick.symbol) for one_tick in ticks_part}),
-                    session_asset_type_of,
-                    underlying_of=session_underlying_of,
-                )
+                # 原始 tick 仍投递, 合成 bar 进同一 feed。合成 bar 按交易时段分桶,
+                # intrabar 临时点的标签用同一个解析器预测。未传 trading_calendar
+                # 时先按 tick/bar 时间戳推日历修正(与引擎随后按同一数据算出的
+                # 修正一致), 让分桶与标签都用修正后的日历。
+                if calendar_days is None and (ticks_part or bars_part):
+                    ns = np.sort(
+                        np.asarray(
+                            [int(t.timestamp) for t in ticks_part]
+                            + [int(b.timestamp) for b in bars_part],
+                            dtype=np.int64,
+                        )
+                    )
+                    calendar_adjustments = _calendar_adjustments_from_data(
+                        ns, session_resolver, timezone
+                    )
+                    if calendar_adjustments is not None and any(calendar_adjustments):
+                        session_resolver = session_resolver.with_calendar_adjustments(
+                            *calendar_adjustments
+                        )
+                        date_only_rewriter.resolver = session_resolver
                 aggregate_ticks_into_feed(
                     tick_feed,
                     ticks_part,
                     parse_freq_to_interval_min(freq),
-                    resolver=tick_bar_resolver,
+                    resolver=session_resolver,
                 )
                 for current_strategy in all_strategy_instances:
                     setattr(
                         current_strategy,
                         "_framework_tick_bar_resolver",
-                        tick_bar_resolver,
+                        session_resolver,
                     )
             # 既有 bar(含 freq 合成的)又有 tick 的标的是双流: 基础周期指标只由
             # bar 推进, 否则 tick 与 bar 各推进一次, 值静默算错。只有 tick 的
@@ -226,15 +266,6 @@ def _load_backtest_data(
             dual_stream = normalize_dual_stream_declaration(dual_symbols)
             for current_strategy in all_strategy_instances:
                 setattr(current_strategy, "_framework_dual_stream", dual_stream)
-            # 与纯 Bar 列表分支同一判据: 未显式限定标的时, 数据里的标的并入
-            # symbols 并登记合约(否则只登记 BENCHMARK, 对这些标的下单因合约
-            # 未登记被拒)。
-            if not symbols or "BENCHMARK" in symbols:
-                for one_symbol in [b.symbol for b in bars_part] + [
-                    t.symbol for t in ticks_part
-                ]:
-                    if one_symbol not in symbols:
-                        symbols.append(one_symbol)
             tick_feed.sort()
             data = tick_feed
         if isinstance(data, DataFeed):
@@ -642,4 +673,4 @@ def _load_backtest_data(
             if symbols:
                 logger.warning("Failed to load data for all requested symbols.")
 
-    return data, feed, symbols
+    return data, feed, symbols, session_resolver, calendar_adjustments

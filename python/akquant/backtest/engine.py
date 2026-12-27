@@ -1581,7 +1581,13 @@ def run_backtest(
         isinstance(data, list) and any(isinstance(item, Tick) for item in data)
     ):
         bar_period = _parse_bar_period(freq)
-    data, feed, symbols = _load_backtest_data(
+    (
+        data,
+        feed,
+        symbols,
+        session_resolver,
+        calendar_adjustments,
+    ) = _load_backtest_data(
         data,
         feed=feed,
         symbols=symbols,
@@ -1596,7 +1602,7 @@ def run_backtest(
         end_time=end_time,
         timezone=timezone,
         freq=freq,
-        session_map=session_map,
+        session_resolver=session_resolver,
         calendar_days=calendar_days,
         session_asset_type_of=session_asset_type_of,
         session_underlying_of=session_underlying_of,
@@ -1612,9 +1618,8 @@ def run_backtest(
     all_strategy_instances = [strategy_instance, *slot_strategy_instances.values()]
     # 未传 trading_calendar：数据里出现过行情的日期并入交易日历（见
     # _calendar_adjustments_from_data），下面的交易日列表与引擎都用修正后的日历。
-    calendar_adjustments: Optional[
-        Tuple[List[dt_module.date], List[dt_module.date]]
-    ] = None
+    # 含 Tick 的列表已在 _load_backtest_data 聚合前算好修正量并换过解析器，
+    # 这里不再重算（对已修正的解析器重算会丢掉补入的交易日）。
     # 没有数据表的输入（自建 DataFeed、含 Tick 的列表）从 feed 里读 K 线索引，
     # 否则交易日列表为空、schedule_* 与 on_cross_section 都无从登记。
     event_index = (
@@ -1623,7 +1628,11 @@ def run_backtest(
         else _feed_event_index(feed)
     )
     if data_map_for_indicators or event_index is not None:
-        if calendar_days is None and event_index is not None:
+        if (
+            calendar_adjustments is None
+            and calendar_days is None
+            and event_index is not None
+        ):
             calendar_adjustments = _calendar_adjustments_from_data(
                 event_index[0], session_resolver, timezone
             )
@@ -1631,6 +1640,17 @@ def run_backtest(
                 session_resolver = session_resolver.with_calendar_adjustments(
                     *calendar_adjustments
                 )
+                # 策略上的 tick 合成 bar 解析器与主解析器共用对象：
+                # with_calendar_adjustments 返回新对象，须同步重新注入。
+                for current_strategy in all_strategy_instances:
+                    if "_framework_tick_bar_resolver" in getattr(
+                        current_strategy, "__dict__", {}
+                    ):
+                        setattr(
+                            current_strategy,
+                            "_framework_tick_bar_resolver",
+                            session_resolver,
+                        )
         (
             all_dates,
             day_cross_section_timestamps,
