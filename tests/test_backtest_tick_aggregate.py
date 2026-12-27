@@ -334,3 +334,132 @@ def test_close_tick_at_1500_belongs_to_same_day_bar() -> None:
     # 同刻排序: 15:00 的 tick 在 15:00 的 bar 之前
     order = [(kind, ts) for kind, ts, _ in strategy.events if ts == close_ns]
     assert order == [("tick", close_ns), ("bar", close_ns)]
+
+
+class _SessionBarRecorder(Strategy):
+    """记录 STOCK 的合成 bar 时间戳及其到达时的交易日."""
+
+    def __init__(self) -> None:
+        """初始化记录容器."""
+        self.bars: List[Any] = []
+
+    def on_start(self) -> None:
+        """订阅标的."""
+        self.subscribe(STOCK)
+
+    def on_bar(self, bar: Any) -> None:
+        """记录合成 bar 与交易日."""
+        self.bars.append((int(bar.timestamp), self.trading_day))
+
+
+def test_freq_bars_on_non_session_day_use_data_adjusted_calendar() -> None:
+    """周末数据未传 trading_calendar: 补入日历后再分桶, 合成 bar 与引擎交易日一致.
+
+    共享主解析器后, 日历修正提前到聚合前生效: 周六数据的 60 分钟 bar 落在
+    10:30、11:30(时段分桶), 而不是未修正时的绝对时间取整 10:00、11:00; 策略上的
+    ``_framework_tick_bar_resolver`` 也带修正后的日历, intrabar 标签预测与合成 bar
+    一致。
+    """
+    import datetime as dt
+
+    saturday = "2024-01-06"  # 周六, 缺省 A 股日历不是交易日
+    clocks = ["09:31:00", "10:15:00", "10:30:05", "11:29:00", "13:00:05"]
+    ticks = [
+        Tick(
+            timestamp=_sh_ns(f"{saturday} {clock}"),
+            price=10.0 + i,
+            volume=100.0,
+            symbol=STOCK,
+        )
+        for i, clock in enumerate(clocks)
+    ]
+    strategy = _SessionBarRecorder()
+    run_backtest(
+        data=ticks,
+        strategy=strategy,
+        symbols=[STOCK],
+        initial_cash=100_000.0,
+        show_progress=False,
+        fill_policy=CurrentClose(),
+        freq="60min",
+    )
+    labels = [
+        pd.Timestamp(ts, unit="ns", tz="UTC")
+        .tz_convert("Asia/Shanghai")
+        .strftime("%H:%M")
+        for ts, _ in strategy.bars
+    ]
+    assert labels == ["10:30", "11:30"]
+    assert {day for _, day in strategy.bars} == {dt.date(2024, 1, 6)}
+    resolver = strategy.__dict__["_framework_tick_bar_resolver"]
+    assert resolver.is_session_day(dt.date(2024, 1, 6))
+    end, _ = resolver.tick_bar_bounds(
+        STOCK, _sh_ns(f"{saturday} 09:31:00"), 60 * 60 * 1_000_000_000
+    )
+    assert end == _sh_ns(f"{saturday} 10:30:00")
+
+
+class _TwoSymbolRecorder(Strategy):
+    """订阅两个标的并记录合成 bar."""
+
+    def __init__(self) -> None:
+        """初始化记录容器."""
+        self.bars: List[Any] = []
+
+    def on_start(self) -> None:
+        """订阅标的."""
+        self.subscribe("600000.SH")
+        self.subscribe("000001.SZ")
+
+    def on_bar(self, bar: Any) -> None:
+        """记录 bar."""
+        self.bars.append(bar)
+
+
+def test_tick_bar_resolver_active_symbols_match_all_registered_instruments() -> None:
+    """共享解析器的在用标的为全部已登记合约(含只有 bar 的标的), 不只 tick 标的.
+
+    600000.SH 用自定义时段表(收盘 15:15), 000001.SZ 用缺省股票时段表(收盘 15:00)。
+    数据只有 000001.SZ 的 tick 与 600000.SH 的 bar: 解析器会话级收盘须取两者最大
+    15:15(与引擎 ensure_session_resolver 的在用集合一致), 而非只看 tick 标的的 15:00。
+    """
+    import datetime as dt
+
+    bar = Bar(
+        _sh_ns("2024-01-02 15:15:00"),
+        10.0,
+        10.0,
+        10.0,
+        10.0,
+        100.0,
+        "600000.SH",
+    )
+    ticks = [
+        Tick(
+            timestamp=_sh_ns("2024-01-02 09:31:00"),
+            price=10.0,
+            volume=100.0,
+            symbol="000001.SZ",
+        ),
+        Tick(
+            timestamp=_sh_ns("2024-01-02 09:32:00"),
+            price=10.1,
+            volume=100.0,
+            symbol="000001.SZ",
+        ),
+    ]
+    strategy = _TwoSymbolRecorder()
+    run_backtest(
+        data=[bar, *ticks],
+        strategy=strategy,
+        symbols=["600000.SH", "000001.SZ"],
+        initial_cash=100_000.0,
+        show_progress=False,
+        fill_policy=CurrentClose(),
+        freq="1min",
+        sessions={"600000": [("09:30", "15:15", "continuous")]},
+    )
+    resolver = strategy.__dict__["_framework_tick_bar_resolver"]
+    assert resolver.session_day_end(dt.date(2024, 1, 2)) == _sh_ns(
+        "2024-01-02 15:15:00"
+    )
