@@ -7,6 +7,7 @@
 """
 
 import datetime as dt_module
+import logging
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple, cast
 
 from ..analyzer_plugin import AnalyzerManager
@@ -17,9 +18,14 @@ from ..indicator_recording import (
     declare_plotted_indicators,
 )
 from ..rules import BrokerProfile, MarketRulesConfig
-from ..strategy import Strategy
+from ..strategy import Strategy, StrategyConfigurationError
 from ._execution_policy import ResolvedExecutionPolicy
-from ._rule_dispatch import CommissionPolicy, SlippagePolicy
+from ._rule_dispatch import (
+    CommissionPolicy,
+    SlippagePolicy,
+    _build_backtest_log_extra,
+)
+from ._runtime_helpers import _clear_pre_trade_checks
 from ._session_helpers import _risk_config_snapshot
 from .result import BacktestResult
 
@@ -268,3 +274,86 @@ def _assemble_backtest_result(
         )
     result.analyzer_outputs = analyzer_outputs
     return result
+
+
+def _finalize_strategy_on_stop(
+    *,
+    engine: Any,
+    stream_on_event: Optional[Callable[..., Any]],
+    logger: logging.Logger,
+    strategy_instance: Any,
+    slot_strategy_instances: Mapping[str, Any],
+    all_strategy_instances: Sequence[Any],
+) -> None:
+    """清流回调、触发主策略与槽位策略的 ``on_stop``，并复位下单前检查.
+
+    用于 ``run_backtest`` 与 ``run_from_checkpoint`` 的 ``finally`` 尾清理：
+    ``StrategyConfigurationError`` 重新抛出，其余 ``on_stop`` 异常记日志后容忍。
+    """
+    if stream_on_event is not None and hasattr(engine, "clear_stream_callback"):
+        try:
+            cast(Any, engine).clear_stream_callback()
+        except Exception as e:
+            logger.debug(f"Failed to clear stream callback: {e}")
+    # 下单前检查在 on_stop 之后才复位(on_stop 里下的单仍经过检查); on_stop 抛出
+    # 框架配置错误时同样复位。
+    try:
+        if hasattr(strategy_instance, "_on_stop_internal"):
+            try:
+                strategy_instance._on_stop_internal()
+            except StrategyConfigurationError:
+                # 框架配置校验失败必须让调用方看到: 吞掉它会让用户拿到静默失效的
+                # 结果(例如 H/L 指标全程未更新、ATR 恒为 0)。用户 on_stop 的 bug
+                # 仍按下面的分支容忍。
+                raise
+            except Exception as e:
+                logger.error(
+                    "Error in on_stop: %s",
+                    e,
+                    extra=_build_backtest_log_extra(
+                        phase="strategy",
+                        strategy=strategy_instance,
+                    ),
+                )
+        elif hasattr(strategy_instance, "on_stop"):
+            try:
+                strategy_instance.on_stop()
+            except Exception as e:
+                logger.error(
+                    "Error in on_stop: %s",
+                    e,
+                    extra=_build_backtest_log_extra(
+                        phase="strategy",
+                        strategy=strategy_instance,
+                    ),
+                )
+        for slot_strategy in slot_strategy_instances.values():
+            if hasattr(slot_strategy, "_on_stop_internal"):
+                try:
+                    slot_strategy._on_stop_internal()
+                except StrategyConfigurationError:
+                    # 框架配置校验失败必须让调用方看到, 理由同主策略分支。
+                    raise
+                except Exception as e:
+                    logger.error(
+                        "Error in slot on_stop: %s",
+                        e,
+                        extra=_build_backtest_log_extra(
+                            phase="strategy",
+                            strategy=slot_strategy,
+                        ),
+                    )
+            elif hasattr(slot_strategy, "on_stop"):
+                try:
+                    slot_strategy.on_stop()
+                except Exception as e:
+                    logger.error(
+                        "Error in slot on_stop: %s",
+                        e,
+                        extra=_build_backtest_log_extra(
+                            phase="strategy",
+                            strategy=slot_strategy,
+                        ),
+                    )
+    finally:
+        _clear_pre_trade_checks(all_strategy_instances)
