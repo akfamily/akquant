@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.38] - 2026-12-27
+
+### Changed
+
+- **`run_backtest` 与 `run_from_checkpoint` 的 `on_stop` 尾清理抽为公共函数**：两处 `finally` 块中逐字相同的「清流回调、触发主策略与槽位策略 `on_stop`（`StrategyConfigurationError` 重抛、其余记日志容忍）、复位下单前检查」移至 `backtest/_run_helpers.py` 的 `_finalize_strategy_on_stop`，行为不变。
+- **回测 tick 合成 bar 的时段解析器与主解析器共享同一对象**：含 Tick 的列表在 `freq` 下不再另建 `SessionResolver`，改用 `run_backtest` 的主解析器（在用标的为全部已登记合约，含只有 bar 的标的）；未传 `trading_calendar` 时先按 tick/bar 时间戳推日历修正再聚合，非交易日数据的时段分桶与 intrabar 临时点标签随之修正，`with_calendar_adjustments` 换对象后同步重新注入策略的 `_framework_tick_bar_resolver`。
+
 ## [0.4.37] - 2026-12-27
 
 ### Added
