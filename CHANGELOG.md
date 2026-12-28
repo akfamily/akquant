@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **期权到期实物交割（缺省关闭）**：`InstrumentConfig.settlement_type` / `InstrumentSettlementTypeEnum` 新增 `PHYSICAL`（`"physical"`，仅期权可用，`InstrumentSettlementMode` 同步扩充）。缺省仍按现金结算，行为不变；开启后到期实值期权按行权价实物交割：期货标的转为标的期货持仓（认购多头/认沽空头转多，认沽多头/认购空头转空，数量按合约乘数折算），ETF/股票/基金标的划转份额与现金；虚值放弃或被指派无交收；行权费只向实值多头收取；标的合约未登记时退回现金结算并告警。实物交割时 `ExpiryEvent`（含流式 `expiry` 事件与 `on_expiry` 字典）新增 `delivery_symbol` / `delivery_quantity`（带符号）/ `delivery_price`（行权价），期权腿 `cash_flow` 为 0，标的腿以 `order_tag="__exercise__"` 的合成成交记入 `trades_df`。美式期权提前行权暂不支持。
 - **期权组合保证金阶段 1（缺省关闭）**：`RiskConfig.option_portfolio_margin` 开启后，ETF 期权（认购牛市价差、认沽熊市价差、认购熊市价差、认沽牛市价差、跨式空头、宽跨式空头）与中金所股指期权按交易所组合公式合并保证金占用；新增 `src/margin/combo.rs` 统一组合识别，账户保证金指标、下单前校验（`calculate_used_margin_with_risk_config`）与挂单冻结三处共用同一函数，挂单按委托价参与组合识别；未配对空头仍按单腿模型。缺省关闭时不改变任何既有结果与 golden。
+- **MCP 指标目录与 `self.I` 静态检查**：新增 `list_indicators` 工具与 `akquant://indicators` resource，按已安装版本内省内置增量指标的构造签名、`update` 输入列、输出分量数与多输出指标的建议 `outputs=` 名称；`search_api` 新增 `kind` 过滤；`check_strategy` 新增 `indicator-missing`、`indicator-and-factory`、`indicator-not-object`、`indicator-outputs-arity`、`duplicate-indicator-name` 诊断，在回测前发现 `self.I(...)` 的常见声明错误。
 
 ## [0.4.38] - 2026-12-27
 
