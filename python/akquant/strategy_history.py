@@ -213,7 +213,7 @@ def _log_missing_history_symbol(strategy: Any, symbol: str, field: str) -> None:
     warned.add(key)
     log = logger.warning if first_time else logger.debug
     log(
-        # 文案刻意不写具体函数名: 本函数同时服务 get_history 与 get_history_multi,
+        # 文案刻意不写具体函数名: 本函数同时服务 get_history 与 get_history_fields,
         # 写死其中一个会让另一路的用户按错误的调用点去排查。
         "历史查询(symbol=%s, field=%s) 无记录, 返回全 NaN: 该 symbol 在历史缓冲中"
         "无任何记录, 通常意味着它没有被登记/订阅(检查 instruments_config/"
@@ -293,7 +293,7 @@ def get_history(
     return cast(np.ndarray, arr)
 
 
-def get_history_multi(
+def get_history_fields(
     strategy: Any,
     count: int,
     symbol: Optional[str] = None,
@@ -325,7 +325,7 @@ def get_history_multi(
     resolved_freq = _infer_freq(strategy, freq)
     history_cutoff = _resolve_history_cutoff(strategy)
     _ensure_history_depth(strategy, count)
-    raw = strategy.ctx.history_multi(
+    raw = strategy.ctx.history_fields(
         symbol, normalized_fields, count, history_cutoff, resolved_freq
     )
 
@@ -358,7 +358,7 @@ def get_history_df(
         ``field='price'`` 或 ``'close'`` 取成交价序列。
     """
     symbol = strategy._resolve_symbol(symbol)
-    data = get_history_multi(
+    data = get_history_fields(
         strategy, count, symbol, ("open", "high", "low", "close", "volume"), freq
     )
     return pd.DataFrame(data)
@@ -366,20 +366,20 @@ def get_history_df(
 
 def get_rolling_data(
     strategy: Any,
-    length: Optional[int] = None,
+    count: Optional[int] = None,
     symbol: Optional[str] = None,
     freq: Optional[str] = None,
-) -> tuple[pd.DataFrame, Optional[pd.Series]]:
+) -> pd.DataFrame:
     """获取滚动训练数据.
 
+    :param count: 数据长度, 默认取 ``set_rolling_window`` 设置的 train_window
     :param freq: 粒度, ``'tick'`` / ``'bar'`` / ``None``, 透传给
         :func:`get_history_df`; 语义与限制同上。
     """
-    if length is None:
-        length = strategy._rolling_train_window
+    if count is None:
+        count = strategy._rolling_train_window
 
-    if length <= 0:
+    if count <= 0:
         raise ValueError("Invalid rolling window length")
 
-    df = get_history_df(strategy, length, symbol, freq)
-    return df, None
+    return get_history_df(strategy, count, symbol, freq)

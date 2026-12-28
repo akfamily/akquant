@@ -249,7 +249,7 @@ def load_checkpoint(
             "original strategy consumed tick data, that data was stored in "
             "the old shared history buffer and will be restored as bar "
             "history; new ticks written after resume land in a separate "
-            "tick history. get_history()/get_history_map() may then raise "
+            "tick history. get_history()/get_history_symbols() may then raise "
             '"two history sequences exist" for that symbol, or (if you '
             "pass freq='tick' to dodge that) silently return a truncated "
             "tick window. Regenerate the checkpoint with the current "

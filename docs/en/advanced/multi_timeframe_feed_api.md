@@ -83,7 +83,7 @@ Key API:
 - `current_window(symbol, freq)`: peeks at the in-progress, not-yet-closed
   window snapshot for a symbol (callable only from inside a market data
   callback); it never fires a callback.
-- `get_history(count, symbol, field, freq=)` / `get_history_multi(...)` /
+- `get_history(count, symbol, field, freq=)` / `get_history_fields(...)` /
   `self.I(..., freq=)`: pass an already-subscribed
   window period label as `freq` to read that period's history; inside a
   window callback `freq` can be omitted (it resolves to the current callback's

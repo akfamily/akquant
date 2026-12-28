@@ -702,7 +702,7 @@ class CrossSectionStrategy(Strategy):
             self.subscribe(symbol)
 
     def on_before_trading(self, trading_date, timestamp):
-        history_map = self.get_history_map(
+        history_map = self.get_history_symbols(
             count=self.params.lookback,
             symbols=self.universe,
             field="close",
@@ -923,7 +923,7 @@ result = aq.run_backtest(
 
 **`freq` 参数（tick/bar 双流下按需选择粒度）**
 
-`get_history` / `get_history_map` / `get_history_multi` / `get_history_df` / `get_rolling_data` 都接受
+`get_history` / `get_history_symbols` / `get_history_fields` / `get_history_df` / `get_rolling_data` 都接受
 `freq='tick'` / `freq='bar'` / `freq=None`（默认）：
 
 *   只有 bar、或只有 tick 的单流场景下 `freq=None` 取该 symbol 唯一存在的那条序列。

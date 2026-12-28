@@ -113,7 +113,7 @@ from .strategy_framework_hooks import (
 )
 from .strategy_history import get_history as _get_history_impl
 from .strategy_history import get_history_df as _get_history_df_impl
-from .strategy_history import get_history_multi as _get_history_multi_impl
+from .strategy_history import get_history_fields as _get_history_fields_impl
 from .strategy_history import get_rolling_data as _get_rolling_data_impl
 from .strategy_history import set_history_depth as _set_history_depth_impl
 from .strategy_history import set_rolling_window as _set_rolling_window_impl
@@ -1341,7 +1341,7 @@ class Strategy:
         """
         return _get_history_impl(self, count, symbol, field, freq)
 
-    def get_history_map(
+    def get_history_symbols(
         self,
         count: int,
         symbols: Union[str, List[str], Tuple[str, ...], set[str]],
@@ -1472,7 +1472,7 @@ class Strategy:
         )
         return selected
 
-    def get_history_multi(
+    def get_history_fields(
         self,
         count: int,
         symbol: Optional[str] = None,
@@ -1495,7 +1495,7 @@ class Strategy:
         :return: {field: np.ndarray}, 按 fields 顺序建键
         """
         # freq 只在显式指定时才透传, 兼容子类覆写本方法沿用旧签名(不接受
-        # freq)的既有用法, 与 get_history_map 的处理方式一致。
+        # freq)的既有用法, 与 get_history_symbols 的处理方式一致。
         call_kwargs: Dict[str, Any] = {
             "count": count,
             "symbol": symbol,
@@ -1503,7 +1503,7 @@ class Strategy:
         }
         if freq is not None:
             call_kwargs["freq"] = freq
-        return _get_history_multi_impl(self, **call_kwargs)
+        return _get_history_fields_impl(self, **call_kwargs)
 
     def get_history_df(
         self,
@@ -1523,7 +1523,7 @@ class Strategy:
             ``get_history(freq='tick', field='price')`` 或 ``field='close'``。
         :return: pd.DataFrame
         """
-        # 同 get_history_multi: 仅在显式指定时透传 freq, 兼容旧签名覆写。
+        # 同 get_history_fields: 仅在显式指定时透传 freq, 兼容旧签名覆写。
         call_kwargs: Dict[str, Any] = {"count": count, "symbol": symbol}
         if freq is not None:
             call_kwargs["freq"] = freq
@@ -1565,21 +1565,21 @@ class Strategy:
 
     def get_rolling_data(
         self,
-        length: Optional[int] = None,
+        count: Optional[int] = None,
         symbol: Optional[str] = None,
         freq: Optional[str] = None,
-    ) -> tuple[pd.DataFrame, Optional[pd.Series]]:
+    ) -> pd.DataFrame:
         """
         获取滚动训练数据.
 
-        :param length: 数据长度 (默认使用 set_rolling_window 设置的 train_window)
+        :param count: 数据长度 (默认使用 set_rolling_window 设置的 train_window)
         :param symbol: 标的代码
         :param freq: 粒度, ``'tick'`` / ``'bar'`` / ``None``, 透传给
             get_history_df; 语义与限制同上。
-        :return: (X, y) 默认为 (DataFrame, None)
+        :return: OHLCV 的 DataFrame
         """
         # 同上: 仅在显式指定时透传 freq, 兼容旧签名覆写。
-        call_kwargs: Dict[str, Any] = {"length": length, "symbol": symbol}
+        call_kwargs: Dict[str, Any] = {"count": count, "symbol": symbol}
         if freq is not None:
             call_kwargs["freq"] = freq
         return _get_rolling_data_impl(self, **call_kwargs)

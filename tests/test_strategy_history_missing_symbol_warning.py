@@ -1,4 +1,4 @@
-"""get_history/get_history_multi 对未登记 symbol 的静默 NaN 补告警.
+"""get_history/get_history_fields 对未登记 symbol 的静默 NaN 补告警.
 
 核心防线: 必须严格区分两种成因的 NaN --
 
@@ -40,7 +40,7 @@ class _FakeCtx:
         """按 (symbol, field) 查表; 未登记的组合返回 None(模拟 Rust 侧行为)."""
         return self._table.get((symbol, field))
 
-    def history_multi(
+    def history_fields(
         self,
         symbol: str,
         fields: tuple[str, ...],
@@ -120,14 +120,14 @@ def test_get_history_warmup_shortfall_does_not_warn(
     assert len(caplog.records) == 0
 
 
-def test_get_history_multi_missing_symbol_warns(
+def test_get_history_fields_missing_symbol_warns(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """get_history_multi 的同款分支: 未登记 symbol 逐字段告警且点名."""
+    """get_history_fields 的同款分支: 未登记 symbol 逐字段告警且点名."""
     strategy = _FakeStrategy(_FakeCtx({}))
 
     with caplog.at_level(logging.DEBUG, logger=LOGGER_NAME):
-        out = strategy_history.get_history_multi(
+        out = strategy_history.get_history_fields(
             strategy, count=3, symbol="600016", fields=("close", "open")
         )
 
@@ -138,10 +138,10 @@ def test_get_history_multi_missing_symbol_warns(
     assert all("600016" in r.getMessage() for r in warnings)
 
 
-def test_get_history_multi_warmup_shortfall_does_not_warn(
+def test_get_history_fields_warmup_shortfall_does_not_warn(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """get_history_multi 里"有数据但不够长"的分支同样不能告警."""
+    """get_history_fields 里"有数据但不够长"的分支同样不能告警."""
     strategy = _FakeStrategy(
         _FakeCtx(
             {
@@ -152,7 +152,7 @@ def test_get_history_multi_warmup_shortfall_does_not_warn(
     )
 
     with caplog.at_level(logging.DEBUG, logger=LOGGER_NAME):
-        out = strategy_history.get_history_multi(
+        out = strategy_history.get_history_fields(
             strategy, count=5, symbol="X", fields=("close", "open")
         )
 
@@ -161,7 +161,7 @@ def test_get_history_multi_warmup_shortfall_does_not_warn(
     assert len(caplog.records) == 0
 
 
-def test_get_history_multi_mixed_missing_and_shortfall_only_warns_for_missing(
+def test_get_history_fields_mixed_missing_and_shortfall_only_warns_for_missing(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """混合场景: 同一次调用里, 缺失字段告警而预热不足字段保持沉默.
@@ -172,7 +172,7 @@ def test_get_history_multi_mixed_missing_and_shortfall_only_warns_for_missing(
     strategy = _FakeStrategy(_FakeCtx({("X", "open"): np.array([3.0, 4.0])}))
 
     with caplog.at_level(logging.DEBUG, logger=LOGGER_NAME):
-        out = strategy_history.get_history_multi(
+        out = strategy_history.get_history_fields(
             strategy, count=5, symbol="X", fields=("close", "open")
         )
 

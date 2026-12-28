@@ -75,7 +75,7 @@ class OnTimerMomentumRotationStrategy(Strategy):
         """固定时点触发调仓."""
         if payload != "rebalance":
             return
-        history_map = self.get_history_map(
+        history_map = self.get_history_symbols(
             count=self.params.lookback_period,
             symbols=self.symbols,
             field="close",

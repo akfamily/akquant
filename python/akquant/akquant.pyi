@@ -3435,7 +3435,7 @@ class StrategyContext:
         """
         ...
 
-    def history_multi(
+    def history_fields(
         self,
         symbol: str,
         fields: list[str],

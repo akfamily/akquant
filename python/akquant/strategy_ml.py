@@ -1,4 +1,4 @@
-from typing import Any, Optional, cast
+from typing import Any, Optional
 
 from .log import get_logger
 from .utils import parse_duration_to_bars
@@ -263,7 +263,7 @@ def current_validation_window(strategy: Any) -> Optional[dict[str, Any]]:
     }
 
 
-#: `get_history`/`get_history_multi` 在双流(同一 symbol 同时存在 bar 与 tick
+#: `get_history`/`get_history_fields` 在双流(同一 symbol 同时存在 bar 与 tick
 #: 两条历史序列)下省略 freq 时的歧义报错文案片段(见 src/context.rs 的
 #: resolve_history_source)。用它而不是异常类型来识别"是不是这个特定错误",
 #: 因为 ValueError 本身太泛, 不能直接当成"双流歧义"的信号。
@@ -274,8 +274,8 @@ def current_validation_window(strategy: Any) -> Optional[dict[str, Any]]:
 _DUAL_STREAM_AMBIGUITY_MARKERS = ("两条历史序列", "多条历史序列")
 
 
-def _fetch_rolling_data_for_training(strategy: Any) -> tuple[Any, Any]:
-    """取滚动训练用的 (X_df, y), 双流下自动退回 freq='bar'.
+def _fetch_rolling_data_for_training(strategy: Any) -> Any:
+    """取滚动训练用的 X_df, 双流下自动退回 freq='bar'.
 
     默认按 ``freq=None`` 取一次: 单流下(只有 bar 或只有 tick)行为与此前完全
     一致——只有 bar 就取 bar, 只有 tick 就取 tick(退化 OHLC, 此前就是这个
@@ -301,7 +301,7 @@ def _fetch_rolling_data_for_training(strategy: Any) -> tuple[Any, Any]:
     退化 OHLC 变成全 NaN——按这个写法则完全不受影响。
     """
     try:
-        return cast("tuple[Any, Any]", strategy.get_rolling_data())
+        return strategy.get_rolling_data()
     except ValueError as e:
         message = str(e)
         if not any(marker in message for marker in _DUAL_STREAM_AMBIGUITY_MARKERS):
@@ -311,14 +311,14 @@ def _fetch_rolling_data_for_training(strategy: Any) -> tuple[Any, Any]:
             "已自动改用 freq='bar' 取真实 OHLCV(tick 无法提供有效 "
             "open/high/low, 无法用于训练)"
         )
-        return cast("tuple[Any, Any]", strategy.get_rolling_data(freq="bar"))
+        return strategy.get_rolling_data(freq="bar")
 
 
 def on_train_signal(strategy: Any, context: Any) -> None:
     """滚动训练信号回调."""
     if strategy.model:
         try:
-            X_df, _ = _fetch_rolling_data_for_training(strategy)
+            X_df = _fetch_rolling_data_for_training(strategy)
         except Exception as e:
             # 取数/配置类错误(双流歧义之外的其他 ValueError、rolling window
             # 长度非法等): 用 ERROR 而不是 WARNING, 且把后果说破——此前这里

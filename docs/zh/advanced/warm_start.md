@@ -136,7 +136,7 @@ AKQuant 内置的指标（如 `SMA`, `EMA`）已经支持 Pickle 序列化。如
 2.  **费率与规则随存档恢复**：费用设置（`commission_policy` / `commission_rate`、`stamp_tax_rate`、`transfer_fee_rate`、`min_commission`）与 `market_rules` / `broker_profile` 会随 `resolved_config` 保存并在续跑时恢复；显式传入的参数（或 `config.strategy_config`）、显式传入的新 `broker_profile` 优先于存档，未传时沿用存档。不重传配置时，存档里的品种级费用覆盖与滑点也会重新下发到引擎，审计来源标为 `checkpoint`；显式传入新 `broker_profile` 时，模板的全局费率/滑点/量限与品种成本会覆盖存档模板（审计来源标为 `broker_profile`）。品种级 T+1 规则（`sellable_after_days`）会随存档的 `resolved_config["instrument_rules"]`（按品种的完整规格审计结构，见 [Runtime Config 指南](runtime_config.md)）保留并在续跑时沿用；显式传入的 `InstrumentConfig.sellable_after_days` 或预构建 `Instrument.sellable_after_days` 优先于存档，未显式设置时沿用存档规则；存档缺少规则时按市场/资产类别默认解析，旧 `t_plus_one` 字段不再读取。存档里显式关闭的品种级校验开关（tick/数量/涨跌停）续跑默认沿用，显式传入的新配置优先。续跑新增的品种按本次显式默认（`commission_rate` / `min_commission` / `slippage` / `volume_limit_pct` 等）解析，审计与引擎实际一致。
 3.  **初始资金显示**：`result2.metrics.initial_cash` 会自动调整为恢复时的资金，确保收益率计算是基于第二阶段的实际起始资金，而不是账户的历史初始资金。
 4.  **数据连续性**：确保 Phase 1 的结束时间与 Phase 2 的开始时间是连续的。如果中间有长时间中断，指标计算可能会出现跳跃。
-5.  **`get_history()` 连续性**：新版本快照会一并保存并恢复历史缓冲，因此 `run_from_checkpoint` 恢复后，`get_history()`、`get_history_map()` 等接口会延续 Phase 1 的历史窗口；正常续跑时不再需要额外手工拼接 lookback 数据。
+5.  **`get_history()` 连续性**：新版本快照会一并保存并恢复历史缓冲，因此 `run_from_checkpoint` 恢复后，`get_history()`、`get_history_symbols()` 等接口会延续 Phase 1 的历史窗口；正常续跑时不再需要额外手工拼接 lookback 数据。
 6.  **运行时配置注入**：可通过 `strategy_runtime_config` 在恢复阶段覆盖错误处理和快照阈值等运行时行为。
 7.  **策略级风控状态可恢复**：策略限额、策略现金流、日损基线、回撤峰值、仅平仓激活态等会随快照保存并恢复，便于断点续跑后保持风控行为连续。
 8.  **默认时区**：`run_from_checkpoint` 未显式传入 `timezone` 时，默认使用 `Asia/Shanghai`。

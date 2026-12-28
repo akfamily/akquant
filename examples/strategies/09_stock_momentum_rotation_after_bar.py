@@ -96,7 +96,7 @@ class AfterBarMomentumRotationStrategy(Strategy):
     def on_cross_section(self, trading_date: Any, timestamp: int) -> None:
         """完整切片后的调仓回调."""
         self.log(f"on_cross_section date={trading_date} timestamp={timestamp}")
-        history_map = self.get_history_map(
+        history_map = self.get_history_symbols(
             count=self.params.lookback_period,
             symbols=self.symbols,
             field="close",

@@ -823,7 +823,7 @@ impl StrategyContext {
     }
 }
 
-/// 按 `freq` 决定 `history`/`history_multi` 该走 bar 还是 tick 容器.
+/// 按 `freq` 决定 `history`/`history_fields` 该走 bar 还是 tick 容器.
 ///
 /// `freq` 缺省(`None`)时若同一 symbol 的 bar 与 tick 历史序列同时非空,说明策略
 /// 同时挂了 `on_bar` 与 `on_tick`,取哪一条无法从调用点本身推断——这里选择显式
@@ -831,7 +831,7 @@ impl StrategyContext {
 /// 混入另一条流的数据且完全没有报错信号,比报错危险得多。未识别的 `freq` 取值
 /// (例如将来的 "1min"/"5min")同样显式报错,不兜底成 bar。
 ///
-/// 注意:此 helper 同时被 `history()` 与 `history_multi()`(以及它们背后更多的
+/// 注意:此 helper 同时被 `history()` 与 `history_fields()`(以及它们背后更多的
 /// Python 侧入口,如 `get_history_df`/`get_rolling_data`)调用,报错文案里不写
 /// 具体的方法名——写死一个方法名会在从另一个入口触发时指错调用者实际调用的 API。
 /// 历史序列来源。
@@ -849,7 +849,7 @@ enum HistorySource {
 /// - 其他取值若能被 `WindowFreq::parse` 接受, 视为窗口周期(是否订阅由 Python 侧
 ///   在调用前校验); 否则报错。
 ///
-/// 注意:此 helper 同时被 `history()` 与 `history_multi()`(以及它们背后更多的
+/// 注意:此 helper 同时被 `history()` 与 `history_fields()`(以及它们背后更多的
 /// Python 侧入口,如 `get_history_df`/`get_rolling_data`)调用,报错文案里不写
 /// 具体的方法名——写死一个方法名会在从另一个入口触发时指错调用者实际调用的 API。
 fn resolve_history_source(
@@ -1336,7 +1336,7 @@ impl StrategyContext {
     ///     `"1d"`) / `None`(缺省时只在 bar/tick 之间解析,若双流序列并存则报错;窗口序列
     ///     永不被隐式选中;其他未识别取值也会报错,不会兜底成 bar)
     /// :return: {field: numpy array} 或 None
-    fn history_multi<'py>(
+    fn history_fields<'py>(
         &self,
         py: Python<'py>,
         symbol: String,

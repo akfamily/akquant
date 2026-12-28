@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **期权组合保证金阶段 1（缺省关闭）**：`RiskConfig.option_portfolio_margin` 开启后，ETF 期权（认购牛市价差、认沽熊市价差、认购熊市价差、认沽牛市价差、跨式空头、宽跨式空头）与中金所股指期权按交易所组合公式合并保证金占用；新增 `src/margin/combo.rs` 统一组合识别，账户保证金指标、下单前校验（`calculate_used_margin_with_risk_config`）与挂单冻结三处共用同一函数，挂单按委托价参与组合识别；未配对空头仍按单腿模型。缺省关闭时不改变任何既有结果与 golden。
 - **MCP 指标目录与 `self.I` 静态检查**：新增 `list_indicators` 工具与 `akquant://indicators` resource，按已安装版本内省内置增量指标的构造签名、`update` 输入列、输出分量数与多输出指标的建议 `outputs=` 名称；`search_api` 新增 `kind` 过滤；`check_strategy` 新增 `indicator-missing`、`indicator-and-factory`、`indicator-not-object`、`indicator-outputs-arity`、`duplicate-indicator-name` 诊断，在回测前发现 `self.I(...)` 的常见声明错误。
 
+### Changed
+
+- **（破坏性）历史查询接口改名与对齐**：`get_history_multi` 改名 `get_history_fields`（同标的、多字段 → `dict[field, ndarray]`），`get_history_map` 改名 `get_history_symbols`（多标的、同字段 → `dict[symbol, ndarray]`）；`StrategyContext.history_multi` 同步改名 `history_fields`。`get_rolling_data(length=..., ...)` 参数 `length` 改名 `count`，返回值由 `(DataFrame, Optional[Series])` 改为只返回 `DataFrame`（原第二项恒为 `None`）。不保留旧名别名。
+
 ## [0.4.38] - 2026-12-27
 
 ### Changed

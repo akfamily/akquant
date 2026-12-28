@@ -1,7 +1,7 @@
 """回测性能剖析脚本 (issue #288 配套).
 
 目的:用可复现的合成数据量化"历史数据访问"在整体回测耗时中的占比,
-并对比逐字段 ``get_history`` 与批量 ``get_history_multi`` 的边界开销,
+并对比逐字段 ``get_history`` 与批量 ``get_history_fields`` 的边界开销,
 为后续优化提供基线,避免"凭感觉"优化错地方。
 
 用法(在 workspace 根,`P` 记为 akquant/scripts/profile_backtest.py):
@@ -13,7 +13,7 @@
 输出:
 1. 三档回测墙钟耗时(不取历史 / 每 bar get_history / 每 bar get_history_df),
    及历史访问在总耗时中的占比。
-2. ``5×get_history`` vs ``1×get_history_multi`` 微基准(同取 OHLCV 五字段)。
+2. ``5×get_history`` vs ``1×get_history_fields`` 微基准(同取 OHLCV 五字段)。
 3. 可选:cProfile 累计耗时 Top-N 函数,定位真正热点。
 """
 
@@ -106,7 +106,7 @@ def _run_once(
 def _micro_bench_multi(
     data: dict[str, pd.DataFrame], count: int, iterations: int
 ) -> None:
-    """在一个已积累历史的回调里,对比 5×get_history 与 1×get_history_multi."""
+    """在一个已积累历史的回调里,对比 5×get_history 与 1×get_history_fields."""
     symbols = sorted(data.keys())
     target = symbols[0]
     results: dict[str, float] = {}
@@ -129,7 +129,7 @@ def _micro_bench_multi(
 
             t0 = time.perf_counter_ns()
             for _ in range(iterations):
-                self.get_history_multi(count, target, OHLCV_FIELDS)
+                self.get_history_fields(count, target, OHLCV_FIELDS)
             results["multi"] = (time.perf_counter_ns() - t0) / iterations
 
     run_backtest(
@@ -147,7 +147,7 @@ def _micro_bench_multi(
         speedup = per / multi if multi > 0 else float("nan")
         print("\n[微基准] 取回 OHLCV 五字段 (每次调用平均耗时):")
         print(f"  5×get_history      : {per:8.0f} ns")
-        print(f"  1×get_history_multi: {multi:8.0f} ns  (约 {speedup:.2f}× 更快)")
+        print(f"  1×get_history_fields: {multi:8.0f} ns  (约 {speedup:.2f}× 更快)")
     else:
         print("\n[微基准] 历史不足,未能采样(尝试增大 --bars 或减小 --count)。")
 

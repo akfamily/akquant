@@ -287,7 +287,7 @@ class HistoryRefresher:
             stamps = read_stamps(symbol)
             if not stamps:
                 continue
-            columns = ctx.history_multi(
+            columns = ctx.history_fields(
                 symbol, list(_PRICE_FIELDS), len(stamps), None, "bar"
             )
             if columns is None:

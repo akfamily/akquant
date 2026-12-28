@@ -155,7 +155,7 @@ class _HistoryProbe(_Base):
 
     def after(self) -> None:
         self.seen["after"] = list(self.get_history(4))
-        self.seen["after_high"] = list(self.get_history_multi(4)["high"])
+        self.seen["after_high"] = list(self.get_history_fields(4)["high"])
         self.seen["other_after"] = list(self.get_history(3, OTHER))
 
     def later(self, bar: Bar) -> None:

@@ -3055,7 +3055,7 @@ def run_from_checkpoint(
         warning_message = (
             "The checkpoint was created by an older AKQuant version and does not "
             "include the history buffer snapshot. Checkpoint resume can continue, but "
-            "`get_history()` / `get_history_map()` may differ from a full backtest "
+            "`get_history()` / `get_history_symbols()` may differ from a full backtest "
             "until the checkpoint is regenerated with a newer version."
         )
         warnings.warn(warning_message, RuntimeWarning, stacklevel=2)
