@@ -125,6 +125,9 @@ def check_expiry_events(strategy: Any) -> None:
             "fee": getattr(event, "fee", None),
             "settlement_type": getattr(event, "settlement_type", None),
             "settlement_price": getattr(event, "settlement_price", None),
+            "delivery_symbol": getattr(event, "delivery_symbol", None),
+            "delivery_quantity": getattr(event, "delivery_quantity", None),
+            "delivery_price": getattr(event, "delivery_price", None),
             "reason": getattr(event, "reason", None),
             "description": getattr(event, "description", None),
             "owner_strategy_id": str(

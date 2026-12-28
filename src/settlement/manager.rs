@@ -51,8 +51,22 @@ pub struct ExecutedExpiryEvent {
     pub fee: Decimal,
     pub settlement_type: Option<String>,
     pub settlement_price: Option<Decimal>,
+    /// 实物交割的标的合约(未交割时为 None)
+    pub delivery_symbol: Option<String>,
+    /// 实物交割的标的数量(带符号: 正=买入开多, 负=卖出开空)
+    pub delivery_quantity: Option<Decimal>,
+    /// 实物交割价(期权行权价)
+    pub delivery_price: Option<Decimal>,
     pub reason: String,
     pub description: String,
+}
+
+/// 期权实物交割的执行计划: 按行权价在标的合约上开一笔带方向的持仓。
+struct PhysicalDelivery {
+    symbol: String,
+    quantity: Decimal,
+    price: Decimal,
+    multiplier: Decimal,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -229,10 +243,61 @@ impl SettlementManager {
             } else {
                 task.settlement_price.unwrap_or(Decimal::ZERO)
             };
+            // 实物交割(settlement_type=physical 的期权): 实值持仓按行权价转成标的持仓。
+            // 期权腿不产生现金流入——行权内在价值体现在按行权价交付的标的持仓里, 只扣
+            // 行权费; 标的合约未登记时退回现金结算并告警。
+            let is_physical_option = task.asset_type == crate::model::types::AssetType::Option
+                && task.settlement_type.as_deref() == Some("physical");
+            let mut delivery: Option<PhysicalDelivery> = None;
+            let mut physical_falls_back_to_cash = false;
+            if is_physical_option && !task.cash_flow.is_zero() {
+                let strike = instr
+                    .and_then(|i| i.strike_price())
+                    .unwrap_or(Decimal::ZERO);
+                let underlying_symbol = instr.and_then(|i| i.underlying_symbol()).cloned();
+                let underlying_instr = underlying_symbol
+                    .as_deref()
+                    .and_then(|us| instruments.get(us));
+                match (underlying_symbol.clone(), underlying_instr) {
+                    (Some(usym), Some(uinstr)) if uinstr.multiplier() > Decimal::ZERO => {
+                        let call = matches!(
+                            instr.and_then(|i| i.option_type()),
+                            Some(crate::model::OptionType::Call)
+                        );
+                        // 认购多头/认沽空头转多, 认沽多头/认购空头转空
+                        let long_sign = if task.quantity > Decimal::ZERO {
+                            Decimal::ONE
+                        } else {
+                            -Decimal::ONE
+                        };
+                        let direction = if call { long_sign } else { -long_sign };
+                        let qty = close_qty * multiplier / uinstr.multiplier() * direction;
+                        delivery = Some(PhysicalDelivery {
+                            symbol: usym,
+                            quantity: qty,
+                            price: strike,
+                            multiplier: uinstr.multiplier(),
+                        });
+                    }
+                    _ => {
+                        physical_falls_back_to_cash = true;
+                        log::warn!(
+                            target: "akquant::settlement",
+                            "期权 {} 配置为实物交割, 但标的合约 {} 未登记(或乘数无效), 退回现金结算",
+                            task.symbol,
+                            underlying_symbol.as_deref().unwrap_or("<未配置>")
+                        );
+                    }
+                }
+            }
+            let cash_settles = !is_physical_option || physical_falls_back_to_cash;
             // 保证金账户期货只入账平仓盈亏; 必须在 process_trade 之前算(它读库存)
             let margin_futures =
                 instr.is_some_and(|i| crate::account::is_futures_margin_account(i, risk_config));
-            let cash_flow = if margin_futures {
+            let cash_flow = if !cash_settles {
+                // 实物交割: 期权腿不产生现金流入(只扣行权费)
+                Decimal::ZERO
+            } else if margin_futures {
                 estimate_futures_realized_pnl(
                     trade_tracker,
                     &task.symbol,
@@ -320,6 +385,88 @@ impl SettlementManager {
                 portfolio_value,
             );
 
+            // 4. 实物交割: 按行权价在标的合约上记一笔开仓(不收手续费), 与正常成交同一口径
+            let mut delivery_symbol = None;
+            let mut delivery_quantity = None;
+            let mut delivery_price = None;
+            if let Some(plan) = delivery.as_ref()
+                && let Some(uinstr) = instruments.get(&plan.symbol)
+            {
+                let qty_abs = plan.quantity.abs();
+                let delivery_side = if plan.quantity > Decimal::ZERO {
+                    OrderSide::Buy
+                } else {
+                    OrderSide::Sell
+                };
+                if crate::account::is_futures_margin_account(uinstr, risk_config) {
+                    let realized = estimate_futures_realized_pnl(
+                        trade_tracker,
+                        &plan.symbol,
+                        delivery_side,
+                        qty_abs,
+                        plan.price,
+                        plan.multiplier,
+                    );
+                    if !realized.is_zero() {
+                        portfolio.cash += realized;
+                    }
+                    let signed_qty = if delivery_side == OrderSide::Buy {
+                        qty_abs
+                    } else {
+                        -qty_abs
+                    };
+                    portfolio.adjust_position(&plan.symbol, signed_qty);
+                } else {
+                    let cost = plan.price * qty_abs * plan.multiplier;
+                    if delivery_side == OrderSide::Buy {
+                        portfolio.cash -= cost;
+                        portfolio.adjust_position(&plan.symbol, qty_abs);
+                    } else {
+                        portfolio.cash += cost;
+                        portfolio.adjust_position(&plan.symbol, -qty_abs);
+                    }
+                }
+                crate::market::core::update_available_position_by_rule(
+                    Arc::make_mut(&mut portfolio.available_positions),
+                    uinstr,
+                    qty_abs,
+                    delivery_side,
+                );
+                let delivery_trade_id = format!("exercise:{}:{}", task.symbol, date);
+                let delivery_trade = Trade {
+                    id: delivery_trade_id.clone(),
+                    order_id: delivery_trade_id,
+                    symbol: plan.symbol.clone(),
+                    side: delivery_side,
+                    position_effect: PositionEffect::Open,
+                    quantity: qty_abs,
+                    price: plan.price,
+                    commission: Decimal::ZERO,
+                    timestamp,
+                    bar_index,
+                    owner_strategy_id: None,
+                    raw_price: None,
+                };
+                let portfolio_value = calculate_account_metrics(
+                    portfolio,
+                    last_prices,
+                    instruments,
+                    trade_tracker,
+                    risk_config,
+                )
+                .equity;
+                trade_tracker.process_trade(
+                    &delivery_trade,
+                    plan.multiplier,
+                    Some("__exercise__"),
+                    None,
+                    portfolio_value,
+                );
+                delivery_symbol = Some(plan.symbol.clone());
+                delivery_quantity = Some(plan.quantity);
+                delivery_price = Some(plan.price);
+            }
+
             expiry_events.push(ExecutedExpiryEvent {
                 symbol: task.symbol.clone(),
                 asset_type: task.asset_type,
@@ -331,6 +478,9 @@ impl SettlementManager {
                 fee: task.fee,
                 settlement_type: task.settlement_type.clone(),
                 settlement_price: task.settlement_price,
+                delivery_symbol,
+                delivery_quantity,
+                delivery_price,
                 reason: task.reason.clone(),
                 description: task.description.clone(),
             });

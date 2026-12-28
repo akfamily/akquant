@@ -288,6 +288,38 @@ impl Portfolio {
         )
     }
 
+    /// 按风控配置算占用保证金: 含保证金账户的股票保证金比例覆盖与期权组合保证金开关。
+    pub fn calculate_used_margin_with_risk_config(
+        &self,
+        prices: &HashMap<String, Decimal>,
+        instruments: &HashMap<String, Instrument>,
+        risk_config: &crate::risk::RiskConfig,
+    ) -> Decimal {
+        MarginEngine::used_margin_with_options(
+            &self.positions,
+            prices,
+            instruments,
+            crate::account::stock_margin_ratio_override(risk_config),
+            risk_config.option_portfolio_margin,
+        )
+    }
+
+    /// 只按期权组合保证金开关算占用保证金(不套股票比例覆盖), 保证金曲线等保持既有口径。
+    pub fn calculate_used_margin_with_options(
+        &self,
+        prices: &HashMap<String, Decimal>,
+        instruments: &HashMap<String, Instrument>,
+        option_portfolio_margin: bool,
+    ) -> Decimal {
+        MarginEngine::used_margin_with_options(
+            &self.positions,
+            prices,
+            instruments,
+            None,
+            option_portfolio_margin,
+        )
+    }
+
     /// Calculate free margin (Equity - Used Margin)
     pub fn calculate_free_margin(
         &self,

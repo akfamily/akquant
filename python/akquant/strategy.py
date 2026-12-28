@@ -366,7 +366,9 @@ InstrumentOptionMarginModelName = Literal[
     "US_BROKER_SINGLE_LEG",
     "US_BROKER_SINGLE_LEG_VOL_ADJUSTED",
 ]
-InstrumentSettlementMode = Literal["CASH", "SETTLEMENT_PRICE", "FORCE_CLOSE"]
+InstrumentSettlementMode = Literal[
+    "CASH", "SETTLEMENT_PRICE", "FORCE_CLOSE", "PHYSICAL"
+]
 
 
 @dataclass(frozen=True)

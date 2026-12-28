@@ -133,6 +133,7 @@ pub struct FrozenCashInputs {
     /// 引擎本次 `run()` 的合约表快照。
     pub instruments: Arc<HashMap<String, Instrument>>,
     pub stock_margin_ratio_override: Option<Decimal>,
+    pub option_portfolio_margin: bool,
     /// debug 构建: 引擎当场算出的值, 取值时核对。
     #[cfg(debug_assertions)]
     pub expected: f64,
@@ -277,6 +278,15 @@ pub struct ExpiryEvent {
     pub settlement_type: Option<String>,
     #[pyo3(get)]
     pub settlement_price: Option<f64>,
+    /// 实物交割的标的合约(未交割时为 None)
+    #[pyo3(get)]
+    pub delivery_symbol: Option<String>,
+    /// 实物交割的标的数量(带符号: 正=买入开多, 负=卖出开空)
+    #[pyo3(get)]
+    pub delivery_quantity: Option<f64>,
+    /// 实物交割价(期权行权价)
+    #[pyo3(get)]
+    pub delivery_price: Option<f64>,
     #[pyo3(get)]
     pub reason: String,
     #[pyo3(get)]
@@ -299,7 +309,10 @@ impl ExpiryEvent {
         settlement_price,
         reason,
         description,
-        fee = 0.0
+        fee = 0.0,
+        delivery_symbol = None,
+        delivery_quantity = None,
+        delivery_price = None
     ))]
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -315,6 +328,9 @@ impl ExpiryEvent {
         reason: String,
         description: String,
         fee: f64,
+        delivery_symbol: Option<String>,
+        delivery_quantity: Option<f64>,
+        delivery_price: Option<f64>,
     ) -> Self {
         Self {
             symbol,
@@ -327,6 +343,9 @@ impl ExpiryEvent {
             fee,
             settlement_type,
             settlement_price,
+            delivery_symbol,
+            delivery_quantity,
+            delivery_price,
             reason,
             description,
         }
@@ -346,6 +365,9 @@ impl ExpiryEvent {
             fee: event.fee.to_f64().unwrap_or_default(),
             settlement_type: event.settlement_type.clone(),
             settlement_price: event.settlement_price.and_then(|v| v.to_f64()),
+            delivery_symbol: event.delivery_symbol.clone(),
+            delivery_quantity: event.delivery_quantity.and_then(|v| v.to_f64()),
+            delivery_price: event.delivery_price.and_then(|v| v.to_f64()),
             reason: event.reason.clone(),
             description: event.description.clone(),
         }
@@ -1444,6 +1466,7 @@ impl StrategyContext {
                 &prices,
                 &inputs.instruments,
                 inputs.stock_margin_ratio_override,
+                inputs.option_portfolio_margin,
             )
             .to_f64()
             .unwrap_or_default();

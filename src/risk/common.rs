@@ -333,17 +333,11 @@ fn calc_required_margin_delta(
         );
     }
 
-    let stock_ratio_override = if config.is_margin_account() {
-        Some(config.stock_initial_margin_ratio())
-    } else {
-        None
-    };
-
     let mut projected_portfolio = portfolio.clone();
-    let base_used = projected_portfolio.calculate_used_margin_with_stock_ratio(
+    let base_used = projected_portfolio.calculate_used_margin_with_risk_config(
         prices,
         instruments,
-        stock_ratio_override,
+        config,
     );
     if base_used == Decimal::MAX {
         return Err(risk_overflow_error(&order.symbol, "base_used_margin"));
@@ -355,10 +349,10 @@ fn calc_required_margin_delta(
             .or_insert(Decimal::ZERO);
         *entry = project_position_after(order.side, order.position_effect, *entry, order.quantity);
     }
-    let next_used = projected_portfolio.calculate_used_margin_with_stock_ratio(
+    let next_used = projected_portfolio.calculate_used_margin_with_risk_config(
         prices,
         instruments,
-        stock_ratio_override,
+        config,
     );
     if next_used == Decimal::MAX {
         return Err(risk_overflow_error(&order.symbol, "next_used_margin"));

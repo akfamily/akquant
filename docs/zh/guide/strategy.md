@@ -1570,7 +1570,7 @@ class MetaAwareStrategy(Strategy):
 
 *   `on_order(self, order)`: 订单状态更新时触发。
 *   `on_trade(self, trade)`: 订单成交时触发。
-*   `on_expiry(self, event)`: 到期结算事件触发。仅当引擎实际执行到期结算/移除后触发，回调参数为事件字典，常见字段包括 `symbol`、`expiry_date`、`quantity_closed`、`cash_flow`、`fee` 与 `settlement_type`（`cash_flow` 为毛额，`fee` 为期权行权结算费，账户实收 `cash_flow - fee`；保证金账户期货的 `cash_flow` 为平仓盈亏）。到期结算在到期日收盘的日终结算中进行，`on_expiry` 在该日 `on_after_trading` 的时点送达；回测数据在到期日盘中结束时，收尾的补结算同样触发该回调（含流式 `expiry` 事件），checkpoint 拆分运行也不会丢失。到期平仓还会以 `order_tag="__expiry__"` 的合成成交记入 `trades_df`（不进入 `orders_df`）。最小可运行示例见：`examples/49_on_expiry_demo.py`。
+*   `on_expiry(self, event)`: 到期结算事件触发。仅当引擎实际执行到期结算/移除后触发，回调参数为事件字典，常见字段包括 `symbol`、`expiry_date`、`quantity_closed`、`cash_flow`、`fee` 与 `settlement_type`（`cash_flow` 为毛额，`fee` 为期权行权结算费，账户实收 `cash_flow - fee`；保证金账户期货的 `cash_flow` 为平仓盈亏）。到期结算在到期日收盘的日终结算中进行，`on_expiry` 在该日 `on_after_trading` 的时点送达；回测数据在到期日盘中结束时，收尾的补结算同样触发该回调（含流式 `expiry` 事件），checkpoint 拆分运行也不会丢失。到期平仓还会以 `order_tag="__expiry__"` 的合成成交记入 `trades_df`（不进入 `orders_df`）。缺省仍按现金结算；当标的合约 `settlement_type="physical"`（仅期权支持）且到期实值时按行权价实物交割：期货标的转为标的期货持仓（认购多头/认沽空头转多，认沽多头/认购空头转空，数量按合约乘数折算），ETF/股票/基金标的划转份额与现金，虚值放弃或被指派无交收。实物交割时事件 `settlement_type` 为 `physical`，期权腿 `cash_flow` 为 0（仅扣行权费 `fee`），并带 `delivery_symbol` / `delivery_quantity`（带符号）/ `delivery_price`（行权价）；标的腿以 `order_tag="__exercise__"` 的合成成交记入 `trades_df`。标的合约未登记时退回现金结算。美式期权提前行权暂不支持。最小可运行示例见：`examples/49_on_expiry_demo.py`。
 
 ### 7.2 指标 (Indicators)
 

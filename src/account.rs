@@ -28,10 +28,21 @@ pub fn frozen_cash(
     prices: &HashMap<String, Decimal>,
     instruments: &HashMap<String, Instrument>,
     stock_margin_ratio_override: Option<Decimal>,
+    option_portfolio_margin: bool,
 ) -> Decimal {
     let mut frozen = Decimal::ZERO;
     // 只记被在途订单改动过的标的的投影持仓, 其余直接读当前持仓。
     let mut projected: HashMap<&str, Decimal> = HashMap::new();
+    // 组合保证金下占用与组内其他腿相关, 要按整张持仓表算, 打开开关时才复制。
+    let mut projected_full: HashMap<String, Decimal> = if option_portfolio_margin {
+        positions
+            .iter()
+            .filter(|(_, qty)| !qty.is_zero())
+            .map(|(sym, qty)| (sym.clone(), *qty))
+            .collect()
+    } else {
+        HashMap::new()
+    };
     // 同一 OCO 组(如两张互斥的限价买单)只会成交一条腿, 只冻结占用较大的那条
     let occupation = |order: &Order| {
         order
@@ -60,6 +71,42 @@ pub fn frozen_cash(
             order.quantity - order.filled_quantity,
         );
         projected.insert(symbol, next_pos);
+        if option_portfolio_margin {
+            // 与账户口径同一组合保证金函数: 整组重算前后占用, 取本次委托带来的增量。
+            // 该标的按委托价估算(限价单用限价, 否则用最新价)。
+            let mut limit_prices;
+            let estimator_prices = if let Some(limit) = order.price {
+                limit_prices = prices.clone();
+                limit_prices.insert(symbol.to_string(), limit);
+                &limit_prices
+            } else {
+                prices
+            };
+            let margin_before = crate::margin::MarginEngine::used_margin_with_options(
+                &projected_full,
+                estimator_prices,
+                instruments,
+                stock_margin_ratio_override,
+                true,
+            );
+            if next_pos.is_zero() {
+                projected_full.remove(symbol);
+            } else {
+                projected_full.insert(symbol.to_string(), next_pos);
+            }
+            let margin_after = crate::margin::MarginEngine::used_margin_with_options(
+                &projected_full,
+                estimator_prices,
+                instruments,
+                stock_margin_ratio_override,
+                true,
+            );
+            let added = margin_after - margin_before;
+            if added > Decimal::ZERO {
+                frozen += added;
+            }
+            continue;
+        }
         let (Some(instrument), Some(price)) = (
             instruments.get(symbol),
             order.price.or_else(|| prices.get(symbol).copied()),
@@ -216,6 +263,7 @@ pub fn calculate_account_metrics(
 ) -> AccountMetrics {
     let stock_ratio_override = stock_margin_ratio_override(risk_config);
     let margin_account = risk_config.is_margin_account();
+    let option_portfolio_margin = risk_config.option_portfolio_margin;
     // 保证金与其余指标合并在一趟遍历里算(以前先单独遍历一遍算保证金): 两者累加
     // 都按 `positions.iter()` 的顺序逐项进行, 每项元素的加数与原实现相同, Decimal
     // 结果逐位一致。保证金累加保持原来 `MarginEngine::used_margin` 的溢出封顶口径。
@@ -258,7 +306,7 @@ pub fn calculate_account_metrics(
             instruments,
             stock_ratio_override,
         );
-        if !used_margin_capped {
+        if !option_portfolio_margin && !used_margin_capped {
             used_margin = used_margin.checked_add(margin).unwrap_or(Decimal::MAX);
             if used_margin == Decimal::MAX {
                 used_margin_capped = true;
@@ -293,7 +341,18 @@ pub fn calculate_account_metrics(
             long_market_value += exposure;
         }
     }
-    metrics.used_margin = used_margin;
+    metrics.used_margin = if option_portfolio_margin {
+        // 组合保证金须按整组持仓汇总, 不能逐持仓累加
+        crate::margin::MarginEngine::used_margin_with_options(
+            &portfolio.positions,
+            prices,
+            instruments,
+            stock_ratio_override,
+            true,
+        )
+    } else {
+        used_margin
+    };
 
     // 分母 = 多头敞口 + 空头敞口(总敞口)；market_value 为净值，空头会与 short_market_value 抵消。
     maintenance_denominator += long_market_value + metrics.short_market_value;
@@ -475,14 +534,14 @@ mod tests {
         )]));
         let prices = HashMap::from([("AAA".to_string(), Decimal::from(10))]);
         let instruments = HashMap::from([("AAA".to_string(), stock("AAA"))]);
-        frozen_cash(&positions, orders, &prices, &instruments, None)
+        frozen_cash(&positions, orders, &prices, &instruments, None, false)
     }
 
     /// 持有 `quantity` 手 RB(最新价 4000、乘数 10、保证金率 0.1)时冻结的资金。
     fn futures_frozen(quantity: i64, orders: &[Order]) -> Decimal {
         let (portfolio, _) = futures_account(quantity, "margin");
         let (prices, instruments) = futures_market();
-        frozen_cash(&portfolio.positions, orders, &prices, &instruments, None)
+        frozen_cash(&portfolio.positions, orders, &prices, &instruments, None, false)
     }
 
     #[test]
@@ -534,14 +593,15 @@ mod tests {
                 std::slice::from_ref(&sell),
                 &prices,
                 &instruments,
-                None
+                None,
+                false
             ),
             Decimal::from(8000)
         );
         // 标的合约没登记时模型拿到的是空
         instruments.remove("RB");
         assert_eq!(
-            frozen_cash(&positions, &[sell], &prices, &instruments, None),
+            frozen_cash(&positions, &[sell], &prices, &instruments, None, false),
             UnderlyingFuturesModel::WITHOUT_UNDERLYING * Decimal::from(2)
         );
     }

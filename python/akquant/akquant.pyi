@@ -2537,6 +2537,7 @@ class RiskConfig:
     active: bool
     check_cash: bool
     safety_margin: float
+    option_portfolio_margin: bool
     def __new__(cls) -> "RiskConfig": ...
 
 class RiskManager:
@@ -3687,6 +3688,9 @@ class ExpiryEvent:
     fee: float
     settlement_type: typing.Optional[str]
     settlement_price: typing.Optional[float]
+    delivery_symbol: typing.Optional[str]
+    delivery_quantity: typing.Optional[float]
+    delivery_price: typing.Optional[float]
     reason: str
     description: str
 

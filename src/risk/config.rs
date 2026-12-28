@@ -41,6 +41,9 @@ pub struct RiskConfig {
     pub allow_force_liquidation: bool,
     #[pyo3(get, set)]
     pub liquidation_priority: String,
+    /// 期权组合保证金开关(缺省关闭): 开启后同标的同到期日的期权按组合策略合并计保证金
+    #[pyo3(get, set)]
+    pub option_portfolio_margin: bool,
 }
 
 impl Default for RiskConfig {
@@ -72,6 +75,7 @@ impl RiskConfig {
             borrow_rate_annual: 0.10,
             allow_force_liquidation: true,
             liquidation_priority: "short_first".to_string(),
+            option_portfolio_margin: false,
         }
     }
 

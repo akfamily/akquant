@@ -84,7 +84,9 @@ config = BacktestConfig(
 """
 
 
-InstrumentSettlementType = Literal["cash", "settlement_price", "force_close"]
+InstrumentSettlementType = Literal[
+    "cash", "settlement_price", "force_close", "physical"
+]
 InstrumentAssetType = Literal["STOCK", "FUTURES", "FUND", "OPTION"]
 InstrumentProductPreset = Literal["ETF_OPTION", "CONVERTIBLE_BOND"]
 InstrumentOptionType = Literal["CALL", "PUT"]
@@ -130,6 +132,7 @@ class InstrumentSettlementTypeEnum(str, Enum):
     CASH = "cash"
     SETTLEMENT_PRICE = "settlement_price"
     FORCE_CLOSE = "force_close"
+    PHYSICAL = "physical"
 
 
 class InstrumentOptionMarginModelEnum(str, Enum):
@@ -307,7 +310,17 @@ class InstrumentConfig:
             self.settlement_type = cast(
                 InstrumentSettlementType, str(settlement_raw).strip().lower()
             )
-            if self.settlement_type not in {"cash", "settlement_price", "force_close"}:
+            option_like = self.asset_type == "OPTION" or (
+                self.product_preset == "ETF_OPTION"
+            )
+            if self.settlement_type == "physical" and not option_like:
+                raise ValueError(f"Unsupported settlement_type: {self.settlement_type}")
+            if self.settlement_type not in {
+                "cash",
+                "settlement_price",
+                "force_close",
+                "physical",
+            }:
                 raise ValueError(f"Unsupported settlement_type: {self.settlement_type}")
         if (
             self.lot_size is not None
@@ -455,6 +468,10 @@ class RiskConfig:
                                     maintenance ratio is breached.
     :param liquidation_priority: Forced-liquidation order, "short_first" (default)
                                  or "long_first".
+    :param option_portfolio_margin: 期权组合保证金开关(缺省 False)。开启后, 同标的、
+                                    同到期日的期权持仓按交易所组合策略(垂直价差、跨式
+                                    空头、宽跨式空头)合并计保证金; 账户指标、下单前校验
+                                    与挂单冻结共用同一口径。
     """
 
     active: bool = True
@@ -481,6 +498,7 @@ class RiskConfig:
     borrow_rate_annual: float = 0.10
     allow_force_liquidation: bool = True
     liquidation_priority: str = "short_first"
+    option_portfolio_margin: bool = False
 
 
 @dataclass

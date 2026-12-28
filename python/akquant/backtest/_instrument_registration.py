@@ -298,7 +298,7 @@ def _register_instrument_specs(
         )
         p_settlement_price = option_meta.get("settlement_price")
 
-        if p_asset_type != AssetType.Futures:
+        if p_asset_type not in (AssetType.Futures, AssetType.Option):
             p_settlement_type = None
             p_settlement_mode = None
             # 期权的 settlement_price 表示"到期日标的结算价", 到期结算时优先使用

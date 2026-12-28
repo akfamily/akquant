@@ -80,7 +80,10 @@ impl OptionSettlementHandler {
                 quantity: *qty, // Full position quantity to close
                 cash_flow,
                 fee: Decimal::ZERO,
-                settlement_type: None,
+                // 合约配了 Physical 才走实物交割; 未配置与其余模式保持现金结算。
+                settlement_type: (instr.settlement_type()
+                    == Some(crate::model::types::SettlementType::Physical))
+                .then(|| "physical".to_string()),
                 settlement_price: Some(underlying_price),
                 reason: "expiry".to_string(),
                 description: format!("Option Expiry for {symbol}"),

@@ -550,6 +550,7 @@ impl Engine {
             &prices,
             &self.instruments,
             stock_ratio_override,
+            self.risk_manager.config.option_portfolio_margin,
         )
     }
 
@@ -578,6 +579,7 @@ impl Engine {
             stock_margin_ratio_override: crate::account::stock_margin_ratio_override(
                 &self.risk_manager.config,
             ),
+            option_portfolio_margin: self.risk_manager.config.option_portfolio_margin,
             #[cfg(debug_assertions)]
             expected: self
                 .current_frozen_cash(active_orders)
@@ -2873,6 +2875,15 @@ impl Engine {
             }
             if let Some(settlement_price) = expiry_event.settlement_price {
                 expiry_payload.insert("settlement_price", settlement_price.to_string());
+            }
+            if let Some(ref delivery_symbol) = expiry_event.delivery_symbol {
+                expiry_payload.insert("delivery_symbol", delivery_symbol.clone());
+            }
+            if let Some(delivery_quantity) = expiry_event.delivery_quantity {
+                expiry_payload.insert("delivery_quantity", delivery_quantity.to_string());
+            }
+            if let Some(delivery_price) = expiry_event.delivery_price {
+                expiry_payload.insert("delivery_price", delivery_price.to_string());
             }
             expiry_payload.insert("reason", expiry_event.reason.clone());
             expiry_payload.insert("description", expiry_event.description.clone());

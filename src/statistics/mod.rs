@@ -201,7 +201,11 @@ impl StatisticsManager {
                 risk_config,
             )
             .equity;
-            let margin = portfolio.calculate_used_margin(last_prices, instruments);
+            let margin = portfolio.calculate_used_margin_with_options(
+                last_prices,
+                instruments,
+                risk_config.option_portfolio_margin,
+            );
 
             // Always overwrite the terminal point at the same timestamp so the
             // final result reflects the fully updated portfolio state.

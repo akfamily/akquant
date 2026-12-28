@@ -484,8 +484,9 @@ def merge_results(
 *   `quantity_before`: 到期前持仓数量（`expiry`）。
 *   `quantity_closed`: 本次因到期关闭的数量（`expiry`）。
 *   `cash_flow`: 到期结算现金流（`expiry`）。
-*   `settlement_type`: 到期结算模式（`expiry`，如 `cash`、`settlement_price`、`force_close`）。
+*   `settlement_type`: 到期结算模式（`expiry`，如 `cash`、`settlement_price`、`force_close`；期权实物交割为 `physical`）。
 *   `settlement_price`: 实际采用的结算价（`expiry`，存在时提供）。
+*   `delivery_symbol` / `delivery_quantity` / `delivery_price`: 期权实物交割的标的代码、带符号数量（按标的合约计量单位）与行权价（`expiry`，仅 `settlement_type="physical"` 的实值交割提供）。
 *   流式 `expiry` 事件不含 `fee` 字段；期权行权结算费只出现在 `on_expiry` 回调的事件字典里（`fee`）。
 
 **`finished.payload` 常用字段:**
@@ -626,7 +627,7 @@ class InstrumentConfig:
 - `InstrumentAssetTypeEnum`: `STOCK` / `FUTURES` / `FUND` / `OPTION`
 - `InstrumentOptionMarginModelEnum`: `RATIO` / `CHINA_SINGLE_LEG` / `US_BROKER_SINGLE_LEG` / `US_BROKER_SINGLE_LEG_VOL_ADJUSTED`（期权卖方保证金模型。这四个是目前内置的模型；引擎内每个模型是一个独立的实现，按名字登记，增加新口径不影响已有取值的结果）
 - `InstrumentOptionTypeEnum`: `CALL` / `PUT`
-- `InstrumentSettlementTypeEnum`: `CASH` / `SETTLEMENT_PRICE` / `FORCE_CLOSE`
+- `InstrumentSettlementTypeEnum`: `CASH` / `SETTLEMENT_PRICE` / `FORCE_CLOSE` / `PHYSICAL`（`PHYSICAL` 仅期权可用，缺省仍为现金结算）
 
 示例：
 
@@ -658,7 +659,7 @@ class InstrumentSnapshot:
     underlying_symbol: Optional[str] = None
     implied_volatility: Optional[float] = None
     reference_volatility: Optional[float] = None
-    settlement_type: Optional[Literal["CASH", "SETTLEMENT_PRICE", "FORCE_CLOSE"]] = None
+    settlement_type: Optional[Literal["CASH", "SETTLEMENT_PRICE", "FORCE_CLOSE", "PHYSICAL"]] = None
     settlement_price: Optional[float] = None
     static_attrs: Dict[str, Union[str, int, float, bool]] = field(default_factory=dict)
 ```
@@ -1987,6 +1988,7 @@ class RiskConfig:
     borrow_rate_annual: float = 0.10
     allow_force_liquidation: bool = True
     liquidation_priority: str = "short_first"
+    option_portfolio_margin: bool = False
 ```
 
 账户级字段说明：
@@ -2002,6 +2004,7 @@ class RiskConfig:
 
 资金校验字段说明：
 
+*   `option_portfolio_margin`: 期权组合保证金开关，默认 `False`。开启后账户保证金占用、下单前校验与挂单冻结三处统一按组合口径计算：同标的同到期日的认购牛市价差、认沽熊市价差、认购熊市价差、认沽牛市价差、跨式空头、宽跨式空头（ETF 期权及中金所股指期权适用）按交易所组合公式合并占用，多头腿始终按权利金市值计入，未配对空头仍按单腿模型；挂单按委托价参与组合识别。缺省关闭时与单腿口完全一致。
 *   `check_cash`: 是否启用资金/保证金校验，默认 `True`。它**同时**控制提交时与成交时两道闸门（股票、期货、期权一律适用）。设为 `False` 即允许账户透支（现金/保证金可以为负），以便回测跑到底；它只影响下单时的校验，**不会**关闭两融账户的日终强制平仓（那由 `allow_force_liquidation` 独立控制）。
 *   校验的量是 `max(保证金占用变化量 + 费用, 0)`，其中变化量是**带符号**的：
     *   **开仓/加仓**变化量为正，需要现金预付。
