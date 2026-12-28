@@ -344,6 +344,23 @@ data_map = {
 
 **注意**：`get_history` 获取的是**当前时刻之前**的数据，不包含当前 Bar（为了避免未来函数）。如果需要包含当前 Bar 的数据参与计算，可以手动 append。
 
+取时间戳与带时间列的 DataFrame 示例（周线窗口需先用 `subscribe_bars("1w")` 订阅）：
+
+```python
+class WeeklyLabelStrategy(Strategy):
+    def on_start(self) -> None:
+        self.subscribe_bars("1w")
+
+    def on_bar(self, bar: Bar) -> None:
+        # 与 get_history 逐行对齐, 预热不足时左侧补 NaT
+        labels = self.get_history_timestamps(3, bar.symbol, freq="1w")
+        closes = self.get_history(3, bar.symbol, "close", freq="1w")
+        # 等价写法: 直接在 DataFrame 首列带上 timestamp
+        df = self.get_history_df(3, bar.symbol, freq="1w", include_timestamp=True)
+        if len(df) and df["timestamp"].iloc[-1] == labels[-1]:
+            print(df, closes[-1])
+```
+
 ### 4.3 时区 (Timezone)
 
 AKQuant 内部统一使用 UTC 时间戳。

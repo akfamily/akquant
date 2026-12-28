@@ -9,6 +9,8 @@
 *   [类风格 Tick 回调示例](https://github.com/akfamily/akquant/blob/main/examples/51_class_tick_callbacks_demo.py): 演示 `Strategy.on_tick(self, tick)` 与相邻 `on_order/on_trade/on_timer` 的触发顺序。
 *   [简单的均线策略 (SMA Strategy)](strategy.md#class-based): 展示了如何使用类风格编写策略，并在 `on_bar` 中进行简单的交易逻辑。
 *   [到期结算回调示例](https://github.com/akfamily/akquant/blob/main/examples/49_on_expiry_demo.py): 演示 `on_expiry(event)` 与流式 `expiry` 事件，适合验证期货/期权到期后的策略通知链路。
+*   [期权实物交割示例](https://github.com/akfamily/akquant/blob/main/examples/87_option_physical_delivery.py): 演示 `settlement_type="physical"` 下实值认购到期行权转成标的期货持仓，以及 `on_expiry` 事件里的交割字段。
+*   [期权组合保证金示例](https://github.com/akfamily/akquant/blob/main/examples/88_option_portfolio_margin.py): 对比 `RiskConfig(option_portfolio_margin=True/False)` 下跨式空头、宽跨式空头与牛市价差的保证金占用。
 *   [框架钩子示例](https://github.com/akfamily/akquant/blob/main/examples/50_framework_hooks_demo.py): 演示 `on_before_trading/on_after_trading/on_portfolio_update/on_reject` 的触发顺序与典型用途。
 *   [日边界调仓示例](https://github.com/akfamily/akquant/blob/main/examples/strategies/05_stock_momentum_rotation_timer.py): 演示 `on_before_trading` 的前一快照语义，适合基于前一交易日信息做统一调仓。
 *   [完整切片后调仓示例](https://github.com/akfamily/akquant/blob/main/examples/strategies/09_stock_momentum_rotation_after_bar.py): 演示 `on_cross_section` 如何在见到当日首个完整横截面后做同周期调仓。

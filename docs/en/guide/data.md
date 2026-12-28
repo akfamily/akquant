@@ -341,6 +341,23 @@ In a strategy, you can fetch historical market data for the past N days at any t
 
 **Note**: `get_history` fetches data **prior to the current moment**, excluding the current Bar (to avoid look-ahead bias). If you need the current Bar's data for calculation, append it manually.
 
+Fetching timestamps and a DataFrame with a timestamp column (weekly windows require `subscribe_bars("1w")` first):
+
+```python
+class WeeklyLabelStrategy(Strategy):
+    def on_start(self) -> None:
+        self.subscribe_bars("1w")
+
+    def on_bar(self, bar: Bar) -> None:
+        # Aligned row by row with get_history; left-padded with NaT during warmup
+        labels = self.get_history_timestamps(3, bar.symbol, freq="1w")
+        closes = self.get_history(3, bar.symbol, "close", freq="1w")
+        # Equivalent: put the timestamp column first in the DataFrame
+        df = self.get_history_df(3, bar.symbol, freq="1w", include_timestamp=True)
+        if len(df) and df["timestamp"].iloc[-1] == labels[-1]:
+            print(df, closes[-1])
+```
+
 ### 4.3 Timezone
 
 AKQuant internally uses UTC timestamps uniformly.

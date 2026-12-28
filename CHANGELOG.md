@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **期权组合保证金阶段 1（缺省关闭）**：`RiskConfig.option_portfolio_margin` 开启后，ETF 期权（认购牛市价差、认沽熊市价差、认购熊市价差、认沽牛市价差、跨式空头、宽跨式空头）与中金所股指期权按交易所组合公式合并保证金占用；新增 `src/margin/combo.rs` 统一组合识别，账户保证金指标、下单前校验（`calculate_used_margin_with_risk_config`）与挂单冻结三处共用同一函数，挂单按委托价参与组合识别；未配对空头仍按单腿模型。缺省关闭时不改变任何既有结果与 golden。
 - **MCP 指标目录与 `self.I` 静态检查**：新增 `list_indicators` 工具与 `akquant://indicators` resource，按已安装版本内省内置增量指标的构造签名、`update` 输入列、输出分量数与多输出指标的建议 `outputs=` 名称；`search_api` 新增 `kind` 过滤；`check_strategy` 新增 `indicator-missing`、`indicator-and-factory`、`indicator-not-object`、`indicator-outputs-arity`、`duplicate-indicator-name` 诊断，在回测前发现 `self.I(...)` 的常见声明错误。
 - **历史查询时间戳接口（#549）**：新增 `Strategy.get_history_timestamps(count, symbol=None, freq=None) -> pd.DatetimeIndex`，返回与 `get_history` 数值逐行对齐的策略时区标签时间戳；支持基础 bar、tick 与已订阅的全部窗口周期（`Nmin` / `Nh` / `1d` / `1w` / `1mon`），沿用 `get_history` 的自动定档、自动扩容、`previous_view` 与日边界 cutoff 语义，预热不足时左侧补 `NaT`。`get_history_df` 新增仅关键字参数 `include_timestamp=False`：默认输出（OHLCV 五列 + `RangeIndex`）保持不变，`include_timestamp=True` 时在首列增加策略时区的 `timestamp` 列。新增 `StrategyContext.history_timestamps` 并让 `history` / `history_multi` / `history_timestamps` 共用同一套序列来源、可见性截断与切片逻辑。
+- **新增示例与文档**：`examples/87_option_physical_delivery.py`（期权到期实物交割）、`examples/88_option_portfolio_margin.py`（组合保证金开关前后对比）；中英文数据指南补充 `get_history_timestamps` / `include_timestamp=True` 的用法示例。
 
 ### Changed
 
