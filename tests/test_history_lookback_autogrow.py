@@ -81,10 +81,10 @@ def test_get_history_over_depth_grows_and_warns_once(
     assert "set_history_depth(50)" in hits[0]
 
 
-def test_get_history_multi_over_depth_grows_too(
+def test_get_history_fields_over_depth_grows_too(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """get_history_multi 同样加长."""
+    """get_history_fields 同样加长."""
     seen: dict[int, Any] = {}
 
     class Probe(Strategy):
@@ -95,7 +95,7 @@ def test_get_history_multi_over_depth_grows_too(
         def on_bar(self, bar: Bar) -> None:
             self.k += 1
             if self.k >= 10:
-                seen[self.k] = self.get_history_multi(
+                seen[self.k] = self.get_history_fields(
                     count=30, symbol="X", fields=("close", "high")
                 )
 

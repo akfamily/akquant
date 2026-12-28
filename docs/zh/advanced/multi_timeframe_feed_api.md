@@ -57,7 +57,7 @@ class FiveMinuteTrend(Strategy):
 - `callback`：省略时闭合的窗口 bar 会回调策略的 `on_window_bar(bar)`；传入具体函数（如示例 14 的 `on_daily`）则改由该函数接收，`on_window_bar` 不再触发该条订阅。
 - `on_window_bar(bar)`：默认窗口回调，`bar.freq` 是该 bar 所属的周期标签（如 `"5min"`、`"1d"`）。
 - `current_window(symbol, freq)`：查看某标的当前正在形成、尚未闭合的窗口快照（只能在行情回调内调用），不会触发回调。
-- `get_history(count, symbol, field, freq=)` / `get_history_multi(...)` / `self.I(..., freq=)`：`freq` 传已订阅的窗口周期标签，取的是该周期的历史序列；在窗口回调内可省略 `freq`（自动按当前回调定档）。
+- `get_history(count, symbol, field, freq=)` / `get_history_fields(...)` / `self.I(..., freq=)`：`freq` 传已订阅的窗口周期标签，取的是该周期的历史序列；在窗口回调内可省略 `freq`（自动按当前回调定档）。
 
 ## 闭合规则：即时 vs 延迟
 

@@ -5,11 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.39] - 2026-12-28
 
 ### Added
 
+- **期权到期实物交割（缺省关闭）**：`InstrumentConfig.settlement_type` / `InstrumentSettlementTypeEnum` 新增 `PHYSICAL`（`"physical"`，仅期权可用，`InstrumentSettlementMode` 同步扩充）。缺省仍按现金结算，行为不变；开启后到期实值期权按行权价实物交割：期货标的转为标的期货持仓（认购多头/认沽空头转多，认沽多头/认购空头转空，数量按合约乘数折算），ETF/股票/基金标的划转份额与现金；虚值放弃或被指派无交收；行权费只向实值多头收取；标的合约未登记时退回现金结算并告警。实物交割时 `ExpiryEvent`（含流式 `expiry` 事件与 `on_expiry` 字典）新增 `delivery_symbol` / `delivery_quantity`（带符号）/ `delivery_price`（行权价），期权腿 `cash_flow` 为 0，标的腿以 `order_tag="__exercise__"` 的合成成交记入 `trades_df`。美式期权提前行权暂不支持。
+- **期权组合保证金阶段 1（缺省关闭）**：`RiskConfig.option_portfolio_margin` 开启后，ETF 期权（认购牛市价差、认沽熊市价差、认购熊市价差、认沽牛市价差、跨式空头、宽跨式空头）与中金所股指期权按交易所组合公式合并保证金占用；新增 `src/margin/combo.rs` 统一组合识别，账户保证金指标、下单前校验（`calculate_used_margin_with_risk_config`）与挂单冻结三处共用同一函数，挂单按委托价参与组合识别；未配对空头仍按单腿模型。缺省关闭时不改变任何既有结果与 golden。
 - **MCP 指标目录与 `self.I` 静态检查**：新增 `list_indicators` 工具与 `akquant://indicators` resource，按已安装版本内省内置增量指标的构造签名、`update` 输入列、输出分量数与多输出指标的建议 `outputs=` 名称；`search_api` 新增 `kind` 过滤；`check_strategy` 新增 `indicator-missing`、`indicator-and-factory`、`indicator-not-object`、`indicator-outputs-arity`、`duplicate-indicator-name` 诊断，在回测前发现 `self.I(...)` 的常见声明错误。
+- **历史查询时间戳接口（#549）**：新增 `Strategy.get_history_timestamps(count, symbol=None, freq=None) -> pd.DatetimeIndex`，返回与 `get_history` 数值逐行对齐的策略时区标签时间戳；支持基础 bar、tick 与已订阅的全部窗口周期（`Nmin` / `Nh` / `1d` / `1w` / `1mon`），沿用 `get_history` 的自动定档、自动扩容、`previous_view` 与日边界 cutoff 语义，预热不足时左侧补 `NaT`。`get_history_df` 新增仅关键字参数 `include_timestamp=False`：默认输出（OHLCV 五列 + `RangeIndex`）保持不变，`include_timestamp=True` 时在首列增加策略时区的 `timestamp` 列。新增 `StrategyContext.history_timestamps` 并让 `history` / `history_multi` / `history_timestamps` 共用同一套序列来源、可见性截断与切片逻辑。
+- **新增示例与文档**：`examples/87_option_physical_delivery.py`（期权到期实物交割）、`examples/88_option_portfolio_margin.py`（组合保证金开关前后对比）；中英文数据指南补充 `get_history_timestamps` / `include_timestamp=True` 的用法示例。
+
+### Changed
+
+- **（破坏性）历史查询接口改名与对齐**：`get_history_multi` 改名 `get_history_fields`（同标的、多字段 → `dict[field, ndarray]`），`get_history_map` 改名 `get_history_symbols`（多标的、同字段 → `dict[symbol, ndarray]`）；`StrategyContext.history_multi` 同步改名 `history_fields`。`get_rolling_data(length=..., ...)` 参数 `length` 改名 `count`，返回值由 `(DataFrame, Optional[Series])` 改为只返回 `DataFrame`（原第二项恒为 `None`）。不保留旧名别名。
+- **`StrategyContext.history` / `history_fields` 的返回约定调整**：`end_before_ns` 隐藏全部可见行、或请求的窗口序列尚未建立时，此前返回 `None`，现在返回空数组；`None` 只保留给「该 symbol 在历史缓冲中没有任何记录」。Python 侧 `get_history` / `get_history_fields` / `get_history_timestamps` 已按此语义区分「未登记标的告警」与「预热不足补 NaN/NaT」，外部直接调用 `ctx` 层接口的代码需要相应调整。
+
+### Fixed
+
+- **历史查询在 `previous_view` 路径下严格按 cutoff 截断尾行**：当 `end_before_ns` 落在缓冲区最新一行之前（走上一视图）且可见行不足请求的 `count` 时，旧实现只计算了可见长度却没有截掉截止时刻及之后的尾行，可能多返回不可见行；抽取共享切片时一并改为只返回 `[start, 可见长度)` 区间，`history` / `history_multi` / `history_timestamps` 均生效。
+- **历史查询不再把未闭合窗口预热误报为未登记标的**：`history` / `history_multi` / `history_timestamps` 的 Rust 解析区分「symbol 无任何历史记录」「请求序列尚未建立」「当前无可见行」；未闭合窗口或无可见行返回空数组，不触发缺失告警，真正无记录的 symbol（包括查询窗口周期）仍告警一次。
+- **全 NaT 时间戳索引固定为纳秒精度**：无记录或未闭合窗口路径返回的 `DatetimeIndex` 与正常路径一致为 `datetime64[ns, 策略时区]`，避免 pandas 3.x 下精度随窗口首次闭合变化导致 `merge_asof` 等操作不兼容。
 
 ## [0.4.38] - 2026-12-27
 

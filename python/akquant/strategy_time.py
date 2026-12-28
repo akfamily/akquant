@@ -1,6 +1,7 @@
 from numbers import Integral
 from typing import Any, Optional, cast
 
+import numpy as np
 import pandas as pd
 
 
@@ -28,6 +29,14 @@ def to_local_time(strategy: Any, timestamp: int) -> pd.Timestamp:
     """将 UTC 纳秒时间戳转换为本地时间 (Timestamp)."""
     ts_utc = pd.to_datetime(timestamp, unit="ns", utc=True)
     return cast(pd.Timestamp, ts_utc.tz_convert(strategy.timezone))
+
+
+def to_local_index(strategy: Any, timestamps: Any) -> pd.DatetimeIndex:
+    """将 UTC 纳秒时间戳数组转换为策略时区的 DatetimeIndex."""
+    idx = pd.DatetimeIndex(
+        pd.to_datetime(np.asarray(timestamps, dtype=np.int64), unit="ns", utc=True)
+    )
+    return cast(pd.DatetimeIndex, idx.tz_convert(strategy.timezone))
 
 
 def format_time_iso_utc(timestamp: int) -> str:

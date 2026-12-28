@@ -47,10 +47,11 @@ impl Processor for StatisticsProcessor {
                     &engine.risk_manager.config,
                 )
                 .equity;
-                let margin = engine
-                    .state
-                    .portfolio
-                    .calculate_used_margin(prices, &engine.instruments);
+                let margin = engine.state.portfolio.calculate_used_margin_with_options(
+                    prices,
+                    &engine.instruments,
+                    engine.risk_manager.config.option_portfolio_margin,
+                );
                 (equity, margin)
             } else {
                 // 按最新价计(绝大多数行情事件): 与回调时取的账户指标同一口径, 输入没变
@@ -62,10 +63,11 @@ impl Processor for StatisticsProcessor {
                     metrics.used_margin
                 } else {
                     let prices = engine.last_prices.read().expect("last_prices 读锁被污染");
-                    engine
-                        .state
-                        .portfolio
-                        .calculate_used_margin(&prices, &engine.instruments)
+                    engine.state.portfolio.calculate_used_margin_with_options(
+                        &prices,
+                        &engine.instruments,
+                        engine.risk_manager.config.option_portfolio_margin,
+                    )
                 };
                 (metrics.equity, margin)
             };

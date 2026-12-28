@@ -35,14 +35,14 @@ class OnlyOnBar(Strategy):
         assert len(close) == 5
         assert close[-1] > 0
         # 五个公开入口全覆盖: 上次加 freq 参数时漏改过其中三个
-        multi = self.get_history_multi(3, bar.symbol, ("close", "volume"))
+        multi = self.get_history_fields(3, bar.symbol, ("close", "volume"))
         assert "close" in multi
         df = self.get_history_df(3, bar.symbol)
         assert df.shape[0] == 3
-        hmap = self.get_history_map(3, [bar.symbol], "close")
+        hmap = self.get_history_symbols(3, [bar.symbol], "close")
         assert bar.symbol in hmap
-        rolling = self.get_rolling_data(length=3, symbol=bar.symbol)
-        assert rolling[0].shape[0] == 3
+        rolling = self.get_rolling_data(count=3, symbol=bar.symbol)
+        assert rolling.shape[0] == 3
         self.checked = True
 
 

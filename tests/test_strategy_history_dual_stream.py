@@ -194,8 +194,8 @@ def test_dual_stream_get_history_df_bar_freq_is_not_polluted_by_ticks() -> None:
     assert df["close"].tolist() == [13.0, 23.0, 33.0]
 
 
-def test_dual_stream_get_history_multi_tick_freq_rejects_ohlc_field() -> None:
-    """get_history_multi 在 freq='tick' 下混入 open/high/low 字段必须报错并指路."""
+def test_dual_stream_get_history_fields_tick_freq_rejects_ohlc_field() -> None:
+    """get_history_fields 在 freq='tick' 下混入 open/high/low 字段必须报错并指路."""
 
     class MultiFieldStrategy(_Collector):
         freq_arg = "tick"
@@ -205,7 +205,7 @@ def test_dual_stream_get_history_multi_tick_freq_rejects_ohlc_field() -> None:
             if self.done:
                 return
             self.done = True
-            self.get_history_multi(
+            self.get_history_fields(
                 count=3, symbol=bar.symbol, fields=("close", "high"), freq="tick"
             )
 
@@ -219,9 +219,9 @@ def test_dual_stream_get_history_multi_tick_freq_rejects_ohlc_field() -> None:
 
 
 class _MapCollector(Strategy):
-    """在第一次 on_bar 时按指定 freq 取 get_history_map 结果.
+    """在第一次 on_bar 时按指定 freq 取 get_history_symbols 结果.
 
-    用于验证 freq 能在 get_history_map 内部 "逐 symbol 调用 get_history" 的
+    用于验证 freq 能在 get_history_symbols 内部 "逐 symbol 调用 get_history" 的
     循环中被正确传递(该循环是 self 派发, 曾在自查阶段出过回归)。
     """
 
@@ -235,19 +235,19 @@ class _MapCollector(Strategy):
         type(self).captured = {}
 
     def on_bar(self, bar: Bar) -> None:
-        """首个非预热 bar 上取一次 get_history_map."""
+        """首个非预热 bar 上取一次 get_history_symbols."""
         if self.done:
             return
         self.done = True
-        type(self).captured = self.get_history_map(
+        type(self).captured = self.get_history_symbols(
             count=3, symbols=["X"], field="close", freq=self.freq_arg
         )
 
 
-def test_dual_stream_get_history_map_bar_freq_is_not_polluted_by_ticks() -> None:
-    """get_history_map 在双流 + freq='bar' 下必须拿到未被 tick 污染的 bar 收盘价.
+def test_dual_stream_get_history_symbols_bar_freq_is_not_polluted_by_ticks() -> None:
+    """get_history_symbols 在双流 + freq='bar' 下必须拿到未被 tick 污染的 bar 收盘价.
 
-    本用例验证 freq 是否穿透 get_history_map 内部按 symbol 逐个调用
+    本用例验证 freq 是否穿透 get_history_symbols 内部按 symbol 逐个调用
     self.get_history(...) 的循环, 用单 symbol 构造即可覆盖(循环体本身对每个
     symbol 的处理是一致的, 不需要靠多 symbol 才能暴露"漏转发"这类问题)。
 
@@ -260,7 +260,7 @@ def test_dual_stream_get_history_map_bar_freq_is_not_polluted_by_ticks() -> None
     判断: 跑 tick 流的 symbol 不再走 fill_missing_bars 补合成 bar), 并由
     test_multi_symbol_dual_stream_bar_history_is_not_synthesized_from_tick_price
     专门覆盖多 symbol 场景下"不被 tick 价污染"这件事。本用例的职责仍然只是
-    验证 get_history_map 的 freq 转发本身没有在按 symbol 循环里丢失, 用单
+    验证 get_history_symbols 的 freq 转发本身没有在按 symbol 循环里丢失, 用单
     symbol 构造更聚焦、也更省样板代码, 与那个已修复的引擎缺陷无关。
     """
 
@@ -276,10 +276,12 @@ def test_dual_stream_get_history_map_bar_freq_is_not_polluted_by_ticks() -> None
     assert list(BarMapStrategy.captured["X"]) == [13.0, 23.0, 33.0]
 
 
-def test_dual_stream_get_history_map_tick_freq_returns_tick_series_per_symbol() -> None:
-    """get_history_map 在双流 + freq='tick' 下必须拿到逐 tick 序列(而非 bar).
+def test_dual_stream_get_history_symbols_tick_freq_returns_tick_series_per_symbol() -> (
+    None
+):
+    """get_history_symbols 在双流 + freq='tick' 下必须拿到逐 tick 序列(而非 bar).
 
-    同 test_dual_stream_get_history_map_bar_freq_is_not_polluted_by_ticks 的
+    同 test_dual_stream_get_history_symbols_bar_freq_is_not_polluted_by_ticks 的
     多 symbol 说明: 这里同样退回单 symbol, 原因见该用例的 docstring。
     """
 

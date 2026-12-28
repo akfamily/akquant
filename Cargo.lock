@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "akquant"
-version = "0.4.38"
+version = "0.4.39"
 dependencies = [
  "anyhow",
  "chrono",

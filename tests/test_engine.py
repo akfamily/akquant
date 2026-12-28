@@ -6591,7 +6591,7 @@ def test_on_train_signal_runs_after_on_bar_for_trigger_bar() -> None:
 
         def on_train_signal(self, context: Any) -> None:
             """Record train callback order using the rolling window tail."""
-            df, _ = self.get_rolling_data()
+            df = self.get_rolling_data()
             closes = df["close"].dropna().astype(int).tolist()
             self.events.append(("train", int(closes[-1])))
 
@@ -8052,8 +8052,8 @@ def test_on_cross_section_sees_current_day_and_same_cycle_fill() -> None:
     assert strat.buy_price == pytest.approx(10.11)
 
 
-def test_get_history_multi_matches_per_field_get_history() -> None:
-    """`get_history_multi` returns per-field arrays equal to `get_history` (#288).
+def test_get_history_fields_matches_per_field_get_history() -> None:
+    """`get_history_fields` returns per-field arrays equal to `get_history` (#288).
 
     One batched accessor must be behaviorally identical to calling
     `get_history` once per field — same values and same left-NaN padding when
@@ -8092,7 +8092,7 @@ def test_get_history_multi_matches_per_field_get_history() -> None:
             per_field = {
                 f: self.get_history(count=3, symbol="X", field=f) for f in fields
             }
-            multi = self.get_history_multi(count=3, symbol="X", fields=fields)
+            multi = self.get_history_fields(count=3, symbol="X", fields=fields)
             self.match_ok = set(multi.keys()) == set(fields) and all(
                 np.array_equal(multi[f], per_field[f], equal_nan=True) for f in fields
             )
@@ -8100,7 +8100,7 @@ def test_get_history_multi_matches_per_field_get_history() -> None:
             # Padding: request more than available -> left-padded with NaN,
             # identical between the two accessors.
             per_pad = self.get_history(count=9, symbol="X", field="close")
-            multi_pad = self.get_history_multi(count=9, symbol="X", fields=("close",))
+            multi_pad = self.get_history_fields(count=9, symbol="X", fields=("close",))
             self.pad_ok = (
                 len(multi_pad["close"]) == 9
                 and np.isnan(multi_pad["close"][0])
@@ -8121,11 +8121,11 @@ def test_get_history_multi_matches_per_field_get_history() -> None:
     assert strat.pad_ok is True
 
 
-def test_get_history_multi_matches_get_history_under_before_trading_cutoff() -> None:
-    """`get_history_multi` equals per-field `get_history` on the cutoff path (#288).
+def test_get_history_fields_matches_get_history_under_before_trading_cutoff() -> None:
+    """`get_history_fields` equals per-field `get_history` on the cutoff path (#288).
 
     In day-boundary phases (`on_before_trading`) `get_history` applies a
-    history-visibility cutoff that hides the current day. `get_history_multi`
+    history-visibility cutoff that hides the current day. `get_history_fields`
     must resolve that cutoff identically, so `get_history_df` stays correct when
     called from a day-boundary hook — not only from `on_bar`.
     """
@@ -8162,7 +8162,7 @@ def test_get_history_multi_matches_get_history_under_before_trading_cutoff() -> 
             per_field = {
                 f: self.get_history(count=2, symbol="X", field=f) for f in fields
             }
-            multi = self.get_history_multi(count=2, symbol="X", fields=fields)
+            multi = self.get_history_fields(count=2, symbol="X", fields=fields)
             self.match_ok = set(multi.keys()) == set(fields) and all(
                 np.array_equal(multi[f], per_field[f], equal_nan=True) for f in fields
             )

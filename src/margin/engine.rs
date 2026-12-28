@@ -116,6 +116,27 @@ impl MarginEngine {
         }
         used_margin
     }
+
+    /// 占用保证金汇总: `option_portfolio_margin` 为 true 时期权按同标的、同到期日
+    /// 做组合保证金识别(见 [`super::combo`]); 为 false 时与原单腿口径逐位一致。
+    pub fn used_margin_with_options(
+        positions: &HashMap<String, Decimal>,
+        prices: &HashMap<String, Decimal>,
+        instruments: &HashMap<String, Instrument>,
+        stock_margin_ratio_override: Option<Decimal>,
+        option_portfolio_margin: bool,
+    ) -> Decimal {
+        if option_portfolio_margin {
+            super::combo::used_margin_with_combo(
+                positions,
+                prices,
+                instruments,
+                stock_margin_ratio_override,
+            )
+        } else {
+            Self::used_margin(positions, prices, instruments, stock_margin_ratio_override)
+        }
+    }
 }
 
 #[cfg(test)]

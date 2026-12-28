@@ -142,7 +142,7 @@ class ETFMomentumRotationStrategy(Strategy):
     def on_before_trading(self, trading_date: Any, timestamp: int) -> None:
         """交易日级横截面轮动."""
         _ = timestamp
-        history_map = self.get_history_map(
+        history_map = self.get_history_symbols(
             count=self.params.lookback_period,
             symbols=self.symbols,
             field="close",

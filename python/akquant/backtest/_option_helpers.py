@@ -121,6 +121,8 @@ def _settlement_type_to_upper_name(value: Any) -> Optional[InstrumentSettlementM
         return "FORCE_CLOSE"
     if "SETTLEMENT_PRICE" in text:
         return "SETTLEMENT_PRICE"
+    if "PHYSICAL" in text:
+        return "PHYSICAL"
     if "CASH" in text:
         return "CASH"
     raise ValueError(f"Unsupported settlement_type: {value}")
@@ -188,11 +190,11 @@ def _parse_settlement_type(
     if val is None:
         return None, None
     if isinstance(val, SettlementType):
-        if val == SettlementType.Physical:
-            raise ValueError("Unsupported settlement_type: Physical")
         return val, _settlement_type_to_upper_name(val)
     if isinstance(val, str):
         key = val.strip().lower()
+        if key == "physical":
+            return SettlementType.Physical, "PHYSICAL"
         if key in {"cash", "cash_last_price"}:
             return SettlementType.Cash, "CASH"
         if key in {"settlement_price", "cash_settlement_price"}:

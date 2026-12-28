@@ -1,6 +1,5 @@
 use crate::account::{
     calculate_account_metrics, estimate_futures_realized_pnl, is_futures_margin_account,
-    stock_margin_ratio_override,
 };
 use crate::event::Event;
 use crate::execution::matcher::{ExecutionMatcher, MatchContext, PriceLimitMode, PriceLimitSpec};
@@ -692,7 +691,6 @@ impl SimulatedExecutionClient {
         // 平掉的数量; 只用于给同一次撮合里排在后面的平仓单封顶。
         let mut closed_in_match: HashMap<(String, crate::model::OrderSide), Decimal> =
             HashMap::new();
-        let stock_margin_ratio_override = stock_margin_ratio_override(ctx.risk_config);
         let mut current_free_margin = Decimal::ZERO;
         let mut funds_projection_ready = false;
 
@@ -967,10 +965,10 @@ impl SimulatedExecutionClient {
                                 );
 
                                 let base_used_margin = projected_portfolio
-                                    .calculate_used_margin_with_stock_ratio(
+                                    .calculate_used_margin_with_risk_config(
                                         &prices_for_margin,
                                         ctx.instruments,
-                                        stock_margin_ratio_override,
+                                        ctx.risk_config,
                                     );
                                 let mut margin_projection = projected_portfolio.clone();
                                 let current_pos = margin_projection
@@ -987,10 +985,10 @@ impl SimulatedExecutionClient {
                                 margin_projection
                                     .adjust_position(&trade.symbol, next_pos - current_pos);
                                 let next_used_margin = margin_projection
-                                    .calculate_used_margin_with_stock_ratio(
+                                    .calculate_used_margin_with_risk_config(
                                         &prices_for_margin,
                                         ctx.instruments,
-                                        stock_margin_ratio_override,
+                                        ctx.risk_config,
                                     );
                                 // Signed: negative when this fill releases margin.
                                 // Clamping it here instead of the sum would drop
@@ -1085,10 +1083,10 @@ impl SimulatedExecutionClient {
                                                 next_pos - current_pos,
                                             );
                                             let resized_used_margin = resized_projection
-                                                .calculate_used_margin_with_stock_ratio(
+                                                .calculate_used_margin_with_risk_config(
                                                     &prices_for_margin,
                                                     ctx.instruments,
-                                                    stock_margin_ratio_override,
+                                                    ctx.risk_config,
                                                 );
                                             let resized_required = (resized_used_margin
                                                 - base_used_margin)

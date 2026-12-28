@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 
 from .log import build_log_extra, get_logger
+from .strategy_time import to_local_index
 
 logger = get_logger("strategy")
 
@@ -134,7 +135,7 @@ def _ensure_history_depth(strategy: Any, count: int) -> None:
       此后满 ``count`` 根的 bar 起拿到完整数据)。多个策略共用一份缓冲区,
       别的策略已加长过时不告警;
     - 超过自动加长上限 ``max(AUTO_GROW_LIMIT, history_depth, warmup_period)``:
-      不加长, 单独告警一次, 照旧前面补 NaN。
+      不加长, 单独告警一次, 照旧前面补 NaN/NaT。
     """
     needed = int(count)
     ctx = strategy.ctx
@@ -179,7 +180,7 @@ def _warn_history_grow_limit(strategy: Any, needed: int, limit: int) -> None:
     strategy._warned_history_grow_limit = True
     logger.warning(
         "取历史 count=%d 超过自动加长上限 %d: 不再自动加长, 超出保留长度的部分"
-        "补 NaN。确实需要这么长的历史, 请在 on_start 里调用 "
+        "补 NaN/NaT。确实需要这么长的历史, 请在 on_start 里调用 "
         "self.set_history_depth(%d)(或回测传 history_depth=%d)显式设置",
         needed,
         limit,
@@ -189,8 +190,10 @@ def _warn_history_grow_limit(strategy: Any, needed: int, limit: int) -> None:
     )
 
 
-def _log_missing_history_symbol(strategy: Any, symbol: str, field: str) -> None:
-    """未登记 symbol 的全 NaN 历史留痕: 首次 WARNING 点名, 之后同 key 降 DEBUG.
+def _log_missing_history_symbol(
+    strategy: Any, symbol: str, field: str, *, missing_value: str = "全 NaN"
+) -> None:
+    """未登记 symbol 的空历史留痕: 首次 WARNING 点名, 之后同 key 降 DEBUG.
 
     只应在 ``arr is None``(Rust 侧 history 缓冲对该 symbol 完全没有记录)时调用
     —— 这通常是配置错误(标的没进 ``instruments_config``/``symbols``, 或代码写
@@ -203,6 +206,7 @@ def _log_missing_history_symbol(strategy: Any, symbol: str, field: str) -> None:
     :param strategy: 策略实例, 用于挂载去重集合
     :param symbol: 未登记的标的代码
     :param field: 请求的字段名(已小写)
+    :param missing_value: 返回空值的描述, 数值列用「全 NaN」, 时间戳用「全 NaT」
     """
     warned = getattr(strategy, "_warned_missing_history_symbols", None)
     if warned is None:
@@ -213,13 +217,14 @@ def _log_missing_history_symbol(strategy: Any, symbol: str, field: str) -> None:
     warned.add(key)
     log = logger.warning if first_time else logger.debug
     log(
-        # 文案刻意不写具体函数名: 本函数同时服务 get_history 与 get_history_multi,
+        # 文案刻意不写具体函数名: 本函数同时服务 get_history 与 get_history_fields,
         # 写死其中一个会让另一路的用户按错误的调用点去排查。
-        "历史查询(symbol=%s, field=%s) 无记录, 返回全 NaN: 该 symbol 在历史缓冲中"
+        "历史查询(symbol=%s, field=%s) 无记录, 返回%s: 该 symbol 在历史缓冲中"
         "无任何记录, 通常意味着它没有被登记/订阅(检查 instruments_config/"
         "symbols 配置或标的代码是否写错), 而不是数据源当天没数据",
         symbol,
         field,
+        missing_value,
         extra=build_log_extra(phase="strategy", symbol=symbol),
     )
 
@@ -283,6 +288,8 @@ def get_history(
     )
 
     if arr is None:
+        # Rust 只在 symbol 没有任何历史记录时返回 None; 窗口未闭合或 cutoff
+        # 隐藏全部行会返回空数组, 走下方补齐分支, 不告警。
         _log_missing_history_symbol(strategy, symbol, normalized_field)
         return cast(np.ndarray, np.full(count, np.nan))
 
@@ -293,7 +300,7 @@ def get_history(
     return cast(np.ndarray, arr)
 
 
-def get_history_multi(
+def get_history_fields(
     strategy: Any,
     count: int,
     symbol: Optional[str] = None,
@@ -325,7 +332,7 @@ def get_history_multi(
     resolved_freq = _infer_freq(strategy, freq)
     history_cutoff = _resolve_history_cutoff(strategy)
     _ensure_history_depth(strategy, count)
-    raw = strategy.ctx.history_multi(
+    raw = strategy.ctx.history_fields(
         symbol, normalized_fields, count, history_cutoff, resolved_freq
     )
 
@@ -343,11 +350,81 @@ def get_history_multi(
     return out
 
 
+def _nat_local_index(strategy: Any, count: int) -> pd.DatetimeIndex:
+    """构造指定长度的全 NaT 索引, 显式保持纳秒精度与策略时区."""
+    nat = np.full(count, np.datetime64("NaT", "ns"))
+    return cast(
+        pd.DatetimeIndex, pd.DatetimeIndex(nat, tz="UTC").tz_convert(strategy.timezone)
+    )
+
+
+def _as_local_datetime_index(
+    strategy: Any, raw: Optional[Any], count: int
+) -> pd.DatetimeIndex:
+    """把 Rust 返回的 UTC 纳秒时间戳转为策略时区索引, 左侧不足补 NaT."""
+    if raw is None:
+        return _nat_local_index(strategy, count)
+    local = to_local_index(strategy, raw)
+    missing = count - len(local)
+    if missing > 0:
+        prefix = _nat_local_index(strategy, missing)
+        return cast(pd.DatetimeIndex, pd.DatetimeIndex(prefix).append(local))
+    return local
+
+
+def get_history_timestamps(
+    strategy: Any,
+    count: int,
+    symbol: Optional[str] = None,
+    freq: Optional[str] = None,
+) -> pd.DatetimeIndex:
+    """获取与历史数值逐行对齐的时间戳.
+
+    ``freq`` / ``symbol`` / ``count`` 与 :func:`get_history` 完全一致: 支持基础
+    bar、tick 以及已订阅的全部窗口周期; 双流下省略 ``freq`` 按当前行情回调自动
+    定档, 窗口回调内省略 ``freq`` 取当前窗口周期, 盘前阶段沿用同一可见性 cutoff。
+    返回策略时区(``strategy.timezone``)的 ``pandas.DatetimeIndex``, 长度恒为
+    ``count``, 预热不足时左侧补 ``NaT``; 未登记 symbol 返回全 ``NaT``。
+
+    时间戳是每根 bar/tick 的标签时刻(与对应回调里 ``bar.timestamp`` /
+    ``tick.timestamp`` 转本地时间后一致): 窗口序列取窗口标签, 周/月取该周期最后
+    一个交易日的收盘标签, tick 取逐笔时间。它们不保证是最后一条实际数据的时刻。
+
+    :param count: 数据长度
+    :param symbol: 标的代码, 默认当前回调的标的
+    :param freq: 粒度, ``'tick'`` / ``'bar'`` / 已订阅的窗口周期(如 ``'5min'`` /
+        ``'1w'`` / ``'1mon'``) / ``None``; 语义同 :func:`get_history`
+    :return: 带策略时区的 ``pandas.DatetimeIndex``
+    """
+    if strategy._history_depth == 0:
+        raise RuntimeError(
+            "History tracking is not enabled. Call set_history_depth() first."
+        )
+
+    if strategy.ctx is None:
+        raise RuntimeError("Context not ready")
+
+    symbol = strategy._resolve_symbol(symbol)
+    resolved_freq = _infer_freq(strategy, freq)
+    history_cutoff = _resolve_history_cutoff(strategy)
+    _ensure_history_depth(strategy, count)
+    raw = strategy.ctx.history_timestamps(symbol, count, history_cutoff, resolved_freq)
+    # Rust 仅在 symbol 没有任何历史记录时返回 None; 窗口尚未闭合/无可见行返回
+    # 空数组, 走 NaT 补齐但不按「未登记标的」告警。
+    if raw is None:
+        _log_missing_history_symbol(
+            strategy, symbol, "timestamp", missing_value="全 NaT"
+        )
+    return _as_local_datetime_index(strategy, raw, count)
+
+
 def get_history_df(
     strategy: Any,
     count: int,
     symbol: Optional[str] = None,
     freq: Optional[str] = None,
+    *,
+    include_timestamp: bool = False,
 ) -> pd.DataFrame:
     """获取历史数据 DataFrame (Open, High, Low, Close, Volume).
 
@@ -356,30 +433,45 @@ def get_history_df(
         open/high/low/close/volume 五个字段在 ``freq='tick'`` 下必然报错
         (tick 没有 OHLC), 此时请改用 :func:`get_history` 配合
         ``field='price'`` 或 ``'close'`` 取成交价序列。
+    :param include_timestamp: 为 True 时在首列增加 ``timestamp`` 列(策略时区,
+        与 :func:`get_history_timestamps` 同值、逐行对齐), 保留默认 ``RangeIndex``。
+        默认 False 时输出与旧版完全一致(五列 OHLCV)。
+    :return: ``pd.DataFrame``; ``include_timestamp=True`` 时列为
+        ``timestamp, open, high, low, close, volume``
     """
     symbol = strategy._resolve_symbol(symbol)
-    data = get_history_multi(
+    data = get_history_fields(
         strategy, count, symbol, ("open", "high", "low", "close", "volume"), freq
     )
-    return pd.DataFrame(data)
+    # 两次读取都在当前回调的引擎线程内完成: 历史缓冲只由引擎线程写入
+    # (pipeline/context 的写锁路径), 因此数值列与时间戳逐行对齐, 不会
+    # 读到两次查询之间新追加的 bar。
+    df = pd.DataFrame(data)
+    if include_timestamp:
+        df.insert(
+            0,
+            "timestamp",
+            get_history_timestamps(strategy, count, symbol, freq),
+        )
+    return df
 
 
 def get_rolling_data(
     strategy: Any,
-    length: Optional[int] = None,
+    count: Optional[int] = None,
     symbol: Optional[str] = None,
     freq: Optional[str] = None,
-) -> tuple[pd.DataFrame, Optional[pd.Series]]:
+) -> pd.DataFrame:
     """获取滚动训练数据.
 
+    :param count: 数据长度, 默认取 ``set_rolling_window`` 设置的 train_window
     :param freq: 粒度, ``'tick'`` / ``'bar'`` / ``None``, 透传给
         :func:`get_history_df`; 语义与限制同上。
     """
-    if length is None:
-        length = strategy._rolling_train_window
+    if count is None:
+        count = strategy._rolling_train_window
 
-    if length <= 0:
+    if count <= 0:
         raise ValueError("Invalid rolling window length")
 
-    df = get_history_df(strategy, length, symbol, freq)
-    return df, None
+    return get_history_df(strategy, count, symbol, freq)

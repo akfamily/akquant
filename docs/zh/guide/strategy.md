@@ -702,7 +702,7 @@ class CrossSectionStrategy(Strategy):
             self.subscribe(symbol)
 
     def on_before_trading(self, trading_date, timestamp):
-        history_map = self.get_history_map(
+        history_map = self.get_history_symbols(
             count=self.params.lookback,
             symbols=self.universe,
             field="close",
@@ -916,15 +916,16 @@ result = aq.run_backtest(
 ### 6.2 历史数据获取
 
 *   **`self.get_history(count, ...)`**: 返回 `numpy.ndarray`，性能最高，适合计算指标。
-*   **`self.get_history_df(count, ...)`**: 返回 `pandas.DataFrame`，包含 OHLCV，适合复杂分析。
+*   **`self.get_history_timestamps(count, ...)`**: 返回策略时区的 `pandas.DatetimeIndex`，与 `get_history` / `get_history_df` 逐行对齐；支持基础 bar、tick 和已订阅的全部窗口周期（`Nmin` / `Nh` / `1d` / `1w` / `1mon`），预热不足左侧补 `NaT`。时间戳就是每根 bar/tick 的标签时刻（窗口取窗口标签，周/月取周期最后一个交易日收盘标签），`freq` 语义、自动定档与盘前 cutoff 同 `get_history`。
+*   **`self.get_history_df(count, ...)`**: 默认返回包含 OHLCV 五列的 `pandas.DataFrame` + `RangeIndex`，与旧版一致，适合把历史当作数值特征矩阵。传 `include_timestamp=True` 时在首列增加 `timestamp` 列（策略时区，与 `get_history_timestamps` 同值、逐行对齐），仍保留 `RangeIndex`；列名统一用 `timestamp`，与 `Bar.timestamp` 和历史序列的时间戳命名一致（`date`/`time`/`datetime` 只是输入列名的别名）。
 *   **保留长度（框架为每个标的保留多少根历史）**：回测里取 `history_depth`、`warmup_period` 与指标推断预热期中的最大值。实盘（`run_live`）按 `history_depth` 设置，`warmup_period` 不直接设定历史深度：开启自动预加载时（行情源提供 `history_provider`，如 klinedata，默认开启），它只参与计算预加载根数（取 3 倍推断预热期、500、`warmup_period` 与 `history_depth` 中的最大值，有上限），预加载完成后历史按实际预加载的根数开启；没有预加载时，在调用 `set_history_depth` 之前 `get_history` 会报 “History tracking is not enabled”。需要历史的实盘策略请显式调用 `self.set_history_depth(N)`。
 *   **请在 `__init__` / `on_start` 里设置历史深度**：运行中（开跑后）才第一次调用 `set_history_depth(N)` 时，调用之前的行情不会补回，需再积累 N 根 bar 才完整。
-*   **`count` 超过保留长度时会自动加长并告警一次**：`count` 更大时，框架第一次遇到就把保留长度加到 `count`，并打一条告警给出该设的值；加长之前已丢掉的数据补不回来，此后满 `count` 根 bar 起才是完整数据。请按告警在 `on_start` 里调用 `self.set_history_depth(N)` 提前设置（回测与实盘都生效）。预热期数据还不够（前面补 NaN）是正常情况，不会告警。自动加长有上限：取 10000 与显式声明的 `history_depth` / `warmup_period` 中的较大值；`count` 超过上限时不再加长，单独告警一次，照旧前面补 NaN，以免 `get_history(self.bars_held)` 这类随时间增长的 `count` 让实盘里的缓冲区无限增长。
+*   **`count` 超过保留长度时会自动加长并告警一次**：`count` 更大时，框架第一次遇到就把保留长度加到 `count`，并打一条告警给出该设的值；加长之前已丢掉的数据补不回来，此后满 `count` 根 bar 起才是完整数据。请按告警在 `on_start` 里调用 `self.set_history_depth(N)` 提前设置（回测与实盘都生效）。预热期数据还不够（数值前面补 NaN、时间戳前面补 NaT）是正常情况，不会告警。自动加长有上限：取 10000 与显式声明的 `history_depth` / `warmup_period` 中的较大值；`count` 超过上限时不再加长，单独告警一次，照旧前面补 NaN/NaT，以免 `get_history(self.bars_held)` 这类随时间增长的 `count` 让实盘里的缓冲区无限增长。
 
 **`freq` 参数（tick/bar 双流下按需选择粒度）**
 
-`get_history` / `get_history_map` / `get_history_multi` / `get_history_df` / `get_rolling_data` 都接受
-`freq='tick'` / `freq='bar'` / `freq=None`（默认）：
+`get_history` / `get_history_symbols` / `get_history_fields` / `get_history_timestamps` / `get_history_df` / `get_rolling_data` 都接受
+`freq='tick'` / `freq='bar'` / `freq=None`（默认），以及 `subscribe_bars` 已订阅的窗口周期（`Nmin` / `Nh` / `1d` / `1w` / `1mon`；未订阅的窗口周期报错并提示先订阅）：
 
 *   只有 bar、或只有 tick 的单流场景下 `freq=None` 取该 symbol 唯一存在的那条序列。
 *   **双流**（该 symbol 同时存在 bar 与 tick 两条并列序列）下，`freq=None` 按**当前所处的回调**自动定档：
@@ -934,8 +935,9 @@ result = aq.run_backtest(
     仍报 `ValueError`，要求显式指定——不会静默选一条给你。未识别的 `freq` 取值同样报错，不兜底成 `'bar'`。
 *   `freq='tick'` 时 `field` 只支持 `price`/`close`/`volume`——tick 没有 `open`/`high`/`low`，请求这些字段会
     抛 `ValueError`（此前会静默返回退化 OHLC，`price` 冒充 `high`，属于本次的破坏性变更）。`get_history_df`
-    与 `get_rolling_data` 固定取 OHLCV 五字段，因此在 `freq='tick'` 下必然报错，请改用
-    `self.get_history(count, symbol, field='price', freq='tick')` 取成交价序列。
+    与 `get_rolling_data` 固定取 OHLCV 五字段，因此在显式 `freq='tick'` 下必然报错，请改用
+    `self.get_history(count, symbol, field='price', freq='tick')` 取成交价序列；逐笔时间用
+    `self.get_history_timestamps(count, symbol, freq='tick')`，它不受 OHLCV 字段限制。
 
 ```python
 def on_bar(self, bar):
@@ -1570,7 +1572,7 @@ class MetaAwareStrategy(Strategy):
 
 *   `on_order(self, order)`: 订单状态更新时触发。
 *   `on_trade(self, trade)`: 订单成交时触发。
-*   `on_expiry(self, event)`: 到期结算事件触发。仅当引擎实际执行到期结算/移除后触发，回调参数为事件字典，常见字段包括 `symbol`、`expiry_date`、`quantity_closed`、`cash_flow`、`fee` 与 `settlement_type`（`cash_flow` 为毛额，`fee` 为期权行权结算费，账户实收 `cash_flow - fee`；保证金账户期货的 `cash_flow` 为平仓盈亏）。到期结算在到期日收盘的日终结算中进行，`on_expiry` 在该日 `on_after_trading` 的时点送达；回测数据在到期日盘中结束时，收尾的补结算同样触发该回调（含流式 `expiry` 事件），checkpoint 拆分运行也不会丢失。到期平仓还会以 `order_tag="__expiry__"` 的合成成交记入 `trades_df`（不进入 `orders_df`）。最小可运行示例见：`examples/49_on_expiry_demo.py`。
+*   `on_expiry(self, event)`: 到期结算事件触发。仅当引擎实际执行到期结算/移除后触发，回调参数为事件字典，常见字段包括 `symbol`、`expiry_date`、`quantity_closed`、`cash_flow`、`fee` 与 `settlement_type`（`cash_flow` 为毛额，`fee` 为期权行权结算费，账户实收 `cash_flow - fee`；保证金账户期货的 `cash_flow` 为平仓盈亏）。到期结算在到期日收盘的日终结算中进行，`on_expiry` 在该日 `on_after_trading` 的时点送达；回测数据在到期日盘中结束时，收尾的补结算同样触发该回调（含流式 `expiry` 事件），checkpoint 拆分运行也不会丢失。到期平仓还会以 `order_tag="__expiry__"` 的合成成交记入 `trades_df`（不进入 `orders_df`）。缺省仍按现金结算；当标的合约 `settlement_type="physical"`（仅期权支持）且到期实值时按行权价实物交割：期货标的转为标的期货持仓（认购多头/认沽空头转多，认沽多头/认购空头转空，数量按合约乘数折算），ETF/股票/基金标的划转份额与现金，虚值放弃或被指派无交收。实物交割时事件 `settlement_type` 为 `physical`，期权腿 `cash_flow` 为 0（仅扣行权费 `fee`），并带 `delivery_symbol` / `delivery_quantity`（带符号）/ `delivery_price`（行权价）；标的腿以 `order_tag="__exercise__"` 的合成成交记入 `trades_df`。标的合约未登记时退回现金结算。美式期权提前行权暂不支持。最小可运行示例见：`examples/49_on_expiry_demo.py`。
 
 ### 7.2 指标 (Indicators)
 

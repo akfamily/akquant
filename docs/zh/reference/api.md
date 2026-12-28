@@ -484,8 +484,9 @@ def merge_results(
 *   `quantity_before`: 到期前持仓数量（`expiry`）。
 *   `quantity_closed`: 本次因到期关闭的数量（`expiry`）。
 *   `cash_flow`: 到期结算现金流（`expiry`）。
-*   `settlement_type`: 到期结算模式（`expiry`，如 `cash`、`settlement_price`、`force_close`）。
+*   `settlement_type`: 到期结算模式（`expiry`，如 `cash`、`settlement_price`、`force_close`；期权实物交割为 `physical`）。
 *   `settlement_price`: 实际采用的结算价（`expiry`，存在时提供）。
+*   `delivery_symbol` / `delivery_quantity` / `delivery_price`: 期权实物交割的标的代码、带符号数量（按标的合约计量单位）与行权价（`expiry`，仅 `settlement_type="physical"` 的实值交割提供）。
 *   流式 `expiry` 事件不含 `fee` 字段；期权行权结算费只出现在 `on_expiry` 回调的事件字典里（`fee`）。
 
 **`finished.payload` 常用字段:**
@@ -626,7 +627,7 @@ class InstrumentConfig:
 - `InstrumentAssetTypeEnum`: `STOCK` / `FUTURES` / `FUND` / `OPTION`
 - `InstrumentOptionMarginModelEnum`: `RATIO` / `CHINA_SINGLE_LEG` / `US_BROKER_SINGLE_LEG` / `US_BROKER_SINGLE_LEG_VOL_ADJUSTED`（期权卖方保证金模型。这四个是目前内置的模型；引擎内每个模型是一个独立的实现，按名字登记，增加新口径不影响已有取值的结果）
 - `InstrumentOptionTypeEnum`: `CALL` / `PUT`
-- `InstrumentSettlementTypeEnum`: `CASH` / `SETTLEMENT_PRICE` / `FORCE_CLOSE`
+- `InstrumentSettlementTypeEnum`: `CASH` / `SETTLEMENT_PRICE` / `FORCE_CLOSE` / `PHYSICAL`（`PHYSICAL` 仅期权可用，缺省仍为现金结算）
 
 示例：
 
@@ -658,7 +659,7 @@ class InstrumentSnapshot:
     underlying_symbol: Optional[str] = None
     implied_volatility: Optional[float] = None
     reference_volatility: Optional[float] = None
-    settlement_type: Optional[Literal["CASH", "SETTLEMENT_PRICE", "FORCE_CLOSE"]] = None
+    settlement_type: Optional[Literal["CASH", "SETTLEMENT_PRICE", "FORCE_CLOSE", "PHYSICAL"]] = None
     settlement_price: Optional[float] = None
     static_attrs: Dict[str, Union[str, int, float, bool]] = field(default_factory=dict)
 ```
@@ -1294,13 +1295,14 @@ def on_pre_open(self, event: Dict[str, Any]) -> None:
 **数据与工具:**
 
 *   `get_history(count, symbol, field="close", freq=None) -> np.ndarray`: 获取历史数据数组（返回滚动缓冲的安全快照拷贝，非零拷贝）。
-*   `get_history_multi(count, symbol, fields=("open","high","low","close","volume"), freq=None) -> Dict[str, np.ndarray]`: 单次跨界批量取回多字段，语义等价于逐字段 `get_history`，`get_history_df` 内部即基于它。
-*   `get_history_map(count, symbols, field="close", freq=None) -> Dict[str, np.ndarray]`: 批量获取多个标的历史数据。
+*   `get_history_fields(count, symbol, fields=("open","high","low","close","volume"), freq=None) -> Dict[str, np.ndarray]`: 单次跨界批量取回多字段，语义等价于逐字段 `get_history`，`get_history_df` 内部即基于它。
+*   `get_history_symbols(count, symbols, field="close", freq=None) -> Dict[str, np.ndarray]`: 批量获取多个标的同一字段的历史数据。
+*   `get_history_timestamps(count, symbol=None, freq=None) -> pd.DatetimeIndex`: 获取与历史数值逐行对齐的时间戳，支持 `get_history` 的全部序列来源（基础 bar、tick、已订阅的全部窗口周期）。长度为 `count`，按策略时区（`strategy.timezone`，默认 `Asia/Shanghai`）返回，预热不足时左侧补 `NaT`；`freq`、`symbol`、自动定档、日边界 cutoff 与 `get_history` 完全一致。时间戳是每根 bar/tick 的标签时刻（与 `bar.timestamp` / `tick.timestamp` 转本地时间后一致）；周/月窗口取周期最后一个交易日的收盘标签，未满而 flush 的尾窗也沿用该标签。tick 没有 OHLC 的限制不影响本接口，`freq='tick'`（或纯 tick 会话省略 `freq`）均可使用。
 *   `rebalance_to_topn(scores, top_n, weight_mode="equal", ...) -> List[str]`: 根据打分选取 TopN 并执行调仓，支持等权或按分数归一化。
-*   `get_history_df(count, symbol, freq=None) -> pd.DataFrame`: 获取历史数据 DataFrame (OHLCV)。
-*   `freq` 参数（`get_history` / `get_history_map` / `get_history_multi` / `get_history_df` / `get_rolling_data` 均支持）：取值 `'tick'` / `'bar'` / `None`。
+*   `get_history_df(count, symbol=None, freq=None, *, include_timestamp=False) -> pd.DataFrame`: 默认返回 OHLCV 五列 + `RangeIndex`，与旧版完全一致；`include_timestamp=True` 时在首列增加策略时区的 `timestamp` 列（与 `get_history_timestamps` 同值、逐行对齐），仍保留 `RangeIndex`。列名为 `timestamp` 而非 `date`：与 `Bar.timestamp`、历史序列的时间戳命名一致；输入数据里的 `date`/`time`/`datetime` 只是列名别名。
+*   `freq` 参数（`get_history` / `get_history_symbols` / `get_history_fields` / `get_history_timestamps` / `get_history_df` / `get_rolling_data` 均支持）：取值 `'tick'` / `'bar'` / `None`，或 `subscribe_bars` 已订阅的窗口周期（`Nmin` / `Nh` / `1d` / `1w` / `1mon`）。
     *   `None`（默认）：该 symbol 只有 bar 序列时取 bar，只有 tick 序列时取 tick（单流下行为不变）。**双流下（该 symbol 同时存在 bar 与 tick 两条序列）按当前所处的回调自动定档**：`on_bar` 里等价于 `freq='bar'`，`on_tick` 里等价于 `freq='tick'`。注意 tick 序列由引擎无条件写入，**与策略是否覆写 `on_tick` 无关**——只要订阅了 tick 流，只写 `on_bar` 的策略也处于双流之中，靠的就是这条推断。**行情回调之外**（`on_timer`、`on_before_trading`、用户自建线程等）无从推断意图，双流下仍报 `ValueError`，要求显式传 `freq='bar'` 或 `freq='tick'`——不会静默选一条。未识别的取值同样报错，不会兜底成 `'bar'`。
-    *   `freq='tick'` 时 `field` 只支持 `price`/`close`/`volume`：tick 没有 open/high/low，传这些字段会抛 `ValueError`（此前会静默返回退化 OHLC，`price` 冒充 `high`，破坏性变更）。`get_history_df` / `get_rolling_data` 固定取 OHLCV 五字段，因此在 `freq='tick'` 下必然报错，请改用 `get_history(freq='tick', field='price')`。
+    *   `freq='tick'` 时 `field` 只支持 `price`/`close`/`volume`：tick 没有 open/high/low，传这些字段会抛 `ValueError`（此前会静默返回退化 OHLC，`price` 冒充 `high`，破坏性变更）。`get_history_df` / `get_rolling_data` 固定取 OHLCV 五字段，因此在显式 `freq='tick'` 下必然报错，请改用 `get_history(freq='tick', field='price')` 取成交价、`get_history_timestamps(freq='tick')` 取逐笔时间。纯 tick 会话省略 `freq` 时 `get_history_df` 仍按原有单流 tick 路径工作，`include_timestamp=True` 同样可附上逐笔时间列。
     *   回测中让 `on_bar` 与 `on_tick` 同时触发：`run_backtest(data=[Tick, ...], freq="1min")`（含 `Tick` 的列表下 `freq` 是聚合周期；bar 数据也可传 `freq` 声明周期，含 `"1d"`，只用来填 bar 区间起点，不产生 tick）。实盘中的等价开关是 `gateway_options={"emit_ticks": True, "emit_bars": True}`（klinedata、CTP 网关均支持，`use_aggregator` 保留为兼容别名）：两个网关对 `emit_ticks`/`emit_bars` 本身的处理规则一致——按参数逐个回退（只显式传其一不会静默关掉另一路），若回退后 `emit_ticks` 与 `emit_bars` 都为 `False` 则报错而非静默不推送任何数据。`broker="ctp"` 走的是 `run_live(..., gateway_options=...)` → builder 转发这条链路，此前该链路会把这两个键静默丢弃（`on_tick` 永不触发且无任何报错），现已修复为原样转发到底层 `CTPMarketGateway`。**klinedata 有一个前置条件 CTP 没有**：klinedata 另有一个 `drive` 参数，一般不用填：要推 Tick 时自动取 `"tick"`，否则取 `"bar"`；显式写 `drive="bar"` 又要推 Tick 会**报错**（bar 驱动不推 Tick）。双流下 bar 由网关用 tick 在本地合成，klinedata 的 `period` 为 `D1` / `W1` 时报错——日线配逐笔请用 `period="M1"` 加策略里的 `self.subscribe_bars("1d")`。CTP 没有 `drive` 这一层。
 *   `get_position(symbol) -> float`: 获取当前持仓量。返回值仍为数量，不返回对象。
 *   `get_available_position(symbol) -> float`: 获取可用持仓量。
@@ -1386,7 +1388,7 @@ def on_pre_open(self, event: Dict[str, Any]) -> None:
 **机器学习支持:**
 
 *   `set_rolling_window(train_window, step)`: 设置滚动训练窗口。
-*   `get_rolling_data(length, symbol, freq=None)`: 获取滚动训练数据 (X, y)。`freq` 语义与限制同上一节的 `get_history` 系列（底层基于 `get_history_df`）。
+*   `get_rolling_data(count=None, symbol=None, freq=None) -> pd.DataFrame`: 获取滚动训练数据（OHLCV DataFrame）。`count` 缺省取 `set_rolling_window` 设置的 `train_window`；`freq` 语义与限制同上一节的 `get_history` 系列（底层基于 `get_history_df`）。
 *   `prepare_features(df, mode)`: (需重写) 特征工程与标签生成。
 
 **类定义行参数:**
@@ -1987,6 +1989,7 @@ class RiskConfig:
     borrow_rate_annual: float = 0.10
     allow_force_liquidation: bool = True
     liquidation_priority: str = "short_first"
+    option_portfolio_margin: bool = False
 ```
 
 账户级字段说明：
@@ -2002,6 +2005,7 @@ class RiskConfig:
 
 资金校验字段说明：
 
+*   `option_portfolio_margin`: 期权组合保证金开关，默认 `False`。开启后账户保证金占用、下单前校验与挂单冻结三处统一按组合口径计算：同标的同到期日的认购牛市价差、认沽熊市价差、认购熊市价差、认沽牛市价差、跨式空头、宽跨式空头（ETF 期权及中金所股指期权适用）按交易所组合公式合并占用，多头腿始终按权利金市值计入，未配对空头仍按单腿模型；挂单按委托价参与组合识别。缺省关闭时与单腿口完全一致。
 *   `check_cash`: 是否启用资金/保证金校验，默认 `True`。它**同时**控制提交时与成交时两道闸门（股票、期货、期权一律适用）。设为 `False` 即允许账户透支（现金/保证金可以为负），以便回测跑到底；它只影响下单时的校验，**不会**关闭两融账户的日终强制平仓（那由 `allow_force_liquidation` 独立控制）。
 *   校验的量是 `max(保证金占用变化量 + 费用, 0)`，其中变化量是**带符号**的：
     *   **开仓/加仓**变化量为正，需要现金预付。

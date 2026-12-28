@@ -94,7 +94,7 @@ class DailyBoundaryMomentumRotationStrategy(Strategy):
         """交易日盘前调仓回调（前一快照可见）."""
         _ = timestamp
         self.log(f"on_before_trading date={trading_date}")
-        history_map = self.get_history_map(
+        history_map = self.get_history_symbols(
             count=self.params.lookback_period,
             symbols=self.symbols,
             field="close",

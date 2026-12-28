@@ -52,7 +52,7 @@ def on_train_signal(ctx: Any) -> None:
     """Train a fresh model when the walk-forward window advances."""
     if ctx._bar_count < 50:
         return
-    training_df, _ = ctx.get_rolling_data()
+    training_df = ctx.get_rolling_data()
     x_train, y_train = prepare_features(training_df, mode="training")
     ctx.model.fit(x_train, y_train)
 

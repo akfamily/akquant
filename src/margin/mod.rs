@@ -1,4 +1,5 @@
 pub mod calculator;
+mod combo;
 pub mod engine;
 pub mod option_model;
 #[cfg(test)]

@@ -76,6 +76,9 @@ def apply_risk_config(engine: "Engine", config: Optional[PyRiskConfig]) -> None:
     liquidation_priority = getattr(config, "liquidation_priority", None)
     if liquidation_priority is not None:
         setattr(rust_config, "liquidation_priority", str(liquidation_priority))
+    option_portfolio_margin = getattr(config, "option_portfolio_margin", None)
+    if option_portfolio_margin is not None:
+        setattr(rust_config, "option_portfolio_margin", bool(option_portfolio_margin))
 
     # Use the dedicated setter method to ensure the update propagates to the Engine
     # Direct attribute assignment (engine.risk_manager.config = ...) might only

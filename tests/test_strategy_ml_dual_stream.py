@@ -1,7 +1,7 @@
 """双流(on_bar + on_tick 同时触发)下 ML 自动滚动训练不能被静默关闭.
 
 背景: `get_rolling_data()` 固定取 open/high/low/close/volume 五个字段, 而
-`get_history`/`get_history_multi` 的既定规则是——同一 symbol 若同时存在 bar
+`get_history`/`get_history_fields` 的既定规则是——同一 symbol 若同时存在 bar
 与 tick 两条历史序列(双流), 省略 `freq` 会显式报 `ValueError`, 要求调用方
 指定取哪条(不静默选一条)。`strategy_ml.on_train_signal` 此前硬写了不带
 `freq` 的 `get_rolling_data()` 调用, 双流下这个 `ValueError` 会被外层

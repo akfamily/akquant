@@ -286,7 +286,7 @@ def test_strategy_properties() -> None:
 
 
 class HistoryMapStrategy(Strategy):
-    """Strategy for get_history_map tests."""
+    """Strategy for get_history_symbols tests."""
 
     def __init__(self) -> None:
         """Initialize captured calls."""
@@ -305,11 +305,11 @@ class HistoryMapStrategy(Strategy):
         return np.array([1.0, 2.0, 3.0], dtype=float)
 
 
-def test_get_history_map_normalizes_symbols_and_batches() -> None:
-    """get_history_map should normalize symbols and call get_history per symbol."""
+def test_get_history_symbols_normalizes_symbols_and_batches() -> None:
+    """get_history_symbols should normalize symbols and call get_history per symbol."""
     strategy = HistoryMapStrategy()
 
-    history_map = strategy.get_history_map(
+    history_map = strategy.get_history_symbols(
         count=3,
         symbols=["BBB", "AAA", "AAA"],
         field="close",
@@ -319,11 +319,11 @@ def test_get_history_map_normalizes_symbols_and_batches() -> None:
     assert strategy.calls == [(3, "AAA", "close"), (3, "BBB", "close")]
 
 
-def test_get_history_map_supports_single_symbol() -> None:
-    """get_history_map should support single symbol inputs."""
+def test_get_history_symbols_supports_single_symbol() -> None:
+    """get_history_symbols should support single symbol inputs."""
     strategy = HistoryMapStrategy()
 
-    history_map = strategy.get_history_map(count=2, symbols="AAA", field="open")
+    history_map = strategy.get_history_symbols(count=2, symbols="AAA", field="open")
 
     assert list(history_map.keys()) == ["AAA"]
     assert strategy.calls == [(2, "AAA", "open")]
@@ -1270,7 +1270,7 @@ class DeferredDailyRebalanceStrategy(Strategy):
         if trading_date not in self.date2symbols:
             return
         symbols = self.date2symbols[trading_date]
-        history_map = self.get_history_map(count=2, symbols=symbols, field="close")
+        history_map = self.get_history_symbols(count=2, symbols=symbols, field="close")
         scores: dict[str, float] = {}
         for symbol, closes in history_map.items():
             if np.isnan(closes[0]) or closes[0] == 0:
