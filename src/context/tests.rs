@@ -77,7 +77,7 @@ fn sh() -> crate::calendar::clock::LocalClock {
 
 /// 上海本地时间 → UTC 纳秒。
 fn at(d: chrono::NaiveDate, h: u32, mi: u32) -> i64 {
-    sh().from_local(d.and_hms_opt(h, mi, 0).unwrap())
+    sh().local_to_nanos(d.and_hms_opt(h, mi, 0).unwrap())
 }
 
 fn futures_resolver(

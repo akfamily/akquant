@@ -75,256 +75,6 @@ impl RiskRule for MaxPositionPercentRule {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
-    use crate::model::{
-        AssetType, Instrument, Order, OrderSide, OrderStatus, OrderType, TimeInForce,
-    };
-    use crate::portfolio::Portfolio;
-    use rust_decimal::prelude::*;
-    use std::sync::Arc;
-
-    fn create_test_order(
-        symbol: &str,
-        side: OrderSide,
-        quantity: Decimal,
-        price: Decimal,
-    ) -> Order {
-        let mut order = Order::test_new("test", symbol, side, OrderType::Limit, quantity);
-        order.price = Some(price);
-        order.status = OrderStatus::New;
-        order.time_in_force = TimeInForce::Day;
-        order
-    }
-
-    fn test_market_model() -> &'static dyn crate::market::MarketModel {
-        use crate::market::{SimpleMarket, SimpleMarketConfig};
-        Box::leak(Box::new(SimpleMarket::from_config(
-            SimpleMarketConfig::default(),
-        )))
-    }
-
-    fn create_context<'a>(
-        portfolio: &'a Portfolio,
-        instrument: &'a Instrument,
-        instruments: &'a HashMap<String, Instrument>,
-        active_orders: &'a [Order],
-        current_prices: &'a HashMap<String, Decimal>,
-        trade_tracker: &'a crate::analysis::TradeTracker,
-        config: &'a crate::risk::RiskConfig,
-    ) -> RiskCheckContext<'a> {
-        RiskCheckContext {
-            portfolio,
-            instrument,
-            instruments,
-            active_orders,
-            current_prices,
-            trade_tracker,
-            market_model: test_market_model(),
-            current_time: 0,
-            config,
-            timezone_name: None,
-            timezone_offset: 0,
-            trading_day: None,
-        }
-    }
-
-    #[test]
-    fn reducing_order_is_opposite_side_within_position() {
-        let mut positions = HashMap::new();
-        positions.insert("LONG".to_string(), Decimal::from(100));
-        positions.insert("SHORT".to_string(), Decimal::from(-100));
-        let portfolio = Portfolio {
-            cash: Decimal::from(100_000),
-            positions: Arc::new(positions),
-            available_positions: Arc::new(HashMap::new()),
-        };
-        let instrument = Instrument {
-            core: InstrumentCore {
-                symbol: "LONG".to_string(),
-                asset_type: AssetType::Stock,
-                market: None,
-                board: None,
-                multiplier: Decimal::ONE,
-                margin_ratio: Decimal::ONE,
-                tick_size: Decimal::new(1, 2),
-                lot_size: Decimal::ONE,
-                min_quantity: None,
-                quantity_step: None,
-                sellable_after_days: Some(0),
-                validation: ValidationFlags::default(),
-            },
-            kind: InstrumentKind::Stock {
-                expiry_date: None,
-            },
-        };
-        let instruments = HashMap::new();
-        let prices = HashMap::new();
-        let tracker = crate::analysis::TradeTracker::new();
-        let config = crate::risk::RiskConfig::new();
-        let ctx = create_context(
-            &portfolio,
-            &instrument,
-            &instruments,
-            &[],
-            &prices,
-            &tracker,
-            &config,
-        );
-        let order = |symbol: &str, side: OrderSide, quantity: i64| {
-            create_test_order(symbol, side, Decimal::from(quantity), Decimal::from(10))
-        };
-        // 平多、平空: 数量不超过持仓
-        assert!(ctx.is_reducing_order(&order("LONG", OrderSide::Sell, 40)));
-        assert!(ctx.is_reducing_order(&order("LONG", OrderSide::Sell, 100)));
-        assert!(ctx.is_reducing_order(&order("SHORT", OrderSide::Buy, 100)));
-        // 加仓、超过持仓的反手、无持仓的开仓都不算减仓
-        assert!(!ctx.is_reducing_order(&order("LONG", OrderSide::Buy, 1)));
-        assert!(!ctx.is_reducing_order(&order("LONG", OrderSide::Sell, 101)));
-        assert!(!ctx.is_reducing_order(&order("SHORT", OrderSide::Sell, 1)));
-        assert!(!ctx.is_reducing_order(&order("SHORT", OrderSide::Buy, 101)));
-        assert!(!ctx.is_reducing_order(&order("NONE", OrderSide::Sell, 1)));
-    }
-
-    #[test]
-    fn test_max_position_percent_rule() {
-        let mut positions = HashMap::new();
-        positions.insert("AAPL".to_string(), Decimal::from(100)); // 100 * 100 = 10,000
-
-        let portfolio = Portfolio {
-            cash: Decimal::from(90000), // Total Equity = 100,000
-            positions: Arc::new(positions),
-            available_positions: Arc::new(HashMap::new()),
-        };
-
-        let mut prices = HashMap::new();
-        prices.insert("AAPL".to_string(), Decimal::from(100));
-
-        let mut instruments = HashMap::new();
-        let instr = Instrument {
-            core: InstrumentCore {
-                symbol: "AAPL".to_string(),
-                asset_type: AssetType::Stock,
-                market: None,
-                board: None,
-                multiplier: Decimal::ONE,
-                margin_ratio: Decimal::ONE,
-                tick_size: Decimal::new(1, 2),
-                lot_size: Decimal::from(100),
-                min_quantity: None,
-                quantity_step: None,
-                sellable_after_days: Some(1),
-                validation: ValidationFlags::default(),
-            },
-            kind: InstrumentKind::Stock {
-                expiry_date: None,
-            },
-        };
-        instruments.insert("AAPL".to_string(), instr.clone());
-
-        let config = crate::risk::RiskConfig::new();
-        let tracker = crate::analysis::TradeTracker::new();
-
-        let rule = MaxPositionPercentRule {
-            max_pct: Decimal::from_str("0.15").unwrap(),
-        }; // 15%
-
-        // 1. Buy 200 AAPL (20,000 value). Total AAPL = 30,000. Equity = 100,000. Ratio = 30%. Fail.
-        let order = create_test_order(
-            "AAPL",
-            OrderSide::Buy,
-            Decimal::from(200),
-            Decimal::from(100),
-        );
-        let ctx = create_context(
-            &portfolio,
-            &instr,
-            &instruments,
-            &[],
-            &prices,
-            &tracker,
-            &config,
-        );
-
-        let res = rule.check(&order, &ctx);
-        assert!(res.is_err());
-
-        // 2. Buy 20 AAPL (2,000 value). Total AAPL = 12,000. Ratio = 12%. Pass.
-        let order2 = create_test_order(
-            "AAPL",
-            OrderSide::Buy,
-            Decimal::from(20),
-            Decimal::from(100),
-        );
-        let res2 = rule.check(&order2, &ctx);
-        assert!(res2.is_ok());
-    }
-
-    /// 别的品种上在途的两张互斥买单(同一 OCO 组)只计一次敞口: 杠杆 0.6 而不是 0.7。
-    #[test]
-    fn max_leverage_counts_an_oco_group_once() {
-        let stock = |symbol: &str| Instrument {
-            core: InstrumentCore {
-                symbol: symbol.to_string(),
-                asset_type: AssetType::Stock,
-                market: None,
-                board: None,
-                multiplier: Decimal::ONE,
-                margin_ratio: Decimal::ONE,
-                tick_size: Decimal::new(1, 2),
-                lot_size: Decimal::ONE,
-                min_quantity: None,
-                quantity_step: None,
-                sellable_after_days: Some(0),
-                validation: ValidationFlags::default(),
-            },
-            kind: InstrumentKind::Stock {
-                expiry_date: None,
-            },
-        };
-        let instrument = stock("A");
-        let instruments =
-            HashMap::from([("A".to_string(), stock("A")), ("B".to_string(), stock("B"))]);
-        let prices = HashMap::from([
-            ("A".to_string(), Decimal::from(100)),
-            ("B".to_string(), Decimal::from(100)),
-        ]);
-        let portfolio = Portfolio {
-            cash: Decimal::from(100_000),
-            positions: Arc::new(HashMap::new()),
-            available_positions: Arc::new(HashMap::new()),
-        };
-        let config = crate::risk::RiskConfig::new();
-        let tracker = crate::analysis::TradeTracker::new();
-        let leg = |id: &str, graph: &str| {
-            let mut order =
-                create_test_order("B", OrderSide::Buy, Decimal::from(100), Decimal::from(100));
-            order.id = id.to_string();
-            order.graph_id = Some(graph.to_string());
-            order
-        };
-        let order = create_test_order("A", OrderSide::Buy, Decimal::from(500), Decimal::from(100));
-        let rule = MaxLeverageRule {
-            max_leverage: Decimal::from_str("0.65").unwrap(),
-        };
-
-        let oco = [leg("a", "oco:g"), leg("b", "oco:g")];
-        let ctx = create_context(
-            &portfolio, &instrument, &instruments, &oco, &prices, &tracker, &config,
-        );
-        rule.check(&order, &ctx).expect("OCO legs count once: leverage 0.60");
-
-        let plain = [leg("a", "plan-1"), leg("b", "plan-1")];
-        let ctx = create_context(
-            &portfolio, &instrument, &instruments, &plain, &prices, &tracker, &config,
-        );
-        let err = rule.check(&order, &ctx).expect_err("non-OCO orders each count");
-        assert!(err.to_string().contains("Total leverage 0.70"));
-    }
-}
-
 /// Check max total leverage (Gross Exposure / Equity)
 #[derive(Debug, Clone)]
 pub struct MaxLeverageRule {
@@ -684,5 +434,255 @@ impl RiskRule for StopLossRule {
 
     fn clone_box(&self) -> Box<dyn RiskRule> {
         Box::new(self.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
+    use crate::model::{
+        AssetType, Instrument, Order, OrderSide, OrderStatus, OrderType, TimeInForce,
+    };
+    use crate::portfolio::Portfolio;
+    use rust_decimal::prelude::*;
+    use std::sync::Arc;
+
+    fn create_test_order(
+        symbol: &str,
+        side: OrderSide,
+        quantity: Decimal,
+        price: Decimal,
+    ) -> Order {
+        let mut order = Order::test_new("test", symbol, side, OrderType::Limit, quantity);
+        order.price = Some(price);
+        order.status = OrderStatus::New;
+        order.time_in_force = TimeInForce::Day;
+        order
+    }
+
+    fn test_market_model() -> &'static dyn crate::market::MarketModel {
+        use crate::market::{SimpleMarket, SimpleMarketConfig};
+        Box::leak(Box::new(SimpleMarket::from_config(
+            SimpleMarketConfig::default(),
+        )))
+    }
+
+    fn create_context<'a>(
+        portfolio: &'a Portfolio,
+        instrument: &'a Instrument,
+        instruments: &'a HashMap<String, Instrument>,
+        active_orders: &'a [Order],
+        current_prices: &'a HashMap<String, Decimal>,
+        trade_tracker: &'a crate::analysis::TradeTracker,
+        config: &'a crate::risk::RiskConfig,
+    ) -> RiskCheckContext<'a> {
+        RiskCheckContext {
+            portfolio,
+            instrument,
+            instruments,
+            active_orders,
+            current_prices,
+            trade_tracker,
+            market_model: test_market_model(),
+            current_time: 0,
+            config,
+            timezone_name: None,
+            timezone_offset: 0,
+            trading_day: None,
+        }
+    }
+
+    #[test]
+    fn reducing_order_is_opposite_side_within_position() {
+        let mut positions = HashMap::new();
+        positions.insert("LONG".to_string(), Decimal::from(100));
+        positions.insert("SHORT".to_string(), Decimal::from(-100));
+        let portfolio = Portfolio {
+            cash: Decimal::from(100_000),
+            positions: Arc::new(positions),
+            available_positions: Arc::new(HashMap::new()),
+        };
+        let instrument = Instrument {
+            core: InstrumentCore {
+                symbol: "LONG".to_string(),
+                asset_type: AssetType::Stock,
+                market: None,
+                board: None,
+                multiplier: Decimal::ONE,
+                margin_ratio: Decimal::ONE,
+                tick_size: Decimal::new(1, 2),
+                lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Stock {
+                expiry_date: None,
+            },
+        };
+        let instruments = HashMap::new();
+        let prices = HashMap::new();
+        let tracker = crate::analysis::TradeTracker::new();
+        let config = crate::risk::RiskConfig::new();
+        let ctx = create_context(
+            &portfolio,
+            &instrument,
+            &instruments,
+            &[],
+            &prices,
+            &tracker,
+            &config,
+        );
+        let order = |symbol: &str, side: OrderSide, quantity: i64| {
+            create_test_order(symbol, side, Decimal::from(quantity), Decimal::from(10))
+        };
+        // 平多、平空: 数量不超过持仓
+        assert!(ctx.is_reducing_order(&order("LONG", OrderSide::Sell, 40)));
+        assert!(ctx.is_reducing_order(&order("LONG", OrderSide::Sell, 100)));
+        assert!(ctx.is_reducing_order(&order("SHORT", OrderSide::Buy, 100)));
+        // 加仓、超过持仓的反手、无持仓的开仓都不算减仓
+        assert!(!ctx.is_reducing_order(&order("LONG", OrderSide::Buy, 1)));
+        assert!(!ctx.is_reducing_order(&order("LONG", OrderSide::Sell, 101)));
+        assert!(!ctx.is_reducing_order(&order("SHORT", OrderSide::Sell, 1)));
+        assert!(!ctx.is_reducing_order(&order("SHORT", OrderSide::Buy, 101)));
+        assert!(!ctx.is_reducing_order(&order("NONE", OrderSide::Sell, 1)));
+    }
+
+    #[test]
+    fn test_max_position_percent_rule() {
+        let mut positions = HashMap::new();
+        positions.insert("AAPL".to_string(), Decimal::from(100)); // 100 * 100 = 10,000
+
+        let portfolio = Portfolio {
+            cash: Decimal::from(90000), // Total Equity = 100,000
+            positions: Arc::new(positions),
+            available_positions: Arc::new(HashMap::new()),
+        };
+
+        let mut prices = HashMap::new();
+        prices.insert("AAPL".to_string(), Decimal::from(100));
+
+        let mut instruments = HashMap::new();
+        let instr = Instrument {
+            core: InstrumentCore {
+                symbol: "AAPL".to_string(),
+                asset_type: AssetType::Stock,
+                market: None,
+                board: None,
+                multiplier: Decimal::ONE,
+                margin_ratio: Decimal::ONE,
+                tick_size: Decimal::new(1, 2),
+                lot_size: Decimal::from(100),
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(1),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Stock {
+                expiry_date: None,
+            },
+        };
+        instruments.insert("AAPL".to_string(), instr.clone());
+
+        let config = crate::risk::RiskConfig::new();
+        let tracker = crate::analysis::TradeTracker::new();
+
+        let rule = MaxPositionPercentRule {
+            max_pct: Decimal::from_str("0.15").unwrap(),
+        }; // 15%
+
+        // 1. Buy 200 AAPL (20,000 value). Total AAPL = 30,000. Equity = 100,000. Ratio = 30%. Fail.
+        let order = create_test_order(
+            "AAPL",
+            OrderSide::Buy,
+            Decimal::from(200),
+            Decimal::from(100),
+        );
+        let ctx = create_context(
+            &portfolio,
+            &instr,
+            &instruments,
+            &[],
+            &prices,
+            &tracker,
+            &config,
+        );
+
+        let res = rule.check(&order, &ctx);
+        assert!(res.is_err());
+
+        // 2. Buy 20 AAPL (2,000 value). Total AAPL = 12,000. Ratio = 12%. Pass.
+        let order2 = create_test_order(
+            "AAPL",
+            OrderSide::Buy,
+            Decimal::from(20),
+            Decimal::from(100),
+        );
+        let res2 = rule.check(&order2, &ctx);
+        assert!(res2.is_ok());
+    }
+
+    /// 别的品种上在途的两张互斥买单(同一 OCO 组)只计一次敞口: 杠杆 0.6 而不是 0.7。
+    #[test]
+    fn max_leverage_counts_an_oco_group_once() {
+        let stock = |symbol: &str| Instrument {
+            core: InstrumentCore {
+                symbol: symbol.to_string(),
+                asset_type: AssetType::Stock,
+                market: None,
+                board: None,
+                multiplier: Decimal::ONE,
+                margin_ratio: Decimal::ONE,
+                tick_size: Decimal::new(1, 2),
+                lot_size: Decimal::ONE,
+                min_quantity: None,
+                quantity_step: None,
+                sellable_after_days: Some(0),
+                validation: ValidationFlags::default(),
+            },
+            kind: InstrumentKind::Stock {
+                expiry_date: None,
+            },
+        };
+        let instrument = stock("A");
+        let instruments =
+            HashMap::from([("A".to_string(), stock("A")), ("B".to_string(), stock("B"))]);
+        let prices = HashMap::from([
+            ("A".to_string(), Decimal::from(100)),
+            ("B".to_string(), Decimal::from(100)),
+        ]);
+        let portfolio = Portfolio {
+            cash: Decimal::from(100_000),
+            positions: Arc::new(HashMap::new()),
+            available_positions: Arc::new(HashMap::new()),
+        };
+        let config = crate::risk::RiskConfig::new();
+        let tracker = crate::analysis::TradeTracker::new();
+        let leg = |id: &str, graph: &str| {
+            let mut order =
+                create_test_order("B", OrderSide::Buy, Decimal::from(100), Decimal::from(100));
+            order.id = id.to_string();
+            order.graph_id = Some(graph.to_string());
+            order
+        };
+        let order = create_test_order("A", OrderSide::Buy, Decimal::from(500), Decimal::from(100));
+        let rule = MaxLeverageRule {
+            max_leverage: Decimal::from_str("0.65").unwrap(),
+        };
+
+        let oco = [leg("a", "oco:g"), leg("b", "oco:g")];
+        let ctx = create_context(
+            &portfolio, &instrument, &instruments, &oco, &prices, &tracker, &config,
+        );
+        rule.check(&order, &ctx).expect("OCO legs count once: leverage 0.60");
+
+        let plain = [leg("a", "plan-1"), leg("b", "plan-1")];
+        let ctx = create_context(
+            &portfolio, &instrument, &instruments, &plain, &prices, &tracker, &config,
+        );
+        let err = rule.check(&order, &ctx).expect_err("non-OCO orders each count");
+        assert!(err.to_string().contains("Total leverage 0.70"));
     }
 }

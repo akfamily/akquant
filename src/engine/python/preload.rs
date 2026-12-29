@@ -1,5 +1,8 @@
 use super::*;
 
+/// 窗口订阅参数：`(代码, 周期, 时段过滤)`。
+type WindowSpecArg = (Option<String>, String, Option<Vec<(String, String)>>);
+
 #[gen_stub_pymethods]
 #[pymethods]
 impl Engine {
@@ -170,7 +173,7 @@ impl Engine {
     #[pyo3(signature = (specs, base_interval_min=None))]
     pub fn configure_window_subscriptions(
         &mut self,
-        specs: Vec<(Option<String>, String, Option<Vec<(String, String)>>)>,
+        specs: Vec<WindowSpecArg>,
         base_interval_min: Option<u32>,
     ) -> PyResult<()> {
         let mut subs = Vec::with_capacity(specs.len());

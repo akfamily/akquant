@@ -11,6 +11,7 @@ impl Engine {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn get_or_create_strategy_context<'py>(
         &mut self,
         py: Python<'py>,
@@ -189,6 +190,7 @@ impl Engine {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn create_context(
         &mut self,
         active_orders: Arc<Vec<Order>>,

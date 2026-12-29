@@ -38,6 +38,26 @@ use crate::statistics::StatisticsManager;
 use super::state::SharedState;
 use super::strategy_handler::{StrategyCallback, StrategyHandle};
 
+/// 一次时段解析的结果跨度：`(区间起点, 区间终点, 时段)`（UTC 纳秒）。
+pub(crate) type SessionSpan = (i64, i64, crate::model::TradingSession);
+
+/// 跨多段区间解析缓存的键：`(时段表指针, 区间起点, 时刻)`。
+pub(crate) type IntervalSessionKey = (usize, Option<i64>, i64);
+
+/// 策略回调返回的 OCO 组：`(组 ID, 订单 A ID, 订单 B ID)`。
+pub type OcoGroupSpec = (String, String, String);
+
+/// 策略回调返回的 bracket 计划：
+/// `(入场订单 ID, 止损触发价, 止盈价, 有效期, 止损标签, 止盈标签)`。
+pub type BracketPlanSpec = (
+    String,
+    Option<f64>,
+    Option<f64>,
+    Option<crate::model::TimeInForce>,
+    Option<String>,
+    Option<String>,
+);
+
 /// “行情落在闭市时段”逐品种告警的全局上限；超出的品种在回测结束时汇总一条。
 pub(crate) const CLOSED_SESSION_WARN_LIMIT: usize = 20;
 
@@ -304,11 +324,10 @@ pub struct Engine {
     pub(crate) slice_sessions: Arc<HashMap<String, crate::model::TradingSession>>,
     /// 各品种最近一次解析所在的时段区间 `[start, end)` 与时段（`event_session` 缓存）；
     /// 解析器重建时清空。
-    pub(crate) session_span_cache: HashMap<String, (i64, i64, crate::model::TradingSession)>,
+    pub(crate) session_span_cache: HashMap<String, SessionSpan>,
     /// 跨多段区间的解析缓存：最近一次 ((时段表指针, interval_start, ts), 时段)；
     /// 时段表指针来自当前解析器，解析器重建时清空。
-    pub(crate) last_interval_session:
-        Option<((usize, Option<i64>, i64), crate::model::TradingSession)>,
+    pub(crate) last_interval_session: Option<(IntervalSessionKey, crate::model::TradingSession)>,
     /// 在非连续竞价时段创建的在途订单 → 创建时间片的品种时段（日终 Day 单豁免用；
     /// 日终结算后只保留仍在途的订单）。
     pub(crate) order_creation_sessions: HashMap<String, crate::model::TradingSession>,
@@ -459,15 +478,8 @@ pub(crate) struct PendingStreamEvent {
 /// 策略回调返回的待注册引擎级计划(OCO 组 / bracket 计划)。
 /// 常态为 None,避免每 bar 对策略对象做两次 getattr。
 pub struct PendingEnginePlans {
-    pub oco_groups: Vec<(String, String, String)>,
-    pub bracket_plans: Vec<(
-        String,
-        Option<f64>,
-        Option<f64>,
-        Option<crate::model::TimeInForce>,
-        Option<String>,
-        Option<String>,
-    )>,
+    pub oco_groups: Vec<OcoGroupSpec>,
+    pub bracket_plans: Vec<BracketPlanSpec>,
 }
 
 /// 账户指标缓存: 一根 bar 上账户指标要取好几次(回调前、回调时、记权益点), 而两次

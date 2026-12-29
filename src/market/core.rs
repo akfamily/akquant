@@ -6,7 +6,9 @@ use std::collections::HashMap;
 use super::china::{ChinaMarket, ChinaMarketConfig};
 use super::simple::{SimpleMarket, SimpleMarketConfig};
 
+/// 市场配置；只在构建市场模型时匹配一次，不在热路径上。
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum MarketConfig {
     China(ChinaMarketConfig),
     Simple(SimpleMarketConfig),

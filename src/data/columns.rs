@@ -59,10 +59,6 @@ impl BarColumns {
         self.ts.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.ts.is_empty()
-    }
-
     /// 从 Python numpy 数组批量构建列式存储 (等价于 `from_arrays` 的取数与校验).
     #[allow(clippy::too_many_arguments)]
     pub fn from_py_arrays(

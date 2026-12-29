@@ -180,6 +180,13 @@ pub(crate) fn rank(s: TradingSession) -> u8 {
     }
 }
 
+/// 按 (时段表指针, 日期) 索引的窗口缓存。
+type WindowCache = HashMap<(usize, NaiveDate), Arc<DayWindow>>;
+/// 按 (时段表指针, 日期) 索引的交易块缓存。
+type BlockCache = HashMap<(usize, NaiveDate), Arc<Vec<TradingBlock>>>;
+/// 按时刻解析的缓存：(时刻, [(时段表指针, 结果)])。
+type InstantCache = (i64, Vec<(usize, Option<TradingSession>)>);
+
 pub struct SessionResolver {
     clock: LocalClock,
     calendar: Option<TradingCalendar>,
@@ -192,9 +199,9 @@ pub struct SessionResolver {
     futures_default: Arc<SessionSchedule>,
     option_default: Arc<SessionSchedule>,
     always_open: Arc<SessionSchedule>,
-    windows: Mutex<HashMap<(usize, NaiveDate), Arc<DayWindow>>>,
+    windows: Mutex<WindowCache>,
     /// 交易块缓存，键同 `windows`。
-    blocks: Mutex<HashMap<(usize, NaiveDate), Arc<Vec<TradingBlock>>>>,
+    blocks: Mutex<BlockCache>,
     /// 在用时段表（按 Arc 指针去重）；空表示未调用 set_active。
     active: Vec<Arc<SessionSchedule>>,
     /// 最近一次 set_active 的标的列表（映射变化时据此重算 `active`）。
@@ -205,7 +212,7 @@ pub struct SessionResolver {
     option_underlyings: HashMap<String, String>,
     /// 按时刻解析的缓存（见 [`Self::session_at_instant`]）：(时刻, [(时段表指针, 结果)])，
     /// 时刻变化时整体作废。
-    instant_cache: Mutex<(i64, Vec<(usize, Option<TradingSession>)>)>,
+    instant_cache: Mutex<InstantCache>,
     /// 按时刻解析实际计算的次数（缓存未命中），供单测验证缓存。
     #[cfg(test)]
     instant_resolves: std::sync::atomic::AtomicUsize,

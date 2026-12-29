@@ -350,7 +350,7 @@ fn exercise_fee_charged_only_on_itm_long() {
         },
         kind: InstrumentKind::Option {
             option_margin_model: crate::model::OptionMarginModel::ChinaSingleLeg,
-            option_type: option_type,
+            option_type,
             strike_price: dec!(100),
             expiry_date: Some(20240101),
             underlying_symbol: "UL".to_string(),

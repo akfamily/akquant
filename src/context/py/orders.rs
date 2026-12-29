@@ -128,10 +128,10 @@ impl StrategyContext {
         {
             self.canceled_order_ids.push(order_id.clone());
         }
-        if let Ok(mut canceled) = self.canceled_order_ids_arc.write() {
-            if !canceled.iter().any(|existing| existing == &order_id) {
-                canceled.push(order_id);
-            }
+        if let Ok(mut canceled) = self.canceled_order_ids_arc.write()
+            && !canceled.iter().any(|existing| existing == &order_id)
+        {
+            canceled.push(order_id);
         }
     }
 

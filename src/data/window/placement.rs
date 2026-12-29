@@ -69,7 +69,7 @@ impl WindowAggregator {
     pub(super) fn day_label(&self, day: NaiveDate, close: i64) -> i64 {
         let next_midnight = (day + Duration::days(1))
             .and_hms_opt(0, 0, 0)
-            .map(|t| self.clock.from_local(t));
+            .map(|t| self.clock.local_to_nanos(t));
         if next_midnight == Some(close) {
             close - 1
         } else {
@@ -139,8 +139,8 @@ impl WindowAggregator {
         let span = self.day_for(symbol, point);
         match hit {
             Some((idx, start, end)) => {
-                let start_ns = self.clock.from_local(start);
-                let end_ns = self.clock.from_local(end);
+                let start_ns = self.clock.local_to_nanos(start);
+                let end_ns = self.clock.local_to_nanos(end);
                 let day = span.map_or(start.date(), |s| s.day);
                 let label = clock_label.min(end_ns);
                 Placement {
@@ -229,7 +229,7 @@ impl WindowAggregator {
         sub.last_session.map(|last| {
             sub.session_at(self.clock.to_local(point))
                 .filter(|(idx, _, _)| *idx as usize == last)
-                .map(|(_, _, end)| self.clock.from_local(end))
+                .map(|(_, _, end)| self.clock.local_to_nanos(end))
         })
     }
 

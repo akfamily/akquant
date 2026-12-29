@@ -93,7 +93,7 @@ mod tests {
 
     #[test]
     fn test_futures_reject_non_multiple_lot_size_for_sell() {
-        let matcher = FuturesMatcher::default();
+        let matcher = FuturesMatcher;
         let mut order = create_order(OrderSide::Sell);
         order.quantity = Decimal::from_str("1.5").unwrap();
         let instrument = create_futures_instrument();
@@ -119,7 +119,7 @@ mod tests {
 
     #[test]
     fn test_futures_reject_non_tick_aligned_limit_price() {
-        let matcher = FuturesMatcher::default();
+        let matcher = FuturesMatcher;
         let mut order = create_order(OrderSide::Buy);
         order.price = Some(dec!(3500.1));
         let instrument = create_futures_instrument();
@@ -206,7 +206,7 @@ mod tests {
 
     #[test]
     fn test_futures_accept_tick_aligned_prices() {
-        let matcher = FuturesMatcher::default();
+        let matcher = FuturesMatcher;
         let mut order = create_order(OrderSide::Buy);
         order.order_type = OrderType::StopLimit;
         order.price = Some(dec!(3500.2));
@@ -232,7 +232,7 @@ mod tests {
 
     #[test]
     fn test_futures_can_disable_tick_validation() {
-        let matcher = FuturesMatcher::default();
+        let matcher = FuturesMatcher;
         let mut order = create_order(OrderSide::Buy);
         order.price = Some(dec!(3500.1));
         let mut instrument = create_futures_instrument();
@@ -252,7 +252,7 @@ mod tests {
 
     #[test]
     fn test_futures_can_disable_lot_validation() {
-        let matcher = FuturesMatcher::default();
+        let matcher = FuturesMatcher;
         let mut order = create_order(OrderSide::Sell);
         order.quantity = Decimal::from_str("1.5").unwrap();
         let mut instrument = create_futures_instrument();
@@ -277,7 +277,7 @@ mod tests {
 
     #[test]
     fn test_futures_per_instrument_flags_override_validation() {
-        let matcher = FuturesMatcher::default();
+        let matcher = FuturesMatcher;
         let mut order = create_order(OrderSide::Sell);
         order.quantity = Decimal::from_str("1.5").unwrap();
         order.price = Some(dec!(3500.1));
@@ -305,7 +305,7 @@ mod tests {
     #[test]
     fn test_futures_volume_limit_floors_to_whole_contracts() {
         // 0.25 * 7 = 1.75 手, 期货 lot_size=1, 只能成交 1 手 (#409)
-        let matcher = FuturesMatcher::default();
+        let matcher = FuturesMatcher;
         let mut order = create_order(OrderSide::Buy);
         order.quantity = dec!(3);
         let instrument = create_futures_instrument();

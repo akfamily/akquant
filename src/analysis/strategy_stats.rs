@@ -224,7 +224,7 @@ pub fn compute_strategy_stats(
 }
 
 impl StrategyStatsValues {
-    pub fn to_pydict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+    pub fn to_pydict<'py>(self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let d = PyDict::new(py);
         macro_rules! put {
             ($($f:ident),*) => { $( d.set_item(stringify!($f), self.$f)?; )* };
@@ -333,9 +333,11 @@ mod tests {
 
     #[test]
     fn profit_factor_edge_cases() {
-        let mut state = StatsState::default();
-        state.initial_cash = dec!(1);
-        state.drawdown = DrawdownState::new(dec!(1));
+        let mut state = StatsState {
+            initial_cash: dec!(1),
+            drawdown: DrawdownState::new(dec!(1)),
+            ..Default::default()
+        };
         assert_eq!(
             compute_strategy_stats(&state, None, dec!(1), 0.0).profit_factor,
             0.0

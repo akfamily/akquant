@@ -13,7 +13,7 @@ fn d(y: i32, m: u32, day: u32) -> NaiveDate {
 
 /// 上海本地时间 → UTC 纳秒。
 fn at(y: i32, m: u32, day: u32, h: u32, mi: u32, s: u32) -> i64 {
-    sh().from_local(d(y, m, day).and_hms_opt(h, mi, s).unwrap())
+    sh().local_to_nanos(d(y, m, day).and_hms_opt(h, mi, s).unwrap())
 }
 
 fn resolver(sessions: Vec<(&str, &str)>, calendar: Option<TradingCalendar>) -> SessionResolver {

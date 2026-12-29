@@ -627,8 +627,8 @@ fn test_summary_matches_calculate_pnl() {
     let n = (s.won_count + s.lost_count) as f64;
     assert_eq!(f(s.sum_closed_pnl) / n, pnl.avg_pnl);
     assert_eq!(f(s.total_commission), pnl.total_commission);
-    assert_eq!(s.max_wins, pnl.max_wins as usize);
-    assert_eq!(s.max_losses, pnl.max_losses as usize);
+    assert_eq!(s.max_wins, pnl.max_wins);
+    assert_eq!(s.max_losses, pnl.max_losses);
 }
 
 #[test]

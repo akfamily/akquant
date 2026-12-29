@@ -79,7 +79,6 @@ impl Processor for ExecutionProcessor {
                     };
 
                     let reports = engine.execution_model.on_event(&event, &ctx);
-                    drop(ctx);
                     drop(prices);
                     for report in reports {
                         let _ = engine.event_manager.send(report);

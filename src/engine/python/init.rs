@@ -1,5 +1,8 @@
 use super::*;
 
+/// 时段配置 getter 的返回：`(模板名映射, 交易日历)`，未配置的一项为 `None`。
+type SessionConfigPair<'py> = (Option<Bound<'py, PyDict>>, Option<Vec<NaiveDate>>);
+
 #[gen_stub_pymethods]
 #[pymethods]
 impl Engine {
@@ -156,10 +159,7 @@ impl Engine {
     /// ``sessions`` 的值为模板名，或自定义段列表 ``[(start, end, session[, anchor]), ...]``。
     /// 随存档保存，``run_from_checkpoint`` 未传对应参数时沿用。
     #[getter]
-    fn session_config<'py>(
-        &self,
-        py: Python<'py>,
-    ) -> PyResult<(Option<Bound<'py, PyDict>>, Option<Vec<NaiveDate>>)> {
+    fn session_config<'py>(&self, py: Python<'py>) -> PyResult<SessionConfigPair<'py>> {
         let cfg = &self.session_config;
         let sessions = if cfg.sessions.is_none() && cfg.custom_sessions.is_none() {
             None

@@ -266,12 +266,9 @@ impl SimulatedExecutionClient {
 
     pub fn new() -> Self {
         let mut matchers: HashMap<AssetType, Box<dyn ExecutionMatcher>> = HashMap::new();
-        matchers.insert(AssetType::Stock, Box::new(stock::StockMatcher::default()));
-        matchers.insert(AssetType::Fund, Box::new(stock::StockMatcher::default())); // Fund uses StockMatcher
-        matchers.insert(
-            AssetType::Futures,
-            Box::new(futures::FuturesMatcher::default()),
-        );
+        matchers.insert(AssetType::Stock, Box::new(stock::StockMatcher));
+        matchers.insert(AssetType::Fund, Box::new(stock::StockMatcher)); // Fund uses StockMatcher
+        matchers.insert(AssetType::Futures, Box::new(futures::FuturesMatcher));
         matchers.insert(AssetType::Option, Box::new(option::OptionMatcher));
         matchers.insert(AssetType::Crypto, Box::new(crypto::CryptoMatcher));
         matchers.insert(AssetType::Forex, Box::new(forex::ForexMatcher));

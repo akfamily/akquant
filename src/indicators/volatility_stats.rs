@@ -5,6 +5,13 @@ use pyo3::prelude::*;
 use pyo3_stub_gen::derive::*;
 use std::collections::VecDeque;
 
+/// 多输出指标 `update_many` 的返回：三条等长的 numpy 数组。
+type ThreeArrays<'py> = (
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+);
+
 // 窗口内每个值减去窗口首值后的方差: 平盘窗口恰为 0, 避免大数相减的舍入残差;
 // 负的舍入残差记 0。BollingerBands、STDDEV、VAR 共用。
 fn window_variance(window: &VecDeque<f64>) -> f64 {
@@ -55,15 +62,7 @@ impl BollingerBands {
         self.bands()
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> (
-        Bound<'py, PyArray1<f64>>,
-        Bound<'py, PyArray1<f64>>,
-        Bound<'py, PyArray1<f64>>,
-    ) {
+    pub fn update_many<'py>(&mut self, py: Python<'py>, values: Vec<f64>) -> ThreeArrays<'py> {
         let mut upper = Vec::with_capacity(values.len());
         let mut middle = Vec::with_capacity(values.len());
         let mut lower = Vec::with_capacity(values.len());
@@ -158,10 +157,7 @@ impl ATR {
             return Err(PyValueError::new_err("highs/lows/closes length mismatch"));
         }
         let mut out = Vec::with_capacity(highs.len());
-        for (high, (low, close)) in highs
-            .into_iter()
-            .zip(lows.into_iter().zip(closes.into_iter()))
-        {
+        for (high, (low, close)) in highs.into_iter().zip(lows.into_iter().zip(closes)) {
             out.push(self.update(high, low, close).unwrap_or(f64::NAN));
         }
         Ok(PyArray1::from_vec(py, out))
@@ -214,10 +210,7 @@ impl NATR {
             return Err(PyValueError::new_err("highs/lows/closes length mismatch"));
         }
         let mut out = Vec::with_capacity(highs.len());
-        for (high, (low, close)) in highs
-            .into_iter()
-            .zip(lows.into_iter().zip(closes.into_iter()))
-        {
+        for (high, (low, close)) in highs.into_iter().zip(lows.into_iter().zip(closes)) {
             out.push(self.update(high, low, close).unwrap_or(f64::NAN));
         }
         Ok(PyArray1::from_vec(py, out))
@@ -266,10 +259,7 @@ impl TRANGE {
             return Err(PyValueError::new_err("highs/lows/closes length mismatch"));
         }
         let mut out = Vec::with_capacity(highs.len());
-        for (high, (low, close)) in highs
-            .into_iter()
-            .zip(lows.into_iter().zip(closes.into_iter()))
-        {
+        for (high, (low, close)) in highs.into_iter().zip(lows.into_iter().zip(closes)) {
             out.push(self.update(high, low, close).unwrap_or(f64::NAN));
         }
         Ok(PyArray1::from_vec(py, out))
@@ -278,6 +268,12 @@ impl TRANGE {
     #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
+    }
+}
+
+impl Default for TRANGE {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

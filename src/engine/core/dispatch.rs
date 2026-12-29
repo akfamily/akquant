@@ -1,6 +1,15 @@
 use super::*;
 
+/// 单次策略回调的返回值：(新订单、新定时器、取消的 OCO 组 ID、引擎级计划)。
+type StrategyCallbackOutput = (
+    Vec<Order>,
+    Vec<Timer>,
+    Vec<String>,
+    Option<PendingEnginePlans>,
+);
+
 impl Engine {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn call_strategy_for_slot(
         &mut self,
         py: Python<'_>,
@@ -11,12 +20,7 @@ impl Engine {
         step_trades: Vec<Trade>,
         step_rejected_orders: Vec<Order>,
         deliver_timer: bool,
-    ) -> PyResult<(
-        Vec<Order>,
-        Vec<Timer>,
-        Vec<String>,
-        Option<PendingEnginePlans>,
-    )> {
+    ) -> PyResult<StrategyCallbackOutput> {
         self.active_strategy_slot = slot_index;
         let (callback, price_update) = match event {
             Event::Bar(b) => (StrategyCallback::Bar(b), Some((&b.symbol, b.close))),
@@ -288,11 +292,11 @@ impl Engine {
             .write()
             .expect("window_aggregator 写锁被污染")
             .flush();
-        if !tail.is_empty() {
-            if let Ok(mut buffer) = self.history_buffer.write() {
-                for bar in &tail {
-                    buffer.update_window(bar);
-                }
+        if !tail.is_empty()
+            && let Ok(mut buffer) = self.history_buffer.write()
+        {
+            for bar in &tail {
+                buffer.update_window(bar);
             }
         }
         // 派发顺序 = pending 在前(它们更早闭合), tail 在后, 且只派发一次。

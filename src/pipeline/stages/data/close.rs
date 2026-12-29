@@ -517,7 +517,6 @@ fn finalize_closing_auctions(engine: &mut Engine, py: Python<'_>, day: NaiveDate
         },
     };
     let reports = engine.execution_model.finalize_closing_auctions(&ctx);
-    drop(ctx);
     drop(prices);
     if reports.is_empty() {
         return;

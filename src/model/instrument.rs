@@ -42,6 +42,7 @@ fn ensure_non_negative(value: Decimal, field: &str) -> PyResult<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_instrument_inputs(
     symbol: &str,
     asset_type: AssetType,
@@ -911,9 +912,9 @@ mod tests {
         assert!(!inst.validation().tick_size);
         assert!(inst.validation().lot_size);
         assert!(!inst.validation().price_limit);
-        assert_eq!(inst.get_enforce_tick_size(), false);
-        assert_eq!(inst.get_enforce_lot_size(), true);
-        assert_eq!(inst.get_enforce_price_limit(), false);
+        assert!(!inst.get_enforce_tick_size());
+        assert!(inst.get_enforce_lot_size());
+        assert!(!inst.get_enforce_price_limit());
         assert_eq!(inst.get_board().as_deref(), Some("star"));
     }
 

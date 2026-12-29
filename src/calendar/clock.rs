@@ -90,7 +90,7 @@ impl LocalClock {
         }
     }
 
-    pub(crate) fn from_local(&self, local: NaiveDateTime) -> i64 {
+    pub(crate) fn local_to_nanos(&self, local: NaiveDateTime) -> i64 {
         match &self.tz {
             Some(tz) => Self::nanos_or_clamp(&Self::resolve_local(tz, local)),
             None => Self::nanos_or_clamp(
@@ -143,7 +143,7 @@ impl LocalClock {
         // `i64::div_ceil` (signed) is unstable on this toolchain; compute manually.
         let ceiled = ((secs_of_day + period_secs - 1) / period_secs) * period_secs;
         let midnight = local.date().and_hms_opt(0, 0, 0).expect("midnight");
-        self.from_local(midnight + chrono::Duration::seconds(ceiled))
+        self.local_to_nanos(midnight + chrono::Duration::seconds(ceiled))
     }
 }
 

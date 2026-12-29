@@ -115,7 +115,7 @@ impl SignalPort {
         if symbol.is_empty() {
             return Err(PyValueError::new_err("symbol 不能为空"));
         }
-        if !(quantity > 0.0) {
+        if quantity.is_nan() || quantity <= 0.0 {
             return Err(PyValueError::new_err(format!(
                 "quantity 必须为正, 收到 {quantity}"
             )));

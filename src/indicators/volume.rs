@@ -48,7 +48,7 @@ impl OBV {
             return Err(PyValueError::new_err("closes/volumes length mismatch"));
         }
         let mut out = Vec::with_capacity(closes.len());
-        for (close, volume) in closes.into_iter().zip(volumes.into_iter()) {
+        for (close, volume) in closes.into_iter().zip(volumes) {
             out.push(self.update(close, volume).unwrap_or(f64::NAN));
         }
         Ok(PyArray1::from_vec(py, out))
@@ -57,6 +57,12 @@ impl OBV {
     #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
+    }
+}
+
+impl Default for OBV {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -141,8 +147,8 @@ impl MFI {
         let mut out = Vec::with_capacity(highs.len());
         for ((high, low), (close, volume)) in highs
             .into_iter()
-            .zip(lows.into_iter())
-            .zip(closes.into_iter().zip(volumes.into_iter()))
+            .zip(lows)
+            .zip(closes.into_iter().zip(volumes))
         {
             out.push(self.update(high, low, close, volume).unwrap_or(f64::NAN));
         }
@@ -200,8 +206,8 @@ impl BOP {
         let mut out = Vec::with_capacity(opens.len());
         for ((open, high), (low, close)) in opens
             .into_iter()
-            .zip(highs.into_iter())
-            .zip(lows.into_iter().zip(closes.into_iter()))
+            .zip(highs)
+            .zip(lows.into_iter().zip(closes))
         {
             out.push(self.update(open, high, low, close).unwrap_or(f64::NAN));
         }
@@ -211,6 +217,12 @@ impl BOP {
     #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
+    }
+}
+
+impl Default for BOP {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -264,8 +276,8 @@ impl AD {
         let mut out = Vec::with_capacity(highs.len());
         for ((high, low), (close, volume)) in highs
             .into_iter()
-            .zip(lows.into_iter())
-            .zip(closes.into_iter().zip(volumes.into_iter()))
+            .zip(lows)
+            .zip(closes.into_iter().zip(volumes))
         {
             out.push(self.update(high, low, close, volume).unwrap_or(f64::NAN));
         }
@@ -275,6 +287,12 @@ impl AD {
     #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
+    }
+}
+
+impl Default for AD {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -353,8 +371,8 @@ impl ADOSC {
         let mut out = Vec::with_capacity(highs.len());
         for ((high, low), (close, volume)) in highs
             .into_iter()
-            .zip(lows.into_iter())
-            .zip(closes.into_iter().zip(volumes.into_iter()))
+            .zip(lows)
+            .zip(closes.into_iter().zip(volumes))
         {
             out.push(self.update(high, low, close, volume).unwrap_or(f64::NAN));
         }

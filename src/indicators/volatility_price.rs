@@ -37,7 +37,7 @@ impl MEDPRICE {
             return Err(PyValueError::new_err("highs/lows length mismatch"));
         }
         let mut out = Vec::with_capacity(highs.len());
-        for (high, low) in highs.into_iter().zip(lows.into_iter()) {
+        for (high, low) in highs.into_iter().zip(lows) {
             out.push(self.update(high, low).unwrap_or(f64::NAN));
         }
         Ok(PyArray1::from_vec(py, out))
@@ -46,6 +46,12 @@ impl MEDPRICE {
     #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
+    }
+}
+
+impl Default for MEDPRICE {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -83,10 +89,7 @@ impl TYPPRICE {
             return Err(PyValueError::new_err("highs/lows/closes length mismatch"));
         }
         let mut out = Vec::with_capacity(highs.len());
-        for (high, (low, close)) in highs
-            .into_iter()
-            .zip(lows.into_iter().zip(closes.into_iter()))
-        {
+        for (high, (low, close)) in highs.into_iter().zip(lows.into_iter().zip(closes)) {
             out.push(self.update(high, low, close).unwrap_or(f64::NAN));
         }
         Ok(PyArray1::from_vec(py, out))
@@ -95,6 +98,12 @@ impl TYPPRICE {
     #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
+    }
+}
+
+impl Default for TYPPRICE {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -132,10 +141,7 @@ impl WCLPRICE {
             return Err(PyValueError::new_err("highs/lows/closes length mismatch"));
         }
         let mut out = Vec::with_capacity(highs.len());
-        for (high, (low, close)) in highs
-            .into_iter()
-            .zip(lows.into_iter().zip(closes.into_iter()))
-        {
+        for (high, (low, close)) in highs.into_iter().zip(lows.into_iter().zip(closes)) {
             out.push(self.update(high, low, close).unwrap_or(f64::NAN));
         }
         Ok(PyArray1::from_vec(py, out))
@@ -144,6 +150,12 @@ impl WCLPRICE {
     #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
+    }
+}
+
+impl Default for WCLPRICE {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -186,8 +198,8 @@ impl AVGPRICE {
         let mut out = Vec::with_capacity(opens.len());
         for ((open, high), (low, close)) in opens
             .into_iter()
-            .zip(highs.into_iter())
-            .zip(lows.into_iter().zip(closes.into_iter()))
+            .zip(highs)
+            .zip(lows.into_iter().zip(closes))
         {
             out.push(self.update(open, high, low, close).unwrap_or(f64::NAN));
         }
@@ -197,6 +209,12 @@ impl AVGPRICE {
     #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
+    }
+}
+
+impl Default for AVGPRICE {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -251,7 +269,7 @@ impl MIDPRICE {
             return Err(PyValueError::new_err("highs/lows length mismatch"));
         }
         let mut out = Vec::with_capacity(highs.len());
-        for (high, low) in highs.into_iter().zip(lows.into_iter()) {
+        for (high, low) in highs.into_iter().zip(lows) {
             out.push(self.update(high, low).unwrap_or(f64::NAN));
         }
         Ok(PyArray1::from_vec(py, out))

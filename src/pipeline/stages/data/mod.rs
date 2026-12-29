@@ -261,7 +261,6 @@ impl DataProcessor {
             let reports = engine
                 .execution_model
                 .finalize_timestamp(&current_events, &ctx);
-            drop(ctx);
             drop(prices);
             let mut trades_to_process = Vec::new();
             let mut oco_suppressed_fill_order_ids: HashSet<String> = HashSet::new();

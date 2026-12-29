@@ -3,7 +3,7 @@ use crate::model::TradingSession;
 use chrono::NaiveDate;
 
 fn local_ns(y: i32, m: u32, d: u32, h: u32, mi: u32) -> i64 {
-    crate::calendar::clock::LocalClock::new(Some("Asia/Shanghai"), 8 * 3600).from_local(
+    crate::calendar::clock::LocalClock::new(Some("Asia/Shanghai"), 8 * 3600).local_to_nanos(
         NaiveDate::from_ymd_opt(y, m, d)
             .unwrap()
             .and_hms_opt(h, mi, 0)

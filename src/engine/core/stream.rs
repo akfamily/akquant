@@ -271,7 +271,7 @@ impl Engine {
         }
         let mut entries: Vec<(&String, &u64)> =
             self.stream_dropped_event_count_by_type.iter().collect();
-        entries.sort_by(|(left, _), (right, _)| left.cmp(right));
+        entries.sort_by_key(|(left, _)| *left);
         entries
             .into_iter()
             .map(|(event_type, count)| format!("{}={}", event_type, count))

@@ -7,7 +7,7 @@ use super::core::MarketModel;
 use super::fee_override::FeeOverride;
 use super::{fund, futures, option, stock};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ChinaMarketConfig {
     pub stock: Option<stock::StockConfig>,
     pub futures: Option<futures::FuturesConfig>,
@@ -17,20 +17,6 @@ pub struct ChinaMarketConfig {
     pub options_fee_by_prefix: Vec<(String, option::OptionConfig)>,
     /// 按品种费用覆盖(Stock/Fund 四项, Futures 仅佣金率), 键为归一化后的 symbol
     pub fee_overrides: HashMap<String, FeeOverride>,
-}
-
-impl Default for ChinaMarketConfig {
-    fn default() -> Self {
-        Self {
-            stock: None,
-            futures: None,
-            fund: None,
-            option: None,
-            futures_fee_by_prefix: Vec::new(),
-            options_fee_by_prefix: Vec::new(),
-            fee_overrides: HashMap::new(),
-        }
-    }
 }
 
 pub struct ChinaMarket {
@@ -310,8 +296,10 @@ mod tests {
 
     #[test]
     fn resolve_option_config_falls_back_to_global() {
-        let mut config = ChinaMarketConfig::default();
-        config.option = Some(option::OptionConfig::default());
+        let mut config = ChinaMarketConfig {
+            option: Some(option::OptionConfig::default()),
+            ..Default::default()
+        };
         assert!(resolve_option_config(&config, "10009001").is_some());
         config.options_fee_by_prefix = vec![
             ("1000".to_string(), option::OptionConfig::default()),

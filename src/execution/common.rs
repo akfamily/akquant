@@ -685,9 +685,7 @@ impl CommonMatcher {
                 ) {
                     return None;
                 }
-                let Some(reference_price) = ctx.last_price else {
-                    return None;
-                };
+                let reference_price = ctx.last_price?;
 
                 if matches!(
                     order.order_type,

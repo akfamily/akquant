@@ -79,6 +79,26 @@ jobs:
           export LD_LIBRARY_PATH="${PY_LIB_DIR}:${LD_LIBRARY_PATH:-}"
           cargo test --locked -q
 
+  clippy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: clippy-${{ hashFiles('**/Cargo.lock') }}
+      - name: Run clippy
+        run: |
+          PY_LIB_DIR="$(python -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))')"
+          export LD_LIBRARY_PATH="${PY_LIB_DIR}:${LD_LIBRARY_PATH:-}"
+          cargo clippy --all-targets --locked -- -D warnings
+
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 20

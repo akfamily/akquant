@@ -278,7 +278,7 @@ impl SessionResolver {
     pub(super) fn local_ns(&self, date: NaiveDate, secs: u32) -> i64 {
         let midnight = date.and_hms_opt(0, 0, 0).expect("0 点合法");
         self.clock
-            .from_local(midnight + Duration::seconds(i64::from(secs)))
+            .local_to_nanos(midnight + Duration::seconds(i64::from(secs)))
     }
 
     /// `set_active` 登记的标的资产类型（键按 `trim().lower()` 匹配）；未登记为 `None`。

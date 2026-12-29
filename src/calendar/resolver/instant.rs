@@ -85,10 +85,11 @@ impl SessionResolver {
         let cal = self.calendar_for(schedule);
         let local_date = self.clock.to_local(ts).date();
         let mut search_from = local_date - Duration::days(1);
-        if let Some(first) = cal.first_day() {
-            if search_from < first && local_date >= first {
-                search_from = first;
-            }
+        if let Some(first) = cal.first_day()
+            && search_from < first
+            && local_date >= first
+        {
+            search_from = first;
         }
         let mut day = match cal.on_or_after(search_from) {
             Ok(d) => d,
@@ -131,10 +132,10 @@ impl SessionResolver {
             return s.2;
         }
         // 恰好等于某段结束、且没有段从该时刻开始：归入该段（收盘那一笔）。
-        if !w.segments.iter().any(|s| s.0 == ts) {
-            if let Some(s) = w.segments.iter().find(|s| s.1 == ts) {
-                return s.2;
-            }
+        if !w.segments.iter().any(|s| s.0 == ts)
+            && let Some(s) = w.segments.iter().find(|s| s.1 == ts)
+        {
+            return s.2;
         }
         TradingSession::Closed
     }

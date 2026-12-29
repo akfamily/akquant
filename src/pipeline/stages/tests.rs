@@ -1636,7 +1636,9 @@ fn recorded_equity(engine: &Engine) -> Vec<(i64, f64)> {
 }
 
 /// 结果中的 (权益曲线, 快照 [(时刻, 收盘价, 权益)])。
-fn equity_and_snapshots(engine: &Engine) -> (Vec<(i64, f64)>, Vec<(i64, f64, f64)>) {
+type EquityAndSnapshots = (Vec<(i64, f64)>, Vec<(i64, f64, f64)>);
+
+fn equity_and_snapshots(engine: &Engine) -> EquityAndSnapshots {
     let result = live_results(engine);
     let snaps = result
         .snapshots

@@ -3,6 +3,9 @@ use chrono::TimeZone;
 use rust_decimal::Decimal;
 use std::collections::HashMap;
 
+/// 窗口订阅参数：(周期, 时段过滤)。
+type SubSpec<'a> = (&'a str, Option<Vec<(String, String)>>);
+
 fn ns(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> i64 {
     chrono_tz::Asia::Shanghai
         .with_ymd_and_hms(y, mo, d, h, mi, 0)
@@ -28,7 +31,7 @@ fn bar(ts: i64, close: i64, symbol: &str) -> Bar {
     }
 }
 
-fn agg(subs: &[(&str, Option<Vec<(String, String)>>)], base: Option<u32>) -> WindowAggregator {
+fn agg(subs: &[SubSpec<'_>], base: Option<u32>) -> WindowAggregator {
     let mut a = WindowAggregator::with_clock(Some("Asia/Shanghai"), 28800);
     let parsed = subs
         .iter()
@@ -618,7 +621,7 @@ fn configure_collapses_identical_duplicates() {
 }
 
 fn resolved_agg(
-    subs: &[(&str, Option<Vec<(String, String)>>)],
+    subs: &[SubSpec<'_>],
     sessions: Vec<(&str, &str)>,
     symbol: &str,
     asset_type: AssetType,

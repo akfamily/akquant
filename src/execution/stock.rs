@@ -92,7 +92,7 @@ mod tests {
 
     #[test]
     fn test_stock_rejects_price_not_aligned_with_tick() {
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut order = create_order(OrderSide::Buy, OrderType::Limit, Some(dec!(2.8314)), None);
         let instr = create_instrument(); // tick_size = 0.01
         let event = Event::Tick(create_tick(dec!(2.83), 100));
@@ -105,7 +105,7 @@ mod tests {
 
     #[test]
     fn test_stock_accepts_aligned_price() {
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut order = create_order(OrderSide::Buy, OrderType::Limit, Some(dec!(2.83)), None);
         let instr = create_instrument();
         let event = Event::Tick(create_tick(dec!(2.83), 100));
@@ -116,7 +116,7 @@ mod tests {
 
     #[test]
     fn test_stock_skips_tick_check_when_disabled() {
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut order = create_order(OrderSide::Buy, OrderType::Limit, Some(dec!(2.8314)), None);
         let mut instr = create_instrument();
         instr.core.validation.tick_size = false;
@@ -128,7 +128,7 @@ mod tests {
 
     #[test]
     fn test_stock_tick_validation_follows_instrument_flags() {
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let event = Event::Tick(create_tick(dec!(2.83), 100));
 
         let mut relaxed = create_instrument();
@@ -147,7 +147,7 @@ mod tests {
 
     #[test]
     fn test_stock_lot_validation_skipped_when_flag_off() {
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut instr = create_instrument();
         instr.core.validation.lot_size = false;
         let mut order = create_order(OrderSide::Buy, OrderType::Limit, Some(dec!(2.83)), None);
@@ -160,7 +160,7 @@ mod tests {
 
     #[test]
     fn test_open_sell_rejects_quantity_below_lot_size() {
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let instr = create_instrument();
         let mut order = create_order(OrderSide::Sell, OrderType::Limit, Some(dec!(2.83)), None);
         order.position_effect = PositionEffect::Open;
@@ -174,7 +174,7 @@ mod tests {
 
     #[test]
     fn test_open_sell_accepts_aligned_quantity() {
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let instr = create_instrument();
         let mut order = create_order(OrderSide::Sell, OrderType::Limit, Some(dec!(2.83)), None);
         order.position_effect = PositionEffect::Open;
@@ -187,7 +187,7 @@ mod tests {
 
     #[test]
     fn test_reducing_sell_skips_quantity_rule() {
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let instr = create_instrument();
         for effect in [PositionEffect::Auto, PositionEffect::Close] {
             let mut order =
@@ -203,7 +203,7 @@ mod tests {
 
     #[test]
     fn test_open_sell_rejects_below_explicit_min_quantity() {
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut instr = create_instrument();
         instr.core.min_quantity = Some(dec!(200));
         instr.core.quantity_step = Some(dec!(1));
@@ -219,7 +219,7 @@ mod tests {
 
     #[test]
     fn test_buy_stop_in_bar() {
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut order = create_order(OrderSide::Buy, OrderType::StopMarket, None, Some(dec!(105)));
         let instr = create_instrument();
 
@@ -264,7 +264,7 @@ mod tests {
 
     #[test]
     fn test_buy_limit_check_low() {
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut order = create_order(OrderSide::Buy, OrderType::Limit, Some(dec!(90)), None);
         let instr = create_instrument();
 
@@ -304,7 +304,7 @@ mod tests {
 
     #[test]
     fn test_sell_limit_uses_open_price_improvement_under_open_policy() {
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut order = create_order(OrderSide::Sell, OrderType::Limit, Some(dec!(108)), None);
         let instr = create_instrument();
 
@@ -348,7 +348,7 @@ mod tests {
 
     #[test]
     fn test_sell_limit_does_not_use_open_price_improvement_under_close_policy() {
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut order = create_order(OrderSide::Sell, OrderType::Limit, Some(dec!(108)), None);
         let instr = create_instrument();
 
@@ -396,7 +396,7 @@ mod tests {
 
     #[test]
     fn test_sell_stop_trail_updates_and_triggers_on_bar() {
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut order = create_order(OrderSide::Sell, OrderType::StopTrail, None, Some(dec!(95)));
         order.trail_offset = Some(dec!(5));
         let instr = create_instrument();
@@ -472,7 +472,7 @@ mod tests {
 
     #[test]
     fn test_buy_stop_trail_limit_updates_and_triggers_on_tick() {
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut order = create_order(
             OrderSide::Buy,
             OrderType::StopTrailLimit,
@@ -566,7 +566,7 @@ mod tests {
     #[test]
     fn test_volume_limit_caps_fill_to_whole_lots() {
         // 0.2499 * 10000 = 2499 股, 按 lot_size=100 向下取整为 2400 (#409)
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut order = create_order(OrderSide::Buy, OrderType::Limit, Some(dec!(10.5)), None);
         order.quantity = dec!(3000);
         let instr = create_instrument();
@@ -582,7 +582,7 @@ mod tests {
     #[test]
     fn test_volume_limit_below_one_lot_fills_nothing() {
         // 0.25 * 300 = 75 股, 不足一手: 本根不成交, 订单继续挂着
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut order = create_order(OrderSide::Buy, OrderType::Limit, Some(dec!(10.5)), None);
         order.quantity = dec!(1000);
         let instr = create_instrument();
@@ -600,7 +600,7 @@ mod tests {
     fn test_volume_limit_odd_lot_remainder_fills_in_one_piece() {
         // 剩余 50 股(零股) <= 截断上限 0.25 * 300 = 75, 整笔一次成交; 不能因为
         // 75 向下取整到 0 手而卡住(#409)
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut order = create_order(OrderSide::Sell, OrderType::Limit, Some(dec!(9.5)), None);
         order.quantity = dec!(50);
         let instr = create_instrument();
@@ -619,7 +619,7 @@ mod tests {
         time_in_force: TimeInForce,
         volume_used: Decimal,
     ) -> (Order, Option<Event>) {
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut order = create_order(OrderSide::Buy, OrderType::Limit, Some(dec!(10.5)), None);
         order.quantity = quantity;
         order.time_in_force = time_in_force;
@@ -680,7 +680,7 @@ mod tests {
     #[test]
     fn test_volume_limit_below_one_lot_cancels_ioc() {
         // 截断上限取整为 0 手时, IOC 当根撤销, 不能继续挂着
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut order = create_order(OrderSide::Buy, OrderType::Limit, Some(dec!(10.5)), None);
         order.quantity = dec!(1000);
         order.time_in_force = TimeInForce::IOC;
@@ -754,7 +754,7 @@ mod tests {
     #[test]
     fn test_strict_mode_blocks_buy_at_limit_up() {
         // 收盘价贴涨停: 买单不成交, 订单保留(不拒单)
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut order = market_order(OrderSide::Buy);
         let instr = create_instrument();
         let event = price_bar(dec!(109), dec!(110), dec!(108), dec!(110));
@@ -767,7 +767,7 @@ mod tests {
 
     #[test]
     fn test_strict_mode_blocks_sell_at_limit_down() {
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut order = market_order(OrderSide::Sell);
         let instr = create_instrument();
         let event = price_bar(dec!(91), dec!(92), dec!(90), dec!(90));
@@ -780,7 +780,7 @@ mod tests {
     #[test]
     fn test_strict_mode_allows_fill_away_from_limit() {
         // 盘中最高价摸过涨停但收盘价低于板: 按收盘价成交, 不拦
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut order = market_order(OrderSide::Buy);
         let instr = create_instrument();
         let event = price_bar(dec!(108), dec!(110), dec!(107), dec!(109));
@@ -796,7 +796,7 @@ mod tests {
     #[test]
     fn test_strict_mode_ignores_missing_limit_side() {
         // 数据没有涨停价(缺列): 该方向不拦
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut order = market_order(OrderSide::Buy);
         let instr = create_instrument();
         let event = price_bar(dec!(109), dec!(110), dec!(108), dec!(110));
@@ -813,7 +813,7 @@ mod tests {
     #[test]
     fn test_one_word_mode_blocks_buy_on_one_word_limit_up_bar() {
         // 一字板: 开盘/最高/最低/收盘全在涨停
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut order = market_order(OrderSide::Buy);
         let instr = create_instrument();
         let event = price_bar(dec!(110), dec!(110), dec!(110), dec!(110));
@@ -826,7 +826,7 @@ mod tests {
     #[test]
     fn test_one_word_mode_allows_buy_when_bar_leaves_board() {
         // 盘中打开过板(最低价 108): 一字板口径放行, 与 strict 相反
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut order = market_order(OrderSide::Buy);
         let instr = create_instrument();
         let event = price_bar(dec!(110), dec!(110), dec!(108), dec!(110));
@@ -837,7 +837,7 @@ mod tests {
 
     #[test]
     fn test_one_word_mode_blocks_sell_on_one_word_limit_down_bar() {
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut order = market_order(OrderSide::Sell);
         let instr = create_instrument();
         let event = price_bar(dec!(90), dec!(90), dec!(90), dec!(90));
@@ -850,7 +850,7 @@ mod tests {
     #[test]
     fn test_slippage_is_clamped_to_limit_up() {
         // 1% 百分比滑点把 109.5 推到 110.595: 钳制回涨停 110 成交
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut order = market_order(OrderSide::Buy);
         let instr = create_instrument();
         let event = price_bar(dec!(109.5), dec!(110), dec!(108), dec!(109.5));
@@ -867,7 +867,7 @@ mod tests {
     #[test]
     fn test_sell_slippage_is_floored_at_one_tick() {
         // 固定价差 1 元作用在 0.5 元的卖单上: 不出现 0 或负价, 下限为 1 个最小变动价位
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut order = market_order(OrderSide::Sell);
         let instr = create_instrument();
         let event = price_bar(dec!(0.5), dec!(0.5), dec!(0.5), dec!(0.5));
@@ -884,7 +884,7 @@ mod tests {
     #[test]
     fn test_sell_floor_never_raises_price_above_base() {
         // 成交基准价本身低于 1 跳(0.005 < 0.01)时, 下限取基准价, 不把卖价抬高
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut order = market_order(OrderSide::Sell);
         let instr = create_instrument();
         let event = price_bar(dec!(0.005), dec!(0.005), dec!(0.005), dec!(0.005));
@@ -901,7 +901,7 @@ mod tests {
     #[test]
     fn test_strict_mode_blocks_when_slippage_crosses_limit_up() {
         // 滑点把成交价推到板上, strict 口径按触板拦下
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut order = market_order(OrderSide::Buy);
         let instr = create_instrument();
         let event = price_bar(dec!(109.5), dec!(110), dec!(108), dec!(109.5));
@@ -915,7 +915,7 @@ mod tests {
     #[test]
     fn test_price_limit_does_not_apply_to_tick_events() {
         // 涨跌停信息只随 bar 提供, tick 撮合不拦
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut order = market_order(OrderSide::Buy);
         let instr = create_instrument();
         let event = Event::Tick(create_tick(dec!(110), 100));
@@ -928,7 +928,7 @@ mod tests {
     #[test]
     fn test_blocked_by_price_limit_cancels_ioc() {
         // 被板拦住时 IOC 当根撤销, 不留下挂单
-        let matcher = StockMatcher::default();
+        let matcher = StockMatcher;
         let mut order = market_order(OrderSide::Buy);
         order.time_in_force = TimeInForce::IOC;
         let instr = create_instrument();

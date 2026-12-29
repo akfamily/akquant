@@ -1752,7 +1752,7 @@ fn test_symbol_index_isolates_pending_orders() {
     assert!(sim.orders.contains_key(&aapl_id));
     assert!(!sim.orders.contains_key(&msft_id));
     assert_eq!(sim.order_queue, vec![aapl_id.clone()]);
-    assert!(sim.symbol_orders.get("MSFT").is_none());
+    assert!(!sim.symbol_orders.contains_key("MSFT"));
     assert_eq!(sim.symbol_orders.get("AAPL"), Some(&vec![aapl_id.clone()]));
 
     // 随后 AAPL 的行情成交 AAPL, 索引与队列一起清空

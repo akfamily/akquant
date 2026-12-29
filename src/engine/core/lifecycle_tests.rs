@@ -10,7 +10,7 @@ fn d(m: u32, day: u32) -> NaiveDate {
 /// 上海本地时间 → UTC 纳秒。
 fn sh(m: u32, day: u32, h: u32, mi: u32) -> i64 {
     crate::calendar::clock::LocalClock::new(Some("Asia/Shanghai"), 8 * 3600)
-        .from_local(d(m, day).and_hms_opt(h, mi, 0).unwrap())
+        .local_to_nanos(d(m, day).and_hms_opt(h, mi, 0).unwrap())
 }
 
 fn lifecycle_timers(engine: &Engine) -> Vec<(i64, String)> {

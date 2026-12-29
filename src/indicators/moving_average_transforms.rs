@@ -46,6 +46,12 @@ macro_rules! define_unary_indicator {
                 self.current_value
             }
         }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self::new()
+            }
+        }
     };
 }
 
@@ -93,6 +99,12 @@ macro_rules! define_binary_indicator {
             #[getter]
             pub fn value(&self) -> Option<f64> {
                 self.current_value
+            }
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self::new()
             }
         }
     };
@@ -216,7 +228,7 @@ impl CLIP {
         let mut out = Vec::with_capacity(values.len());
         for (value, (min_value, max_value)) in values
             .into_iter()
-            .zip(min_values.into_iter().zip(max_values.into_iter()))
+            .zip(min_values.into_iter().zip(max_values))
         {
             out.push(self.update(value, min_value, max_value).unwrap_or(f64::NAN));
         }
@@ -226,6 +238,12 @@ impl CLIP {
     #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
+    }
+}
+
+impl Default for CLIP {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

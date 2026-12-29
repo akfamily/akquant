@@ -87,13 +87,13 @@ impl Processor for DataProcessor {
                 _ => 0,
             });
             match (front_ts, next_timer_time) {
-                (Some(et), Some(tt)) if tt <= et => FeedAction::Timer(tt),
+                (Some(et), Some(tt)) if tt <= et => FeedAction::Timer,
                 (Some(_), _) => {
                     let (event, session) = self.pending_sim.pop_front().expect("队首存在");
                     sim_session = session;
                     FeedAction::Event(Box::new(event))
                 }
-                (None, Some(tt)) => FeedAction::Timer(tt),
+                (None, Some(_)) => FeedAction::Timer,
                 (None, None) => FeedAction::End,
             }
         } else {
@@ -107,7 +107,7 @@ impl Processor for DataProcessor {
                 self.finalize_current_timestamp(engine, py);
                 Ok(ProcessorResult::Break)
             }
-            FeedAction::Timer(_) => self.handle_timer(engine, py, strategy),
+            FeedAction::Timer => self.handle_timer(engine, py, strategy),
             FeedAction::Event(event) => {
                 self.handle_event(engine, py, strategy, *event, sim_session)
             }

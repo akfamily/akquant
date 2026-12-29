@@ -356,19 +356,9 @@ impl DataFeed {
         bars
     }
 
-    pub fn len_hint(&self) -> Option<usize> {
-        let provider = self.provider.lock().unwrap();
-        provider.len_hint()
-    }
-
     pub fn progress_len_hint(&self, whitelist: Option<&HashSet<String>>) -> Option<usize> {
         let provider = self.provider.lock().unwrap();
         provider.progress_len_hint(whitelist)
-    }
-
-    pub fn wait_peek(&self, timeout: Duration) -> Option<i64> {
-        let mut provider = self.provider.lock().unwrap();
-        provider.wait_peek(timeout)
     }
 
     fn wait_peek_with_wakeup(
@@ -383,50 +373,6 @@ impl DataFeed {
     pub fn is_live(&self) -> bool {
         let provider = self.provider.lock().unwrap();
         provider.is_live()
-    }
-
-    /// 等待下一个事件或直到下一个定时器触发 (用于实时模式)
-    ///
-    /// :param next_timer_timestamp: 下一个定时器的时间戳 (纳秒)
-    /// :param py: Python 解释器 (用于释放 GIL)
-    /// :return: 下一个事件的时间戳 (如果有)
-    pub fn wait_next_event_or_timer(
-        &self,
-        next_timer_timestamp: Option<i64>,
-        py: Python<'_>,
-    ) -> Option<i64> {
-        // If backtest mode (not live), return immediately
-        if !self.is_live() {
-            return self.peek_timestamp();
-        }
-
-        // Calculate timeout
-        let timeout = if let Some(timer_ts) = next_timer_timestamp {
-            let now = Utc::now().timestamp_nanos_opt().unwrap_or_else(|| {
-                warn_clock_fallback(next_timer_timestamp);
-                0
-            });
-            if timer_ts > now {
-                let diff_ms = (timer_ts - now) / 1_000_000;
-                if diff_ms > 0 {
-                    Duration::from_millis(std::cmp::min(diff_ms as u64, 1000))
-                } else {
-                    Duration::ZERO
-                }
-            } else {
-                Duration::ZERO
-            }
-        } else {
-            Duration::from_secs(1)
-        };
-
-        if timeout > Duration::ZERO {
-            let feed_clone = self.clone();
-            // Release GIL and wait
-            py.detach(move || feed_clone.wait_peek(timeout))
-        } else {
-            self.peek_timestamp()
-        }
     }
 
     /// 获取下一个动作 (事件或定时器)
@@ -447,13 +393,13 @@ impl DataFeed {
             match (peek_ts, next_timer_ts) {
                 (Some(et), Some(tt)) => {
                     if tt <= et {
-                        FeedAction::Timer(tt)
+                        FeedAction::Timer
                     } else {
                         FeedAction::Event(Box::new(self.next().unwrap()))
                     }
                 }
                 (Some(_), None) => FeedAction::Event(Box::new(self.next().unwrap())),
-                (None, Some(tt)) => FeedAction::Timer(tt),
+                (None, Some(_)) => FeedAction::Timer,
                 (None, None) => FeedAction::End,
             }
         } else {
@@ -499,7 +445,7 @@ impl DataFeed {
                             // Timer is earlier than event (and we are here so timer might be due or close?)
                             // In Live, check if timer is actually DUE (<= now).
                             if tt <= now {
-                                FeedAction::Timer(tt)
+                                FeedAction::Timer
                             } else {
                                 // Timer not due, but event is here.
                                 FeedAction::Event(Box::new(self.next().unwrap()))
@@ -517,7 +463,7 @@ impl DataFeed {
                     if let Some(tt) = next_timer_ts
                         && tt <= now
                     {
-                        return FeedAction::Timer(tt);
+                        return FeedAction::Timer;
                     }
                     FeedAction::Wait
                 }

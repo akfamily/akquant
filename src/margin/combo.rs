@@ -371,7 +371,7 @@ mod tests {
             prices.insert((*symbol).to_string(), *price);
             instruments.insert(
                 (*symbol).to_string(),
-                option((*symbol), *option_type, *strike, 20231215),
+                option(symbol, *option_type, *strike, 20231215),
             );
         }
         (positions, prices, instruments)
@@ -471,7 +471,7 @@ mod tests {
 
     #[test]
     fn legs_differing_in_expiry_or_underlying_are_not_combined() {
-        let (mut positions, mut prices, mut instruments) = book(&[
+        let (positions, prices, mut instruments) = book(&[
             ("C", OptionType::Call, dec!(100), dec!(3), dec!(-1)),
             ("P", OptionType::Put, dec!(100), dec!(2), dec!(-1)),
         ]);
@@ -483,7 +483,7 @@ mod tests {
             dec!(2900)
         );
         // 同一到期但标的不同也不组合
-        let (mut positions2, mut prices2, mut instruments2) = book(&[
+        let (positions2, mut prices2, mut instruments2) = book(&[
             ("C", OptionType::Call, dec!(100), dec!(3), dec!(-1)),
             ("P", OptionType::Put, dec!(100), dec!(2), dec!(-1)),
         ]);

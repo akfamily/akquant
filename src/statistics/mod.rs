@@ -165,6 +165,7 @@ impl StatisticsManager {
     /// 末个行情事件时刻补一条会让结算后的状态出现在收盘之前，且排在收盘快照之后、
     /// 时间倒流。权益类曲线仍在末个行情事件时刻覆盖为期末状态，使期末权益包含收盘
     /// 结算（利息、到期、强平）的影响。
+    #[allow(clippy::too_many_arguments)]
     pub fn generate_backtest_result(
         &self,
         portfolio: &Portfolio,
