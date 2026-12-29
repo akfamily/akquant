@@ -30,8 +30,7 @@ fn lifecycle_timers(engine: &Engine) -> Vec<(i64, String)> {
 }
 
 fn always_open(engine: &mut Engine) {
-    engine.session_config.sessions =
-        Some(vec![("default".to_string(), "ALWAYS_OPEN".to_string())]);
+    engine.session_config.sessions = Some(vec![("default".to_string(), "ALWAYS_OPEN".to_string())]);
     engine.invalidate_session_resolver();
 }
 
@@ -407,8 +406,7 @@ fn day_close_keys(engine: &Engine) -> Vec<String> {
 fn chained_engine(m: u32, day: u32) -> Engine {
     let mut engine = Engine::new();
     engine.timezone_name = Some("Asia/Singapore".to_string());
-    engine.session_config.sessions =
-        Some(vec![("default".to_string(), "CN_STOCK".to_string())]);
+    engine.session_config.sessions = Some(vec![("default".to_string(), "CN_STOCK".to_string())]);
     engine.state.feed = crate::data::DataFeed::create_live();
     engine.live_day_close_delay_ns = 0;
     let anchor = sh(m, day, 10, 0) - 1;
@@ -492,11 +490,9 @@ fn builtin_calendar_expiry_warning_fires_inside_window_only() {
         "{soon}"
     );
     // 已过期
-    let expired = super::builtin_calendar_expiry_warning(
-        NaiveDate::from_ymd_opt(2027, 1, 4).unwrap(),
-        last,
-    )
-    .unwrap();
+    let expired =
+        super::builtin_calendar_expiry_warning(NaiveDate::from_ymd_opt(2027, 1, 4).unwrap(), last)
+            .unwrap();
     assert!(expired.contains("已过期"), "{expired}");
 }
 
