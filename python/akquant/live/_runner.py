@@ -826,6 +826,53 @@ class LiveRunner(
             "Configuring live engine",
             extra=self._runner_log_extra(phase="live"),
         )
+        market_rules = getattr(self, "_market_rules", None) or MarketRulesConfig()
+        self._configure_live_engine(cash, market_rules)
+        symbols = [inst.symbol for inst in self.instruments]
+        bundle = self._create_gateway_bundle(symbols)
+        # replay: 生命周期锚定首个回放事件、按最后事件判定收尾(同回测), 须在
+        # engine.run() 之前下发; 真实行情源不设, 生命周期仍按墙钟。
+        # 收盘宽限钳制须在网关线程启动、开始推行情之前下发。
+        replay_awaits_close = self._configure_gateway_session_semantics(bundle)
+        self._start_live_gateways(bundle)
+        strategy_instance, slot_strategy_instances, effective_strategy_id = (
+            self._build_and_prepare_strategies(bundle, symbols)
+        )
+        self._bind_broker_live_channel(
+            bundle,
+            strategy_instance,
+            slot_strategy_instances,
+            effective_strategy_id,
+        )
+        self._start_slot_strategies_and_await_replay(
+            bundle, strategy_instance, slot_strategy_instances
+        )
+        self._apply_session_limits(
+            strategy_instance,
+            slot_strategy_instances,
+            duration,
+            bundle,
+            replay_awaits_close,
+        )
+        self._start_signal_ingress(
+            strategy_instance, slot_strategy_instances, effective_strategy_id
+        )
+        # 开盘前自动刷新历史(缺省关闭): 开启时盘前事件无条件派发 —— 刷新不该取决于
+        # 策略有没有重写生命周期钩子。未开启时与此前完全相同。
+        history_refresher = self._build_history_refresher(bundle, symbols)
+        configure_engine_lifecycle_dispatch(
+            self.engine,
+            [strategy_instance, *slot_strategy_instances.values()],
+            force_pre_open=history_refresher is not None,
+        )
+        self._run_live_session(
+            strategy_instance, slot_strategy_instances, history_refresher, show_progress
+        )
+
+    def _configure_live_engine(
+        self, cash: float, market_rules: MarketRulesConfig
+    ) -> None:
+        """下发引擎时区、行情源、资金、合约规则、执行模式与市场配置、交易日历与日终结算宽限."""
         # 引擎时区最先下发: 交易日划分、日终结算时刻、默认时段表(规则 B: 非中国
         # 时区全天连续)都按它算; 非法时区名在此报 ValueError, 尚未连任何网关。
         self.engine.set_timezone_name(self._session_timezone())
@@ -881,7 +928,8 @@ class LiveRunner(
         # 实盘日终结算宽限(收盘 + day_close_delay 秒), 运行参数不入存档, 每次下发
         self.engine._set_live_day_close_delay_ns(self.day_close_delay_ns)
 
-        symbols = [inst.symbol for inst in self.instruments]
+    def _create_gateway_bundle(self, symbols: List[str]) -> Any:
+        """按券商配置创建行情/交易网关包, 记下能力与行情网关引用."""
         gateway_kwargs = self._build_gateway_kwargs()
         bundle = create_gateway_bundle(
             broker=self.broker,
@@ -897,13 +945,20 @@ class LiveRunner(
         # 建好, 但策略的 on_start(里面才调 subscribe)要等到 engine.run() 才触发,
         # 所以只能存下网关引用, 到 subscribe 发生的当刻再运行期下发。
         self._market_gateway = bundle.market_gateway
+        return bundle
+
+    def _configure_gateway_session_semantics(self, bundle: Any) -> bool:
+        """下发 replay 交易日生命周期与收盘宽限钳制; 返回数据结束时是否等末日结算."""
         # replay: 生命周期锚定首个回放事件、按最后事件判定收尾(同回测), 须在
         # engine.run() 之前下发; 真实行情源不设, 生命周期仍按墙钟。
         replay_awaits_close = self._configure_replay_lifecycle(bundle)
         # 收盘宽限钳制(行情网关的可选钩子): 收盘后宽限期内的 tick 计入当日收盘
         # bar。须在网关线程启动、开始推行情之前下发。
         self._configure_session_clamp(bundle)
+        return replay_awaits_close
 
+    def _start_live_gateways(self, bundle: Any) -> None:
+        """启动行情网关线程; broker_live 下连接并启动交易网关(不等就绪)."""
         if bundle.market_gateway is not None:
             logger.info(
                 "Starting %s market gateway",
@@ -928,11 +983,10 @@ class LiveRunner(
             )
             self._connect_and_start_trader(bundle.trader_gateway)
 
-        # 这里不等网关连上: 交易网关就绪由下方 _await_broker_ready 轮询
-        # heartbeat() 裁定; 行情网关的 subscribe() 在连上前只记订阅集, 登录/
-        # 就绪后自行下发(CTP OnRspUserLogin、klinedata on_ready)。原先固定
-        # sleep(2.0) 只让每次 run_live 白等 2 秒。
-
+    def _build_and_prepare_strategies(
+        self, bundle: Any, symbols: List[str]
+    ) -> Tuple[Strategy, Dict[str, Strategy], str]:
+        """建策略实例并完成时区/运行信息/状态存储/运行时配置/槽位/数据注入与历史预热."""
         # Create Strategy Instances
         strategy_instance, slot_strategy_instances, effective_strategy_id = (
             self._build_strategy_topology()
@@ -997,6 +1051,16 @@ class LiveRunner(
             self._apply_preload_history(
                 preload_targets, preload=auto_bars, auto=True, window_seed=window_seed
             )
+        return strategy_instance, slot_strategy_instances, effective_strategy_id
+
+    def _bind_broker_live_channel(
+        self,
+        bundle: Any,
+        strategy_instance: Strategy,
+        slot_strategy_instances: Dict[str, Strategy],
+        effective_strategy_id: str,
+    ) -> None:
+        """broker_live 下绑定券商回调、下单器与等待柜台就绪(paper 不走此路)."""
         # Broker callbacks + submit/state/cancel overrides are broker_live-only.
         # A non-broker_live run (e.g. paper) uses simulated execution, so must not
         # route submit/reads/cancel to a real trader gateway even if one was built.
@@ -1020,6 +1084,13 @@ class LiveRunner(
                 self._install_broker_order_submitter(bundle.trader_gateway, target)
             self._await_broker_ready(bundle.trader_gateway, strategy_targets)
 
+    def _start_slot_strategies_and_await_replay(
+        self,
+        bundle: Any,
+        strategy_instance: Strategy,
+        slot_strategy_instances: Dict[str, Strategy],
+    ) -> None:
+        """挂开盘前账户视图并派发槽位策略 on_start; replay 下等推送线程灌完行情."""
         # slot 子策略的 on_start: Rust 只对主策略调 _on_start_internal, 回测
         # 在 Python 侧显式补(backtest/engine.py:3172-3176), 实盘此前没有 ——
         # slot 的 on_start/subscribe/指标注册全部不触发。放在 duration 处理
@@ -1034,6 +1105,15 @@ class LiveRunner(
         # 放在 duration 计时之前: 等待时间不计入 duration。
         self._await_replay_pushed(bundle)
 
+    def _apply_session_limits(
+        self,
+        strategy_instance: Strategy,
+        slot_strategy_instances: Dict[str, Strategy],
+        duration: Optional[str],
+        bundle: Any,
+        replay_awaits_close: bool,
+    ) -> None:
+        """按 duration 与 broker 声明的有界事件总数设置会话停止条件."""
         # Apply duration limit if specified
         if duration:
             logger.info(
@@ -1067,6 +1147,13 @@ class LiveRunner(
                 await_day_close=replay_awaits_close,
             )
 
+    def _start_signal_ingress(
+        self,
+        strategy_instance: Strategy,
+        slot_strategy_instances: Dict[str, Strategy],
+        effective_strategy_id: str,
+    ) -> None:
+        """交付 SignalPort 并启动外部信号源(两者都必须在 engine.run() 之前)."""
         # 外部信号端口: 必须在 engine.run() 之前取。run() 会独占可变借用引擎对象,
         # 之后再取会撞 "Already borrowed"
         # (见 512f74ed:docs/zh/meta/signal-ingestion-rfc.md 4.2.1)。
@@ -1080,15 +1167,14 @@ class LiveRunner(
                 [strategy_instance, *slot_strategy_instances.values()],
             )
 
-        # 开盘前自动刷新历史(缺省关闭): 开启时盘前事件无条件派发 —— 刷新不该取决于
-        # 策略有没有重写生命周期钩子。未开启时与此前完全相同。
-        history_refresher = self._build_history_refresher(bundle, symbols)
-        configure_engine_lifecycle_dispatch(
-            self.engine,
-            [strategy_instance, *slot_strategy_instances.values()],
-            force_pre_open=history_refresher is not None,
-        )
-
+    def _run_live_session(
+        self,
+        strategy_instance: Strategy,
+        slot_strategy_instances: Dict[str, Strategy],
+        history_refresher: Any,
+        show_progress: bool,
+    ) -> None:
+        """挂会话句柄与停止标志后运行引擎主循环, 按停止原因收尾并打摘要."""
         logger.info(
             "Running live strategy loop",
             extra=self._runner_log_extra(phase="live"),

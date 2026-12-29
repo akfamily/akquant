@@ -169,14 +169,22 @@ def test_dispatch_happens_before_slot_on_start() -> None:
     """
     import inspect
 
-    body = "\n".join(
-        line
-        for line in inspect.getsource(LiveRunner.run).splitlines()
-        if not line.lstrip().startswith("#")
+    def _calls(fn: object) -> str:
+        return "\n".join(
+            line
+            for line in inspect.getsource(fn).splitlines()  # type: ignore[arg-type]
+            if not line.lstrip().startswith("#")
+        )
+
+    run_body = _calls(LiveRunner.run)
+    # run() 已拆为阶段方法: 准备策略(含下发)在前, 派发槽位启动在后.
+    assert run_body.index("self._build_and_prepare_strategies(") < run_body.index(
+        "self._start_slot_strategies_and_await_replay("
     )
-    assert body.index("self._apply_runtime_config(") < body.index(
-        "self._dispatch_slot_strategy_start("
-    )
+    prep_body = _calls(LiveRunner._build_and_prepare_strategies)
+    assert "self._apply_runtime_config(" in prep_body
+    start_body = _calls(LiveRunner._start_slot_strategies_and_await_replay)
+    assert "self._dispatch_slot_strategy_start(" in start_body
 
 
 def _instrument(symbol: str) -> Instrument:
