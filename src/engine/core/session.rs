@@ -555,13 +555,13 @@ impl Engine {
         let day = match resolver.session_trading_day(now) {
             Ok(day) => day,
             Err(e) if anchored => {
-                log::warn!(
+                log::warn!(target: "akquant.engine.core",
                     "回放首个事件不在交易日历内（{e}），本次回放不会触发 on_pre_open / on_before_trading；请检查 trading_calendar= 是否覆盖回放数据的日期"
                 );
                 return Ok(());
             }
             Err(e) => {
-                log::warn!(
+                log::warn!(target: "akquant.engine.core",
                     "实盘当前时刻不在交易日历内（{e}），本次会话不会触发 on_pre_open / on_before_trading；请检查 trading_calendar= 是否覆盖当前日期"
                 );
                 return Ok(());
@@ -625,7 +625,7 @@ impl Engine {
             Err(e) => {
                 if !self.lifecycle_chain_warned {
                     self.lifecycle_chain_warned = true;
-                    log::warn!(
+                    log::warn!(target: "akquant.engine.core",
                         "实盘交易日历在 {day} 之后没有交易日（{e}），之后不会再触发 on_pre_open / on_before_trading；请检查 trading_calendar= 是否覆盖会话期间"
                     );
                 }

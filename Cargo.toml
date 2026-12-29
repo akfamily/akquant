@@ -13,7 +13,7 @@ name = "akquant"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-pyo3 = { version = "0.30.1", features = ["abi3-py310", "chrono"] }
+pyo3 = { version = "0.30.1", features = ["abi3-py310", "chrono", "multiple-pymethods"] }
 numpy = "0.30"
 pyo3-stub-gen = "0.23.0"
 # `rc`: tracker.rs / portfolio.rs 给 `Arc<..>` 字段 derive(Serialize)。

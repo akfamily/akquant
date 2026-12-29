@@ -1,3 +1,4 @@
+use super::history::*;
 use super::*;
 use crate::model::BarExtra;
 
@@ -507,9 +508,8 @@ fn replace_bar_history_requires_engine_bound_context() {
 #[test]
 fn projected_position_excluding_ignores_only_the_listed_orders() {
     use rust_decimal_macros::dec;
-    let sell = |id: &str, qty: Decimal| {
-        Order::test_new(id, "X", OrderSide::Sell, OrderType::Market, qty)
-    };
+    let sell =
+        |id: &str, qty: Decimal| Order::test_new(id, "X", OrderSide::Sell, OrderType::Market, qty);
     let ctx_holding = |orders: Vec<Order>| {
         let mut ctx = ctx_with(ContextSessions::default(), 0);
         ctx.positions = Arc::new(HashMap::from([("X".to_string(), dec!(100))]));

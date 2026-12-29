@@ -513,9 +513,7 @@ fn test_dynamic_position_sizing_for_short_option_margin() {
                 sellable_after_days: Some(1),
                 validation: ValidationFlags::default(),
             },
-            kind: InstrumentKind::Stock {
-                expiry_date: None,
-            },
+            kind: InstrumentKind::Stock { expiry_date: None },
         },
     );
 
@@ -646,9 +644,7 @@ fn test_short_option_rejected_when_margin_insufficient_without_resize() {
                 sellable_after_days: Some(1),
                 validation: ValidationFlags::default(),
             },
-            kind: InstrumentKind::Stock {
-                expiry_date: None,
-            },
+            kind: InstrumentKind::Stock { expiry_date: None },
         },
     );
 
@@ -788,9 +784,7 @@ fn test_short_option_fills_when_check_cash_disabled_despite_insufficient_margin(
                 sellable_after_days: Some(1),
                 validation: ValidationFlags::default(),
             },
-            kind: InstrumentKind::Stock {
-                expiry_date: None,
-            },
+            kind: InstrumentKind::Stock { expiry_date: None },
         },
     );
 
@@ -1467,9 +1461,8 @@ fn test_ignored_non_cancellable_cancel_warning_includes_order_context() {
     let rendered = SimulatedExecutionClient::ignored_non_cancellable_cancel_warning(&order);
 
     assert!(
-        rendered.contains(
-            "Ignored cancel request because order is not cancellable in status Filled"
-        )
+        rendered
+            .contains("Ignored cancel request because order is not cancellable in status Filled")
     );
     assert!(rendered.contains("\"phase\":\"execution\""));
     assert!(rendered.contains("\"symbol\":\"AAPL\""));
@@ -2011,7 +2004,10 @@ fn test_bracket_exit_without_position_is_cancelled_not_filled() {
     assert!(trade.is_none());
     assert_eq!(order.status, OrderStatus::Cancelled);
     assert_eq!(order.filled_quantity, Decimal::ZERO);
-    assert_eq!(order.reject_reason, crate::model::BRACKET_EXIT_POSITION_CLOSED);
+    assert_eq!(
+        order.reject_reason,
+        crate::model::BRACKET_EXIT_POSITION_CLOSED
+    );
     assert!(sim.orders.is_empty());
 }
 

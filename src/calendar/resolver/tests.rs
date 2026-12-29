@@ -265,13 +265,9 @@ fn builtin_calendar_is_default_for_china_timezone_only() {
 #[test]
 fn holiday_calendar_moves_night_to_next_session() {
     // 春节：2024-02-08 周四后休市，2024-02-19 周一复市
-    let cal = TradingCalendar::explicit([
-        d(2024, 2, 7),
-        d(2024, 2, 8),
-        d(2024, 2, 19),
-        d(2024, 2, 20),
-    ])
-    .unwrap();
+    let cal =
+        TradingCalendar::explicit([d(2024, 2, 7), d(2024, 2, 8), d(2024, 2, 19), d(2024, 2, 20)])
+            .unwrap();
     let r = resolver(vec![("rb", "CN_FUTURES_NIGHT_23")], Some(cal));
     let got = r
         .resolve_instant(

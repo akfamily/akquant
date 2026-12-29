@@ -2480,6 +2480,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "229ca13b8a15bb0d1487b81ab975bfcd97513416499a8312011b6036e42e0de4"
 dependencies = [
  "chrono",
+ "inventory",
  "libc",
  "once_cell",
  "portable-atomic",
