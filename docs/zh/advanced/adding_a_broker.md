@@ -121,7 +121,7 @@ broker 共享的管件：回调注册、id 反查表、以及默认的
   而是每次都触发 `on_error` + CRITICAL 日志。这正是本次改动要修的症状，插件
   作者不实现它就会在自己的 broker 上原样复现。
 
-  以 `akquant-middleware` 的实现为例（`src/akquant_middleware/adapter.py`）：
+  以 `qmfquant-middleware` 的实现为例（`src/qmfquant_middleware/adapter.py`）：
 
   ```python
   def classify_order_error(self, exc: BaseException) -> UnifiedErrorType:
@@ -194,7 +194,7 @@ return GatewayBundle(
 3. **不要复用 `create_default_mapper()` 里的单字符码值。** 那张表是 CTP 口径
    （`0`=全部成交、`5`=已撤单），与恒生《数据词典》1203「委托状态」的数字码
    （`0`=未报、`5`=部撤、`8`=已成）**完全冲突**。接非 CTP 柜台请自带映射表——
-   `akquant-middleware` 就是把整张表收在自己的 `mapper.py` 里的。
+   `qmfquant-middleware` 就是把整张表收在自己的 `mapper.py` 里的。
 
 ## 恢复节奏与柜台限流
 

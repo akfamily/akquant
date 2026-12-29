@@ -300,7 +300,7 @@ def make_handler(state: PageState) -> type[BaseHTTPRequestHandler]:
 
 
 #: The first ``PRELOAD_BARS`` bars play the role of history fetched before the
-#: session (e.g. ``akquant_klinedata.fetch_history_bars``); the rest arrive live.
+#: session (e.g. ``qmfquant_klinedata.fetch_history_bars``); the rest arrive live.
 PRELOAD_BARS = 40
 
 
