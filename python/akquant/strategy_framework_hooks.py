@@ -416,9 +416,6 @@ def configure_engine_lifecycle_dispatch(
     :param force_pre_open: 盘前事件无条件派发（实盘会话开启了开盘前自动刷新历史时：
         刷新挂在盘前事件上，不取决于策略有没有重写钩子）
     """
-    setter = getattr(engine, "set_lifecycle_hooks_dispatch", None)
-    if setter is None:
-        return
     strategy_list = list(strategies)
     flags = [
         any(_strategy_overrides_callback(s, name) for s in strategy_list)
@@ -426,7 +423,7 @@ def configure_engine_lifecycle_dispatch(
     ]
     if force_pre_open:
         flags[LIFECYCLE_HOOK_NAMES.index("on_pre_open")] = True
-    setter(*flags)
+    engine.set_lifecycle_hooks_dispatch(*flags)
 
 
 def dispatch_lifecycle_timer(strategy: Any, payload: str) -> bool:

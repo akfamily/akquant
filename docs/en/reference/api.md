@@ -752,7 +752,7 @@ class BrokerProfile:
     lot_size: Optional[int] = None
 ```
 
-Built-in templates: `cn_stock_standard`, `cn_stock_t1_low_fee`, `cn_stock_sim_high_slippage` (`BUILTIN_BROKER_PROFILES`). `broker_profile` no longer accepts dicts (raises `TypeError`); the old name `cn_stock_miniqmt` raises `ValueError` pointing to `cn_stock_standard`. `BrokerProfile.lot_size` currently only serves as the run-level `lot_size` fallback in backtests/resume for instruments without an explicit lot size (source `broker_profile`); live resolution uses `Instrument.lot_size`, and it is not dispatched to matching on its own. Live paper matching shares the backtest resolution: explicit `run_live(commission_rate=..., slippage=...)` arguments win, then the `broker_profile` template, and zero cost when neither is given.
+Built-in templates: `cn_stock_standard`, `cn_stock_t1_low_fee`, `cn_stock_sim_high_slippage` (`BUILTIN_BROKER_PROFILES`). `broker_profile` no longer accepts dicts (raises `TypeError`); the old name `cn_stock_miniqmt` raises `ValueError` pointing to `cn_stock_standard`. `BrokerProfile.lot_size` currently only serves as the run-level `lot_size` fallback in backtests/resume for instruments without an explicit lot size (source `broker_profile`); live resolution uses `Instrument.lot_size`, and it is not dispatched to matching on its own. Live paper matching shares the same execution-parameter resolution as backtest and resume (`resolve_execution_params`): explicit `run_live(commission_rate=..., slippage=...)` arguments win, then an explicit `broker_profile` template, then `strategy_config`, and zero cost when none is given.
 
 ### `akquant.CNStockRules`
 
@@ -1502,16 +1502,19 @@ run_live(
 run_live(
     ...,
     trading_mode="paper",
-    commission_rate=0.0001,
-    stamp_tax_rate=0.0005,
+    commission_policy={"type": "percent", "value": 0.0001},
+    stamp_tax_schedule=[("2008-09-19", 0.001), ("2023-08-28", 0.0005)],
     min_commission=5.0,
     slippage={"type": "percent", "value": 0.0005},
     volume_limit_pct=0.25,
+    strategy_config=StrategyConfig(commission_rate=0.0001),
 )
 ```
 
-*   **Only for `trading_mode="paper"`**: paper sessions are matched by AKQuant itself, with the same matcher as backtests, and these six parameters have the same names and meaning as in `run_backtest`, so a paper session can fill on the same terms as the backtest. Under `broker_live` the broker does the matching and reports fill price, quantity and fees, so passing any of them raises `ValueError`.
-*   `commission_rate` / `transfer_fee_rate` / `min_commission` apply to stocks and funds (ETFs); `stamp_tax_rate` is charged on stock sells only. Passing no fee parameters and no `broker_profile` means zero cost, matching `run_backtest`; passing `broker_profile` applies the template's fees, slippage, volume limit and stamp-tax schedule, with explicit arguments taking precedence over the template (an explicit `stamp_tax_rate` disables the schedule). Passing fee parameters to a session with only futures/options instruments raises `ValueError`, and a mixed session logs a warning once.
+*   **Only for `trading_mode="paper"`**: paper sessions are matched by AKQuant itself, with the same matcher as backtests, and these parameters have the same names and meaning as in `run_backtest`, so a paper session can fill on the same terms as the backtest. Under `broker_live` the broker does the matching and reports fill price, quantity and fees, so passing any of them (including `strategy_config`) raises `ValueError`.
+*   **Shared resolution**: paper and `run_backtest` / `run_from_checkpoint` use the same resolver, with precedence explicit arguments > explicit `broker_profile` > `strategy_config` > default zero cost (matching `run_backtest`). `strategy_config` only contributes its fee, stamp-tax, slippage and volume-limit fields (`commission_policy`, `commission_rate`, `stamp_tax_rate`, `stamp_tax_schedule`, `transfer_fee_rate`, `min_commission`, `slippage`, `volume_limit_pct`); its other fields do not affect the live session.
+*   `commission_policy` / `commission_rate` / `transfer_fee_rate` / `min_commission` apply to stocks and funds (ETFs); `commission_policy` supports `percent`, `fixed` and `per_unit` (as in `run_backtest`); `stamp_tax_rate` is charged on stock sells only. Passing no fee parameters and no `broker_profile` means zero cost; passing `broker_profile` applies the template's fees, slippage, volume limit and stamp-tax schedule, with explicit arguments taking precedence over the template (an explicit `stamp_tax_rate` disables the schedule). Passing fee parameters to a session with only futures/options instruments raises `ValueError`, and a mixed session logs a warning once.
+*   `stamp_tax_schedule`: stamp-tax schedule `[(effective_date, rate), ...]` looked up by each sell's trade date (same format as `run_backtest(stamp_tax_schedule=)`); passing it together with `stamp_tax_rate` raises `ValueError`.
 *   `slippage`: same format as `run_backtest(slippage=)`, `{"type": "percent" | "fixed" | "ticks" | "zero", "value": ...}`; bare numbers are rejected; `ticks` is converted with each instrument's own `tick_size`. Omitted means no slippage.
 *   `volume_limit_pct`: a bar fills at most this fraction of its volume, the capped quantity is rounded down to whole lots and the rest carries over to later bars; omitted or `0` means no limit. The data source's volume unit must match the order quantity unit (some AKShare endpoints report volume in lots).
 *   Values must be finite and non-negative; invalid values raise before any gateway connects.

@@ -21,19 +21,19 @@ from .order_receipt import OrderLeg, OrderReceipt
 
 logger = get_logger("gateway.live")
 
-# 只有这两类资产的默认 tick 才可信、且回测撮合侧真的会校验它：
-# `Instrument` 缺省 tick 目前只按 stock/fund 分流(见
-# `src/model/instrument.rs`)，Option 仍缺省 0.01(实际 SSE/SZSE ETF 期权
-# 是 0.0001)，而 `execution/option.rs` 根本不做 tick 校验；futures/crypto/
-# forex 同样没有可信缺省。对这些资产做本地 tick 校验只会误拒回测能成交的单，
-# 且没有软开关可关——干脆跳过，交给柜台自己校验。
+# 这几类资产回测/paper 撮合侧真的会做 tick 校验: `execution/stock.rs`
+# (STOCK/FUND) 与 `execution/futures.rs`(FUTURES) 都对非 tick 倍数的限价单
+# 拒单。`execution/option.rs` 根本不做 tick 校验, 且 `Instrument` 对 Option
+# 的缺省 tick 是 0.0001 而 SSE/SZSE ETF 期权实际还分档, crypto/forex 同样
+# 没有可信缺省——对这些资产做本地 tick 校验只会误拒回测能成交的单, 且没有
+# 软开关可关, 干脆跳过, 交给柜台自己校验。
 #
 # 注意: `InstrumentSnapshot.asset_type`(`strategy.get_instrument()` 的返回值)
 # 是纯 Python dataclass 字段, 类型是大写字符串字面量("STOCK"/"FUND"/
 # "OPTION"/"FUTURES", 见 strategy.py::InstrumentAssetTypeName), 并不是
 # `Instrument`(Rust pyclass) 构造参数用的 `akquant.AssetType` 枚举——两者是
 # 不同的类型, 拿枚举成员去比对字符串永远不相等, 会让这里的校验对谁都不生效。
-_TICK_VALIDATED_ASSET_TYPES = frozenset({"STOCK", "FUND"})
+_TICK_VALIDATED_ASSET_TYPES = frozenset({"STOCK", "FUND", "FUTURES"})
 
 # `is_multiple` 判定容差, 必须与 Rust `execution::validation::is_multiple`
 # (src/execution/validation.rs) 逐字一致——见下方 `_is_multiple` 的说明。

@@ -3,9 +3,12 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from akquant.gateway import ctp_native
-from akquant.gateway.brokers.ctp.native import QUERY_MAX_ATTEMPTS
-from akquant.gateway.ctp_native import CTPMarketGateway, CTPTraderGateway
+from akquant.gateway.brokers.ctp import native as ctp_native
+from akquant.gateway.brokers.ctp.native import (
+    QUERY_MAX_ATTEMPTS,
+    CTPMarketGateway,
+    CTPTraderGateway,
+)
 
 
 def _build_native_gateway(monkeypatch: pytest.MonkeyPatch) -> CTPTraderGateway:

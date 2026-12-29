@@ -7,7 +7,11 @@ import akquant.live._runner as live_module
 import pytest
 from akquant.akquant import OrderSide, OrderStatus
 from akquant.gateway.broker_execution import BrokerExecution
-from akquant.gateway.models import BrokerCapability, UnifiedPosition, UnifiedTrade
+from akquant.gateway.broker_models import (
+    BrokerCapability,
+    UnifiedPosition,
+    UnifiedTrade,
+)
 from akquant.live._runner import LiveRunner
 from akquant.strategy import Strategy
 
@@ -1368,6 +1372,15 @@ def test_live_runner_configures_engine_slots_for_primary_and_secondary() -> None
 
         def set_strategy_for_slot(self, slot_index: int, strategy: Any) -> None:
             self.slot_strategies[slot_index] = strategy
+
+        def set_portfolio_risk_budget_limit(self, limit: float | None) -> None:
+            pass
+
+        def set_risk_budget_mode(self, mode: str) -> None:
+            pass
+
+        def set_risk_budget_reset_daily(self, reset: bool) -> None:
+            pass
 
     class _DummyStrategy(Strategy):
         def on_bar(self, bar: Any) -> None:

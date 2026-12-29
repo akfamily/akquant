@@ -224,8 +224,8 @@ def test_blank_limit_key_raises() -> None:
         MarketRulesConfig(limit_up_key="  ")
 
 
-def test_price_limit_only_applies_to_stock_and_fund() -> None:
-    """MarketRulesConfig 的拦截只作用于股票/基金: 期货行情带同名列也不拦."""
+def test_price_limit_applies_to_futures() -> None:
+    """期货行情带涨跌停列且品种校验开关开启时同样拦截."""
     config = BacktestConfig(
         strategy_config=StrategyConfig(initial_cash=1_000_000.0, commission_rate=0.0),
         instruments_config=[
@@ -236,6 +236,35 @@ def test_price_limit_only_applies_to_stock_and_fund() -> None:
                 multiplier=1.0,
                 margin_ratio=1.0,
             )
+        ],
+        market_rules=MarketRulesConfig(enforce_price_limit=True),
+    )
+    result = run_backtest(
+        data=_feed(_ONE_WORD_LIMIT_UP, limits=(11.0, 9.0)),
+        strategy=_BuyOnce,
+        show_progress=False,
+        config=config,
+    )
+    assert result.executions_df.empty
+
+
+def test_price_limit_skips_options() -> None:
+    """期权不做涨跌停拦截: 行情带同名列仍按正常撮合成交."""
+    config = BacktestConfig(
+        strategy_config=StrategyConfig(initial_cash=1_000_000.0, commission_rate=0.0),
+        instruments_config=[
+            InstrumentConfig(
+                symbol=SYMBOL,
+                asset_type="OPTION",
+                option_type="CALL",
+                strike_price=10.0,
+                expiry_date=20991231,
+                underlying_symbol="600010.SH",
+                multiplier=1.0,
+                tick_size=0.01,
+                lot_size=1,
+            ),
+            InstrumentConfig(symbol="600010.SH", asset_type="FUND"),
         ],
         market_rules=MarketRulesConfig(enforce_price_limit=True),
     )

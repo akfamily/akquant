@@ -56,8 +56,7 @@ def place_oco(
         strategy._order_group_members[group_key] = (first, second)
 
         engine = getattr(strategy, "_engine", None)
-        register_oco = getattr(engine, "register_oco_group", None)
-        if callable(register_oco):
+        if engine is not None:
             # 引擎里所有策略槽位共用一张 OCO 组表, 组号按槽位各自计数(每个槽位
             # 第一组都叫 oco-1), 用户也可能给两个槽位传同一个组号: 登记时带上
             # 所属策略, 不同槽位的同名组才是不同的组(不互相覆盖、不误撤对方
@@ -70,7 +69,7 @@ def place_oco(
             if callable(note_oco):
                 note_oco(first, second)
             try:
-                register_oco(engine_key, first, second)
+                engine.register_oco_group(engine_key, first, second)
                 strategy._use_engine_oco = True
                 return group_key
             except Exception:
@@ -126,10 +125,9 @@ def place_bracket(
     # strategy.buy(入场单) 在锁外提交; 仅 bracket 记账/引擎登记在锁内(与协调器互斥).
     with strategy._order_group_lock:
         engine = getattr(strategy, "_engine", None)
-        register_bracket = getattr(engine, "register_bracket_plan", None)
-        if callable(register_bracket):
+        if engine is not None:
             try:
-                register_bracket(
+                engine.register_bracket_plan(
                     entry_order_id,
                     stop_trigger_price,
                     take_profit_price,

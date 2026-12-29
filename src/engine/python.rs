@@ -116,6 +116,19 @@ impl Engine {
         self.set_stream_callback_internal(None);
     }
 
+    /// 注册缺省日历被行情源交易日提示修正时的回调 ``callback(added, removed)``.
+    ///
+    /// ``added`` / ``removed`` 为累计修正日期列表; 回调在引擎事件处理线程上调用,
+    /// 异常只记告警不影响引擎运行。供实盘把日历修正同步给行情网关的收盘钳制解析器。
+    fn set_calendar_override_callback(&mut self, callback: Py<PyAny>) {
+        self.calendar_override_callback = Some(callback);
+    }
+
+    /// 清除日历修正回调。
+    fn clear_calendar_override_callback(&mut self) {
+        self.calendar_override_callback = None;
+    }
+
     fn emit_stream_event_py(
         &mut self,
         py: Python<'_>,
@@ -758,6 +771,7 @@ impl Engine {
             recent_expiry_events: Vec::new(),
             snapshot_time: 0,
             stream_callback: None,
+            calendar_override_callback: None,
             stream_run_id: None,
             stream_seq: 0,
             stream_progress_interval: 1,

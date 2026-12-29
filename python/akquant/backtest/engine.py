@@ -1,7 +1,6 @@
 import datetime as dt_module
 import os
 import sys
-import warnings
 from types import SimpleNamespace
 from typing import (
     TYPE_CHECKING,
@@ -35,6 +34,21 @@ from ..config import (
     DEFAULT_INITIAL_CASH,
     BacktestConfig,
     RiskConfig,
+)
+from ..execution_params import (
+    OVERRIDE_SOURCES,
+    SOURCE_BROKER_PROFILE,
+    SlippagePolicy,
+    resolve_execution_params,
+)
+from ..execution_params import (
+    _normalize_commission_policy as _normalize_commission_policy,
+)
+from ..execution_params import (
+    _normalize_slippage_policy as _normalize_slippage_policy,
+)
+from ..execution_params import (
+    _normalize_stamp_tax_schedule as _normalize_stamp_tax_schedule,
 )
 from ..feed_adapter import DataFeedAdapter
 from ..indicator_recording import (
@@ -191,11 +205,6 @@ _tick_size_map_from_config = _price_limits._tick_size_map_from_config
 _derive_frame_price_limits = _price_limits._derive_frame_price_limits
 _fill_limit_columns = _price_limits._fill_limit_columns
 _maybe_derive_price_limit_columns = _price_limits._maybe_derive_price_limit_columns
-_normalize_commission_policy = _rule_dispatch._normalize_commission_policy
-_normalize_slippage_policy = _rule_dispatch._normalize_slippage_policy
-_normalize_stamp_tax_schedule = _rule_dispatch._normalize_stamp_tax_schedule
-_resolve_stamp_tax_schedule = _rule_dispatch._resolve_stamp_tax_schedule
-_resolve_stock_fee_rules = _rule_dispatch._resolve_stock_fee_rules
 _apply_strategy_config_overrides = _rule_dispatch._apply_strategy_config_overrides
 _validate_strategy_risk_inputs = _rule_dispatch._validate_strategy_risk_inputs
 _normalize_strategy_fill_policy_map = _rule_dispatch._normalize_strategy_fill_policy_map
@@ -255,7 +264,6 @@ _REMOVED_RUN_ARGS = _config_helpers._REMOVED_RUN_ARGS
 
 _attach_result_runtime_metadata = _run_helpers._attach_result_runtime_metadata
 _assemble_backtest_result = _run_helpers._assemble_backtest_result
-_resolve_warm_start_volume_limit = _run_helpers._resolve_warm_start_volume_limit
 _build_resolved_backtest_config = _run_helpers._build_resolved_backtest_config
 _attach_indicator_recorder = _run_helpers._attach_indicator_recorder
 _attach_notify_emitter = _run_helpers._attach_notify_emitter
@@ -353,10 +361,6 @@ def _prime_framework_cross_section_timers(
     strategies: Sequence[Strategy], engine: Any
 ) -> None:
     """Prime daily after-bar rebalance timers before the event loop starts."""
-    add_timer = getattr(engine, "add_timer", None)
-    if not callable(add_timer):
-        return
-
     unique_timers: dict[str, int] = {}
     for current_strategy in strategies:
         entries = _collect_cross_section_entries_impl(current_strategy)
@@ -369,7 +373,7 @@ def _prime_framework_cross_section_timers(
         unique_timers.items(),
         key=lambda item: (int(item[1]), item[0]),
     ):
-        add_timer(timestamp_ns, payload)
+        cast(Any, engine).add_timer(timestamp_ns, payload)
 
 
 # 已搬入 akquant.sessions_config；保留旧私有名供本模块与既有调用方使用。
@@ -554,7 +558,6 @@ def run_backtest(
         定时器触发下单是否延迟到下一事件成交。
         旧的 dict 形式与 ``make_fill_policy(...)`` 已移除，
         传入 dict 会抛出 ``TypeError``。
-    :param legacy_execution_policy_compat: 已移除，不再支持。
     :param strict_strategy_params: 是否严格校验策略构造参数。True 时若参数不匹配将抛错；
                                    False 时保持兼容行为（忽略未知参数并在失败时
                                    回退无参构造）。
@@ -792,52 +795,13 @@ def run_backtest(
         strategy_loader=strategy_loader,
         strategy_loader_options=strategy_loader_options,
     )
-    stamp_tax_rate_explicit = stamp_tax_rate is not None
-    explicit_commission_rate = commission_rate
-    explicit_stamp_tax_rate = stamp_tax_rate
-    explicit_transfer_fee_rate = transfer_fee_rate
-    explicit_min_commission = min_commission
-    explicit_slippage = slippage
-    explicit_volume_limit_pct = volume_limit_pct
-    explicit_stamp_tax_schedule = stamp_tax_schedule
     explicit_lot_size = lot_size
     raw_profile = broker_profile
     if raw_profile is None and config is not None:
         raw_profile = config.broker_profile
     profile = _resolve_broker_profile(raw_profile)
-    broker_profile_values = _broker_profile_defaults(profile)
-    if broker_profile_values:
-        if initial_cash is None:
-            initial_cash = cast(
-                Optional[float], broker_profile_values.get("initial_cash")
-            )
-        if commission_rate is None:
-            commission_rate = cast(
-                Optional[float], broker_profile_values.get("commission_rate")
-            )
-        if slippage is None:
-            slippage = cast(SlippageInput, broker_profile_values.get("slippage"))
-        if volume_limit_pct is None:
-            volume_limit_pct = cast(
-                Optional[float], broker_profile_values.get("volume_limit_pct")
-            )
-        if lot_size is None:
-            lot_size = cast(
-                Optional[Union[int, Dict[str, int]]],
-                broker_profile_values.get("lot_size"),
-            )
-        if stamp_tax_rate is None:
-            stamp_tax_rate = cast(
-                Optional[float], broker_profile_values.get("stamp_tax_rate")
-            )
-        if transfer_fee_rate is None:
-            transfer_fee_rate = cast(
-                Optional[float], broker_profile_values.get("transfer_fee_rate")
-            )
-        if min_commission is None:
-            min_commission = cast(
-                Optional[float], broker_profile_values.get("min_commission")
-            )
+    if lot_size is None and profile is not None:
+        lot_size = cast(Optional[Union[int, Dict[str, int]]], profile.lot_size)
     # 运行级 lot_size 回退的来源: 显式入参 > 券商模板 > 框架默认(1.0)。
     if explicit_lot_size is not None:
         lot_size_default_source = RuleSource.EXPLICIT_DEFAULT.value
@@ -902,7 +866,6 @@ def run_backtest(
     # 优先级: 参数 > Config > 默认值
 
     # Defaults
-    DEFAULT_COMMISSION_RATE = 0.0
     DEFAULT_SHOW_PROGRESS = True
     DEFAULT_HISTORY_DEPTH = 0
 
@@ -913,52 +876,30 @@ def run_backtest(
         else:
             initial_cash = DEFAULT_INITIAL_CASH
 
-    (
-        resolved_commission_policy,
-        stamp_tax_rate,
-        transfer_fee_rate,
-        min_commission,
-    ) = _resolve_stock_fee_rules(
+    # 执行参数（佣金策略/印花税/过户费/最低佣金/滑点/量限）统一解析，与
+    # run_from_checkpoint、run_live(paper) 共用同一函数：
+    # 显式入参 > broker_profile 模板 > StrategyConfig > 默认（零成本）。
+    exec_params = resolve_execution_params(
         commission_policy=commission_policy,
         commission_rate=commission_rate,
         stamp_tax_rate=stamp_tax_rate,
+        stamp_tax_schedule=stamp_tax_schedule,
         transfer_fee_rate=transfer_fee_rate,
         min_commission=min_commission,
-        broker_profile_values=broker_profile_values,
+        slippage=slippage,
+        volume_limit_pct=volume_limit_pct,
+        broker_profile=profile,
+        broker_profile_explicit=True,
         strategy_config=strategy_config,
+        scope="Global",
     )
-    if (
-        stamp_tax_schedule is None
-        and not stamp_tax_rate_explicit
-        and config is not None
-        and config.strategy_config is not None
-    ):
-        stamp_tax_schedule = config.strategy_config.stamp_tax_schedule
-    resolved_stamp_tax_schedule = _resolve_stamp_tax_schedule(
-        stamp_tax_schedule,
-        rate_explicit=stamp_tax_rate_explicit,
-        broker_profile_values=broker_profile_values,
-    )
-    if resolved_stamp_tax_schedule:
-        # 固定税率取时间表最新一档: 策略读到的 self.stamp_tax_rate 即现行税率
-        stamp_tax_rate = resolved_stamp_tax_schedule[-1][1]
-    commission_policy = resolved_commission_policy
-    commission_rate = (
-        float(commission_policy["value"])
-        if commission_policy["type"] == "percent"
-        else DEFAULT_COMMISSION_RATE
-    )
-
-    # Resolve Slippage & Volume Limit
-    if slippage is None:
-        if config and config.strategy_config:
-            slippage = config.strategy_config.slippage
-
-    if volume_limit_pct is None:
-        if config and config.strategy_config:
-            volume_limit_pct = config.strategy_config.volume_limit_pct
-        else:
-            volume_limit_pct = 0.0
+    commission_policy = cast(CommissionPolicy, exec_params.commission_policy)
+    commission_rate = exec_params.commission_rate
+    stamp_tax_rate = exec_params.stamp_tax_rate
+    resolved_stamp_tax_schedule = list(exec_params.stamp_tax_schedule)
+    transfer_fee_rate = exec_params.transfer_fee_rate
+    min_commission = exec_params.min_commission
+    volume_limit_pct = exec_params.volume_limit_pct
 
     # Resolve Timezone
     if timezone is None:
@@ -1248,26 +1189,8 @@ def run_backtest(
                 lot_size=lot_size,
             )
 
-    normalized_global_slippage = _normalize_slippage_policy(
-        slippage,
-        logger=logger,
-        scope="Global",
-    )
-    explicit_defaults: Dict[str, Any] = {}
-    if explicit_commission_rate is not None:
-        explicit_defaults["commission_rate"] = float(explicit_commission_rate)
-    if explicit_min_commission is not None:
-        explicit_defaults["min_commission"] = float(explicit_min_commission)
-    if explicit_stamp_tax_rate is not None:
-        explicit_defaults["stamp_tax_rate"] = float(explicit_stamp_tax_rate)
-    if explicit_transfer_fee_rate is not None:
-        explicit_defaults["transfer_fee_rate"] = float(explicit_transfer_fee_rate)
-    if explicit_slippage is not None:
-        explicit_defaults["slippage"] = dict(normalized_global_slippage)
-    if explicit_volume_limit_pct is not None:
-        explicit_defaults["volume_limit_pct"] = float(explicit_volume_limit_pct)
-    if explicit_stamp_tax_schedule is not None:
-        explicit_defaults["stamp_tax_schedule"] = resolved_stamp_tax_schedule
+    normalized_global_slippage = cast(SlippagePolicy, exec_params.slippage)
+    explicit_defaults: Dict[str, Any] = exec_params.explicit_defaults
     resolver = InstrumentRuleResolver(
         market_rules=resolved_market_rules,
         broker_profile=profile,
@@ -1690,34 +1613,18 @@ def run_backtest(
                 "symbols": list(symbols),
             }
         )
-    if hasattr(engine, "set_timezone_name"):
-        cast(Any, engine).set_timezone_name(timezone)
-    else:
-        offset_delta = pd.Timestamp.now(tz=timezone).utcoffset()
-        if offset_delta is None:
-            raise ValueError(f"Invalid timezone: {timezone}")
-        offset = int(offset_delta.total_seconds())
-        engine.set_timezone(offset)
+    engine.set_timezone_name(timezone)
     engine.configure_sessions(session_map, calendar_days)
     if calendar_adjustments is not None:
         engine.set_calendar_adjustments(*calendar_adjustments)
-    if hasattr(engine, "set_days_per_year"):
-        cast(Any, engine).set_days_per_year(
-            getattr(config, "days_per_year", 252.0) if config else 252.0
-        )
-    if hasattr(engine, "set_risk_free_rate"):
-        cast(Any, engine).set_risk_free_rate(
-            getattr(config, "risk_free_rate", 0.0) if config else 0.0
-        )
+    engine.set_days_per_year(
+        getattr(config, "days_per_year", 252.0) if config else 252.0
+    )
+    engine.set_risk_free_rate(getattr(config, "risk_free_rate", 0.0) if config else 0.0)
     engine.set_cash(initial_cash)
-    if hasattr(engine, "set_default_strategy_id"):
-        cast(Any, engine).set_default_strategy_id(effective_strategy_id)
-    if (
-        strategies_by_slot
-        and hasattr(engine, "set_strategy_slots")
-        and hasattr(engine, "set_strategy_for_slot")
-    ):
-        cast(Any, engine).set_strategy_slots(configured_slot_ids)
+    engine.set_default_strategy_id(effective_strategy_id)
+    if strategies_by_slot:
+        engine.set_strategy_slots(configured_slot_ids)
         for slot_index, slot_id in enumerate(configured_slot_ids):
             assigned_strategy: Optional[Strategy] = None
             if slot_id == effective_strategy_id:
@@ -1725,7 +1632,7 @@ def run_backtest(
             else:
                 assigned_strategy = slot_strategy_instances.get(slot_id)
             if assigned_strategy is not None:
-                cast(Any, engine).set_strategy_for_slot(slot_index, assigned_strategy)
+                engine.set_strategy_for_slot(slot_index, assigned_strategy)
     _apply_strategy_risk_limits_to_engine(
         engine,
         configured_slot_ids=configured_slot_ids,
@@ -1813,11 +1720,7 @@ def run_backtest(
         fill_policy=fill_policy,
         logger=logger,
     )
-    if not hasattr(engine, "set_fill_mode"):
-        raise RuntimeError(
-            "Engine binary does not expose set_fill_mode; please rebuild bindings"
-        )
-    cast(Any, engine).set_fill_mode(
+    engine.set_fill_mode(
         resolved_policy.execution_mode,
         resolved_policy.temporal,
     )
@@ -1897,7 +1800,6 @@ def run_backtest(
         has_futures_instruments=has_futures_instruments,
         has_options_instruments=has_options_instruments,
         has_non_futures_instruments=has_non_futures_instruments,
-        logger=logger,
     )
 
     # 回测与实盘都按各品种真实交易时段撮合，时段表由 sessions= 决定。
@@ -1913,10 +1815,10 @@ def run_backtest(
     )
 
     # Configure Execution parameters
-    _apply_slippage_policy(engine, normalized_global_slippage, logger)
+    _apply_slippage_policy(engine, normalized_global_slippage)
 
     # 0 表示不限制; 任何解析出来的值都下发, 不能拿默认值当哨兵跳过 (#409)
-    _apply_volume_limit(engine, volume_limit_pct, logger)
+    _apply_volume_limit(engine, volume_limit_pct)
 
     _apply_global_fee_rules(
         engine,
@@ -1930,8 +1832,6 @@ def run_backtest(
         transfer_fee_rate=transfer_fee_rate,
         min_commission=min_commission,
         kwargs=kwargs,
-        logger=logger,
-        log_strategy_id=effective_strategy_id,
     )
 
     # Apply Risk Config
@@ -2202,6 +2102,7 @@ def run_backtest(
         analyzer_manager=analyzer_manager,
         all_strategy_instances=all_strategy_instances,
         slot_strategy_instances=slot_strategy_instances,
+        execution_param_sources=exec_params.sources,
     )
 
 
@@ -2510,8 +2411,7 @@ def run_from_checkpoint(
     timezone_name = _resolve_resume_timezone(
         kwargs.get("timezone"), restored_backtest_config, logger
     )
-    if hasattr(engine, "set_timezone_name"):
-        cast(Any, engine).set_timezone_name(timezone_name)
+    engine.set_timezone_name(timezone_name)
     session_map, calendar_days = _merge_saved_session_config(
         engine, session_map, calendar_days, logger
     )
@@ -2821,31 +2721,21 @@ def run_from_checkpoint(
     restored_strategy_id = str(
         getattr(strategy_instance, "_owner_strategy_id", "") or ""
     ).strip()
-    restored_engine_strategy_id = ""
-    if hasattr(engine, "get_default_strategy_id"):
-        restored_engine_strategy_id = str(
-            cast(Any, engine).get_default_strategy_id() or ""
-        ).strip()
+    restored_engine_strategy_id = str(engine.get_default_strategy_id() or "").strip()
     effective_strategy_id = (
         str(strategy_id).strip()
         if strategy_id is not None and str(strategy_id).strip()
         else restored_strategy_id or restored_engine_strategy_id or "_default"
     )
     restored_slot_ids: List[str] = []
-    slot_fetcher = None
-    if hasattr(engine, "get_strategy_slot_ids"):
-        slot_fetcher = cast(Any, engine).get_strategy_slot_ids
-    elif hasattr(engine, "get_strategy_slots"):
-        slot_fetcher = cast(Any, engine).get_strategy_slots
-    if slot_fetcher is not None:
-        try:
-            slot_ids = slot_fetcher()
-            if isinstance(slot_ids, list):
-                restored_slot_ids = [
-                    str(slot_id).strip() for slot_id in slot_ids if str(slot_id).strip()
-                ]
-        except Exception:
-            restored_slot_ids = []
+    try:
+        slot_ids = engine.get_strategy_slot_ids()
+        if isinstance(slot_ids, list):
+            restored_slot_ids = [
+                str(slot_id).strip() for slot_id in slot_ids if str(slot_id).strip()
+            ]
+    except Exception:
+        restored_slot_ids = []
 
     restored_slot_strategy_instances: Dict[str, Strategy] = {}
     raw_restored_slot_strategies = getattr(strategy_instance, "_slot_strategies", None)
@@ -2974,20 +2864,16 @@ def run_from_checkpoint(
             else None,
         )
 
-    if configured_slot_ids and hasattr(engine, "set_strategy_slots"):
-        cast(Any, engine).set_strategy_slots(configured_slot_ids)
-    if hasattr(engine, "set_default_strategy_id"):
-        cast(Any, engine).set_default_strategy_id(effective_strategy_id)
-    if hasattr(engine, "set_strategy_for_slot"):
-        for slot_index, slot_id in enumerate(configured_slot_ids):
-            assigned_strategy: Strategy
-            if slot_id == effective_strategy_id:
-                assigned_strategy = strategy_instance
-            else:
-                assigned_strategy = slot_strategy_instances.get(
-                    slot_id, strategy_instance
-                )
-            cast(Any, engine).set_strategy_for_slot(slot_index, assigned_strategy)
+    if configured_slot_ids:
+        engine.set_strategy_slots(configured_slot_ids)
+    engine.set_default_strategy_id(effective_strategy_id)
+    for slot_index, slot_id in enumerate(configured_slot_ids):
+        assigned_strategy: Strategy
+        if slot_id == effective_strategy_id:
+            assigned_strategy = strategy_instance
+        else:
+            assigned_strategy = slot_strategy_instances.get(slot_id, strategy_instance)
+        engine.set_strategy_for_slot(slot_index, assigned_strategy)
 
     if "strategy_runtime_config" in kwargs:
         kwargs_runtime_config = kwargs.pop("strategy_runtime_config")
@@ -3041,25 +2927,6 @@ def run_from_checkpoint(
     )
     if resume_risk_config is not None:
         apply_risk_config(engine, resume_risk_config)
-    snapshot_features = getattr(strategy_instance, "_warm_start_snapshot_features", {})
-    if not isinstance(snapshot_features, dict):
-        snapshot_features = {}
-    history_buffer_snapshot_available = bool(
-        snapshot_features.get("history_buffer_snapshot", False)
-    )
-    history_tracking_enabled = any(
-        int(getattr(current_strategy, "_history_depth", 0)) > 0
-        for current_strategy in all_strategy_instances
-    )
-    if history_tracking_enabled and not history_buffer_snapshot_available:
-        warning_message = (
-            "The checkpoint was created by an older AKQuant version and does not "
-            "include the history buffer snapshot. Checkpoint resume can continue, but "
-            "`get_history()` / `get_history_symbols()` may differ from a full backtest "
-            "until the checkpoint is regenerated with a newer version."
-        )
-        warnings.warn(warning_message, RuntimeWarning, stacklevel=2)
-        logger.warning(warning_message)
     for current_strategy in all_strategy_instances:
         setattr(current_strategy, "_framework_in_backtest", True)
     resume_event_index = (
@@ -3219,179 +3086,45 @@ def run_from_checkpoint(
     )
     # 费率/印花税/滑点/量限的解析提前到 resolver 之前: 续跑新增品种的审计
     # 成本/执行默认值必须与 2.6/2.7 下发到引擎的全局值完全一致。
-    # 优先级：显式入参 > 本次显式 broker_profile > config.strategy_config >
-    # checkpoint 存档 > 默认。
-    resume_override_fields: set[str] = set()
-    if commission_policy is not None or kwargs.get("commission_policy") is not None:
-        resume_override_fields.add("commission_rate")
-    if kwargs.get("commission_rate") is not None:
-        resume_override_fields.add("commission_rate")
-    if commission_policy is None:
-        commission_policy = cast(
-            Optional[CommissionPolicy], kwargs.get("commission_policy")
-        )
-    if commission_policy is None and not (
-        profile_explicit and broker_profile_values.get("commission_rate") is not None
-    ):
-        restored_commission = restored_backtest_config.get("commission_policy")
-        if isinstance(restored_commission, dict):
-            commission_policy = cast(CommissionPolicy, dict(restored_commission))
-    commission_rate_value = cast(Optional[float], kwargs.get("commission_rate"))
-    raw_stamp_tax_arg = kwargs.get("stamp_tax_rate")
-    stamp_tax_rate_value = cast(Optional[float], raw_stamp_tax_arg)
-    if stamp_tax_rate_value is None and not (
-        profile_explicit and broker_profile_values.get("stamp_tax_rate") is not None
-    ):
-        stamp_tax_rate_value = cast(
-            Optional[float], restored_backtest_config.get("stamp_tax_rate")
-        )
-    raw_transfer_fee_arg = kwargs.get("transfer_fee_rate")
-    transfer_fee_rate_value = cast(Optional[float], raw_transfer_fee_arg)
-    if transfer_fee_rate_value is None and not (
-        profile_explicit and broker_profile_values.get("transfer_fee_rate") is not None
-    ):
-        transfer_fee_rate_value = cast(
-            Optional[float], restored_backtest_config.get("transfer_fee_rate")
-        )
-    raw_min_commission_arg = kwargs.get("min_commission")
-    min_commission_value = cast(Optional[float], raw_min_commission_arg)
-    if min_commission_value is None and not (
-        profile_explicit and broker_profile_values.get("min_commission") is not None
-    ):
-        min_commission_value = cast(
-            Optional[float], restored_backtest_config.get("min_commission")
-        )
-    (
-        resolved_commission_policy,
-        stamp_tax,
-        transfer_fee,
-        min_commission,
-    ) = _resolve_stock_fee_rules(
+    # 优先级（与 run_backtest / run_live 共用 resolve_execution_params）：
+    # 显式入参 > 本次显式 broker_profile > config.strategy_config >
+    # checkpoint 存档 > 默认；继承自存档的 broker_profile 属存档层，只作存档
+    # 缺项时的兜底。
+    resume_exec_params = resolve_execution_params(
         commission_policy=commission_policy,
-        commission_rate=commission_rate_value,
-        stamp_tax_rate=stamp_tax_rate_value,
-        transfer_fee_rate=transfer_fee_rate_value,
-        min_commission=min_commission_value,
-        broker_profile_values=broker_profile_values,
+        commission_rate=kwargs.get("commission_rate"),
+        stamp_tax_rate=kwargs.get("stamp_tax_rate"),
+        stamp_tax_schedule=kwargs.get("stamp_tax_schedule"),
+        transfer_fee_rate=kwargs.get("transfer_fee_rate"),
+        min_commission=kwargs.get("min_commission"),
+        slippage=kwargs.get("slippage"),
+        volume_limit_pct=kwargs.get("volume_limit_pct"),
+        broker_profile=resume_broker_profile,
+        broker_profile_explicit=profile_explicit,
         strategy_config=strategy_config,
-    )
-    # 印花税时间表优先级：显式入参 > 显式固定税率（不查表）> config >
-    # 显式模板 > 存档 > 模板。
-    resume_rate_explicit = raw_stamp_tax_arg is not None
-    resume_schedule_input = kwargs.get("stamp_tax_schedule")
-    if (
-        resume_schedule_input is None
-        and not resume_rate_explicit
-        and config is not None
-        and config.strategy_config is not None
-    ):
-        resume_schedule_input = config.strategy_config.stamp_tax_schedule
-    if (
-        resume_schedule_input is None
-        and not resume_rate_explicit
-        and not (
-            profile_explicit
-            and broker_profile_values.get("stamp_tax_schedule") is not None
-        )
-    ):
-        resume_schedule_input = restored_backtest_config.get("stamp_tax_schedule")
-    resolved_stamp_tax_schedule = _resolve_stamp_tax_schedule(
-        resume_schedule_input,
-        rate_explicit=resume_rate_explicit,
-        broker_profile_values=broker_profile_values,
-    )
-    if resolved_stamp_tax_schedule:
-        stamp_tax = resolved_stamp_tax_schedule[-1][1]
-    resume_commission_rate = (
-        float(resolved_commission_policy["value"])
-        if resolved_commission_policy["type"] == "percent"
-        else 0.0
-    )
-    resume_explicit_defaults: Dict[str, Any] = {}
-    if commission_rate_value is not None:
-        resume_explicit_defaults["commission_rate"] = float(commission_rate_value)
-    if raw_min_commission_arg is not None:
-        resume_explicit_defaults["min_commission"] = float(raw_min_commission_arg)
-    if raw_stamp_tax_arg is not None:
-        resume_explicit_defaults["stamp_tax_rate"] = float(raw_stamp_tax_arg)
-    if raw_transfer_fee_arg is not None:
-        resume_explicit_defaults["transfer_fee_rate"] = float(raw_transfer_fee_arg)
-    if kwargs.get("stamp_tax_schedule") is not None:
-        resume_explicit_defaults["stamp_tax_schedule"] = resolved_stamp_tax_schedule
-    if raw_min_commission_arg is not None:
-        resume_override_fields.add("min_commission")
-    if raw_stamp_tax_arg is not None:
-        resume_override_fields.add("stamp_tax_rate")
-        # 显式固定税率不查时间表, 不能被存档时间表覆盖.
-        resume_override_fields.add("stamp_tax_schedule")
-    if raw_transfer_fee_arg is not None:
-        resume_override_fields.add("transfer_fee_rate")
-    if kwargs.get("stamp_tax_schedule") is not None:
-        resume_override_fields.add("stamp_tax_schedule")
-    if kwargs.get("slippage") is not None:
-        resume_override_fields.add("slippage")
-    if kwargs.get("volume_limit_pct") is not None:
-        resume_override_fields.add("volume_limit_pct")
-    if profile_explicit:
-        for field_name in (
-            "commission_rate",
-            "min_commission",
-            "stamp_tax_rate",
-            "transfer_fee_rate",
-            "stamp_tax_schedule",
-            "slippage",
-            "volume_limit_pct",
-        ):
-            if broker_profile_values.get(field_name) is not None:
-                resume_override_fields.add(field_name)
-    if strategy_config is not None:
-        if getattr(strategy_config, "slippage", None) is not None:
-            resume_override_fields.add("slippage")
-        if getattr(strategy_config, "stamp_tax_schedule", None):
-            resume_override_fields.add("stamp_tax_schedule")
-        if config is not None:
-            resume_override_fields.add("volume_limit_pct")
-
-    warm_start_slippage: SlippageInput = cast(SlippageInput, kwargs.get("slippage"))
-    if (
-        warm_start_slippage is None
-        and profile_explicit
-        and broker_profile_values.get("slippage") is not None
-    ):
-        warm_start_slippage = cast(SlippageInput, broker_profile_values.get("slippage"))
-    if warm_start_slippage is None and strategy_config is not None:
-        warm_start_slippage = strategy_config.slippage
-    if warm_start_slippage is None:
-        warm_start_slippage = cast(
-            SlippageInput, restored_backtest_config.get("slippage")
-        )
-    normalized_global_slippage = _normalize_slippage_policy(
-        warm_start_slippage,
+        restored=restored_backtest_config,
         logger=logger,
         scope="Global",
     )
-    if kwargs.get("slippage") is not None:
-        resume_explicit_defaults["slippage"] = dict(normalized_global_slippage)
-
-    restored_snapshot_features = cast(
-        Mapping[str, Any],
-        getattr(strategy_instance, "_warm_start_snapshot_features", None) or {},
+    resolved_commission_policy = cast(
+        CommissionPolicy, resume_exec_params.commission_policy
     )
-    if (
-        kwargs.get("volume_limit_pct") is None
-        and profile_explicit
-        and broker_profile_values.get("volume_limit_pct") is not None
-    ):
-        warm_start_volume_limit = float(broker_profile_values["volume_limit_pct"])
-    else:
-        warm_start_volume_limit = _resolve_warm_start_volume_limit(
-            cast(Optional[float], kwargs.get("volume_limit_pct")),
-            strategy_config,
-            restored_backtest_config,
-            restored_snapshot_features,
-        )
-    if kwargs.get("volume_limit_pct") is not None:
-        resume_explicit_defaults["volume_limit_pct"] = float(kwargs["volume_limit_pct"])
+    resume_commission_rate = resume_exec_params.commission_rate
+    stamp_tax = resume_exec_params.stamp_tax_rate
+    resolved_stamp_tax_schedule = list(resume_exec_params.stamp_tax_schedule)
+    transfer_fee = resume_exec_params.transfer_fee_rate
+    min_commission = resume_exec_params.min_commission
+    normalized_global_slippage = cast(SlippagePolicy, resume_exec_params.slippage)
+    warm_start_volume_limit = resume_exec_params.volume_limit_pct
+    resume_explicit_defaults: Dict[str, Any] = resume_exec_params.explicit_defaults
+    # 本次入参/显式模板/StrategyConfig 解析出的字段覆盖存档里的品种级规格；
+    # 继承自存档的模板与存档值本身不覆盖。
+    resume_override_fields: set[str] = {
+        field
+        for field, source in resume_exec_params.sources.items()
+        if source in OVERRIDE_SOURCES
+        and (source != SOURCE_BROKER_PROFILE or profile_explicit)
+    }
 
     resume_resolver = InstrumentRuleResolver(
         market_rules=resume_market_rules,
@@ -3493,7 +3226,6 @@ def run_from_checkpoint(
         has_futures_instruments=has_futures_instruments,
         has_options_instruments=has_options_instruments,
         has_non_futures_instruments=has_non_futures_instruments,
-        logger=logger,
     )
 
     _apply_stock_fee_policy(
@@ -3535,8 +3267,6 @@ def run_from_checkpoint(
         transfer_fee_rate=transfer_fee,
         min_commission=min_commission,
         kwargs=kwargs,
-        logger=logger,
-        log_strategy_id=effective_strategy_id,
     )
 
     # 按品种费用覆盖/滑点映射: 引擎快照与策略 pickle 都不可靠地携带这些静态配置,
@@ -3552,22 +3282,18 @@ def run_from_checkpoint(
     # 2.7 Re-configure Slippage & Volume Limit (issue #282)
     # 引擎状态不保留滑点/量比配置，热启动须与 run_backtest 一样重新应用，
     # 否则二阶段会按原价撮合。解析已在 2.5 之前完成(与 resolver 默认共用)。
-    _apply_slippage_policy(engine, normalized_global_slippage, logger)
+    _apply_slippage_policy(engine, normalized_global_slippage)
 
-    _apply_volume_limit(
-        engine, warm_start_volume_limit, logger, warn_if_unsupported=False
-    )
+    _apply_volume_limit(engine, warm_start_volume_limit)
 
     restored_initial_market_value = float(restored_cash)
-    if hasattr(engine, "get_account_metrics"):
-        try:
-            account_metrics = cast(Any, engine).get_account_metrics()
-            if isinstance(account_metrics, tuple) and len(account_metrics) >= 1:
-                restored_initial_market_value = float(account_metrics[0])
-        except Exception:
-            restored_initial_market_value = float(restored_cash)
-    if hasattr(engine, "set_initial_cash_reference"):
-        cast(Any, engine).set_initial_cash_reference(restored_initial_market_value)
+    try:
+        account_metrics = engine.get_account_metrics()
+        if isinstance(account_metrics, tuple) and len(account_metrics) >= 1:
+            restored_initial_market_value = float(account_metrics[0])
+    except Exception:
+        restored_initial_market_value = float(restored_cash)
+    engine.set_initial_cash_reference(restored_initial_market_value)
     # fill_policy 优先级：显式入参 > 快照配置。缺省时继承快照 (issue #282)
     effective_fill_policy = fill_policy_override
     apply_fill_policy = has_fill_policy_override
@@ -3584,11 +3310,7 @@ def run_from_checkpoint(
             fill_policy=effective_fill_policy,
             logger=logger,
         )
-        if not hasattr(engine, "set_fill_mode"):
-            raise RuntimeError(
-                "Engine binary does not expose set_fill_mode; please rebuild bindings"
-            )
-        cast(Any, engine).set_fill_mode(
+        engine.set_fill_mode(
             resolved_policy_warm_start.execution_mode,
             resolved_policy_warm_start.temporal,
         )
@@ -3821,6 +3543,7 @@ def run_from_checkpoint(
         ),
         resolved_policy=resolved_policy_warm_start,
         risk_config=resume_risk_config,
+        execution_param_sources=resume_exec_params.sources,
         instrument_rules={
             "default_sellable_after_days": default_override,
             "default_source": default_days_source,

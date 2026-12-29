@@ -176,6 +176,9 @@ def test_live_resolution_failure_raises_before_registration() -> None:
         def __init__(self) -> None:
             self.registered: List[Any] = []
 
+        def set_timezone_name(self, *args: Any) -> None:
+            pass
+
         def add_data(self, *args: Any) -> None:
             pass
 

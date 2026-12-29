@@ -20,6 +20,7 @@ from typing import (
     Mapping,
     Optional,
     Sequence,
+    Tuple,
     Type,
     Union,
     cast,
@@ -29,9 +30,9 @@ from ..akquant import AssetType, Bar, DataFeed, Engine, Instrument
 from ..backtest import BacktestStreamEvent
 from ..config import DEFAULT_INITIAL_CASH
 from ..gateway.broker_event_adapter import map_order_snapshot, map_trade
+from ..gateway.broker_models import BrokerCapability
 from ..gateway.broker_runtime import BrokerRuntime
 from ..gateway.factory import create_gateway_bundle
-from ..gateway.models import BrokerCapability
 from ..gateway.order_submitter import (
     build_live_order_client_ids,
     find_live_close_position,
@@ -142,8 +143,6 @@ _CHINA_TIMEZONES = CHINA_MARKET_TIMEZONES
 #: 实盘引擎历史缓冲的默认容量, 对齐 ``Engine::new`` 里的 ``HistoryBuffer::new(10000)``。
 #: 预热扩容取 ``max(预热深度, 本值)``: 超大预热扩容而非截断(设计 §9.1)。
 _DEFAULT_HISTORY_CAPACITY = 10000
-
-# Backward-compatible alias; canonical definition lives in _gateway_setup.
 
 #: recovery 三档节奏的默认间隔(秒): 心跳每拍 / 资金中频 / 全量 sync 低频兜底。
 _DEFAULT_RECOVERY_TICK_SEC = 1.0
@@ -629,6 +628,9 @@ class LiveRunner:
         min_commission: Optional[float] = None,
         slippage: Optional[Dict[str, Any]] = None,
         volume_limit_pct: Optional[float] = None,
+        commission_policy: Optional[Dict[str, Any]] = None,
+        stamp_tax_schedule: Optional[Sequence[Tuple[Any, float]]] = None,
+        strategy_config: Optional[Any] = None,
         run_info: Optional[Mapping[str, Any]] = None,
         history_refresh: Optional[str] = None,
         history_refresh_timeout: float = DEFAULT_PROVIDER_TIMEOUT_SECONDS,
@@ -713,12 +715,18 @@ class LiveRunner:
         :param day_close_delay: 实盘日终结算相对会话收盘的宽限秒数（默认 60.0，
             取值 0～86400）。收盘后该时长内到达的行情仍归当日（不撮合、
             不产生权益点），结算在“收盘 + day_close_delay”。见 ``run_live``
+        :param commission_policy: paper 撮合的佣金策略，与 ``run_backtest`` 同格式。
+            见 ``run_live``
         :param commission_rate: paper 撮合的佣金率（股票与基金）。见 ``run_live``
         :param stamp_tax_rate: paper 撮合的印花税率（股票卖出）。见 ``run_live``
+        :param stamp_tax_schedule: paper 撮合的印花税时间表，按成交日查表。见
+            ``run_live``
         :param transfer_fee_rate: paper 撮合的过户费率（股票与基金）。见 ``run_live``
         :param min_commission: paper 撮合的最低佣金（股票与基金）。见 ``run_live``
         :param slippage: paper 撮合的滑点，与 ``run_backtest`` 同格式。见 ``run_live``
         :param volume_limit_pct: paper 撮合的成交量限制，0 表示不限制。见 ``run_live``
+        :param strategy_config: ``StrategyConfig``，只读取其中的执行成本字段
+            （费率、印花税时间表、滑点、成交量限制）。见 ``run_live``
         :param history_refresh: 开盘前自动刷新历史: ``None`` / ``"off"`` 关闭（默认），
             ``"pre_open"`` 每个交易日盘前经行情源的 ``history_provider`` 重拉、比对，
             有差异才替换。其他取值抛 ``ValueError``。见 ``run_live``
@@ -855,12 +863,15 @@ class LiveRunner:
             trading_mode=self.trading_mode,
             instruments=self.instruments or [],
             broker_profile=self._broker_profile,
+            commission_policy=commission_policy,
             commission_rate=commission_rate,
             stamp_tax_rate=stamp_tax_rate,
+            stamp_tax_schedule=stamp_tax_schedule,
             transfer_fee_rate=transfer_fee_rate,
             min_commission=min_commission,
             slippage=slippage,
             volume_limit_pct=volume_limit_pct,
+            strategy_config=strategy_config,
         )
         self._preload_result: Optional[PreloadResult] = None
         self._signal_dispatcher: Any = None
@@ -940,9 +951,7 @@ class LiveRunner:
         )
         # 引擎时区最先下发: 交易日划分、日终结算时刻、默认时段表(规则 B: 非中国
         # 时区全天连续)都按它算; 非法时区名在此报 ValueError, 尚未连任何网关。
-        # 与 run_backtest 相同按 hasattr 判断(单测替身引擎不一定实现该方法)。
-        if hasattr(self.engine, "set_timezone_name"):
-            self.engine.set_timezone_name(self._session_timezone())
+        self.engine.set_timezone_name(self._session_timezone())
         self.engine.add_data(self.feed)
         self.engine.set_cash(cash)
 
@@ -978,16 +987,13 @@ class LiveRunner:
             self.engine.use_china_market()
         # 涨跌停/滑点边界配置须在执行模式与市场配置之后: use_simulated_execution()
         # 会新建撮合器并把涨跌停配置重置为默认关闭, 先下发会被冲掉。
-        if hasattr(self.engine, "set_stock_price_limit_options"):
-            self.engine.set_stock_price_limit_options(
-                bool(market_rules.enforce_price_limit),
-                market_rules.price_limit_mode,
-                market_rules.limit_up_key,
-                market_rules.limit_down_key,
-            )
-        if market_rules.slippage_price_bounds == "bar_hl" and hasattr(
-            self.engine, "set_stock_slippage_price_bounds"
-        ):
+        self.engine.set_stock_price_limit_options(
+            bool(market_rules.enforce_price_limit),
+            market_rules.price_limit_mode,
+            market_rules.limit_up_key,
+            market_rules.limit_down_key,
+        )
+        if market_rules.slippage_price_bounds == "bar_hl":
             self.engine.set_stock_slippage_price_bounds(True)
         # paper 撮合参数(费率/滑点/量限)须在市场配置之后: use_china_market() 会
         # 重建市场配置, 先下发会被冲掉。broker_live 由柜台撮合, 不下发。
@@ -996,9 +1002,7 @@ class LiveRunner:
         # 交易日划分与日终结算时刻(按上面下发的引擎时区)
         self.engine.configure_sessions(self.sessions, self.trading_calendar)
         # 实盘日终结算宽限(收盘 + day_close_delay 秒), 运行参数不入存档, 每次下发
-        set_day_close_delay = getattr(self.engine, "_set_live_day_close_delay_ns", None)
-        if set_day_close_delay is not None:
-            set_day_close_delay(self.day_close_delay_ns)
+        self.engine._set_live_day_close_delay_ns(self.day_close_delay_ns)
 
         symbols = [inst.symbol for inst in self.instruments]
         gateway_kwargs = self._build_gateway_kwargs()
@@ -1275,6 +1279,9 @@ class LiveRunner:
                 current_strategy.__dict__.pop("_replaced_history_tails", None)
             self._stop_signal_source()
             self._stop_broker_dispatcher()
+            # 主循环已退出: 摘掉日历修正回调(它持有 runner 的绑定方法), 下次会话
+            # 重新开启钳制时再注册。
+            self.engine.clear_calendar_override_callback()
             self._print_summary(stop_reason)
 
     @contextmanager
@@ -1831,10 +1838,7 @@ class LiveRunner:
         没有引擎上下文。这里按引擎此刻的资金生成只读视图; 经柜台交易的会话读数
         走柜台, 不用它。单测里的替身引擎没有该方法时跳过。
         """
-        build = getattr(self.engine, "prestart_context", None)
-        if not callable(build):
-            return
-        view = build()
+        view = self.engine.prestart_context()
         for strategy in strategies:
             strategy._framework_prestart_ctx = view
 
@@ -1989,18 +1993,15 @@ class LiveRunner:
                     self, "_pre_trade_checks", ()
                 )
 
-        if hasattr(self.engine, "set_strategy_slots"):
-            cast(Any, self.engine).set_strategy_slots(configured_slot_ids)
-        if hasattr(self.engine, "set_default_strategy_id"):
-            cast(Any, self.engine).set_default_strategy_id(effective_strategy_id)
-        if hasattr(self.engine, "set_strategy_for_slot"):
-            for slot_index, slot_id in enumerate(configured_slot_ids):
-                assigned = (
-                    strategy_instance
-                    if slot_id == effective_strategy_id
-                    else slot_strategy_instances[slot_id]
-                )
-                cast(Any, self.engine).set_strategy_for_slot(slot_index, assigned)
+        cast(Any, self.engine).set_strategy_slots(configured_slot_ids)
+        cast(Any, self.engine).set_default_strategy_id(effective_strategy_id)
+        for slot_index, slot_id in enumerate(configured_slot_ids):
+            assigned = (
+                strategy_instance
+                if slot_id == effective_strategy_id
+                else slot_strategy_instances[slot_id]
+            )
+            cast(Any, self.engine).set_strategy_for_slot(slot_index, assigned)
         self._apply_strategy_risk_controls(configured_slot_ids)
 
     def _warn_if_no_market_gateway(self, bundle: Any) -> None:
@@ -2126,6 +2127,8 @@ class LiveRunner:
         metadata = getattr(bundle, "metadata", None) or {}
         dual_stream = normalize_dual_stream_declaration(metadata.get("dual_stream"))
         tick_bar_resolver = getattr(self, "_tick_bar_resolver", None)
+        # 供日历修正回调(_on_calendar_overrides)同步更新各策略的解析器。
+        self._session_clamp_targets = list(targets)
         for target in targets:
             setattr(target, "_framework_dual_stream", dual_stream)
             setattr(target, "_framework_tick_bar_resolver", tick_bar_resolver)
@@ -2342,66 +2345,45 @@ class LiveRunner:
             "strategy_risk_budget",
         )
 
-        if strategy_max_order_value and hasattr(
-            self.engine, "set_strategy_max_order_value_limits"
-        ):
+        if strategy_max_order_value:
             cast(Any, self.engine).set_strategy_max_order_value_limits(
                 strategy_max_order_value
             )
-        if strategy_max_order_size and hasattr(
-            self.engine, "set_strategy_max_order_size_limits"
-        ):
+        if strategy_max_order_size:
             cast(Any, self.engine).set_strategy_max_order_size_limits(
                 strategy_max_order_size
             )
-        if strategy_max_position_size and hasattr(
-            self.engine, "set_strategy_max_position_size_limits"
-        ):
+        if strategy_max_position_size:
             cast(Any, self.engine).set_strategy_max_position_size_limits(
                 strategy_max_position_size
             )
-        if strategy_max_daily_loss and hasattr(
-            self.engine, "set_strategy_max_daily_loss_limits"
-        ):
+        if strategy_max_daily_loss:
             cast(Any, self.engine).set_strategy_max_daily_loss_limits(
                 strategy_max_daily_loss
             )
-        if strategy_max_drawdown and hasattr(
-            self.engine, "set_strategy_max_drawdown_limits"
-        ):
+        if strategy_max_drawdown:
             cast(Any, self.engine).set_strategy_max_drawdown_limits(
                 strategy_max_drawdown
             )
-        if strategy_reduce_only_after_risk and hasattr(
-            self.engine, "set_strategy_reduce_only_after_risk"
-        ):
+        if strategy_reduce_only_after_risk:
             cast(Any, self.engine).set_strategy_reduce_only_after_risk(
                 strategy_reduce_only_after_risk
             )
-        if strategy_risk_cooldown_bars and hasattr(
-            self.engine, "set_strategy_risk_cooldown_bars"
-        ):
+        if strategy_risk_cooldown_bars:
             cast(Any, self.engine).set_strategy_risk_cooldown_bars(
                 strategy_risk_cooldown_bars
             )
-        if strategy_priority and hasattr(self.engine, "set_strategy_priorities"):
+        if strategy_priority:
             cast(Any, self.engine).set_strategy_priorities(strategy_priority)
-        if strategy_risk_budget and hasattr(
-            self.engine, "set_strategy_risk_budget_limits"
-        ):
+        if strategy_risk_budget:
             cast(Any, self.engine).set_strategy_risk_budget_limits(strategy_risk_budget)
-        if hasattr(self.engine, "set_portfolio_risk_budget_limit"):
-            cast(Any, self.engine).set_portfolio_risk_budget_limit(
-                portfolio_risk_budget
-            )
+        cast(Any, self.engine).set_portfolio_risk_budget_limit(portfolio_risk_budget)
         if risk_budget_mode not in {"order_notional", "trade_notional"}:
             raise ValueError(
                 "risk_budget_mode must be 'order_notional' or 'trade_notional'"
             )
-        if hasattr(self.engine, "set_risk_budget_mode"):
-            cast(Any, self.engine).set_risk_budget_mode(risk_budget_mode)
-        if hasattr(self.engine, "set_risk_budget_reset_daily"):
-            cast(Any, self.engine).set_risk_budget_reset_daily(risk_budget_reset_daily)
+        cast(Any, self.engine).set_risk_budget_mode(risk_budget_mode)
+        cast(Any, self.engine).set_risk_budget_reset_daily(risk_budget_reset_daily)
 
     @staticmethod
     def _resolve_broker_label(
@@ -3691,11 +3673,10 @@ class LiveRunner:
         ``trading_calendar`` / 时区, 在用合约为全部合约, 期权 → 标的映射取期权
         合约的 ``underlying_symbol``。
 
-        不随行情源交易日提示对缺省日历的修正(``calendar_overrides``)更新, 已知限制:
-        修正把缺省日历之外的日子(如周末)补成交易日时, 引擎按该日开日、做收盘
-        宽限归属, 聚合器仍按未修正的日历把它当作非交易日, 当日收盘 bar 不钳制(不带
-        收盘价标记, 宽限 tick 单独成 bar, 可能在结算后到达、提前开下一交易日)。
-        传了 ``trading_calendar`` 时不受影响; 中国交易所周末不交易, 实际不会遇到。
+        这里返回的是基准解析器: 引擎按行情源交易日提示对缺省日历的修正
+        (``calendar_overrides``)会回调 ``_on_calendar_overrides``, 用
+        ``with_calendar_adjustments`` 叠加累计修正重建解析器并重新交给网关钩子,
+        修正后的日历对后续行情生效。传了 ``trading_calendar`` 时不受影响。
         """
         resolver = build_session_resolver(
             self.sessions, self.trading_calendar, self._session_timezone()
@@ -3722,8 +3703,15 @@ class LiveRunner:
         网关的聚合器按交易时段分桶, 所以宽限为 0 时也调用; 同一个解析器记在
         ``_tick_bar_resolver``, 供策略预测 intrabar 临时点的标签。钩子失败只告警,
         会话照常运行(聚合器按绝对时间分桶, 收盘后宽限期内的 tick 进下一根 bar)。
+
+        开启成功后向引擎注册日历修正回调(``_on_calendar_overrides``): 引擎按行情源
+        交易日提示修正缺省日历后, 用基准解析器叠加累计修正重建解析器并重新调用
+        钩子, 网关与引擎的日历保持同步。
         """
         self._tick_bar_resolver = None
+        self._session_clamp_hook = None
+        self._session_clamp_grace_ns = 0
+        self._session_clamp_base_resolver = None
         gateway = getattr(bundle, "market_gateway", None)
         hook = getattr(gateway, "configure_session_clamp", None)
         if not callable(hook):
@@ -3731,10 +3719,14 @@ class LiveRunner:
         grace_ns = (
             int(getattr(self, "day_close_delay_ns", 0)) - _SESSION_CLAMP_MARGIN_NS
         )
+        grace_ns = max(grace_ns, 0)
         try:
             resolver = self._session_clamp_resolver()
-            hook(resolver, max(grace_ns, 0))
+            hook(resolver, grace_ns)
             self._tick_bar_resolver = resolver
+            self._session_clamp_hook = hook
+            self._session_clamp_grace_ns = grace_ns
+            self._session_clamp_base_resolver = resolver
         except Exception as exc:
             logger.warning(
                 "行情网关开启收盘钳制失败（%s），收盘后宽限期内的 tick 不计入当日"
@@ -3743,6 +3735,37 @@ class LiveRunner:
                 exc,
                 extra=self._runner_log_extra(phase="gateway"),
             )
+            return
+        self.engine.set_calendar_override_callback(self._on_calendar_overrides)
+
+    def _on_calendar_overrides(self, added: Any, removed: Any) -> None:
+        """引擎修正缺省日历后, 重建收盘钳制解析器并同步给网关与策略.
+
+        在引擎事件处理线程上被调用(引擎持有 GIL)。基准解析器是开启钳制时构造的
+        那个, 叠加引擎累计的 ``added`` / ``removed`` 得到新解析器: 重新交给网关
+        钩子, 更新 ``_tick_bar_resolver`` 与各策略的 ``_framework_tick_bar_resolver``
+        (策略用它预测 intrabar 临时点的标签)。失败只告警, 会话继续运行。
+        """
+        base = getattr(self, "_session_clamp_base_resolver", None)
+        hook = getattr(self, "_session_clamp_hook", None)
+        if base is None or not callable(hook):
+            return
+        try:
+            resolver = base.with_calendar_adjustments(list(added), list(removed))
+            hook(resolver, getattr(self, "_session_clamp_grace_ns", 0))
+        except Exception as exc:
+            logger.warning(
+                "日历修正后重建收盘钳制解析器失败（%s），行情网关仍按修正前的日历"
+                "分桶；请检查 sessions/trading_calendar 配置或行情网关的"
+                "configure_session_clamp 实现",
+                exc,
+                extra=self._runner_log_extra(phase="gateway"),
+            )
+            return
+        self._tick_bar_resolver = resolver
+        for target in getattr(self, "_session_clamp_targets", ()):
+            if "_framework_tick_bar_resolver" in getattr(target, "__dict__", {}):
+                setattr(target, "_framework_tick_bar_resolver", resolver)
 
     def _configure_replay_lifecycle(self, bundle: Any) -> bool:
         """Replay 的交易日生命周期按回测语义, 返回数据结束时是否等末日结算.
@@ -3774,12 +3797,10 @@ class LiveRunner:
                 extra=self._runner_log_extra(phase="gateway"),
             )
             return False
-        set_anchor = getattr(self.engine, "_set_live_lifecycle_anchor", None)
-        if first is not None and callable(set_anchor):
-            set_anchor(int(first) - 1)
-        set_end = getattr(self.engine, "_set_live_replay_end", None)
-        if last is not None and callable(set_end):
-            return bool(set_end(int(last)))
+        if first is not None:
+            self.engine._set_live_lifecycle_anchor(int(first) - 1)
+        if last is not None:
+            return bool(self.engine._set_live_replay_end(int(last)))
         return False
 
     def _await_replay_pushed(self, bundle: Any) -> None:
@@ -3916,14 +3937,9 @@ class LiveRunner:
         # 墙钟兜底(主路径): 把截止时刻下沉到引擎的等待循环, 使会话在行情停摆时
         # 也能到点结束。此前只有下面的回调 patch, 而它在无行情时永不触发 ——
         # 行情一停就挂死(见 512f74ed:docs/zh/meta/signal-ingestion-rfc.md 4.6)。
-        set_deadline = getattr(self.engine, "set_session_deadline_ns", None)
-        if callable(set_deadline):
-            set_deadline(int((start_time + duration_sec) * 1_000_000_000))
-        else:
-            logger.warning(
-                "引擎不支持 set_session_deadline_ns, duration 在行情停摆时不会生效",
-                extra=self._runner_log_extra(phase="live"),
-            )
+        self.engine.set_session_deadline_ns(
+            int((start_time + duration_sec) * 1_000_000_000)
+        )
 
         # 回调 patch(保留): 有行情时能更早地在事件边界处停下, 与上面互补。
         original_on_bar = strategy.on_bar

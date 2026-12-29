@@ -4,7 +4,6 @@
 继续以原名导出这些符号，外部导入与行为不变。
 """
 
-import datetime as dt_module
 import logging
 import os
 from dataclasses import replace
@@ -12,7 +11,6 @@ from typing import (
     Any,
     Callable,
     Dict,
-    List,
     Mapping,
     Optional,
     Sequence,
@@ -23,11 +21,16 @@ from typing import (
     cast,
 )
 
-import numpy as np
 import pandas as pd
 
 from ..akquant import Bar
-from ..config import bare_slippage_error
+from ..execution_params import (
+    CommissionPolicy,
+    SlippageInput,
+    SlippagePolicy,
+    _normalize_commission_policy,
+    _normalize_slippage_policy,
+)
 from ..log import build_log_extra
 from ..rules import CNFuturesRules, CNOptionsRules, MarketRulesConfig
 from ..rules.models import InstrumentSpec, RuleSource, ValidationFlags
@@ -42,45 +45,6 @@ class FillPolicy(TypedDict, total=False):
     price_basis: str
     temporal: str
     bar_offset: int
-
-
-class SlippagePolicy(TypedDict, total=False):
-    """Per-order slippage semantics."""
-
-    type: str
-    value: float
-
-
-SlippageInput = Union[SlippagePolicy, Dict[str, Any], None]
-
-
-class CommissionPolicy(TypedDict, total=False):
-    """Per-order commission semantics."""
-
-    type: str
-    value: float
-
-
-def _normalize_commission_policy(
-    commission_policy: Optional[Dict[str, Any]],
-    *,
-    scope: str,
-) -> Optional[CommissionPolicy]:
-    if commission_policy is None:
-        return None
-    if not isinstance(commission_policy, dict):
-        raise TypeError(f"{scope} must be a dict when provided")
-    raw_type = str(commission_policy.get("type", "percent")).strip().lower()
-    if raw_type not in {"percent", "fixed", "per_unit"}:
-        raise ValueError(f"{scope}.type must be one of: percent, fixed, per_unit")
-    raw_value = commission_policy.get("value", 0.0)
-    try:
-        value = float(raw_value)
-    except (TypeError, ValueError):
-        raise ValueError(f"{scope}.value must be a number >= 0") from None
-    if value < 0:
-        raise ValueError(f"{scope}.value must be >= 0")
-    return {"type": raw_type, "value": value}
 
 
 def _restored_checkpoint_source(field_name: str, cp_source: Optional[str]) -> str:
@@ -315,155 +279,6 @@ def _apply_checkpoint_spec(
                 ),
             ),
         ),
-    )
-
-
-def _normalize_stamp_tax_schedule(
-    schedule: Any,
-) -> List[Tuple[dt_module.date, float]]:
-    """把印花税时间表整理成按生效日升序的 ``(date, 税率)`` 列表.
-
-    每项是 ``(生效日, 税率)``; 生效日接受 ``"YYYY-MM-DD"`` 字符串、``date``、
-    ``datetime`` 或 ``pd.Timestamp``。生效日重复、税率为负或不是有限数时报错。
-    """
-    entries: List[Tuple[dt_module.date, float]] = []
-    try:
-        items = list(schedule)
-    except TypeError:
-        raise TypeError(
-            "stamp_tax_schedule 应为 (生效日, 税率) 的列表，如 "
-            '[("2008-09-19", 0.001), ("2023-08-28", 0.0005)]'
-        ) from None
-    for item in items:
-        try:
-            effective, rate = item
-            day = pd.Timestamp(effective).date()
-            value = float(rate)
-        except (TypeError, ValueError):
-            raise ValueError(
-                f"stamp_tax_schedule 的每一项应为 (生效日, 税率)，收到 {item!r}"
-            ) from None
-        if pd.isna(pd.Timestamp(effective)) or not np.isfinite(value) or value < 0:
-            raise ValueError(
-                f"stamp_tax_schedule 的生效日须为有效日期、税率须为非负有限数，"
-                f"收到 {item!r}"
-            )
-        entries.append((day, value))
-    days = [day for day, _ in entries]
-    if len(set(days)) != len(days):
-        raise ValueError("stamp_tax_schedule 里有重复的生效日")
-    return sorted(entries)
-
-
-def _resolve_stamp_tax_schedule(
-    schedule: Any,
-    *,
-    rate_explicit: bool,
-    broker_profile_values: Dict[str, Any],
-) -> List[Tuple[dt_module.date, float]]:
-    """决定本次回测用的印花税时间表; 返回空列表表示全程用固定税率.
-
-    优先级: 显式传入的时间表 > 显式传入的固定税率(不查表) > broker_profile 模板
-    的时间表。固定税率与时间表同时显式传入时报错(两者含义冲突)。
-    """
-    if schedule is not None:
-        if rate_explicit:
-            raise ValueError(
-                "stamp_tax_rate 与 stamp_tax_schedule 不能同时传：前者是全程固定"
-                "税率，后者按成交日查表，请只保留一个"
-            )
-        return _normalize_stamp_tax_schedule(schedule)
-    if rate_explicit:
-        return []
-    return _normalize_stamp_tax_schedule(
-        broker_profile_values.get("stamp_tax_schedule") or ()
-    )
-
-
-def _resolve_stock_fee_rules(
-    *,
-    commission_policy: Optional[CommissionPolicy],
-    commission_rate: Optional[float],
-    stamp_tax_rate: Optional[float],
-    transfer_fee_rate: Optional[float],
-    min_commission: Optional[float],
-    broker_profile_values: Dict[str, Any],
-    strategy_config: Optional[Any],
-) -> Tuple[CommissionPolicy, float, float, float]:
-    resolved_commission_policy = _normalize_commission_policy(
-        cast(Optional[Dict[str, Any]], commission_policy),
-        scope="commission_policy",
-    )
-    if resolved_commission_policy is None and commission_rate is not None:
-        resolved_commission_policy = {
-            "type": "percent",
-            "value": float(commission_rate),
-        }
-    resolved_stamp_tax_rate = stamp_tax_rate
-    resolved_transfer_fee_rate = transfer_fee_rate
-    resolved_min_commission = min_commission
-
-    if resolved_commission_policy is None:
-        profile_commission_rate = cast(
-            Optional[float], broker_profile_values.get("commission_rate")
-        )
-        if profile_commission_rate is not None:
-            resolved_commission_policy = {
-                "type": "percent",
-                "value": float(profile_commission_rate),
-            }
-    if resolved_stamp_tax_rate is None:
-        resolved_stamp_tax_rate = cast(
-            Optional[float], broker_profile_values.get("stamp_tax_rate")
-        )
-    if resolved_transfer_fee_rate is None:
-        resolved_transfer_fee_rate = cast(
-            Optional[float], broker_profile_values.get("transfer_fee_rate")
-        )
-    if resolved_min_commission is None:
-        resolved_min_commission = cast(
-            Optional[float], broker_profile_values.get("min_commission")
-        )
-
-    if strategy_config is not None:
-        if resolved_commission_policy is None:
-            resolved_commission_policy = _normalize_commission_policy(
-                cast(
-                    Optional[Dict[str, Any]],
-                    getattr(strategy_config, "commission_policy", None),
-                ),
-                scope="strategy_config.commission_policy",
-            )
-        if resolved_commission_policy is None:
-            config_commission_rate = cast(
-                Optional[float], getattr(strategy_config, "commission_rate", None)
-            )
-            if config_commission_rate is not None:
-                resolved_commission_policy = {
-                    "type": "percent",
-                    "value": float(config_commission_rate),
-                }
-        if resolved_stamp_tax_rate is None:
-            resolved_stamp_tax_rate = cast(
-                Optional[float], getattr(strategy_config, "stamp_tax_rate", None)
-            )
-        if resolved_transfer_fee_rate is None:
-            resolved_transfer_fee_rate = cast(
-                Optional[float], getattr(strategy_config, "transfer_fee_rate", None)
-            )
-        if resolved_min_commission is None:
-            resolved_min_commission = cast(
-                Optional[float], getattr(strategy_config, "min_commission", None)
-            )
-
-    if resolved_commission_policy is None:
-        resolved_commission_policy = {"type": "percent", "value": 0.0}
-
-    return (
-        resolved_commission_policy,
-        float(resolved_stamp_tax_rate if resolved_stamp_tax_rate is not None else 0.0),
-        float(resolved_transfer_fee_rate or 0.0),
-        float(resolved_min_commission or 0.0),
     )
 
 
@@ -787,13 +602,12 @@ def _apply_fund_fee_rules(
     印花税不作用于基金: 场内基金不收印花税, 基金配置的印花税保持 0。
     此前基金一直按引擎默认(万三 + 过户费 + 最低 5 元)收费, 全局费率参数不生效。
     """
-    if hasattr(engine, "set_fund_fee_policy"):
-        engine.set_fund_fee_policy(
-            commission_policy["type"],
-            float(commission_policy["value"]),
-            float(transfer_fee_rate),
-            float(min_commission),
-        )
+    engine.set_fund_fee_policy(
+        commission_policy["type"],
+        float(commission_policy["value"]),
+        float(transfer_fee_rate),
+        float(min_commission),
+    )
     if "fund_commission" in kwargs:
         engine.set_fund_fee_rules(
             kwargs["fund_commission"],
@@ -808,29 +622,19 @@ def _apply_option_market_rules(
     options_rules: Optional[CNOptionsRules],
     has_futures_instruments: bool,
     commission_policy: CommissionPolicy,
-    logger: logging.Logger,
 ) -> bool:
     """含期权标的(且未走期货市场)时的市场选择; 返回是否选了 ChinaMarket.
 
     run_backtest 与 run_from_checkpoint 共用, 保证冷热启动口径一致。
     """
-    # 同 run_backtest 的 commission_rate 推导(DEFAULT_COMMISSION_RATE = 0.0)。
-    commission_rate = (
-        float(commission_policy["value"])
-        if commission_policy["type"] == "percent"
-        else 0.0
-    )
     # 期权按张计费、行权结算费都只在 ChinaMarket 里实现; SimpleMarket 会按成交额
     # 百分比收期权费用, 口径完全不对。只有显式 use_china_market=False 才走 Simple。
     if options_rules is None or options_rules.use_china_market:
         engine.use_china_market()
         return True
-    if hasattr(engine, "use_simple_market_policy"):
-        cast(Any, engine).use_simple_market_policy(
-            commission_policy["type"], float(commission_policy["value"])
-        )
-    else:
-        engine.use_simple_market(commission_rate)
+    cast(Any, engine).use_simple_market_policy(
+        commission_policy["type"], float(commission_policy["value"])
+    )
     return False
 
 
@@ -858,9 +662,6 @@ def _apply_futures_global_fee_policy(
 def _apply_option_fee_rules(
     engine: Any,
     options_rules: Optional[CNOptionsRules],
-    logger: logging.Logger,
-    *,
-    log_strategy_id: Optional[str] = None,
 ) -> None:
     """下发全局期权费率与按品种前缀的期权费率规则(调用方保证含期权标的)."""
     option_fees = options_rules or CNOptionsRules()
@@ -875,26 +676,14 @@ def _apply_option_fee_rules(
         prefix = option_fee_rule.symbol_prefix.strip().upper()
         if not prefix:
             continue
-        if hasattr(engine, "set_options_fee_rules_by_prefix"):
-            cast(Any, engine).set_options_fee_rules_by_prefix(
-                prefix,
-                float(option_fee_rule.commission_per_contract),
-                float(option_fee_rule.exchange_fee_per_contract),
-                float(option_fee_rule.clearing_fee_per_contract),
-                float(option_fee_rule.exercise_fee_per_contract),
-                bool(option_fee_rule.sell_open_exempt),
-            )
-        else:
-            logger.warning(
-                "set_options_fee_rules_by_prefix is not available "
-                "in current engine binary",
-                extra=_build_backtest_log_extra(
-                    phase="risk",
-                    strategy_id=log_strategy_id,
-                    slot=log_strategy_id,
-                ),
-            )
-            break
+        cast(Any, engine).set_options_fee_rules_by_prefix(
+            prefix,
+            float(option_fee_rule.commission_per_contract),
+            float(option_fee_rule.exchange_fee_per_contract),
+            float(option_fee_rule.clearing_fee_per_contract),
+            float(option_fee_rule.exercise_fee_per_contract),
+            bool(option_fee_rule.sell_open_exempt),
+        )
 
 
 def _apply_instrument_overrides(
@@ -990,7 +779,7 @@ def _normalize_strategy_commission_map(
             raise ValueError(
                 f"strategy_commission[{strategy_key_str}] must not be empty"
             )
-        normalized[strategy_key_str] = normalized_commission
+        normalized[strategy_key_str] = cast(CommissionPolicy, normalized_commission)
     unknown_keys = sorted(set(normalized.keys()).difference(set(configured_slot_ids)))
     if unknown_keys:
         raise ValueError(
@@ -998,40 +787,6 @@ def _normalize_strategy_commission_map(
             + ",".join(unknown_keys)
         )
     return normalized
-
-
-def _normalize_slippage_policy(
-    slippage: SlippageInput,
-    *,
-    logger: Optional[logging.Logger] = None,
-    scope: str = "Global",
-) -> SlippagePolicy:
-    """校验并归一滑点配置.
-
-    ``ticks`` 原样保留, 由引擎按每个成交标的自己的 tick_size 换算(订单级在下单时
-    按该标的换算), 不要求组合内各标的 tick_size 相同。
-    """
-    if slippage is None:
-        return {"type": "zero", "value": 0.0}
-    if isinstance(slippage, (int, float)):
-        raise bare_slippage_error(scope, slippage)
-    if not isinstance(slippage, dict):
-        raise TypeError(f"{scope} slippage must be a dict when provided")
-    raw_type = str(slippage.get("type", "percent")).strip().lower()
-    raw_value = slippage.get("value", 0.0)
-    if raw_type == "zero":
-        return {"type": "zero", "value": 0.0}
-    try:
-        value = float(raw_value)
-    except (TypeError, ValueError):
-        raise ValueError(f"{scope} slippage.value must be a number >= 0") from None
-    if value < 0:
-        raise ValueError(f"{scope} slippage.value must be >= 0")
-    if raw_type in {"percent", "fixed", "ticks"}:
-        return {"type": raw_type, "value": value}
-    raise ValueError(
-        f"{scope} slippage.type must be one of: percent, fixed, ticks, zero"
-    )
 
 
 def _apply_strategy_risk_limits_to_engine(
@@ -1052,7 +807,7 @@ def _apply_strategy_risk_limits_to_engine(
     strategy_risk_cooldown_bars: Optional[Dict[str, int]],
 ) -> None:
     """把策略级优先级、风险预算与限额下发到引擎 (回测与续跑共用)."""
-    if strategy_priority and hasattr(engine, "set_strategy_priorities"):
+    if strategy_priority:
         normalized_strategy_priority: Dict[str, int] = {}
         for strategy_key, raw_priority in strategy_priority.items():
             strategy_key_str = str(strategy_key).strip()
@@ -1071,7 +826,7 @@ def _apply_strategy_risk_limits_to_engine(
                 + ",".join(unknown_keys)
             )
         cast(Any, engine).set_strategy_priorities(normalized_strategy_priority)
-    if strategy_risk_budget and hasattr(engine, "set_strategy_risk_budget_limits"):
+    if strategy_risk_budget:
         normalized_strategy_risk_budget: Dict[str, float] = {}
         for strategy_key, raw_budget in strategy_risk_budget.items():
             strategy_key_str = str(strategy_key).strip()
@@ -1096,15 +851,10 @@ def _apply_strategy_risk_limits_to_engine(
         cast(Any, engine).set_strategy_risk_budget_limits(
             normalized_strategy_risk_budget
         )
-    if hasattr(engine, "set_portfolio_risk_budget_limit"):
-        cast(Any, engine).set_portfolio_risk_budget_limit(portfolio_risk_budget)
-    if hasattr(engine, "set_risk_budget_mode"):
-        cast(Any, engine).set_risk_budget_mode(risk_budget_mode)
-    if hasattr(engine, "set_risk_budget_reset_daily"):
-        cast(Any, engine).set_risk_budget_reset_daily(risk_budget_reset_daily)
-    if strategy_max_order_value and hasattr(
-        engine, "set_strategy_max_order_value_limits"
-    ):
+    cast(Any, engine).set_portfolio_risk_budget_limit(portfolio_risk_budget)
+    cast(Any, engine).set_risk_budget_mode(risk_budget_mode)
+    cast(Any, engine).set_risk_budget_reset_daily(risk_budget_reset_daily)
+    if strategy_max_order_value:
         normalized_limits: Dict[str, float] = {}
         for strategy_key, raw_limit in strategy_max_order_value.items():
             strategy_key_str = str(strategy_key).strip()
@@ -1125,9 +875,7 @@ def _apply_strategy_risk_limits_to_engine(
                 + ",".join(unknown_keys)
             )
         cast(Any, engine).set_strategy_max_order_value_limits(normalized_limits)
-    if strategy_max_order_size and hasattr(
-        engine, "set_strategy_max_order_size_limits"
-    ):
+    if strategy_max_order_size:
         normalized_limits_by_size: Dict[str, float] = {}
         for strategy_key, raw_limit in strategy_max_order_size.items():
             strategy_key_str = str(strategy_key).strip()
@@ -1148,9 +896,7 @@ def _apply_strategy_risk_limits_to_engine(
                 + ",".join(unknown_keys)
             )
         cast(Any, engine).set_strategy_max_order_size_limits(normalized_limits_by_size)
-    if strategy_max_position_size and hasattr(
-        engine, "set_strategy_max_position_size_limits"
-    ):
+    if strategy_max_position_size:
         normalized_position_limits: Dict[str, float] = {}
         for strategy_key, raw_limit in strategy_max_position_size.items():
             strategy_key_str = str(strategy_key).strip()
@@ -1175,9 +921,7 @@ def _apply_strategy_risk_limits_to_engine(
         cast(Any, engine).set_strategy_max_position_size_limits(
             normalized_position_limits
         )
-    if strategy_max_daily_loss and hasattr(
-        engine, "set_strategy_max_daily_loss_limits"
-    ):
+    if strategy_max_daily_loss:
         normalized_daily_loss_limits: Dict[str, float] = {}
         for strategy_key, raw_limit in strategy_max_daily_loss.items():
             strategy_key_str = str(strategy_key).strip()
@@ -1202,7 +946,7 @@ def _apply_strategy_risk_limits_to_engine(
         cast(Any, engine).set_strategy_max_daily_loss_limits(
             normalized_daily_loss_limits
         )
-    if strategy_max_drawdown and hasattr(engine, "set_strategy_max_drawdown_limits"):
+    if strategy_max_drawdown:
         normalized_drawdown_limits: Dict[str, float] = {}
         for strategy_key, raw_limit in strategy_max_drawdown.items():
             strategy_key_str = str(strategy_key).strip()
@@ -1223,9 +967,7 @@ def _apply_strategy_risk_limits_to_engine(
                 + ",".join(unknown_keys)
             )
         cast(Any, engine).set_strategy_max_drawdown_limits(normalized_drawdown_limits)
-    if strategy_reduce_only_after_risk and hasattr(
-        engine, "set_strategy_reduce_only_after_risk"
-    ):
+    if strategy_reduce_only_after_risk:
         normalized_reduce_only_flags: Dict[str, bool] = {}
         for strategy_key, raw_flag in strategy_reduce_only_after_risk.items():
             strategy_key_str = str(strategy_key).strip()
@@ -1247,9 +989,7 @@ def _apply_strategy_risk_limits_to_engine(
         cast(Any, engine).set_strategy_reduce_only_after_risk(
             normalized_reduce_only_flags
         )
-    if strategy_risk_cooldown_bars and hasattr(
-        engine, "set_strategy_risk_cooldown_bars"
-    ):
+    if strategy_risk_cooldown_bars:
         normalized_cooldown_bars: Dict[str, int] = {}
         for strategy_key, raw_bars in strategy_risk_cooldown_bars.items():
             strategy_key_str = str(strategy_key).strip()

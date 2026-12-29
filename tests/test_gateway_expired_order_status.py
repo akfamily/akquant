@@ -10,9 +10,9 @@ from typing import Any
 
 from akquant.akquant import OrderStatus
 from akquant.gateway.broker_event_adapter import map_order_snapshot
+from akquant.gateway.broker_event_mapper import create_default_mapper
 from akquant.gateway.broker_models import UnifiedOrderSnapshot, UnifiedOrderStatus
-from akquant.gateway.ctp_adapter import CTPTraderAdapter
-from akquant.gateway.mapper import create_default_mapper
+from akquant.gateway.brokers.ctp.adapter import CTPTraderAdapter
 from akquant.live._payload_utils import is_terminal_status
 
 

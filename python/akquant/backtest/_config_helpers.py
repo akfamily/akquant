@@ -6,10 +6,10 @@
 与行为不变。
 """
 
-import logging
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, cast
 
 from ..config import BacktestConfig
+from ..execution_params import _broker_profile_defaults as _broker_profile_defaults
 from ..rules import (
     BrokerProfile,
     CNFuturesRules,
@@ -21,23 +21,6 @@ from ..rules.models import UNSET
 
 def _resolve_broker_profile(profile: Any) -> Optional[BrokerProfile]:
     return resolve_broker_profile(profile)
-
-
-def _broker_profile_defaults(profile: Optional[BrokerProfile]) -> Dict[str, Any]:
-    """把 BrokerProfile 转成旧引擎 helper 使用的默认值字典（仅非 None 字段）."""
-    if profile is None:
-        return {}
-    values = {
-        "commission_rate": profile.commission_rate,
-        "stamp_tax_rate": profile.stamp_tax_rate,
-        "transfer_fee_rate": profile.transfer_fee_rate,
-        "stamp_tax_schedule": profile.stamp_tax_schedule or None,
-        "min_commission": profile.min_commission,
-        "slippage": profile.slippage,
-        "volume_limit_pct": profile.volume_limit_pct,
-        "lot_size": profile.lot_size,
-    }
-    return {k: v for k, v in values.items() if v is not None}
 
 
 def _resolver_defaults(
@@ -211,7 +194,6 @@ def _apply_futures_rules_config(
     futures_rules: Optional[CNFuturesRules],
     market_rules: MarketRulesConfig,
     has_futures_instruments: bool,
-    logger: logging.Logger,
 ) -> None:
     """把期货规则表的费率规则下发给引擎(run_backtest 与续跑共用).
 
@@ -221,13 +203,6 @@ def _apply_futures_rules_config(
         return
     fee_rules = futures_rules.fee_rules_by_prefix()
     for prefix, (commission_type, commission_rate_value) in fee_rules.items():
-        if hasattr(engine, "set_futures_fee_rules_by_prefix"):
-            cast(Any, engine).set_futures_fee_rules_by_prefix(
-                prefix, commission_rate_value, commission_type
-            )
-        else:
-            logger.warning(
-                "set_futures_fee_rules_by_prefix is not available "
-                "in current engine binary"
-            )
-            break
+        cast(Any, engine).set_futures_fee_rules_by_prefix(
+            prefix, commission_rate_value, commission_type
+        )

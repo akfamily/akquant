@@ -823,15 +823,17 @@ impl SimulatedExecutionClient {
                             last_price: ctx.last_prices.get(&order.symbol).copied(),
                             simulated_ticks: self.simulated_ticks
                                 && matches!(event, Event::Tick(_)),
-                            // 涨跌停拦截属于 A 股规则: 只作用于股票/基金, 且须品种级
-                            // validation.price_limit 为真; 期货、期权等即便行情带同名列
-                            // 也不拦。
+                            // 涨跌停拦截须品种级 validation.price_limit 为真, 且行情
+                            // bar 带涨跌停列(limit_up / limit_down); 股票、基金与期货
+                            // 一致生效, 期权等不拦(期权撮合本就不做 tick 校验)。
                             price_limit: match event {
                                 Event::Bar(bar)
                                     if instrument.validation().price_limit
                                         && matches!(
                                             instrument.asset_type(),
-                                            AssetType::Stock | AssetType::Fund
+                                            AssetType::Stock
+                                                | AssetType::Fund
+                                                | AssetType::Futures
                                         ) =>
                                 {
                                     Self::price_limit_spec(&self.stock_price_limit, bar)
@@ -841,7 +843,7 @@ impl SimulatedExecutionClient {
                             clamp_slippage_to_bar: self.stock_clamp_slippage_to_bar
                                 && matches!(
                                     instrument.asset_type(),
-                                    AssetType::Stock | AssetType::Fund
+                                    AssetType::Stock | AssetType::Fund | AssetType::Futures
                                 ),
                         };
                         let report_opt = matcher.match_order(order, &match_ctx);
@@ -3634,9 +3636,11 @@ mod tests {
         );
     }
 
-    /// 在「600000.SH」的一根 bar 上撮合 100 股、限价 `price` 的买单,
+    /// 在 `symbol` 的一根 bar 上撮合 `quantity` 手、限价 `price` 的买单,
     /// 已启用 strict 口径的涨跌停拦截。
     fn run_limit_buy_on_bar(
+        symbol: &str,
+        quantity: Decimal,
         instruments: &HashMap<String, Instrument>,
         bar: Bar,
         price: Decimal,
@@ -3644,10 +3648,10 @@ mod tests {
         let mut sim = SimulatedExecutionClient::new();
         sim.set_stock_price_limit_options(true, "strict", "limit_up", "limit_down");
         let order = create_test_order(
-            "600000.SH",
+            symbol,
             crate::model::OrderSide::Buy,
             crate::model::OrderType::Limit,
-            Decimal::from(100),
+            quantity,
             Some(price),
         );
         sim.on_order(order);
@@ -3662,6 +3666,7 @@ mod tests {
         let trade_tracker = crate::analysis::TradeTracker::new();
         let market_model = crate::market::MarketConfig::China(crate::market::ChinaMarketConfig {
             stock: Some(crate::market::stock::StockConfig::default()),
+            futures: Some(crate::market::futures::FuturesConfig::default()),
             ..Default::default()
         })
         .create_model();
@@ -3700,7 +3705,13 @@ mod tests {
         blocked.core.validation.price_limit = true;
         let mut blocked_instruments = HashMap::new();
         blocked_instruments.insert("600000.SH".to_string(), blocked);
-        let (sim, events) = run_limit_buy_on_bar(&blocked_instruments, bar.clone(), dec!(11.0));
+        let (sim, events) = run_limit_buy_on_bar(
+            "600000.SH",
+            Decimal::from(100),
+            &blocked_instruments,
+            bar.clone(),
+            dec!(11.0),
+        );
         assert!(events.is_empty(), "{events:?}");
         let order = sim.orders.values().next().expect("被板拦住, 订单应仍挂着");
         assert_ne!(order.status, OrderStatus::Filled);
@@ -3711,10 +3722,64 @@ mod tests {
         relaxed.core.validation.price_limit = false;
         let mut relaxed_instruments = HashMap::new();
         relaxed_instruments.insert("600000.SH".to_string(), relaxed);
-        let (sim, events) = run_limit_buy_on_bar(&relaxed_instruments, bar, dec!(11.0));
+        let (sim, events) = run_limit_buy_on_bar(
+            "600000.SH",
+            Decimal::from(100),
+            &relaxed_instruments,
+            bar,
+            dec!(11.0),
+        );
         let (order, trade) = single_report(&events);
         assert_eq!(order.status, OrderStatus::Filled);
         assert_eq!(trade.map(|t| t.quantity), Some(Decimal::from(100)));
+        assert!(sim.orders.is_empty());
+    }
+
+    #[test]
+    fn test_price_limit_applies_to_futures() {
+        // 期货与股票/基金同口径: 品种级 validation.price_limit 为真且 bar 带涨跌停
+        // 列时, 一字涨停价上的限价买单不成交; 关掉开关则正常成交。
+        use rust_decimal_macros::dec;
+
+        let mut bar = create_test_bar(
+            "RB2310",
+            dec!(3500.0),
+            dec!(3500.0),
+            dec!(3500.0),
+            dec!(3500.0),
+        );
+        bar.extra.insert("limit_up".to_string(), 3500.0);
+        bar.extra.insert("limit_down".to_string(), 3000.0);
+
+        let futures = crate::model::instrument::test_support::futures("RB2310");
+        let mut blocked_instruments = HashMap::new();
+        blocked_instruments.insert("RB2310".to_string(), futures);
+        let (sim, events) = run_limit_buy_on_bar(
+            "RB2310",
+            Decimal::from(10),
+            &blocked_instruments,
+            bar.clone(),
+            dec!(3500.0),
+        );
+        assert!(events.is_empty(), "{events:?}");
+        let order = sim.orders.values().next().expect("被板拦住, 订单应仍挂着");
+        assert_ne!(order.status, OrderStatus::Filled);
+        assert_eq!(order.status, OrderStatus::Submitted);
+
+        let mut relaxed = crate::model::instrument::test_support::futures("RB2310");
+        relaxed.core.validation.price_limit = false;
+        let mut relaxed_instruments = HashMap::new();
+        relaxed_instruments.insert("RB2310".to_string(), relaxed);
+        let (sim, events) = run_limit_buy_on_bar(
+            "RB2310",
+            Decimal::from(10),
+            &relaxed_instruments,
+            bar,
+            dec!(3500.0),
+        );
+        let (order, trade) = single_report(&events);
+        assert_eq!(order.status, OrderStatus::Filled);
+        assert_eq!(trade.map(|t| t.quantity), Some(Decimal::from(10)));
         assert!(sim.orders.is_empty());
     }
 }

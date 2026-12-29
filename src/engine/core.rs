@@ -428,6 +428,8 @@ pub struct Engine {
     pub(crate) recent_expiry_events: Vec<ExpiryEvent>,
     pub(crate) snapshot_time: i64,
     pub(crate) stream_callback: Option<Py<PyAny>>,
+    /// 缺省日历被行情源交易日提示修正后的回调 `callback(added, removed)`。
+    pub(crate) calendar_override_callback: Option<Py<PyAny>>,
     pub(crate) stream_run_id: Option<String>,
     pub(crate) stream_seq: u64,
     pub(crate) stream_progress_interval: usize,
@@ -1339,9 +1341,20 @@ impl Engine {
         if added.is_empty() && removed.is_empty() {
             return Ok(());
         }
+        let added_dates = overrides.added.clone();
+        let removed_dates = overrides.removed.clone();
         self.session_config.calendar_overrides = overrides;
         self.invalidate_session_resolver();
         self.ensure_session_resolver()?;
+        // 通知已注册的回调(实盘用它把日历修正同步给行情网关的收盘钳制解析器),
+        // 传累计修正量: 回调方在基准解析器上叠加即可得到与引擎一致的日历。
+        if let Some(callback) = self.calendar_override_callback.as_ref() {
+            Python::attach(|py| {
+                if let Err(err) = callback.bind(py).call1((added_dates, removed_dates)) {
+                    log::warn!("日历修正回调执行失败：{err}");
+                }
+            });
+        }
         // 被剔除日的收盘定时器作废；最早受影响日及其后的生命周期定时器全部作废，
         // 由下面的重排按新日历重新串联（补入的 H 早于已排程日时也补排 H 的盘前/开始
         // 交易；后续交易日的盘前时刻依赖上一交易日收盘，一并重排）。

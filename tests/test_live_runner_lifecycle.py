@@ -29,6 +29,9 @@ class _FakeEngine:
         self.events: list[str] = []
         self.instruments: list[Any] = []
 
+    def set_timezone_name(self, *a: Any) -> None:
+        pass
+
     def add_data(self, *a: Any) -> None:
         pass
 
@@ -50,7 +53,70 @@ class _FakeEngine:
     def use_china_futures_market(self) -> None:
         pass
 
+    def set_stock_price_limit_options(self, *a: Any) -> None:
+        pass
+
+    def set_stock_slippage_price_bounds(self, *a: Any) -> None:
+        pass
+
+    def set_stock_fee_policy(self, *a: Any) -> None:
+        pass
+
+    def set_fund_fee_policy(self, *a: Any) -> None:
+        pass
+
+    def set_stock_stamp_tax_schedule(self, *a: Any) -> None:
+        pass
+
+    def set_slippage(self, *a: Any) -> None:
+        pass
+
+    def set_volume_limit(self, *a: Any) -> None:
+        pass
+
+    def set_lifecycle_hooks_dispatch(self, *a: Any) -> None:
+        pass
+
+    def register_oco_group(self, *a: Any) -> None:
+        pass
+
+    def register_bracket_plan(self, *a: Any) -> None:
+        pass
+
     def configure_sessions(self, *a: Any) -> None:
+        pass
+
+    def _set_live_day_close_delay_ns(self, *a: Any) -> None:
+        pass
+
+    def set_calendar_override_callback(self, *a: Any) -> None:
+        pass
+
+    def clear_calendar_override_callback(self, *a: Any) -> None:
+        pass
+
+    def set_session_deadline_ns(self, *a: Any) -> None:
+        pass
+
+    def prestart_context(self) -> Any:
+        return None
+
+    def set_strategy_slots(self, *a: Any) -> None:
+        pass
+
+    def set_default_strategy_id(self, *a: Any) -> None:
+        pass
+
+    def set_strategy_for_slot(self, *a: Any) -> None:
+        pass
+
+    def set_portfolio_risk_budget_limit(self, *a: Any) -> None:
+        pass
+
+    def set_risk_budget_mode(self, *a: Any) -> None:
+        pass
+
+    def set_risk_budget_reset_daily(self, *a: Any) -> None:
         pass
 
     def run(self, strategy: Any, show_progress: bool = False) -> None:

@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **三入口执行参数统一解析**：新增 `akquant.execution_params.resolve_execution_params`，`run_backtest`、`run_from_checkpoint` 与 `run_live`（paper 会话）的佣金策略/佣金率、印花税税率/时间表、过户费、最低佣金、滑点与成交量限制统一走同一函数，优先级为显式入参 > 显式 `broker_profile` > `strategy_config` > checkpoint 存档（续跑）> 继承自存档的 `broker_profile` > 默认零成本；返回值 `ExecutionParams` 带 `sources` 逐字段来源标签。
+- **`run_live` 补全 paper 执行参数**：新增 `commission_policy`（支持 `percent` / `fixed` / `per_unit`）、`stamp_tax_schedule` 与 `strategy_config`（只读取执行成本字段）；paper 撮合按佣金策略下发（`set_stock_fee_policy` / `set_fund_fee_policy`），`broker_live` 传这三项报 `ValueError`。
+- **执行参数来源审计**：`result.resolved_config["execution_param_sources"]` 记录本次运行每个执行参数（佣金、印花税、过户费、最低佣金、滑点、成交量限制）的解析来源（`explicit` / `broker_profile` / `strategy_config` / `checkpoint` / `default`），`run_backtest` 与 `run_from_checkpoint` 均写入。
+
+### Changed
+
+- **`run_from_checkpoint` 续跑优先级对齐文档**：`config.strategy_config` 的执行成本字段现在优先于 checkpoint 存档里的费率（此前存档会压过本次传入的 `strategy_config`）；继承自存档的 `broker_profile` 模板归入存档层之下。
+- **显式 `broker_profile` 的印花税时间表优先于 `strategy_config`**：此前 `run_backtest` 中 `strategy_config.stamp_tax_schedule` 会压过显式传入的模板时间表，与「显式入参 > `broker_profile` > `strategy_config`」口径不一致，现已统一。
+- **期货涨跌停撮合拦截**：行情 bar 带 `limit_up` / `limit_down`（`Bar.extra` 同名键，缺省无此列）且品种级 `validation.price_limit` 为真时，期货 bar 撮合与股票/基金同口径拦截（买单成交价达涨停、卖单达跌停不成交，成交价先钳制到板内）；`slippage_price_bounds="bar_hl"` 的当根高低价钳制也同步覆盖期货。此前这两项只对股票/基金生效，期货即使行情带涨跌停列也不拦截。期权仍不拦截（期权撮合不做 tick 校验）。
+- **移除旧存档兼容分支与引擎方法探测**：删除旧快照 0.25 量限兼容（`execution_params` 的 `restored_features` / `volume_limit_explicit` 分支）、旧存档特性标记告警（`snapshot_features`、`history_tick_split` / `history_window_series` 缺失告警；schema v3 闸门之后均不可达），以及回测/实盘对同包 `Engine` 方法的 `hasattr` / `getattr(..., None)` 兼容探测与回退分支（旧 `set_stock_fee_rules` / `set_fund_fee_rules` / `set_stock_fee_policy` 等）；`akquant.pyi` 补齐 `set_days_per_year`、`set_risk_free_rate`、`set_initial_cash_reference`、`get_account_metrics`、`set_session_deadline_ns` 存根。
+
+### Fixed
+
+- **实盘收盘钳制解析器跟随行情源日历修正**：`Engine` 新增 `set_calendar_override_callback(callback)` / `clear_calendar_override_callback()`，在按行情源交易日提示修正缺省日历（`calendar_overrides`）后调用 `callback(added, removed)`；`run_live` 开启网关收盘钳制（`configure_session_clamp`）时注册回调，修正后以基准解析器叠加累计修正重建并重新下发，同步更新 `_tick_bar_resolver` 与各策略的 `_framework_tick_bar_resolver`。此前网关的解析器不随修正更新，补入的交易日（如周末补班）收盘 bar 不被钳制；会话结束清除回调。
+
+- **回测显式执行参数增加非负有限校验**：`commission_rate` / `stamp_tax_rate` / `transfer_fee_rate` / `min_commission` / `volume_limit_pct` 传负数或 `NaN` / `inf` 时统一抛 `ValueError`，非数值抛 `TypeError`（与 paper 会话口径一致）。
+- **实盘期货委托价补上最小变动价位本地校验**：`gateway/order_submitter.py` 的报单前 tick 校验此前只覆盖股票与基金，期货非 tick 倍数的限价单会原样发给柜台；而回测/paper 的 Rust `execution/futures.rs` 对期货同样拒单。现期货也本地拒单（软拒单，进审计流水并触发 `on_reject`），与回测口径一致；期权仍跳过（Rust 期权撮合不校验 tick）。
+
 ## [0.4.39] - 2026-12-28
 
 ### Added

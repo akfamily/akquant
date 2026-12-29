@@ -11,7 +11,7 @@ import logging
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple, cast
 
 from ..analyzer_plugin import AnalyzerManager
-from ..config import RiskConfig, StrategyConfig
+from ..config import RiskConfig
 from ..indicator_recording import (
     IndicatorRecorder,
     IndicatorSink,
@@ -59,30 +59,6 @@ def _attach_result_runtime_metadata(
         )
 
 
-def _resolve_warm_start_volume_limit(
-    explicit: Optional[float],
-    strategy_config: Optional[StrategyConfig],
-    restored_config: Mapping[str, Any],
-    snapshot_features: Mapping[str, Any],
-) -> float:
-    """热启动的量限: 显式入参 > strategy_config > 快照记录 > 不限制.
-
-    0.3.73 及以前的快照在用户没传量限时也记 0.25(当年文档里的默认值),
-    而那时 0.25 实际从未生效; 没有 ``volume_limit_explicit`` 标记的快照里的
-    0.25 因此按“不限制”恢复, 保持续跑结果与冷启动一致。
-    """
-    if explicit is not None:
-        return float(explicit)
-    if strategy_config is not None:
-        return float(strategy_config.volume_limit_pct)
-    restored = restored_config.get("volume_limit_pct")
-    if restored is None:
-        return 0.0
-    if float(restored) == 0.25 and not snapshot_features.get("volume_limit_explicit"):
-        return 0.0
-    return float(restored)
-
-
 def _build_resolved_backtest_config(
     *,
     slippage_policy: SlippagePolicy,
@@ -101,6 +77,7 @@ def _build_resolved_backtest_config(
     broker_profile: Optional[BrokerProfile] = None,
     zero_volume_orders: str = "reject",
     instrument_rules: Optional[Mapping[str, Any]] = None,
+    execution_param_sources: Optional[Mapping[str, str]] = None,
 ) -> Dict[str, Any]:
     """Snapshot-friendly resolved runtime config (issue #282).
 
@@ -136,6 +113,8 @@ def _build_resolved_backtest_config(
     }
     if instrument_rules is not None:
         resolved["instrument_rules"] = dict(instrument_rules)
+    if execution_param_sources is not None:
+        resolved["execution_param_sources"] = dict(execution_param_sources)
     if resolved_policy is not None:
         resolved["fill_policy"] = {
             "price_basis": resolved_policy.price_basis,
@@ -215,6 +194,7 @@ def _assemble_backtest_result(
     analyzer_manager: AnalyzerManager,
     all_strategy_instances: Sequence[Strategy],
     slot_strategy_instances: Dict[str, Strategy],
+    execution_param_sources: Optional[Mapping[str, str]] = None,
 ) -> BacktestResult:
     """装配 ``run_backtest`` 返回的 ``BacktestResult``(含配置快照与插件输出)."""
     result = BacktestResult(
@@ -250,6 +230,7 @@ def _assemble_backtest_result(
         history_depth=history_depth,
         resolved_policy=resolved_policy,
         risk_config=risk_config,
+        execution_param_sources=execution_param_sources,
         instrument_rules={
             "default_sellable_after_days": default_sellable_after_days,
             "default_source": default_days_source,
@@ -290,7 +271,7 @@ def _finalize_strategy_on_stop(
     用于 ``run_backtest`` 与 ``run_from_checkpoint`` 的 ``finally`` 尾清理：
     ``StrategyConfigurationError`` 重新抛出，其余 ``on_stop`` 异常记日志后容忍。
     """
-    if stream_on_event is not None and hasattr(engine, "clear_stream_callback"):
+    if stream_on_event is not None:
         try:
             cast(Any, engine).clear_stream_callback()
         except Exception as e:

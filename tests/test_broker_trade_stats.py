@@ -9,15 +9,15 @@ import pandas as pd
 import pytest
 from akquant import Bar, Strategy, run_backtest
 from akquant.akquant import AssetType, Instrument, LiveTradeStats
-from akquant.gateway.broker_stats import BrokerTradeStats
-from akquant.gateway.broker_strategy_api import wrap_state_invalidation
-from akquant.gateway.models import (
+from akquant.gateway.broker_models import (
     UnifiedAccount,
     UnifiedOrderSnapshot,
     UnifiedOrderStatus,
     UnifiedPosition,
     UnifiedTrade,
 )
+from akquant.gateway.broker_stats import BrokerTradeStats
+from akquant.gateway.broker_strategy_api import wrap_state_invalidation
 from akquant.live._runner import LiveRunner
 
 

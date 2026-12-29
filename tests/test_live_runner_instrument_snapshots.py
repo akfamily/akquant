@@ -18,6 +18,15 @@ class _DummyEngine:
     def set_strategy_for_slot(self, slot_index: int, strategy: Any) -> None:
         _ = (slot_index, strategy)
 
+    def set_portfolio_risk_budget_limit(self, limit: float | None) -> None:
+        pass
+
+    def set_risk_budget_mode(self, mode: str) -> None:
+        pass
+
+    def set_risk_budget_reset_daily(self, reset: bool) -> None:
+        pass
+
 
 class _DummyStrategy(Strategy):
     def on_bar(self, bar: Any) -> None:

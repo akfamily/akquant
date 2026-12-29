@@ -146,10 +146,9 @@ def build_strategy_stats(strategy: Any) -> StrategyStats:
         return broker_stats
     if getattr(strategy, "_stats_final", False):
         engine = getattr(strategy, "_engine", None)
-        method = getattr(engine, "strategy_stats", None)
-        if callable(method):
+        if engine is not None:
             try:
-                return StrategyStats.from_mapping(method())
+                return StrategyStats.from_mapping(engine.strategy_stats())
             except RuntimeError:
                 # 实盘某些收尾路径里引擎仍被借用：退回 ctx（数值是最后一次回调时的状态）
                 pass

@@ -1,8 +1,8 @@
 from typing import Any, cast
 
-from akquant.gateway.ctp_adapter import CTPTraderAdapter
-from akquant.gateway.mapper import create_default_mapper
-from akquant.gateway.models import UnifiedOrderRequest, UnifiedOrderStatus
+from akquant.gateway.broker_event_mapper import create_default_mapper
+from akquant.gateway.broker_models import UnifiedOrderRequest, UnifiedOrderStatus
+from akquant.gateway.brokers.ctp.adapter import CTPTraderAdapter
 
 
 def _build_adapter(

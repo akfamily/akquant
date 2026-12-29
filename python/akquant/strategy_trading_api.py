@@ -2614,9 +2614,8 @@ def _sim_get_portfolio_value(strategy: Any) -> float:
     if isinstance(ctx_equity, (int, float)):
         return float(ctx_equity)
     engine = getattr(strategy, "_engine", None)
-    get_metrics = getattr(engine, "get_account_metrics", None)
-    if callable(get_metrics):
-        equity, _, _, _, _, _ = get_metrics()
+    if engine is not None:
+        equity, _, _, _, _, _ = engine.get_account_metrics()
         return float(equity)
 
     total_value = float(ctx.cash)
@@ -2656,7 +2655,7 @@ def _sim_get_account(strategy: Any) -> AccountSnapshot:
     ctx_maintenance_ratio = getattr(ctx, f"{prefix}maintenance_ratio", None)
     ctx_equity = getattr(ctx, f"{prefix}equity", None)
     engine = getattr(strategy, "_engine", None)
-    get_metrics = getattr(engine, "get_account_metrics", None)
+    get_metrics = engine.get_account_metrics if engine is not None else None
     notional_value = (
         float(ctx_notional_value) if ctx_notional_value is not None else 0.0
     )

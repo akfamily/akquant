@@ -1,7 +1,5 @@
-"""多周期窗口序列的 checkpoint 往返与旧存档告警."""
+"""多周期窗口序列的 checkpoint 往返."""
 
-import pickle
-import warnings
 from pathlib import Path
 
 import pandas as pd
@@ -9,7 +7,7 @@ import pytest
 from akquant import Strategy, run_backtest
 from akquant.akquant import Bar
 from akquant.backtest import run_from_checkpoint
-from akquant.checkpoint import load_checkpoint, save_checkpoint
+from akquant.checkpoint import save_checkpoint
 
 
 def _minute_bars(symbol: str, start: str, n: int) -> list[Bar]:
@@ -37,10 +35,6 @@ class WindowHistoryStrategy(Strategy):
         """记录当前窗口 bar 派发时刻可见的 3 根窗口收盘历史."""
         arr = self.get_history(3, bar.symbol, "close", freq="5min")
         self.seen_window_hist.append([float(x) for x in arr])
-
-
-class _PlainStrategy(Strategy):
-    """无窗口订阅的策略, 用于验证旧存档告警不误伤无关策略."""
 
 
 def test_window_history_survives_checkpoint(tmp_path: Path) -> None:
@@ -81,40 +75,3 @@ def test_window_history_survives_checkpoint(tmp_path: Path) -> None:
     assert first_resumed == pytest.approx([14.1, 16.1, 12.1]), (
         f"窗口历史未跨 checkpoint 保留: {first_resumed}"
     )
-
-
-def test_load_checkpoint_warns_for_pre_window_series_snapshot(tmp_path: Path) -> None:
-    """旧存档缺 history_window_series 标记: 有窗口订阅的策略恢复告警, 无订阅的不告警."""
-    ckpt = tmp_path / "old.pkl"
-    r1 = run_backtest(
-        data=_minute_bars("X", "2024-01-02 09:31:00", 6),
-        strategy=WindowHistoryStrategy,
-        symbols="X",
-        show_progress=False,
-    )
-    save_checkpoint(r1.engine, r1.strategy, str(ckpt), config=r1)  # type: ignore[arg-type]
-    with ckpt.open("rb") as fh:
-        snap = pickle.load(fh)
-    assert snap["snapshot_features"]["history_window_series"] is True
-    snap["snapshot_features"].pop("history_window_series")
-    with ckpt.open("wb") as fh:
-        pickle.dump(snap, fh)
-    with pytest.warns(RuntimeWarning, match="window series"):
-        load_checkpoint(str(ckpt))
-    # 无订阅的策略恢复同一旧存档不告警
-    r2 = run_backtest(
-        data=_minute_bars("X", "2024-01-02 09:31:00", 3),
-        strategy=_PlainStrategy,
-        symbols="X",
-        show_progress=False,
-    )
-    plain = tmp_path / "plain.pkl"
-    save_checkpoint(r2.engine, r2.strategy, str(plain), config=r2)  # type: ignore[arg-type]
-    with plain.open("rb") as fh:
-        snap = pickle.load(fh)
-    snap["snapshot_features"].pop("history_window_series")
-    with plain.open("wb") as fh:
-        pickle.dump(snap, fh)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        load_checkpoint(str(plain))

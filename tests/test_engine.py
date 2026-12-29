@@ -5158,7 +5158,7 @@ def test_rust_warnings_bridge_into_python_logging(caplog: Any) -> None:
     akquant.register_logger(console=False, level="INFO")
 
 
-def test_run_backtest_invalid_volume_limit_bridges_rust_warning(caplog: Any) -> None:
+def test_engine_invalid_volume_limit_bridges_rust_warning(caplog: Any) -> None:
     """Execution-layer Rust warnings should also enter the Python logging pipeline."""
     akquant.configure_logging(
         akquant.LogConfig(
@@ -5168,19 +5168,9 @@ def test_run_backtest_invalid_volume_limit_bridges_rust_warning(caplog: Any) -> 
     )
 
     with caplog.at_level(logging.WARNING, logger="akquant"):
-        result = akquant.run_backtest(
-            strategy=NoopStrategy,
-            data=_build_regression_bars("VOL_LIMIT_WARN"),
-            symbols="VOL_LIMIT_WARN",
-            show_progress=False,
-            commission_rate=0.0,
-            stamp_tax_rate=0.0,
-            transfer_fee_rate=0.0,
-            min_commission=0.0,
-            volume_limit_pct=float("nan"),
-        )
+        engine = akquant.Engine()
+        engine.set_volume_limit(float("nan"))
 
-    assert result is not None
     matching_record = next(
         record
         for record in caplog.records
@@ -5196,6 +5186,18 @@ def test_run_backtest_invalid_volume_limit_bridges_rust_warning(caplog: Any) -> 
     )
 
     akquant.register_logger(console=False, level="INFO")
+
+
+def test_run_backtest_invalid_volume_limit_rejected_before_engine() -> None:
+    """非法 volume_limit_pct 在入口解析阶段即报 ValueError, 不再下发到引擎."""
+    with pytest.raises(ValueError, match="volume_limit_pct"):
+        akquant.run_backtest(
+            strategy=NoopStrategy,
+            data=_build_regression_bars("VOL_LIMIT_WARN"),
+            symbols="VOL_LIMIT_WARN",
+            show_progress=False,
+            volume_limit_pct=float("nan"),
+        )
 
 
 def test_run_backtest_lot_size_rejection_bridges_rust_warning(caplog: Any) -> None:

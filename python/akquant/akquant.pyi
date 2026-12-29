@@ -1127,6 +1127,30 @@ class Engine:
         """
         ...
 
+    def set_days_per_year(self, days: float) -> None:
+        r"""
+        设置年化天数因子.
+
+        :param days: 年化使用的天数。A 股等传统市场用 252，数字货币 24/7 市场用 365。
+        """
+        ...
+
+    def set_risk_free_rate(self, rate: float) -> None:
+        r"""
+        设置年化无风险利率.
+
+        :param rate: 年化无风险利率 (例如 0.02 表示 2%)。默认 0.0。
+        """
+        ...
+
+    def set_session_deadline_ns(self, deadline_ns: typing.Optional[int]) -> None:
+        r"""
+        设置实时会话的墙钟截止时刻(纳秒 UTC epoch); None 表示不限.
+
+        到点后主循环自行结束，不依赖行情事件到达。只影响 live 会话。
+        """
+        ...
+
     def use_simulated_execution(self) -> None:
         r"""
         启用模拟执行 (回测模式).
@@ -1486,6 +1510,23 @@ class Engine:
         """
         ...
 
+    def set_initial_cash_reference(self, cash: float) -> None:
+        r"""
+        设置绩效统计使用的初始基线资金，不修改当前组合现金.
+
+        :param cash: 作为绩效基线的初始权益
+        """
+        ...
+
+    def get_account_metrics(self) -> tuple[float, float, float, float, float, float]:
+        r"""
+        读取当前账户指标.
+
+        :return: ``(equity, market_value, notional_value, used_margin,
+            unrealized_pnl, maintenance_ratio)``
+        """
+        ...
+
     def prestart_context(self) -> StrategyContext:
         r"""
         开跑前的账户视图.
@@ -1515,7 +1556,22 @@ class Engine:
         ...
 
     def set_stream_callback(self, callback: typing.Any) -> None: ...
+    def add_timer(self, timestamp: int, payload: str) -> None: ...
+    def register_oco_group(
+        self, group_id: str, first_order_id: str, second_order_id: str
+    ) -> None: ...
+    def register_bracket_plan(
+        self,
+        entry_order_id: str,
+        stop_trigger_price: typing.Optional[float],
+        take_profit_price: typing.Optional[float],
+        time_in_force: typing.Optional[TimeInForce],
+        stop_tag: typing.Optional[str],
+        take_profit_tag: typing.Optional[str],
+    ) -> None: ...
     def clear_stream_callback(self) -> None: ...
+    def set_calendar_override_callback(self, callback: typing.Any) -> None: ...
+    def clear_calendar_override_callback(self) -> None: ...
     def emit_stream_event_py(
         self,
         event_type: str,
