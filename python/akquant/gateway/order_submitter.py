@@ -905,6 +905,198 @@ class BrokerOrderSubmitter:
         needed again without touching the strategy object directly.
         """
 
+    def _reject_pre_submit(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        quantity: float,
+        price: float | None,
+        owner_strategy_id: str,
+        reason: str,
+    ) -> OrderReceipt:
+        """报单前本地拒单: 记审计 + 触发 on_reject + 返回失败空回执."""
+        record_reject(
+            strategy_id=owner_strategy_id,
+            symbol=symbol,
+            side=side,
+            quantity=quantity,
+            client_order_id="",
+            reason=reason,
+        )
+        self._emit_risk_reject(
+            symbol=symbol,
+            side=side,
+            quantity=quantity,
+            price=price,
+            owner_strategy_id=owner_strategy_id,
+            reason=reason,
+        )
+        return OrderReceipt(group_id="", order_ids=(), legs=(), failure="rejected")
+
+    def _warn_ignored_sim_params(
+        self,
+        *,
+        fill_mode: Any,
+        slippage: Any,
+        commission: Any,
+        broker_options: dict[str, Any] | None,
+    ) -> None:
+        """首次出现时告警 broker_live 会忽略的回测模拟参数(每个参数只告警一次)."""
+        for _name, _val in (
+            ("fill_mode", fill_mode),
+            ("slippage", slippage),
+            ("commission", commission),
+            ("broker_options", broker_options),
+        ):
+            if _val is not None and _name not in self._warned_ignored_params:
+                self._warned_ignored_params.add(_name)
+                logger.warning(
+                    "broker_live 忽略回测模拟参数 %s",
+                    _name,
+                    extra=build_log_extra(phase="gateway"),
+                )
+
+    def _normalize_submit_order_type(
+        self,
+        order_type: str | None,
+        trigger_price: float | None,
+        trail_offset: float | None,
+    ) -> str:
+        """归一委托类型, 并拦截 broker_live 尚不支持的触发单/追踪止损单."""
+        normalized = order_type or "Market"  # buy()/sell() 缺省传 None → 用签名默认
+        if trigger_price is not None:
+            raise RuntimeError("broker_live 暂不支持条件/止损触发单(trigger_price)")
+        if trail_offset is not None or str(normalized).strip().lower() in {
+            "stoptrail",
+            "stoptraillimit",
+        }:
+            raise RuntimeError("broker_live 暂不支持追踪止损单(trail_offset/StopTrail)")
+        return normalized
+
+    def _resolve_pre_submit_reject_reason(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        quantity: float,
+        price: float | None,
+        requested_order_type: str | None,
+        position_effect: str,
+        reduce_only: bool,
+        tag: str | None,
+        pre_trade_exempt: bool,
+        owner_strategy_id: str,
+    ) -> str | None:
+        """前置风控 + 内置策略级限额; 通过返回 None, 否则返回拒单原因."""
+        reject_reason = (
+            None
+            if pre_trade_exempt
+            else self._run_pre_trade_checks(
+                symbol=symbol,
+                side=side,
+                quantity=quantity,
+                price=price,
+                trigger_price=None,
+                order_type=requested_order_type,
+                position_effect=position_effect,
+                reduce_only=reduce_only,
+                tag=tag,
+            )
+        )
+        if reject_reason is None:
+            reject_reason = self._check_risk(
+                symbol=symbol,
+                side=side,
+                quantity=quantity,
+                price=price,
+                owner_strategy_id=owner_strategy_id,
+            )
+        return reject_reason
+
+    def _submit_order_legs(
+        self,
+        *,
+        order_legs: list[tuple[str, float]],
+        client_order_ids: list[str],
+        symbol: str,
+        side: str,
+        price: float | None,
+        order_type: str,
+        time_in_force: str,
+        reduce_only: bool,
+        asset_type: str,
+        extra: dict[str, Any] | None,
+        owner_strategy_id: str,
+        request_client_order_id: str,
+    ) -> tuple[list[str], list[OrderLeg], str]:
+        """逐腿报单并登记映射, 返回 ``(已报 id, 腿, 失败类型)``.
+
+        中途失败不回滚已发出的腿, 只 break 并回吐已成功的部分回执.
+        """
+        broker_order_ids: list[str] = []
+        legs: list[OrderLeg] = []
+        # 多腿单中途失败**不回滚已发出的腿**: 反手单的第一腿是平仓, 自动撤回反而
+        # 把风险敲回来; 且撤单确认是异步的, 那一腿可能已经成交,"回滚"并不真的能
+        # 回滚。改为 break 并返回带已成功腿的部分回执, 由策略自行决定撤还是留。
+        #
+        # `failure_kind` 的初值只在「循环一次都没进」这种理论上不可达的情形下被
+        # 用到(`resolve_live_order_legs` 保证 `quantity > 0` 时至少一腿); 取
+        # "rejected" 是保守选择——见 Task 2 的分流表, "rejected" 会重试, 宁可
+        # 多试也不静默丢弃。
+        failure_kind = "rejected"
+        for leg_index, (leg_position_effect, leg_quantity) in enumerate(order_legs):
+            request = UnifiedOrderRequest(
+                client_order_id=client_order_ids[leg_index],
+                symbol=symbol,
+                side=side,
+                quantity=leg_quantity,
+                price=price,
+                order_type=order_type,
+                time_in_force=time_in_force,
+                position_effect=leg_position_effect,
+                reduce_only=reduce_only,
+                asset_type=asset_type,
+                extra=dict(extra or {}),
+            )
+            try:
+                broker_order_id = str(self._trader_gateway.place_order(request))
+            except Exception as exc:  # noqa: BLE001 柜台交互失败落成拒单/未知, 不炸策略
+                failure_kind = self._handle_place_order_failure(
+                    exc=exc,
+                    request=request,
+                    owner_strategy_id=owner_strategy_id,
+                    trace_id=request_client_order_id,
+                )
+                break
+            broker_order_ids.append(broker_order_id)
+            record_submit(
+                strategy_id=owner_strategy_id,
+                symbol=symbol,
+                side=side,
+                quantity=leg_quantity,
+                price=price,
+                client_order_id=request.client_order_id,
+                broker_order_id=broker_order_id,
+                order_type=order_type,
+                trace_id=request_client_order_id,
+            )
+            self._sync_order_id_mapping(request.client_order_id, broker_order_id)
+            self._record_order_request(request.client_order_id, request)
+            self._bind_order_owner(
+                request.client_order_id, broker_order_id, owner_strategy_id
+            )
+            self._sync_group_mapping(request.client_order_id, request_client_order_id)
+            legs.append(
+                OrderLeg(
+                    position_effect=leg_position_effect,
+                    quantity=leg_quantity,
+                    client_order_id=request.client_order_id,
+                    broker_order_id=broker_order_id,
+                )
+            )
+        return broker_order_ids, legs, failure_kind
+
     def submit_order(
         self,
         symbol: str | None = None,
@@ -954,27 +1146,15 @@ class BrokerOrderSubmitter:
             )
         # tag 是元数据: 不报给柜台, 只交给下单前检查
         _ = trail_reference_price  # 仅随 trail_offset 生效；下方已拦截追踪单
-        order_type = order_type or "Market"  # buy()/sell() 缺省传 None → 用签名默认
-        if trigger_price is not None:
-            raise RuntimeError("broker_live 暂不支持条件/止损触发单(trigger_price)")
-        if trail_offset is not None or str(order_type).strip().lower() in {
-            "stoptrail",
-            "stoptraillimit",
-        }:
-            raise RuntimeError("broker_live 暂不支持追踪止损单(trail_offset/StopTrail)")
-        for _name, _val in (
-            ("fill_mode", fill_mode),
-            ("slippage", slippage),
-            ("commission", commission),
-            ("broker_options", broker_options),
-        ):
-            if _val is not None and _name not in self._warned_ignored_params:
-                self._warned_ignored_params.add(_name)
-                logger.warning(
-                    "broker_live 忽略回测模拟参数 %s",
-                    _name,
-                    extra=build_log_extra(phase="gateway"),
-                )
+        order_type = self._normalize_submit_order_type(
+            order_type, trigger_price, trail_offset
+        )
+        self._warn_ignored_sim_params(
+            fill_mode=fill_mode,
+            slippage=slippage,
+            commission=commission,
+            broker_options=broker_options,
+        )
         capability = self._resolve_trader_capabilities(self._trader_gateway)
         validate_broker_extra(capability, extra)
         # symbol/quantity 的缺省解析: 回测在 strategy_trading_api 内完成,
@@ -1004,62 +1184,33 @@ class BrokerOrderSubmitter:
             # 回执), 不能让 ValueError 直接从 submit_order/self.buy() 里炸出去
             # ——否则这笔拒单既进不了审计流水, 也不触发 on_reject, 与回测里
             # tick 拒单落地为 Rejected ExecutionReport 的软拒单语义脱节。
-            tick_reject_reason = str(exc)
-            record_reject(
-                strategy_id=owner_strategy_id,
-                symbol=symbol,
-                side=side,
-                quantity=quantity,
-                client_order_id="",
-                reason=tick_reject_reason,
-            )
-            self._emit_risk_reject(
+            return self._reject_pre_submit(
                 symbol=symbol,
                 side=side,
                 quantity=quantity,
                 price=price,
                 owner_strategy_id=owner_strategy_id,
-                reason=tick_reject_reason,
+                reason=str(exc),
             )
-            return OrderReceipt(group_id="", order_ids=(), legs=(), failure="rejected")
         # 前置风控: 在拆腿与报单之前。放这里而非拆腿之后, 是因为限额语义针对的是
         # 用户提交的那一笔逻辑委托(名义/数量), 而非拆出的每条腿——按腿校验会让
         # 一笔超限单因拆成两腿而各自"合规"从而整体漏过。
         # 自定义的下单前检查(run_live(pre_trade_checks=))先于内置限额; 被它拒掉的
         # 委托不再进内置限额。
-        reject_reason = (
-            None
-            if pre_trade_exempt
-            else self._run_pre_trade_checks(
-                symbol=symbol,
-                side=side,
-                quantity=quantity,
-                price=price,
-                trigger_price=None,
-                order_type=requested_order_type,
-                position_effect=normalized_position_effect,
-                reduce_only=reduce_only,
-                tag=tag,
-            )
+        reject_reason = self._resolve_pre_submit_reject_reason(
+            symbol=symbol,
+            side=side,
+            quantity=quantity,
+            price=price,
+            requested_order_type=requested_order_type,
+            position_effect=normalized_position_effect,
+            reduce_only=reduce_only,
+            tag=tag,
+            pre_trade_exempt=pre_trade_exempt,
+            owner_strategy_id=owner_strategy_id,
         )
-        if reject_reason is None:
-            reject_reason = self._check_risk(
-                symbol=symbol,
-                side=side,
-                quantity=quantity,
-                price=price,
-                owner_strategy_id=owner_strategy_id,
-            )
         if reject_reason is not None:
-            record_reject(
-                strategy_id=owner_strategy_id,
-                symbol=symbol,
-                side=side,
-                quantity=quantity,
-                client_order_id="",
-                reason=reject_reason,
-            )
-            self._emit_risk_reject(
+            return self._reject_pre_submit(
                 symbol=symbol,
                 side=side,
                 quantity=quantity,
@@ -1067,7 +1218,6 @@ class BrokerOrderSubmitter:
                 owner_strategy_id=owner_strategy_id,
                 reason=reject_reason,
             )
-            return OrderReceipt(group_id="", order_ids=(), legs=(), failure="rejected")
         try:
             order_legs = resolve_live_order_legs(
                 trader_gateway=self._trader_gateway,
@@ -1081,15 +1231,7 @@ class BrokerOrderSubmitter:
             )
         except PositionEffectUnresolved as exc:
             # 定不出开平: 作为本地拒单回吐给策略, 不向柜台报单
-            record_reject(
-                strategy_id=owner_strategy_id,
-                symbol=symbol,
-                side=side,
-                quantity=quantity,
-                client_order_id="",
-                reason=str(exc),
-            )
-            self._emit_risk_reject(
+            return self._reject_pre_submit(
                 symbol=symbol,
                 side=side,
                 quantity=quantity,
@@ -1097,7 +1239,6 @@ class BrokerOrderSubmitter:
                 owner_strategy_id=owner_strategy_id,
                 reason=str(exc),
             )
-            return OrderReceipt(group_id="", order_ids=(), legs=(), failure="rejected")
         request_client_order_id = client_order_id or self._next_client_order_id()
         client_order_ids = build_live_order_client_ids(
             request_client_order_id=request_client_order_id,
@@ -1113,67 +1254,20 @@ class BrokerOrderSubmitter:
             notify_strategy_error=self._notify_strategy_error,
             group_id=request_client_order_id,
         )
-        broker_order_ids: list[str] = []
-        legs: list[OrderLeg] = []
-        # 多腿单中途失败**不回滚已发出的腿**: 反手单的第一腿是平仓, 自动撤回反而
-        # 把风险敲回来; 且撤单确认是异步的, 那一腿可能已经成交,"回滚"并不真的能
-        # 回滚。改为 break 并返回带已成功腿的部分回执, 由策略自行决定撤还是留。
-        #
-        # `failure_kind` 的初值只在「循环一次都没进」这种理论上不可达的情形下被
-        # 用到(`resolve_live_order_legs` 保证 `quantity > 0` 时至少一腿); 取
-        # "rejected" 是保守选择——见 Task 2 的分流表, "rejected" 会重试, 宁可
-        # 多试也不静默丢弃。
-        failure_kind = "rejected"
-        for leg_index, (leg_position_effect, leg_quantity) in enumerate(order_legs):
-            request = UnifiedOrderRequest(
-                client_order_id=client_order_ids[leg_index],
-                symbol=symbol,
-                side=side,
-                quantity=leg_quantity,
-                price=price,
-                order_type=order_type,
-                time_in_force=time_in_force,
-                position_effect=leg_position_effect,
-                reduce_only=reduce_only,
-                asset_type=normalized_asset_type,
-                extra=dict(extra or {}),
-            )
-            try:
-                broker_order_id = str(self._trader_gateway.place_order(request))
-            except Exception as exc:  # noqa: BLE001 柜台交互失败落成拒单/未知, 不炸策略
-                failure_kind = self._handle_place_order_failure(
-                    exc=exc,
-                    request=request,
-                    owner_strategy_id=owner_strategy_id,
-                    trace_id=request_client_order_id,
-                )
-                break
-            broker_order_ids.append(broker_order_id)
-            record_submit(
-                strategy_id=owner_strategy_id,
-                symbol=symbol,
-                side=side,
-                quantity=leg_quantity,
-                price=price,
-                client_order_id=request.client_order_id,
-                broker_order_id=broker_order_id,
-                order_type=order_type,
-                trace_id=request_client_order_id,
-            )
-            self._sync_order_id_mapping(request.client_order_id, broker_order_id)
-            self._record_order_request(request.client_order_id, request)
-            self._bind_order_owner(
-                request.client_order_id, broker_order_id, owner_strategy_id
-            )
-            self._sync_group_mapping(request.client_order_id, request_client_order_id)
-            legs.append(
-                OrderLeg(
-                    position_effect=leg_position_effect,
-                    quantity=leg_quantity,
-                    client_order_id=request.client_order_id,
-                    broker_order_id=broker_order_id,
-                )
-            )
+        broker_order_ids, legs, failure_kind = self._submit_order_legs(
+            order_legs=order_legs,
+            client_order_ids=client_order_ids,
+            symbol=symbol,
+            side=side,
+            price=price,
+            order_type=order_type,
+            time_in_force=time_in_force,
+            reduce_only=reduce_only,
+            asset_type=normalized_asset_type,
+            extra=extra,
+            owner_strategy_id=owner_strategy_id,
+            request_client_order_id=request_client_order_id,
+        )
         if not broker_order_ids:
             # 一条腿都没报出去: 与风控/tick 拒单同口径返回空回执。
             return OrderReceipt(
