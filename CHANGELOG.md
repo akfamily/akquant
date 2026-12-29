@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **CI 新增 lint 门禁**：`tests.yml` 增加 `lint` job，在 PR 与 main 推送时运行 `pre-commit run --all-files`（ruff check、ruff format、mypy 与文档链接/API 示例检查），此前这些检查只在本地 pre-commit 生效。
 - **`run_from_checkpoint` 续跑优先级对齐文档**：`config.strategy_config` 的执行成本字段现在优先于 checkpoint 存档里的费率（此前存档会压过本次传入的 `strategy_config`）；继承自存档的 `broker_profile` 模板归入存档层之下。
 - **显式 `broker_profile` 的印花税时间表优先于 `strategy_config`**：此前 `run_backtest` 中 `strategy_config.stamp_tax_schedule` 会压过显式传入的模板时间表，与「显式入参 > `broker_profile` > `strategy_config`」口径不一致，现已统一。
 - **期货涨跌停撮合拦截**：行情 bar 带 `limit_up` / `limit_down`（`Bar.extra` 同名键，缺省无此列）且品种级 `validation.price_limit` 为真时，期货 bar 撮合与股票/基金同口径拦截（买单成交价达涨停、卖单达跌停不成交，成交价先钳制到板内）；`slippage_price_bounds="bar_hl"` 的当根高低价钳制也同步覆盖期货。此前这两项只对股票/基金生效，期货即使行情带涨跌停列也不拦截。期权仍不拦截（期权撮合不做 tick 校验）。
