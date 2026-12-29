@@ -19,6 +19,7 @@ from ..indicator_recording import (
 )
 from ..rules import BrokerProfile, MarketRulesConfig
 from ..strategy import Strategy, StrategyConfigurationError
+from ..strategy.framework_hooks import collect_cross_section_timer_entries
 from ._execution_policy import ResolvedExecutionPolicy
 from ._rule_dispatch import (
     CommissionPolicy,
@@ -28,6 +29,27 @@ from ._rule_dispatch import (
 from ._runtime_helpers import _clear_pre_trade_checks
 from ._session_helpers import _risk_config_snapshot
 from .result import BacktestResult
+
+_collect_cross_section_entries_impl = collect_cross_section_timer_entries
+
+
+def _prime_framework_cross_section_timers(
+    strategies: Sequence[Strategy], engine: Any
+) -> None:
+    """Prime daily after-bar rebalance timers before the event loop starts."""
+    unique_timers: dict[str, int] = {}
+    for current_strategy in strategies:
+        entries = _collect_cross_section_entries_impl(current_strategy)
+        if entries:
+            current_strategy._framework_cross_section_timers_registered = True
+        for timestamp_ns, payload in entries:
+            unique_timers[payload] = int(timestamp_ns)
+
+    for payload, timestamp_ns in sorted(
+        unique_timers.items(),
+        key=lambda item: (int(item[1]), item[0]),
+    ):
+        cast(Any, engine).add_timer(timestamp_ns, payload)
 
 
 def _attach_result_runtime_metadata(
