@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 from .akquant import StrategyContext
 from .execution.base import AccountSnapshot, PositionDetail
+from .strategy_position import Position
 from .strategy_trading_api import get_account as _get_account_impl
 from .strategy_trading_api import (
     get_available_position as _get_available_position_impl,
@@ -32,6 +33,8 @@ class _AccountQueryMixin:
         ctx: Optional[StrategyContext]
         execution: Any
         _instrument_snapshots: Dict[str, InstrumentSnapshot]
+
+        def _resolve_symbol(self, symbol: Optional[str] = None) -> str: ...
 
     def get_position(self, symbol: Optional[str] = None) -> float:
         """
@@ -270,3 +273,18 @@ class _AccountQueryMixin:
         if self.ctx:
             return self.ctx.closed_trades
         return []
+
+    @property
+    def position(self) -> Position:
+        """
+        获取当前处理标的的持仓对象.
+
+        支持常见的策略编写语法:
+        if self.position.size == 0:
+            ...
+        """
+        if self.ctx is None:
+            raise RuntimeError("Context not ready")
+
+        symbol = self._resolve_symbol(None)
+        return Position(self.ctx, symbol, getattr(self, "execution", None))

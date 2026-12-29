@@ -11,7 +11,6 @@ from typing import (
     ClassVar,
     Deque,
     Dict,
-    Iterable,
     List,
     Literal,
     Mapping,
@@ -49,7 +48,6 @@ from .strategy_indicators import (
 from .strategy_indicators import _live_subscribe_logger as _live_subscribe_logger
 from .strategy_lifecycle import _LifecycleMixin
 from .strategy_order_ops import _OrderOpsMixin
-from .strategy_position import Position
 from .strategy_position_ops import _PositionOpsMixin
 from .strategy_properties import _RuntimePropsMixin
 from .strategy_recording_api import _RecordingMixin
@@ -64,8 +62,7 @@ from .strategy_state import new_strategy_instance as _new_strategy_instance
 from .strategy_state import strategy_getstate as _strategy_getstate
 from .strategy_state import strategy_setstate as _strategy_setstate
 from .strategy_window import WindowSubscription
-from .strategy_window import current_window_impl as _current_window_impl
-from .strategy_window import subscribe_bars_impl as _subscribe_bars_impl
+from .strategy_window_api import _WindowMixin
 
 if TYPE_CHECKING:
     from .ml.model import QuantModel
@@ -191,6 +188,7 @@ class Strategy(
     _RecordingMixin,
     _RuntimePropsMixin,
     _ScheduleMixin,
+    _WindowMixin,
 ):
     """
     策略基类 (Base Strategy Class).
@@ -500,52 +498,6 @@ class Strategy(
     def __setstate__(self, state: Dict[str, Any]) -> None:
         """Pickle 反序列化支持."""
         _strategy_setstate(self, state)
-
-    def subscribe_bars(
-        self,
-        freq: str,
-        callback: Optional[Callable[[Bar], None]] = None,
-        symbols: Optional[Union[str, Iterable[str]]] = None,
-        *,
-        session_windows: Optional[List[Tuple[str, str]]] = None,
-    ) -> None:
-        """声明一条更高周期的窗口序列, 由引擎从基础 bar 聚合.
-
-        必须在 ``__init__`` 里调用。回测与实盘同一份代码。
-
-        :param freq: ``"5min"`` / ``"15min"`` / ``"1h"`` / ``"1d"`` / ``"1w"`` /
-            ``"1mon"``(整数分钟、整数小时、1d、1w 或 1mon)。周线、月线按交易日
-            所在的自然周、自然月分组, 时间戳为该周/月最后一个交易日的收盘时刻
-        :param callback: 窗口闭合时的回调; 省略则调用 :meth:`on_window_bar`
-        :param symbols: 只对这些标的聚合; 省略覆盖本次运行的全部标的
-        :param session_windows: 本地交易时段
-            ``[("09:30", "11:30"), ("13:00", "15:00")]``, 给定则覆盖时段表、
-            窗口不跨时段拼接; 终点早于起点表示跨午夜(如 ``("21:00", "02:30")``)
-        :raises ValueError: 周期不可解析 / 不高于基础周期(引擎配置时检查) / 时段非法
-        :raises RuntimeError: 引擎已启动后调用
-        """
-        _subscribe_bars_impl(self, freq, callback, symbols, session_windows)
-
-    def current_window(
-        self, symbol: Optional[str] = None, freq: str = ""
-    ) -> Optional[Bar]:
-        """某标的某周期正在形成、尚未闭合的窗口快照; 不触发回调, 无则 None."""
-        return _current_window_impl(self, symbol, freq)
-
-    @property
-    def position(self) -> Position:
-        """
-        获取当前处理标的的持仓对象.
-
-        支持常见的策略编写语法:
-        if self.position.size == 0:
-            ...
-        """
-        if self.ctx is None:
-            raise RuntimeError("Context not ready")
-
-        symbol = self._resolve_symbol(None)
-        return Position(self.ctx, symbol, getattr(self, "execution", None))
 
     @property
     def run_info(self) -> Mapping[str, Any]:
