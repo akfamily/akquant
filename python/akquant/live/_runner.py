@@ -1547,8 +1547,24 @@ class LiveRunner(
         for slot_id, slot_strategy in slot_strategy_instances.items():
             setattr(slot_strategy, "_owner_strategy_id", slot_id)
 
+        strategy_targets = [strategy_instance, *slot_strategy_instances.values()]
         default_ready = getattr(self, "trading_mode", "paper") != "broker_live"
-        for target in [strategy_instance, *slot_strategy_instances.values()]:
+        self._configure_strategy_targets(strategy_targets, default_ready)
+        self._install_subscription_forwarder(strategy_targets)
+        self._inject_market_rules_into_strategies(strategy_targets)
+        self._inject_context_into_strategies(strategy_targets)
+        self._register_engine_strategy_slots(
+            configured_slot_ids,
+            strategy_instance,
+            slot_strategy_instances,
+            effective_strategy_id,
+        )
+
+    def _configure_strategy_targets(
+        self, strategy_targets: List[Strategy], default_ready: bool
+    ) -> None:
+        """设置各策略的 owner 归属、券商就绪标记、引擎绑定与实盘运行标记."""
+        for target in strategy_targets:
             setattr(target, "broker_ready", default_ready)
             # paper 由引擎撮合: 与回测一样把引擎交给策略, place_bracket / place_oco
             # 因此登记为引擎计划(子单带角色、只减仓、OCO 由引擎联动)。柜台路径
@@ -1586,8 +1602,10 @@ class LiveRunner(
             # 的问题。实盘本就不设白名单, 无条件清空是安全的。
             setattr(target, "_symbol_whitelist", None)
 
-        strategy_targets = [strategy_instance, *slot_strategy_instances.values()]
-        self._install_subscription_forwarder(strategy_targets)
+    def _inject_market_rules_into_strategies(
+        self, strategy_targets: List[Strategy]
+    ) -> None:
+        """把市场规则解析器与合约快照注入各策略(实盘预检读取)."""
         # getattr 兜底与同方法内 trading_mode 一致: 允许绕过 __init__ 的调用方。
         market_rules = getattr(self, "_market_rules", None) or MarketRulesConfig()
         market_rule_resolver = MarketRulesResolver(market_rules)
@@ -1602,6 +1620,9 @@ class LiveRunner(
             # 当日交易状态(停牌等)按行情时间动态解析, 实盘预检读取该解析器
             target._market_rules_resolver = market_rule_resolver
             target._market_rules_config = market_rules
+
+    def _inject_context_into_strategies(self, strategy_targets: List[Strategy]) -> None:
+        """把调用方传入的 context 注入各策略, 并再次写回运行信息与下单前检查."""
         if self.context:
             for target in strategy_targets:
                 if hasattr(target, "_context"):
@@ -1619,6 +1640,14 @@ class LiveRunner(
                     self, "_pre_trade_checks", ()
                 )
 
+    def _register_engine_strategy_slots(
+        self,
+        configured_slot_ids: List[str],
+        strategy_instance: Strategy,
+        slot_strategy_instances: Dict[str, Strategy],
+        effective_strategy_id: str,
+    ) -> None:
+        """向引擎注册槽位表与默认策略, 并下发策略级风控限额."""
         cast(Any, self.engine).set_strategy_slots(configured_slot_ids)
         cast(Any, self.engine).set_default_strategy_id(effective_strategy_id)
         for slot_index, slot_id in enumerate(configured_slot_ids):
@@ -1893,6 +1922,15 @@ class LiveRunner(
     ) -> None:
         validate_strategy_map_keys(values, configured_slot_ids, field_name)
 
+    def _validate_strategy_risk_control_keys(
+        self,
+        configured_slot_ids: List[str],
+        controls: Dict[str, Dict[Any, Any]],
+    ) -> None:
+        """校验各策略级风控映射表的键都是已配置的槽位 id."""
+        for name, mapping in controls.items():
+            self._validate_strategy_map_keys(mapping, configured_slot_ids, name)
+
     def _apply_strategy_risk_controls(self, configured_slot_ids: List[str]) -> None:
         strategy_max_order_value = cast(
             Dict[str, float], getattr(self, "strategy_max_order_value", {})
@@ -1925,50 +1963,19 @@ class LiveRunner(
         risk_budget_mode = str(getattr(self, "risk_budget_mode", "order_notional"))
         risk_budget_reset_daily = bool(getattr(self, "risk_budget_reset_daily", False))
 
-        self._validate_strategy_map_keys(
-            strategy_max_order_value,
+        self._validate_strategy_risk_control_keys(
             configured_slot_ids,
-            "strategy_max_order_value",
-        )
-        self._validate_strategy_map_keys(
-            strategy_max_order_size,
-            configured_slot_ids,
-            "strategy_max_order_size",
-        )
-        self._validate_strategy_map_keys(
-            strategy_max_position_size,
-            configured_slot_ids,
-            "strategy_max_position_size",
-        )
-        self._validate_strategy_map_keys(
-            strategy_max_daily_loss,
-            configured_slot_ids,
-            "strategy_max_daily_loss",
-        )
-        self._validate_strategy_map_keys(
-            strategy_max_drawdown,
-            configured_slot_ids,
-            "strategy_max_drawdown",
-        )
-        self._validate_strategy_map_keys(
-            strategy_reduce_only_after_risk,
-            configured_slot_ids,
-            "strategy_reduce_only_after_risk",
-        )
-        self._validate_strategy_map_keys(
-            strategy_risk_cooldown_bars,
-            configured_slot_ids,
-            "strategy_risk_cooldown_bars",
-        )
-        self._validate_strategy_map_keys(
-            strategy_priority,
-            configured_slot_ids,
-            "strategy_priority",
-        )
-        self._validate_strategy_map_keys(
-            strategy_risk_budget,
-            configured_slot_ids,
-            "strategy_risk_budget",
+            {
+                "strategy_max_order_value": strategy_max_order_value,
+                "strategy_max_order_size": strategy_max_order_size,
+                "strategy_max_position_size": strategy_max_position_size,
+                "strategy_max_daily_loss": strategy_max_daily_loss,
+                "strategy_max_drawdown": strategy_max_drawdown,
+                "strategy_reduce_only_after_risk": strategy_reduce_only_after_risk,
+                "strategy_risk_cooldown_bars": strategy_risk_cooldown_bars,
+                "strategy_priority": strategy_priority,
+                "strategy_risk_budget": strategy_risk_budget,
+            },
         )
 
         if strategy_max_order_value:
