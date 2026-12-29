@@ -64,3 +64,7 @@ docs/superpowers
 # ── golden 测试的"当前运行"产物（每次运行由 runner 重新生成并与 baselines 比对，
 #    无需入库；baselines/ 才是锁定的参照）──
 /tests/golden/current/
+
+# ── 覆盖率产物（pytest --cov 本地运行与 CI 上传用）──
+.coverage
+coverage.xml

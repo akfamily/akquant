@@ -51,7 +51,15 @@ jobs:
       - name: Run tests
         run: |
           . .venv/bin/activate
-          python -m pytest tests -q -p no:cacheprovider
+          python -m pytest tests -q -p no:cacheprovider \
+            --cov=akquant --cov-report=term --cov-report=xml:coverage.xml
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-xml
+          path: coverage.xml
+          if-no-files-found: ignore
 
   cargo-test:
     runs-on: ubuntu-latest
