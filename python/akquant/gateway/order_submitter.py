@@ -475,7 +475,7 @@ class BrokerOrderSubmitter:
     ) -> float:
         """把 ``quantity=None`` 解析为具体下单量, 对齐回测的缺省量语义.
 
-        回测两侧口径不同(见 `strategy_trading_api`):
+        回测两侧口径不同(见 `strategy.trading_api`):
         买入侧 (`_submit_buy_side_orders`) 走 `sizer.get_size(...)`;
         卖出侧 (`_submit_sell_side_orders`) 不走 sizer, 而是全平当前持仓。
         broker_live 此前完全不做这一步, `quantity=None` 直接透传到
@@ -508,8 +508,8 @@ class BrokerOrderSubmitter:
         # "可用资金为 0" 分不开, 账户缓存也只在回报后刷新。每单位占用资金只依赖合约
         # 快照, 与回测同口径(内置 sizer 期货按保证金折算)。
         cash = float(execution.get_cash()) if execution is not None else 0.0
-        # 延迟导入: strategy_trading_api 依赖 gateway 包。
-        from ..strategy_trading_api import call_sizer, round_sizer_quantity
+        # 延迟导入: strategy.trading_api 依赖 gateway 包。
+        from ..strategy.trading_api import call_sizer, round_sizer_quantity
 
         # 实盘无回测 ctx(为 None); 自定义 sizer 若依赖 context 需自行兼容。
         size = call_sizer(
@@ -644,7 +644,7 @@ class BrokerOrderSubmitter:
         position_effect: str = "auto",
     ) -> str | None:
         """按标的的申报数量规则(min_quantity / quantity_step)预检, 合法返回 None."""
-        from ..strategy_trading_api import quantity_rule_reject_reason
+        from ..strategy.trading_api import quantity_rule_reject_reason
 
         return quantity_rule_reject_reason(
             self._strategy,
@@ -1157,7 +1157,7 @@ class BrokerOrderSubmitter:
         )
         capability = self._resolve_trader_capabilities(self._trader_gateway)
         validate_broker_extra(capability, extra)
-        # symbol/quantity 的缺省解析: 回测在 strategy_trading_api 内完成,
+        # symbol/quantity 的缺省解析: 回测在 strategy.trading_api 内完成,
         # broker_live 此前整条缺失(仅本地止损路径解析过 symbol), 这里补齐。
         symbol = _resolve_symbol(self._strategy, symbol)
         quantity = self._resolve_quantity(

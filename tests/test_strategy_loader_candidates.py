@@ -7,7 +7,7 @@ from typing import Any
 import pandas as pd
 import pytest
 from akquant import Bar, run_backtest
-from akquant.strategy_loader import resolve_strategy_input
+from akquant.strategy.loader import resolve_strategy_input
 
 _HEAD = "from akquant.strategy import Strategy\n"
 

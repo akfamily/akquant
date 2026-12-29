@@ -1,6 +1,6 @@
 """公共读自由函数经 strategy.execution 取值（可被 fake execution 拦截）."""
 
-from akquant import strategy_trading_api as api
+from akquant.strategy import trading_api as api
 
 
 class _FakeExec:

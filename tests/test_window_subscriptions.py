@@ -613,7 +613,7 @@ def test_week_window_from_minute_bars_keeps_forming_snapshot() -> None:
 
 def test_calendar_window_not_treated_as_fixed_base_interval() -> None:
     """周、月不是定长周期: 作基础周期时分钟数未知."""
-    from akquant.strategy_window import base_interval_minutes, parse_window_freq
+    from akquant.strategy.window import base_interval_minutes, parse_window_freq
 
     assert parse_window_freq("1W") == ("1w", 7 * 1440)
     assert parse_window_freq("1mon") == ("1mon", 31 * 1440)

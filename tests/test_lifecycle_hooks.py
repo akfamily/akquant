@@ -589,7 +589,7 @@ def _next_td(day: dt.date) -> Any:
 
 
 def _next(kind: str, time_str: str, now: str) -> str:
-    from akquant.strategy_scheduler import next_occurrence
+    from akquant.strategy.scheduler import next_occurrence
 
     out = next_occurrence(
         kind, time_str, pd.Timestamp(now, tz=TZ), _is_td, _next_td, TZ
@@ -636,7 +636,7 @@ def test_next_occurrence_monthly() -> None:
 
 def test_next_occurrence_out_of_calendar_returns_none() -> None:
     """日历尽头之后找不到下一次触发日时返回 None."""
-    from akquant.strategy_scheduler import next_occurrence
+    from akquant.strategy.scheduler import next_occurrence
 
     now = pd.Timestamp("2024-03-01 11:00", tz=TZ)
     for kind in ("daily", "weekly", "monthly"):
@@ -702,7 +702,7 @@ def _following(day: dt.date) -> Any:
 
 def test_next_occurrence_dst_gap_and_overlap_do_not_raise() -> None:
     """夏令时缺口里的时刻顺延到缺口结束，回拨重叠里的时刻取第一次出现."""
-    from akquant.strategy_scheduler import next_occurrence
+    from akquant.strategy.scheduler import next_occurrence
 
     ny = "America/New_York"
     # 2024-03-10 02:00 拨快到 03:00：02:30 不存在 → 03:00 EDT
@@ -739,7 +739,7 @@ def test_live_daily_timer_delivered_early_reschedules_to_next_trading_day(
     monkeypatch: Any,
 ) -> None:
     """墙钟略早于目标、ctx.current_time 等于目标时，重排到下一交易日（不重复触发）."""
-    import akquant.strategy_scheduler as sched
+    import akquant.strategy.scheduler as sched
 
     class P(Strategy):
         def __init__(self) -> None:

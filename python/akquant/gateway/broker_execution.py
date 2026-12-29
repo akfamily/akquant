@@ -76,7 +76,7 @@ class BrokerExecution:
     """broker_live 后端：柜台为唯一真相."""
 
     #: 持仓以柜台为准(引擎上下文里的持仓不记柜台成交)。框架里按持仓做判断的地方
-    #: 据此改读本后端, 见 ``strategy_events._position_for_holding_bars``。
+    #: 据此改读本后端, 见 ``strategy.events._position_for_holding_bars``。
     tracks_broker_positions = True
 
     def __init__(
@@ -98,7 +98,7 @@ class BrokerExecution:
         self._stop_book = LocalStopBook()
         self._stop_seq = 0
         # 会话级交易统计器(BrokerRuntime.install_submitter 挂上, 所有 slot 共用);
-        # self.stats 与每 bar 的权益采样经它取数, 见 strategy_stats/strategy_events。
+        # self.stats 与每 bar 的权益采样经它取数, 见 strategy.stats/strategy.events。
         self.trade_stats: Optional[BrokerTradeStats] = None
 
     def _owner_strategy_id(self) -> str | None:

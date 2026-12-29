@@ -15,7 +15,7 @@ import pandas as pd
 import pytest
 from akquant import Bar, Strategy
 from akquant.indicator_declaration import IndicatorDeclaration
-from akquant.strategy_history import _ensure_history_depth
+from akquant.strategy.history import _ensure_history_depth
 
 
 def _frame(closes: List[float]) -> pd.DataFrame:

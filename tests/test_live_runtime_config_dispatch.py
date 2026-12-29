@@ -1,6 +1,6 @@
 """实盘侧把入口传入的 ``strategy_runtime_config`` 下发到主策略与各槽位策略.
 
-五个开关本来在实盘就生效 —— 消费点 ``strategy_framework_hooks._runtime_option``
+五个开关本来在实盘就生效 —— 消费点 ``strategy.framework_hooks._runtime_option``
 直读 ``strategy.runtime_config``, 与运行模式无关。缺的是从入口统一下发的能力:
 回测有 ``run_backtest(strategy_runtime_config=...)``, 实盘此前没有对应参数, 只能
 在策略内部自己写 ``self.runtime_config = ...``。

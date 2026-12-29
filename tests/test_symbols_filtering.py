@@ -712,7 +712,7 @@ def test_tick_only_symbol_is_not_misreported_as_zero_data(caplog: Any) -> None:
 
     根因: 会话末兜底(`Strategy._check_symbol_data_coverage`)原先用
     `_symbol_bar_counts` 判定"该标的有没有出现过"——但这个计数器只在
-    `on_bar_event`(strategy_events.py)里递增, `on_tick_event` 从不碰它。
+    `on_bar_event`(strategy/events.py)里递增, `on_tick_event` 从不碰它。
     纯 tick 输入会整体转成 `DataFeed`(`data_map_for_indicators` 因此为空),
     使运行前比对失效、只剩会话末兜底兜底——而兜底本身对 tick-only 标的必然
     误判成"零数据", 直接打脸刚上线的 tick/bar 双流特性(tick-only 标的明明

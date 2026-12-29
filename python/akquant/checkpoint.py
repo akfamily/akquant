@@ -12,6 +12,30 @@ logger = get_logger("checkpoint")
 #: core + kind 布局)。旧版本存档不再支持静默推断。
 CHECKPOINT_SCHEMA_VERSION = 3
 
+#: 迁移到 ``akquant.strategy`` 子包后改过名的模块: 旧名 -> 新名.
+_LEGACY_STRATEGY_MODULE_RENAMES = {
+    "inspect": "inspection",
+    "logging": "log",
+    "time": "timing",
+}
+
+
+def _remap_legacy_strategy_module(module: str) -> str:
+    """把旧存档 pickle 里记录的 ``akquant.strategy_*`` 模块名映射到子包路径."""
+    prefix = "akquant.strategy_"
+    if not module.startswith(prefix):
+        return module
+    suffix = module[len(prefix) :]
+    suffix = _LEGACY_STRATEGY_MODULE_RENAMES.get(suffix, suffix)
+    return f"akquant.strategy.{suffix}"
+
+
+class _CheckpointUnpickler(pickle.Unpickler):
+    """兼容旧存档: 策略模块迁入 ``akquant.strategy`` 子包前的 pickle 引用仍可解析."""
+
+    def find_class(self, module: str, name: str) -> Any:
+        return super().find_class(_remap_legacy_strategy_module(module), name)
+
 
 def _ensure_supported_schema(schema_version: Any) -> None:
     """校验存档 schema 版本; 不兼容时给出重新生成存档的提示."""
@@ -180,7 +204,7 @@ def load_checkpoint(
         raise FileNotFoundError(f"Checkpoint file not found: {filepath}")
 
     with open(filepath, "rb") as f:
-        snapshot = pickle.load(f)
+        snapshot = _CheckpointUnpickler(f).load()
 
     schema_version = snapshot.get("schema_version")
     _ensure_supported_schema(schema_version)

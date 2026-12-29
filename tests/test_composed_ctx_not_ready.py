@@ -19,7 +19,7 @@ broker_live 就绪的场景应正常按 execution 状态下单，不受影响。
 from typing import Any
 
 import pytest
-from akquant import strategy_trading_api as api
+from akquant.strategy import trading_api as api
 
 
 class _CapExecution:

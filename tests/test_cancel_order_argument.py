@@ -12,7 +12,7 @@ import pandas as pd
 import pytest
 from akquant import Strategy
 from akquant.gateway.order_receipt import OrderReceipt
-from akquant.strategy_trading_api import cancel_group, cancel_order
+from akquant.strategy.trading_api import cancel_group, cancel_order
 
 
 class _Execution:

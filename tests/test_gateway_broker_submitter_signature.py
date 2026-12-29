@@ -120,7 +120,7 @@ def test_trailing_rejected() -> None:
 
 def test_buy_convenience_path_no_typeerror() -> None:
     """buy() forwarding sim-knob kwargs no longer TypeErrors in broker_live."""
-    from akquant import strategy_trading_api as api
+    from akquant.strategy import trading_api as api
 
     captured: list[UnifiedOrderRequest] = []
     strategy = _StrategyWithSubmitter(_submitter(captured))

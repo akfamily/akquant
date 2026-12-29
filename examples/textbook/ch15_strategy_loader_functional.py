@@ -12,7 +12,7 @@
 2. 场景二 decrypt_and_load 的返回值从策略类 -> 函数式 on_bar 回调
 3. 两个场景仍然都传 strategy=None——策略来自 loader，而不是 strategy 形参
 
-`python/akquant/strategy_loader.py` 的 ``StrategyLike`` 是
+`python/akquant/strategy/loader.py` 的 ``StrategyLike`` 是
 ``Union[type[Strategy], Strategy, Callable[[Any, Bar], None]]``，
 ``_is_strategy_like`` 对任意 callable 都返回 True，所以**函数式策略是 loader
 的一等受支持输入**，两个内置 loader（python_plain / encrypted_external）都能返回它。

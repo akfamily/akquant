@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence
 from ..akquant import Bar
 from ..log import get_logger
 from ..strategy import Strategy
-from ..strategy_history_refresh import HistoryRefresher
+from ..strategy.history_refresh import HistoryRefresher
 from ..window_preload import (
     SEED_FREQ,
     auto_window_preload_days,

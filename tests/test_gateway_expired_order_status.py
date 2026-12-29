@@ -1,6 +1,6 @@
 """``Expired`` 终态在实盘链路上的贯通性.
 
-回测侧 Rust ``OrderStatus`` 早有 ``Expired``(``strategy_order_events``
+回测侧 Rust ``OrderStatus`` 早有 ``Expired``(``strategy.order_events``
 的终态集也含它), 实盘侧 ``UnifiedOrderStatus`` 却没有 ⇒ 柜台/中间件报来的
 ``expired`` 只能落到非终态兜底(``SUBMITTED``), 该单会永远留在挂单表里被
 ``cancel_all_orders`` 反复撤(柜台回 ``251020 委托状态错误不能撤单``)。

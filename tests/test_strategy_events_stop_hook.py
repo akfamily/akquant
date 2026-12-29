@@ -1,8 +1,8 @@
-"""strategy_events._drive_local_stops 调 execution.check_stop_triggers(仅 broker_live)."""  # noqa: E501
+"""strategy.events._drive_local_stops 调 execution.check_stop_triggers(仅 broker_live)."""  # noqa: E501
 
 from types import SimpleNamespace
 
-from akquant import strategy_events
+from akquant.strategy import events as strategy_events
 
 
 class _Exec:

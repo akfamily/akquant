@@ -41,7 +41,7 @@ Importable from the `akquant` top level:
 - `register_plugin_strategy_loaders()`
 - `resolve_strategy_input(...)`
 
-The entry-point group constant `ENTRY_POINT_GROUP` lives in the `akquant.strategy_loader` submodule (consistent with the broker and signal-source plugin mechanisms, which also keep their group names out of the top level). Plugin authors just write the group name into `pyproject.toml` as shown in section 6; there is no need to read it at runtime.
+The entry-point group constant `ENTRY_POINT_GROUP` lives in the `akquant.strategy.loader` submodule (consistent with the broker and signal-source plugin mechanisms, which also keep their group names out of the top level). Plugin authors just write the group name into `pyproject.toml` as shown in section 6; there is no need to read it at runtime.
 
 ## 4. Loader signature
 

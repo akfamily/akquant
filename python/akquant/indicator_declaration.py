@@ -19,7 +19,7 @@ from typing import Any, Callable, Deque, Dict, NamedTuple, Optional, Tuple, cast
 
 from .akquant import clone_indicator as _clone_rust_indicator
 from .log import get_logger
-from .strategy_history import AUTO_GROW_LIMIT
+from .strategy.history import AUTO_GROW_LIMIT
 
 #: 标签未知(基础周期不可解析)时 ``set_provisional`` 记的占位标签; 不发流事件。
 UNKNOWN_LABEL = -1

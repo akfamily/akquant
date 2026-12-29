@@ -42,7 +42,7 @@ from akquant.backtest.fill_mode import (
 from akquant.config import RiskConfig
 from akquant.gateway.order_receipt import OrderReceipt
 from akquant.strategy import Strategy, StrategyRuntimeConfig
-from akquant.strategy_framework_hooks import dispatch_lifecycle_timer
+from akquant.strategy.framework_hooks import dispatch_lifecycle_timer
 
 
 @pytest.fixture(autouse=True)
@@ -3952,7 +3952,7 @@ def test_runtime_config_defaults_derive_from_dataclass() -> None:
     """
     from dataclasses import fields
 
-    from akquant.strategy_runtime_config import RUNTIME_CONFIG_DEFAULTS
+    from akquant.strategy.runtime_config import RUNTIME_CONFIG_DEFAULTS
 
     assert RUNTIME_CONFIG_DEFAULTS == {
         f.name: f.default for f in fields(StrategyRuntimeConfig)
@@ -3964,7 +3964,7 @@ def test_read_side_resolves_every_config_field() -> None:
     """每个字段都要能被读取侧解析出来, 不能有字段只写得进读不出来."""
     from dataclasses import fields
 
-    from akquant.strategy_framework_hooks import _runtime_option
+    from akquant.strategy.framework_hooks import _runtime_option
 
     strategy = ErrorHookStrategy()
     strategy.runtime_config = StrategyRuntimeConfig()
@@ -3976,12 +3976,12 @@ def test_runtime_config_reexported_from_every_path() -> None:
     """三条对外导入路径必须是同一个类, 搬迁不能破坏 ``from akquant import ...``."""
     import akquant
     import akquant.strategy
-    import akquant.strategy_runtime_config
+    import akquant.strategy.runtime_config
 
     assert (
         akquant.StrategyRuntimeConfig
         is akquant.strategy.StrategyRuntimeConfig
-        is akquant.strategy_runtime_config.StrategyRuntimeConfig
+        is akquant.strategy.runtime_config.StrategyRuntimeConfig
     )
 
 
@@ -6379,7 +6379,7 @@ def test_checkpoint_resume_explicit_fill_policy_overrides_stale_strategy_map(
     根因: save_checkpoint 把整个策略对象 pickle 落盘, `_strategy_fill_policy_map`
     随对象整体恢复; 若 run_from_checkpoint 只在本次显式传了
     strategy_fill_policy 时才 setattr, 本次不传就不会清空旧 map —— 而
-    strategy_trading_api.py 的 `_resolve_effective_order_fill_policy` 优先命中
+    strategy/trading_api.py 的 `_resolve_effective_order_fill_policy` 优先命中
     策略级 map, 命中后直接返回, 根本不会走到本次显式传的运行级 fill_policy。
     """
     register_logger(console=False, level="INFO")

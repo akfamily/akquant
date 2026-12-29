@@ -2,7 +2,7 @@ from akquant.gateway.broker_execution import BrokerExecution
 from akquant.gateway.broker_models import UnifiedOrderSnapshot, UnifiedOrderStatus
 from akquant.gateway.broker_state_cache import BrokerStateCache
 from akquant.gateway.order_receipt import OrderReceipt
-from akquant.strategy_trading_api import cancel_group, cancel_order
+from akquant.strategy.trading_api import cancel_group, cancel_order
 
 
 class _Gw:
@@ -107,7 +107,7 @@ def test_cancel_group_noop_without_callback() -> None:
 
 
 def test_cancel_order_accepts_order_receipt() -> None:
-    """strategy_trading_api.cancel_order tolerates an OrderReceipt (uses .primary)."""
+    """strategy.trading_api.cancel_order tolerates an OrderReceipt (uses .primary)."""
 
     class _Execution:
         def __init__(self) -> None:
@@ -127,7 +127,7 @@ def test_cancel_order_accepts_order_receipt() -> None:
 
 
 def test_cancel_group_resolves_order_receipt_group_id() -> None:
-    """strategy_trading_api.cancel_group tolerates an OrderReceipt (uses .group_id)."""
+    """strategy.trading_api.cancel_group tolerates an OrderReceipt (uses .group_id)."""
 
     class _Execution:
         def __init__(self) -> None:

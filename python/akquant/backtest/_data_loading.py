@@ -19,7 +19,7 @@ from ..normalize import (
     to_indicator_frame,
 )
 from ..schema import COLUMN_ALIASES
-from ..strategy_framework_hooks import normalize_dual_stream_declaration
+from ..strategy.framework_hooks import normalize_dual_stream_declaration
 from ._date_rewrite import (
     _arrays_interval_starts,
     _BarPeriod,

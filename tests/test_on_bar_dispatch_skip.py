@@ -13,7 +13,7 @@ import akquant as aq
 import pandas as pd
 from akquant import Strategy
 from akquant.backtest.engine import FunctionalStrategy
-from akquant.strategy_framework_hooks import wants_bar_callback
+from akquant.strategy.framework_hooks import wants_bar_callback
 
 
 class _Plain(Strategy):
@@ -93,7 +93,7 @@ def _data() -> dict[str, pd.DataFrame]:
 
 def test_plain_strategy_does_not_enter_user_callback_node(monkeypatch: Any) -> None:
     """未覆写 on_bar 时不再走用户回调节点(其余 per-bar 记账保持不变)."""
-    import akquant.strategy_events as events
+    import akquant.strategy.events as events
 
     bar_calls: list[Any] = []
     original = events.call_user_callback

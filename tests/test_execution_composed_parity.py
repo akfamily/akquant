@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from akquant import strategy_trading_api as api
+from akquant.strategy import trading_api as api
 
 
 class _RecExec:

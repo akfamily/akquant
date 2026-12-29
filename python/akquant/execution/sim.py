@@ -1,10 +1,10 @@
-"""SimExecution：回测执行后端，委托给 Rust ctx（经 strategy_trading_api 原语）."""
+"""SimExecution：回测执行后端，委托给 Rust ctx（经 strategy.trading_api 原语）."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from .. import strategy_trading_api as api
+from ..strategy import trading_api as api
 from .base import AccountSnapshot, PositionDetail
 from .receipt import OrderReceipt
 

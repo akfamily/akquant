@@ -44,16 +44,17 @@ def _describe(
 
 def test_markers_exist_in_framework() -> None:
     """标记用的框架函数名必须真实存在; 框架改名时这里先红."""
-    from akquant import strategy, strategy_framework_hooks, strategy_loader
+    from akquant import strategy
     from akquant.backtest import engine
+    from akquant.strategy import framework_hooks, loader
 
     assert LOAD_MARKERS == {"_load_python_plain"}
     assert INIT_MARKERS == {"_build_strategy_instance", "_on_start_internal"}
     assert RUN_MARKERS == {"call_user_callback"}
-    assert hasattr(strategy_loader, "_load_python_plain")
+    assert hasattr(loader, "_load_python_plain")
     assert hasattr(engine, "_build_strategy_instance")
     assert hasattr(strategy.Strategy, "_on_start_internal")
-    assert hasattr(strategy_framework_hooks, "call_user_callback")
+    assert hasattr(framework_hooks, "call_user_callback")
 
 
 def test_on_bar_error_is_run_phase(tmp_path: Path) -> None:

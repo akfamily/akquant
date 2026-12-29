@@ -89,18 +89,18 @@ from ..strategy import (
     ensure_run_info_untampered,
     reconcile_strategy_id,
 )
-from ..strategy_framework_hooks import (
+from ..strategy.framework_hooks import (
     collect_cross_section_timer_entries,
     configure_engine_lifecycle_dispatch,
 )
-from ..strategy_loader import resolve_strategy_input
-from ..strategy_run_info import (
+from ..strategy.loader import resolve_strategy_input
+from ..strategy.run_info import (
     freeze_run_info,
     reject_context_keys_shadowing_internals,
     reject_framework_context_keys,
 )
-from ..strategy_runtime_config import apply_strategy_runtime_config
-from ..strategy_window import (
+from ..strategy.runtime_config import apply_strategy_runtime_config
+from ..strategy.window import (
     configure_engine_window_subscriptions,
     freeze_window_subscriptions,
 )
@@ -2826,7 +2826,7 @@ def run_from_checkpoint(
     # save_checkpoint 整体 pickle 下来的旧值(load_checkpoint 用默认 __dict__
     # 整体恢复, 会原样带出旧 map)——本次若没显式传对应的 strategy_* 参数, 必须
     # 显式置 None 覆盖它, 否则旧 map 会继续生效, 并静默压过本次显式传的运行级
-    # fill_policy/slippage/commission_rate(见 strategy_trading_api.py 里
+    # fill_policy/slippage/commission_rate(见 strategy/trading_api.py 里
     # _resolve_effective_order_* 的解析顺序: 策略级 map 命中就直接返回, 根本不会
     # 走到运行级默认值)。置 None 而非 {}: 与消费端 `if not policy_map: return
     # None` 的判据等价(两者都是"无覆盖"), 且 None 与该属性未被设置过时的

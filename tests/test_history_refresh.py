@@ -28,8 +28,8 @@ from akquant.gateway import GatewayBundle
 from akquant.gateway.registry import get_broker_builder, register_broker
 from akquant.indicator_stream import to_indicator_messages
 from akquant.live._runner import LiveRunner
-from akquant.strategy_framework_hooks import configure_engine_lifecycle_dispatch
-from akquant.strategy_history_refresh import (
+from akquant.strategy.framework_hooks import configure_engine_lifecycle_dispatch
+from akquant.strategy.history_refresh import (
     CHANGED,
     NO_OVERLAP,
     SAME,

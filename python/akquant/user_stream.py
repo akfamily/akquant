@@ -1,12 +1,12 @@
 """Helpers for bridging user-message events to frontend-friendly messages.
 
 ``Strategy.notify`` emits ``event_type="user_event"`` stream events from both
-backtest and live runs (see ``python/akquant/strategy_notify.py``). This module
+backtest and live runs (see ``python/akquant/strategy/notify.py``). This module
 is the user-channel counterpart of :mod:`akquant.trade_stream`: it normalizes
 those raw events into the same envelope the other bridges use, under the
 ``message`` key, so a single frontend consumer can render strategy-authored
 notifications (and the notifications of third-party services relayed through
-``akquant.strategy_notify``) alongside orders, trades and indicators.
+``akquant.strategy.notify``) alongside orders, trades and indicators.
 
 Envelope keys (shared with the other bridges): ``channel``, ``type``,
 ``run_id``, ``seq``, ``ts``, ``symbol``, ``level``, ``schema_version``.

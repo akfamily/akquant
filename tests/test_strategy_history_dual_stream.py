@@ -391,7 +391,7 @@ def test_tick_freq_field_price_returns_tick_price_series() -> None:
 
     修复前 Rust 侧字段解析只认 open/high/low/close/volume, 'price' 落到
     "Invalid field" 分支 -- 尽管 Python 侧白名单
-    (``strategy_history._TICK_ALLOWED_FIELDS``)与文档/报错文案都已把它当作
+    (``strategy.history._TICK_ALLOWED_FIELDS``)与文档/报错文案都已把它当作
     合法字段推荐给用户。这里必须拿到与 field='close' 完全一致的 tick 序列
     (相邻价差为 1, 与 test_dual_stream_tick_history_returns_tick_series 同源)。
     """

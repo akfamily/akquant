@@ -154,8 +154,8 @@ def _accessor_entries() -> List[ApiEntry]:
     ``portfolio_greeks``、``draw.label``。``self.stats`` 的类 ``StrategyStats`` 是
     顶层导出, 已按 ``StrategyStats.<字段>`` 收录。
     """
-    from ...strategy_drawing import DrawingApi
-    from ...strategy_option import OptionApi
+    from ...strategy.drawing import DrawingApi
+    from ...strategy.option import OptionApi
 
     entries: List[ApiEntry] = []
     for attr, cls in (("option", OptionApi), ("draw", DrawingApi)):

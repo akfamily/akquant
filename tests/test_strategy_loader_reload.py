@@ -10,7 +10,7 @@ from typing import Any
 import pandas as pd
 import pytest
 from akquant import run_backtest
-from akquant.strategy_loader import resolve_strategy_input
+from akquant.strategy.loader import resolve_strategy_input
 
 
 def _src(version: str) -> str:
@@ -86,7 +86,7 @@ def test_reload_failure_keeps_previous_module(tmp_path: Path) -> None:
 
 def test_first_load_failure_leaves_no_module(tmp_path: Path) -> None:
     """首次加载失败不留下空壳模块."""
-    from akquant.strategy_loader import _encode_module_name
+    from akquant.strategy.loader import _encode_module_name
 
     path = tmp_path / "reload_e.py"
     path.write_text("def broken(:\n", encoding="utf-8")
@@ -97,7 +97,7 @@ def test_first_load_failure_leaves_no_module(tmp_path: Path) -> None:
 
 def test_cached_module_without_digest_is_reloaded(tmp_path: Path) -> None:
     """缓存模块没有摘要属性(非本加载器登记)时视为需要重新加载."""
-    from akquant.strategy_loader import _DIGEST_ATTR
+    from akquant.strategy.loader import _DIGEST_ATTR
 
     path = tmp_path / "reload_f.py"
     path.write_text(_src("A"), encoding="utf-8")

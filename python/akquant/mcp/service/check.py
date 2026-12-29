@@ -28,7 +28,7 @@ from dataclasses import asdict
 from functools import lru_cache
 from typing import Any, Dict, FrozenSet, List, Optional, Set, cast
 
-from ...strategy_inspect import inspect_strategy
+from ...strategy.inspection import inspect_strategy
 from . import ServiceError
 from .indicators import indicator_meta, indicator_names
 from .members import member_names

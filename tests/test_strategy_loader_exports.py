@@ -6,7 +6,7 @@
 """
 
 import akquant
-import akquant.strategy_loader as loader_mod
+import akquant.strategy.loader as loader_mod
 
 # 这组 API 应当同进同出: 注册、解析、按名取, 是同一个使用场景的三个动作。
 LOADER_API = (

@@ -5,7 +5,7 @@ order id list into an OrderReceipt instead of collapsing it to a single id.
 """
 
 from akquant.gateway.order_receipt import OrderReceipt
-from akquant.strategy_trading_api import _orders_to_receipt
+from akquant.strategy.trading_api import _orders_to_receipt
 
 
 def test_first_orders_wrapped_into_receipt() -> None:

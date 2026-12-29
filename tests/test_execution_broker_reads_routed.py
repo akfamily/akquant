@@ -4,13 +4,12 @@
 导致 get_account 抛 RuntimeError、get_portfolio_value 返回 0.0、
 get_open_orders 返回 []，而不是柜台侧真实数据（BrokerExecution 已正确实现，
 只是从未被这三个公共函数调用到）。本文件用公共自由函数
-`akquant.strategy_trading_api.get_account/get_portfolio_value/get_open_orders`
+`akquant.strategy.trading_api.get_account/get_portfolio_value/get_open_orders`
 断言它们确实路由到了 strategy.execution（此处绑定为 BrokerExecution）。
 """
 
 from typing import Any
 
-from akquant import strategy_trading_api as api
 from akquant.gateway.broker_execution import BrokerExecution
 from akquant.gateway.broker_models import (
     UnifiedAccount,
@@ -19,6 +18,7 @@ from akquant.gateway.broker_models import (
     UnifiedPosition,
 )
 from akquant.gateway.broker_state_cache import BrokerStateCache
+from akquant.strategy import trading_api as api
 
 
 class _Gw:

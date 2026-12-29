@@ -41,7 +41,7 @@ from .params import unknown_param_message
 from .params_adapter import validate_strategy_params
 from .strategy import Strategy
 from .strategy import _legacy_init_arg_names as _legacy_init_arg_names_impl
-from .strategy_run_info import plain_run_info
+from .strategy.run_info import plain_run_info
 
 _WORKER_LOG_QUEUE: Any = None
 # 并行进程池经 initializer 下发一次的公共回测参数（含 data），任务里不再重复带
