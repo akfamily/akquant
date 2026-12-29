@@ -96,6 +96,18 @@ class MyDbAdapter(BasePandasFeedAdapter):
 
 不继承也可以，只要对象有 `name` 属性和符合上面约定的 `load()`。
 
+### 通过 HTTP API 加载美股日线
+
+当 `FeedSlice` 截止于盘中，而接口只接受日期时，直接使用当天的收盘价会引入未来数据。下面的示例按纽约日期请求日线，统一标记为当地时间 16:00，再按请求的起止时间精确截取。截止时间是 15:59 时，当天的日线会被排除。提前收市日也按 16:00 处理，如需实际收盘时刻，请使用交易所日历。
+
+示例使用 `requests` 和 [SoSoValue K 线接口](https://sosovalue.com/developer/docs/reference/v3-candles)。将 [SoSoValue Develop](https://sosovalue.com/developer) 中有日线访问权限的密钥设为环境变量 `SOSO_API_KEY`。每次 `load` 对每页发送一次请求。价格按拆股前复权，保留现金分红缺口。遇到未定稿日线或接口警告时，示例会中止加载。
+
+--8<-- "docs/en/advanced/data_feed_adapter_spec.md:daily-feed"
+
+用 `trade_date` 标记交易日。若把日线的 UTC 零点锚点转换为纽约时间，交易日会提前一天。升序分页时，直接把日期游标作为下一页的 `from`，无需再加一天。
+
+在 `run_backtest` 中传入 `data=feed`、`symbols=["AAPL"]`、`freq="1d"`、`timezone=NY` 及起止时间即可复用。若要包含最后一个交易日，请把 `end_time` 设在当天 16:00 或之后。
+
 ## 限制
 
 - **只认英文列名**：内置适配器的规范化不识别 `日期`、`开盘` 等中文列名；AKShare 等返回中文列名的数据，请在 `load()` 里先改名，或改用 DataFrame 直接传给 `run_backtest`（DataFrame 路径识别中文列名）。
