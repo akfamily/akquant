@@ -3,45 +3,60 @@
 从 :mod:`akquant.strategy` 抽出的指标方法；``Strategy`` 上的同名方法保留原签名
 与文档字符串并委托到这里，外部（含测试）对 ``Strategy`` 私有方法的调用保持不变。
 函数以 ``strategy`` 为第一参数，沿用 ``strategy_*.py`` 既有风格。
+
+原 ``strategy/indicators.py`` 的实现按职责拆入 ``_indicator_declare``（声明期
+命名与归一化）、``_indicator_state``（注册表/取值/取参/生命周期钩子）、
+``_indicator_intrabar``（盘中试算与未收盘基础 bar）三个私有模块；``I()`` 与
+增量维护 ``_update_incremental_indicators`` 留在本模块，并再导出原有全部模块级
+名字，导入路径保持不变。
 """
 
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union, cast
+from __future__ import annotations
 
-import pandas as pd
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union, cast
 
 from ..akquant import Bar, Tick
 from ..chart import CANDLE_ROLES
 from ..indicator_declaration import (
     DEFAULT_LOOKBACK,
-    UNKNOWN_LABEL,
     IndicatorBinding,
     IndicatorDeclaration,
-    PartialBar,
-    end_stamp_label,
-    is_reportable_value,
-    peek_indicator,
     resolve_intrabar_default,
     resolve_plot_defaults,
 )
 from ..indicator_recording import declare_plotted_indicators
-from ..log import get_logger as _get_logger
+from ._indicator_declare import (
+    _check_candle_key_collision,
+    _claim_indicator_name,
+    _normalize_incremental_input_mode,
+    _normalize_indicator_symbols,
+    _resolve_indicator_name,
+)
+from ._indicator_intrabar import (
+    _intrabar_interval_ns,
+    _intrabar_label,
+    _intrabar_stream_allowed,
+    _live_subscribe_logger,
+    _note_confirmed_base_bar,
+    _peek_base_intrabar,
+    _peek_forming_bar,
+    _peek_intrabar_indicators,
+    _track_intrabar_partial,
+    _verify_intrabar_label,
+)
+from ._indicator_state import (
+    _TICK_SOURCE_ATTR,
+    _TICK_UNSUPPORTED_INPUT_MODES,
+    _bootstrap_incremental_indicators,
+    _build_incremental_indicator_args,
+    _check_incremental_hl_bar_coverage,
+    _get_incremental_indicator_instance,
+    _get_incremental_registration,
+    _prepare_indicators,
+    _report_declared_indicator,
+    _resolve_incremental_indicator_symbol,
+)
 from .framework_hooks import is_dual_stream_symbol
-
-# 实盘 subscribe() 告警用: 与 strategy.log 的 "strategy" 通道同源。
-_live_subscribe_logger = _get_logger("strategy")
-
-# Tick 只有 price / volume。指标的 source 词汇按 bar 定义(open/high/low/close/
-# volume), 故 tick 路径需名映射: 退化后 OHLC 四者都等于成交价。
-_TICK_SOURCE_ATTR = {
-    "open": "price",
-    "high": "price",
-    "low": "price",
-    "close": "price",
-    "volume": "volume",
-}
-
-# 这些模式需要真实的最高/最低价; tick 上 OHLC 恒等, 结果恒为 0。
-_TICK_UNSUPPORTED_INPUT_MODES = frozenset({"hl", "hlc", "ohlc"})
 
 
 def I(  # noqa: E743 单字母方法名是刻意的: 对标 backtesting.py 的 self.I()
@@ -262,112 +277,6 @@ def I(  # noqa: E743 单字母方法名是刻意的: 对标 backtesting.py 的 s
     return IndicatorBinding(strategy, indicator_name)
 
 
-def _check_candle_key_collision(
-    strategy: Any, name: str, outs: Optional[Tuple[str, ...]], candle: bool
-) -> None:
-    """同一 owner 内, candle 分量键不能与其他声明的上报键重名(先后顺序都查).
-
-    否则 ``ha.open`` 这条普通线和 candle 组 ``ha`` 的 open 分量会落到同一个
-    ``(owner, indicator_key)`` 定义上, 前端拼 K 线时混进别的指标的点。
-
-    :raises ValueError: 重名
-    """
-    if outs:
-        new_keys = {f"{name}.{out}" for out in outs}
-    else:
-        new_keys = {name}
-    for other_name, other in strategy._incremental_indicators.items():
-        if other_name == name:
-            continue  # 同名重声明是覆盖, 不是撞键
-        other_candle = other.render_type == "candle"
-        if not (candle or other_candle):
-            continue
-        other_keys = {entry.key for entry in other.report_entries(other_name, None)}
-        clash = sorted(new_keys & other_keys)
-        if clash:
-            group = name if candle else other_name
-            raise ValueError(
-                f"I(name={name!r}) 的上报键 {clash!r} 与本策略 candle 指标 "
-                f"{group!r} 的分量键重名; 请换一个 name"
-            )
-
-
-def _claim_indicator_name(
-    strategy: Any,
-    indicator_name: str,
-    indicator: Any,
-    factory: Optional[Callable[[], Any]],
-) -> None:
-    """登记本轮声明的指标名, 同一轮里第二次出现则报错.
-
-    "一轮"指首跑的 ``__init__`` + ``on_start``, 或 warm start 恢复时重跑的
-    那一遍 ``on_start``(``_on_start_internal`` 在恢复开始时清空登记)。
-    不能用 ``_incremental_indicators`` 的键判断: 恢复时字典里本来就有首跑
-    的声明, 重跑 ``on_start`` 的同名声明是合法的。
-    """
-    declared: Dict[str, str] = strategy.__dict__.setdefault(
-        "_declared_indicator_names", {}
-    )
-    if indicator is not None:
-        kind = type(indicator).__name__
-    else:
-        kind = str(getattr(factory, "__name__", "") or "factory")
-    previous = declared.get(indicator_name)
-    if previous is not None:
-        raise ValueError(
-            f"指标名 {indicator_name!r} 重复声明: 第一次是 {previous}, "
-            f"第二次是 {kind}。同名声明会互相覆盖, 两个指标读到同一组值; "
-            f"请给其中一个换一个 name=(省略 name 时按类名自动编号, "
-            f"显式名字也不能与自动编号 ema、ema_2 等撞名)。"
-            f"指标声明应放在 on_start（或 __init__）里, 不要写在 on_bar 等"
-            f"回调中: 在回调里声明会从第二根 bar 起因重名而报错"
-        )
-    declared[indicator_name] = kind
-
-
-def _resolve_indicator_name(
-    strategy: Any,
-    name: Optional[str],
-    indicator: Any,
-    factory: Optional[Callable[[], Any]],
-) -> str:
-    """省略 ``name`` 时按指标类名生成一个稳定且不重名的标识.
-
-    稳定很重要: warm start 恢复时 ``on_start`` 会重跑一遍声明, 生成的名字
-    必须与存档里的一致才能命中 ``is_restored`` 分支。同一个策略里声明顺序
-    不变, 生成的序号就不变。
-    """
-    explicit = str(name or "").strip()
-    if explicit:
-        return explicit
-    if indicator is not None:
-        base = type(indicator).__name__.lower()
-    else:
-        factory_name = str(getattr(factory, "__name__", "")).strip("_").lower()
-        base = (
-            factory_name if factory_name and factory_name != "<lambda>" else "indicator"
-        )
-    # 按声明顺序计数而非查字典是否已占用: 后者在 warm start 恢复时(字典已
-    # 含首跑的声明)会永远追加后缀, 让恢复的状态被孤立。
-    counts: Dict[str, int] = strategy.__dict__.setdefault(
-        "_indicator_auto_name_counts", {}
-    )
-    ordinal = counts.get(base, 0) + 1
-    counts[base] = ordinal
-    return base if ordinal == 1 else f"{base}_{ordinal}"
-
-
-def _prepare_indicators(strategy: Any, data: Dict[str, pd.DataFrame]) -> None:
-    """把声明过的向量化预计算指标在数据加载后整段算完并缓存."""
-    if not strategy._precomputed_indicators:
-        return
-
-    for ind in strategy._precomputed_indicators:
-        for sym, df in data.items():
-            # Calculate and cache inside indicator
-            ind(df, sym)
-
-
 def _update_incremental_indicators(strategy: Any, bar: Union[Bar, Tick]) -> None:
     if not strategy._incremental_indicators:
         # 只画图、不声明 self.I 的策略也要维护未收盘帧的过期水位
@@ -493,584 +402,32 @@ def _update_incremental_indicators(strategy: Any, bar: Union[Bar, Tick]) -> None
         _peek_intrabar_indicators(strategy, bar)
 
 
-def _track_intrabar_partial(
-    strategy: Any, payload: Union[Bar, Tick]
-) -> Optional[PartialBar]:
-    """维护每个 symbol 形成中的基础 bar; 返回本笔 tick 所属的 PartialBar.
-
-    tick → 开新 bar 或并入; 基础 bar 闭合 → 弹出该 symbol 的 partial, 并用它
-    的最后一笔 tick 反算 :func:`end_stamp_label` 与真实 ``bar.timestamp`` 比对:
-    不符说明行情源不是区间末打戳, 之后该 symbol 的临时点只算不发(前端拿不到
-    可覆盖的同 time 确认点), 告警一次。窗口 bar 与之无关, 不动 partial。
-    """
-    if not getattr(strategy, "_has_base_intrabar", False):
-        return None
-    partials: Dict[str, PartialBar] = strategy.__dict__.setdefault(
-        "_intrabar_partials", {}
-    )
-    if isinstance(payload, Tick):
-        symbol = str(payload.symbol)
-        current = partials.get(symbol)
-        if current is None:
-            current = PartialBar.from_tick(payload)
-            partials[symbol] = current
-        else:
-            current.merge(payload)
-        return current
-    if isinstance(payload, Bar) and payload.freq is None:
-        closed = partials.pop(str(payload.symbol), None)
-        if closed is not None:
-            _verify_intrabar_label(strategy, closed, int(payload.timestamp))
-    return None
-
-
-def _intrabar_interval_ns(strategy: Any) -> Optional[int]:
-    from .window import base_interval_minutes
-
-    minutes = base_interval_minutes(strategy.freq)
-    return None if minutes is None else int(minutes) * 60 * 1_000_000_000
-
-
-def _intrabar_label(
-    strategy: Any, symbol: str, timestamp_ns: int, interval: int
-) -> int:
-    """时刻 ``timestamp_ns`` 的 tick 所属基础 bar 将来闭合时的时间戳.
-
-    框架注入了合成基础 bar 所用的时段解析器(``_framework_tick_bar_resolver``:
-    回测 ``freq=`` 聚合、实盘网关接了解析器的聚合器)时按它分桶, 否则按绝对时间
-    取整(:func:`end_stamp_label`)。
-    """
-    resolver = strategy.__dict__.get("_framework_tick_bar_resolver")
-    if resolver is None:
-        return end_stamp_label(timestamp_ns, interval)
-    end, _ = resolver.tick_bar_bounds(symbol, int(timestamp_ns), int(interval))
-    return int(end)
-
-
-def _verify_intrabar_label(strategy: Any, closed: PartialBar, bar_ts: int) -> None:
-    interval = _intrabar_interval_ns(
-        strategy,
-    )
-    if interval is None:
-        return
-    predicted = _intrabar_label(
-        strategy, str(closed.symbol), int(closed.timestamp), interval
-    )
-    if predicted == bar_ts:
-        return
-    mismatched: set[str] = strategy.__dict__.setdefault(
-        "_intrabar_label_mismatch", set()
-    )
-    if closed.symbol not in mismatched:
-        mismatched.add(closed.symbol)
-        _live_subscribe_logger.warning(
-            "intrabar: 标的 %s 的基础 bar 时间戳 %d 与区间末打戳的预测 %d 不符"
-            "(行情源可能按区间起点打戳)。该标的的临时点不再上报绘图, 策略内 "
-            "[0] 仍可读到临时值",
-            closed.symbol,
-            bar_ts,
-            predicted,
-        )
-
-
-def _peek_base_intrabar(
-    strategy: Any,
-    name: str,
-    item: IndicatorDeclaration,
-    tick: Tick,
-    partial: PartialBar,
-) -> None:
-    """基础周期指标在一笔 tick 上的试算: 用形成中 bar 喂副本, 原状态不动."""
-    symbol = str(tick.symbol)
-    item.intrabar_symbols.add(symbol)
-    if item.input_mode in _TICK_UNSUPPORTED_INPUT_MODES:
-        # 与非 intrabar 路径同一套会话末覆盖率核验: 全程无 bar 的 H/L 指标
-        # 不能因为走了试算分支就绕过报错。
-        item.tick_only_symbols.add(symbol)
-    resolved_symbol = _resolve_incremental_indicator_symbol(strategy, item, symbol)
-    instance = _get_incremental_indicator_instance(strategy, name, symbol)
-    args = _build_incremental_indicator_args(
-        strategy, payload=partial, source=item.source, input_mode=item.input_mode
-    )
-    value = peek_indicator(instance, args)
-    interval = _intrabar_interval_ns(
-        strategy,
-    )
-    label = (
-        UNKNOWN_LABEL
-        if interval is None
-        else _intrabar_label(strategy, symbol, int(tick.timestamp), interval)
-    )
-    item.set_provisional(resolved_symbol, value, label)
-    if not item.plot or label == UNKNOWN_LABEL:
-        if item.plot:
-            _intrabar_stream_allowed(
-                strategy,
-            )  # 只为告警一次
-        return
-    if symbol in strategy.__dict__.get("_intrabar_label_mismatch", set()):
-        return
-    _report_declared_indicator(
-        strategy, name, item, resolved_symbol, value, timestamp=label, confirmed=False
-    )
-
-
-def _note_confirmed_base_bar(strategy: Any, bar: Any) -> None:
-    """记下该标的最新已收盘基础 bar 的时间戳(未收盘帧的过期判据)."""
-    if isinstance(bar, Tick):
-        return
-    symbol = getattr(bar, "symbol", None)
-    if symbol is None or getattr(bar, "freq", None) is not None:
-        return
-    strategy.__dict__.setdefault("_last_confirmed_base_ts", {})[str(symbol)] = int(
-        bar.timestamp
-    )
-
-
-def _peek_forming_bar(strategy: Any, bar: Bar) -> bool:
-    """行情源推来的未收盘基础 bar: 给 ``intrabar`` 的基础周期指标试算临时值.
-
-    ``bar.timestamp`` 就是这一桶将来收盘 bar 的时间戳, 临时点与确认点同 time,
-    前端按 time 覆盖。时间戳不晚于该标的最近一根已确认基础 bar 的, 是迟到的
-    旧帧, 丢弃并返回 ``False``。试算用指标**副本**(见 :func:`peek_indicator`),
-    原状态不变。
-
-    单个指标试算失败时跳过本次并只告警一次(之后每帧仍会重试): 试算点是锦上添花,
-    不能因为它中断会话(同一个错误若出在确认 bar 上, 仍按原路径报错)。
-    """
-    symbol = str(bar.symbol)
-    label = int(bar.timestamp)
-    last_confirmed = strategy.__dict__.get("_last_confirmed_base_ts", {}).get(symbol)
-    if last_confirmed is not None and label <= int(last_confirmed):
-        logged: set[str] = strategy.__dict__.setdefault("_forming_stale_logged", set())
-        if symbol not in logged:
-            logged.add(symbol)
-            _live_subscribe_logger.info(
-                "标的 %s 的未收盘 K 线时间戳 %d 不晚于最近一根已收盘 bar(%d), "
-                "已丢弃; 该标的之后不再提示。偶发属正常(迟到的旧帧); 若一直没有"
-                "临时点, 多半是行情源没有按这一桶的收盘时间打戳",
-                symbol,
-                label,
-                int(last_confirmed),
-            )
-        return False
-    for name in list(strategy._incremental_indicators.keys()):
-        item = _get_incremental_registration(strategy, name)
-        if not item.intrabar or item.freq is not None or item.precomputed:
-            continue
-        if item.symbols is not None and symbol not in item.symbols:
-            continue
-        try:
-            instance = _get_incremental_indicator_instance(strategy, name, symbol)
-            args = _build_incremental_indicator_args(
-                strategy, payload=bar, source=item.source, input_mode=item.input_mode
-            )
-            value = peek_indicator(instance, args)
-            item.set_provisional(symbol, value, label)
-        except Exception:
-            failed: set[str] = strategy.__dict__.setdefault(
-                "_forming_peek_failed", set()
-            )
-            if name not in failed:
-                failed.add(name)
-                _live_subscribe_logger.warning(
-                    "指标 %r 在未收盘 K 线上试算失败(标的 %s): 本次临时点不上报, "
-                    "确认值不受影响; 该指标之后再失败不再重复告警",
-                    name,
-                    symbol,
-                    exc_info=True,
-                )
-            continue
-        if item.plot:
-            _report_declared_indicator(
-                strategy,
-                name,
-                item,
-                symbol,
-                value,
-                timestamp=label,
-                confirmed=False,
-                interval_start=getattr(bar, "interval_start", None),
-            )
-    return True
-
-
-def _peek_intrabar_indicators(strategy: Any, bar: Bar) -> None:
-    """基础 bar 闭合后, 给开了 ``intrabar`` 的窗口指标试算临时值.
-
-    用 ``ctx.current_window()`` 的未闭合快照喂指标**副本**(见
-    :func:`peek_indicator`), 原状态不受污染; 快照的 ``timestamp`` 就是该窗口
-    将来闭合的标签(基础周期已知时), 于是临时点与确认点同 time, 前端按 time
-    覆盖。基础周期未知时标签会随每根基础 bar 漂移, 只算 ``[0]`` 不发流事件,
-    并告警一次。
-    """
-    ctx = strategy.ctx
-    if ctx is None:
-        return
-    bar_symbol = str(bar.symbol)
-    for name in list(strategy._incremental_indicators.keys()):
-        item = _get_incremental_registration(strategy, name)
-        if not item.intrabar or item.freq is None or item.precomputed:
-            continue
-        if item.symbols is not None and bar_symbol not in item.symbols:
-            continue
-        partial = ctx.current_window(bar_symbol, item.freq)
-        if partial is None:
-            continue
-        resolved_symbol = _resolve_incremental_indicator_symbol(
-            strategy, item, bar_symbol
-        )
-        label = int(partial.timestamp)
-        if item.pending_confirmation(resolved_symbol, label):
-            continue
-        instance = _get_incremental_indicator_instance(strategy, name, bar_symbol)
-        args = _build_incremental_indicator_args(
-            strategy, payload=partial, source=item.source, input_mode=item.input_mode
-        )
-        value = peek_indicator(instance, args)
-        item.set_provisional(resolved_symbol, value, label)
-        if not item.plot:
-            continue
-        if not _intrabar_stream_allowed(
-            strategy,
-        ):
-            continue
-        _report_declared_indicator(
-            strategy,
-            name,
-            item,
-            resolved_symbol,
-            value,
-            timestamp=label,
-            confirmed=False,
-        )
-
-
-def _intrabar_stream_allowed(strategy: Any) -> bool:
-    """临时点只在基础周期已知时上报(否则窗口标签漂移, 前端无法覆盖)."""
-    from .window import base_interval_minutes
-
-    if base_interval_minutes(strategy.freq) is not None:
-        return True
-    if not getattr(strategy, "_warned_intrabar_unknown_freq", False):
-        strategy._warned_intrabar_unknown_freq = True
-        _live_subscribe_logger.warning(
-            "intrabar 指标的临时值不会上报绘图: 基础数据周期未知(self.freq=None), "
-            "未闭合窗口的时间标签会随每根基础 bar 漂移。回测请用 "
-            "run_backtest(data=[Tick,...], freq=), 实盘请让行情网关声明 "
-            "metadata['freq']。策略内 [0] 仍可读到临时值"
-        )
-    return False
-
-
-def _report_declared_indicator(
-    strategy: Any,
-    name: str,
-    declaration: IndicatorDeclaration,
-    symbol: str,
-    value: Any,
-    *,
-    timestamp: Optional[int] = None,
-    confirmed: bool = True,
-    interval_start: Optional[int] = None,
-) -> None:
-    """把一次指标更新自动上报为绘图点.
-
-    在 ``on_bar`` **之前**调用, 于是用户在 ``on_bar`` 里手写的
-    ``record_indicator`` 与这里的自动上报落在同一个
-    ``flush_stream_snapshot`` 周期内, 时间戳一致, 前端收到的是完整快照。
-    """
-    for entry in declaration.report_entries(name, value):
-        if not is_reportable_value(entry.value):
-            continue
-        strategy._record_indicator_point(
-            entry.key,
-            entry.value,
-            symbol=symbol,
-            group=entry.group,
-            role=entry.role,
-            display_name=entry.display_name,
-            pane=declaration.pane,
-            render_type=declaration.render_type,
-            unit=declaration.unit,
-            precision=declaration.precision,
-            color=declaration.color,
-            reference_lines=declaration.reference_lines,
-            scale_group=declaration.scale_group,
-            freq=declaration.freq,
-            timestamp=timestamp,
-            confirmed=confirmed,
-            interval_start=interval_start,
-        )
-
-
-def _check_incremental_hl_bar_coverage(strategy: Any) -> None:
-    """会话结束时核验: H/L 类指标是否有 symbol 全程只收到过 tick.
-
-    `_update_incremental_indicators` 把"tick 命中 H/L 模式"从报错改成跳过
-    (见上), 代价是纯 tick 会话(无 freq、无 bar)会静默地从头到尾不推进——
-    这比原来"任何 tick 命中 H/L 就报错"更危险, 因为它不报错。此处用
-    `tick_only_symbols - bar_seen_symbols` 找出这类 symbol, 在会话结束时
-    报错, 而不是在首个 tick 时报错。
-
-    **为何选会话结束而非首个 tick**: `freq` 聚合下, 一个 symbol 的第一个
-    合成 bar 要等到第一个聚合区间收尾(数个 tick 之后)才会发出——这正是
-    blocker 1 修复后的区间结束打戳语义。若在"首个 tick 且该 symbol 尚无
-    bar"时立即报错, 会错误地拒绝这个合法、最终会有 bar 的 freq 会话本身。
-    首个 tick 时无法确知"这个 symbol 会不会有 bar", 只有等会话结束才能
-    确知。代价是用户要等到回测/报告收尾才能看到这个错误, 而不是第一时间;
-    但比起误杀合法的 freq 会话, 这个代价可接受。
-    """
-    from . import StrategyConfigurationError
-
-    if not strategy._incremental_indicators:
-        return
-    for name in list(strategy._incremental_indicators.keys()):
-        item = _get_incremental_registration(strategy, name)
-        never_confirmed = item.intrabar_symbols - item.bar_seen_symbols
-        if never_confirmed:
-            raise StrategyConfigurationError(
-                f"intrabar 指标 {name!r} 的标的 {sorted(never_confirmed)!r} "
-                "全程只收到 "
-                'tick、从未收到任何 bar: 没有 bar 流就没有"确认", 指标会永远停在'
-                "临时值。纯 tick 会话请去掉 intrabar=True, 或给 run_backtest 传 "
-                "freq(如 freq='1min')把 tick 聚合成 bar"
-            )
-        never_had_bar = item.tick_only_symbols - item.bar_seen_symbols
-        if never_had_bar:
-            raise StrategyConfigurationError(
-                f"增量指标 {name!r}(input_mode={item.input_mode!r}) 的标的 "
-                f"{sorted(never_had_bar)!r} 全程只收到 tick、从未收到任何 bar: "
-                "该 input_mode 需要真实的最高/最低价, tick 的 OHLC 恒等于成交价, "
-                "ATR/振幅类指标会恒为 0。请给 run_backtest 传 freq"
-                "(如 freq='1min')把 tick 聚合成 bar, 或改用单值模式 "
-                "input_mode='source'"
-            )
-
-
-def _bootstrap_incremental_indicators(
-    strategy: Any, data: Dict[str, pd.DataFrame]
-) -> None:
-    """在实时增量更新前，用历史数据预热增量指标."""
-    if strategy.is_restored:
-        return
-    if not strategy._incremental_indicators:
-        return
-    available_symbols = set(data.keys())
-    active_start_time_ns = getattr(strategy, "_active_start_time_ns", None)
-    if active_start_time_ns is None:
-        return
-    bootstrap_applied = False
-    for name in list(strategy._incremental_indicators.keys()):
-        item = _get_incremental_registration(strategy, name)
-        if item.warmup_bars <= 0 or item.precomputed:
-            continue
-        if item.freq is not None:
-            # 窗口周期指标没有可用的离线预热数据(基础数据不是它的周期),
-            # 由运行期窗口 bar 驱动。
-            continue
-        target_symbols = (
-            sorted(item.symbols)
-            if item.symbols is not None
-            else sorted(available_symbols)
-        )
-        for symbol in target_symbols:
-            df = data.get(symbol)
-            if df is None or df.empty:
-                continue
-            if active_start_time_ns is not None and isinstance(
-                df.index, pd.DatetimeIndex
-            ):
-                boundary = pd.Timestamp(active_start_time_ns, unit="ns", tz="UTC")
-                if df.index.tz is None:
-                    boundary = boundary.tz_localize(None)
-                else:
-                    boundary = boundary.tz_convert(df.index.tz)
-                df = df[df.index < boundary]
-                if df.empty:
-                    continue
-            indicator = _get_incremental_indicator_instance(strategy, name, symbol)
-            for _, row in df.tail(item.warmup_bars).iterrows():
-                args = _build_incremental_indicator_args(
-                    strategy,
-                    payload=row,
-                    source=item.source,
-                    input_mode=item.input_mode,
-                )
-                indicator.update(*args)
-                bootstrap_applied = True
-    strategy._incremental_bootstrap_applied = bootstrap_applied
-
-
-def _normalize_indicator_symbols(
-    strategy: Any,
-    symbols: Optional[Union[str, List[str], Tuple[str, ...], set[str]]],
-) -> Optional[set[str]]:
-    if symbols is None:
-        return None
-    if isinstance(symbols, str):
-        symbol_text = symbols.strip()
-        if not symbol_text:
-            raise ValueError("symbols cannot contain empty symbol")
-        return {symbol_text}
-    if isinstance(symbols, (list, tuple, set)):
-        normalized: set[str] = set()
-        for symbol in symbols:
-            symbol_text = str(symbol).strip()
-            if not symbol_text:
-                raise ValueError("symbols cannot contain empty symbol")
-            normalized.add(symbol_text)
-        if not normalized:
-            raise ValueError("symbols cannot be empty")
-        return normalized
-    raise TypeError("symbols must be str, list[str], tuple[str, ...], set[str]")
-
-
-def _normalize_incremental_input_mode(
-    strategy: Any, source: str, input_mode: str
-) -> str:
-    input_mode_key = str(input_mode).strip().lower()
-    valid_modes = {"source", "hl", "hlc", "ohlc", "close_volume"}
-    if input_mode_key not in valid_modes:
-        raise ValueError(
-            "input_mode must be one of: source, hl, hlc, ohlc, close_volume"
-        )
-    if input_mode_key == "source" and source not in {
-        "open",
-        "high",
-        "low",
-        "close",
-        "volume",
-    }:
-        raise ValueError("source must be one of: open, high, low, close, volume")
-    return input_mode_key
-
-
-def _get_incremental_registration(strategy: Any, name: str) -> IndicatorDeclaration:
-    item = strategy._incremental_indicators[name]
-    if isinstance(item, IndicatorDeclaration):
-        return item
-    legacy_item = cast(Dict[str, Any], item)
-    registration = IndicatorDeclaration(
-        source=str(legacy_item.get("source", "close")).strip().lower(),
-        symbols=legacy_item.get("symbols"),
-        input_mode=str(legacy_item.get("input_mode", "source")).strip().lower(),
-        warmup_bars=int(legacy_item.get("warmup_bars", 0) or 0),
-        factory=legacy_item.get("indicator_factory"),
-        base_indicator=legacy_item.get("indicator"),
-    )
-    strategy._incremental_indicators[name] = registration
-    return registration
-
-
-def _get_incremental_indicator_instance(
-    strategy: Any, name: str, symbol: Optional[str] = None
-) -> Any:
-    registration = _get_incremental_registration(strategy, name)
-    resolved_symbol = _resolve_incremental_indicator_symbol(
-        strategy, registration, symbol, name
-    )
-    if resolved_symbol in registration.instances:
-        return registration.instances[resolved_symbol]
-    if registration.precomputed:
-        # PrecomputedIndicator 自己按 symbol 缓存整段结果, 天然多标的,
-        # 不套"共享实例"校验
-        registration.instances[resolved_symbol] = registration.base_indicator
-        return registration.base_indicator
-    if registration.factory is not None:
-        spare = registration.spare_instance
-        if spare is not None:
-            registration.spare_instance = None
-            indicator = spare
-        else:
-            indicator = registration.factory()
-    elif registration.primary_symbol is None:
-        indicator = registration.base_indicator
-        registration.primary_symbol = resolved_symbol
-    elif registration.primary_symbol == resolved_symbol:
-        indicator = registration.base_indicator
-    else:
-        raise ValueError(
-            f"Incremental indicator '{name}' was registered with a shared instance "
-            "and cannot be used across multiple symbols. Use factory= "
-            "for multi-symbol incremental indicators."
-        )
-    registration.instances[resolved_symbol] = indicator
-    return indicator
-
-
-def _resolve_incremental_indicator_symbol(
-    strategy: Any,
-    registration: IndicatorDeclaration,
-    symbol: Optional[str],
-    name: Optional[str] = None,
-) -> str:
-    """不指定标的取指标值时, 决定取哪个标的.
-
-    在 ``on_bar`` / ``on_tick`` / 窗口回调里取该回调的标的(框架派发时记在
-    ``_indicator_scope_symbol``)。不能用 ``current_bar``: 它在 ``on_timer`` 里
-    停在最后处理的那根 bar, 在 ``on_cross_section`` 里是 None, 多标的时会
-    静默取到别的标的(#434)。回调之外只在能唯一确定标的时返回, 否则报错。
-
-    :raises ValueError: 回调之外、指标跟踪多个标的
-    """
-    if symbol is not None:
-        return str(symbol)
-    scope = getattr(strategy, "_indicator_scope_symbol", None)
-    if scope is not None:
-        return str(scope)
-    if registration.primary_symbol is not None:
-        return registration.primary_symbol
-    declared = registration.symbols
-    if declared is not None:
-        candidates = set(declared)
-    else:
-        candidates = set(registration.instances) | set(registration.history)
-        candidates |= set(getattr(strategy, "_last_prices", {}) or {})
-    candidates.discard("__default__")
-    if len(candidates) == 1:
-        return next(iter(candidates))
-    if not candidates:
-        # 还没有任何标的的数据(如首根 bar 之前): 取值为未就绪
-        return "__default__"
-    label = repr(name) if name else "该指标"
-    preview = sorted(candidates)
-    shown = ", ".join(repr(s) for s in preview[:5])
-    if len(preview) > 5:
-        shown += f" 等 {len(preview)} 个"
-    raise ValueError(
-        f"指标 {label} 跟踪多个标的({shown}), 在 on_bar/on_tick 之外"
-        "(如 on_timer、on_cross_section、on_order)取值必须指定标的: "
-        f"用 .of(symbol), 例如 .of({preview[0]!r})[0]"
-    )
-
-
-def _build_incremental_indicator_args(
-    strategy: Any, payload: Any, source: str, input_mode: str
-) -> Tuple[Any, ...]:
-    # Tick 无 open/high/low/close 属性, 直接 getattr 会抛 AttributeError,
-    # 故 tick payload 先走名映射; 需要真实 H/L 的模式直接拒绝。
-    if isinstance(payload, Tick):
-        if input_mode in _TICK_UNSUPPORTED_INPUT_MODES:
-            raise ValueError(
-                f"input_mode={input_mode!r} 需要真实的最高/最低价, 而 tick 的 "
-                "OHLC 恒等于成交价, ATR/振幅类指标会恒为 0。"
-                "请给 run_backtest 传 freq(如 freq='1min') 把 tick 聚合成 bar, "
-                "或改用单值模式 input_mode='source'"
-            )
-        if input_mode == "close_volume":
-            return (payload.price, payload.volume)
-        if input_mode == "source":
-            return (getattr(payload, _TICK_SOURCE_ATTR[source]),)
-        raise ValueError(f"Unsupported input_mode: {input_mode}")
-    if input_mode == "source":
-        return (getattr(payload, source),)
-    if input_mode == "hl":
-        return (payload.high, payload.low)
-    if input_mode == "hlc":
-        return (payload.high, payload.low, payload.close)
-    if input_mode == "ohlc":
-        return (payload.open, payload.high, payload.low, payload.close)
-    if input_mode == "close_volume":
-        return (payload.close, payload.volume)
-    raise ValueError(f"Unsupported input_mode: {input_mode}")
+__all__ = [
+    "I",
+    "_TICK_SOURCE_ATTR",
+    "_TICK_UNSUPPORTED_INPUT_MODES",
+    "_bootstrap_incremental_indicators",
+    "_build_incremental_indicator_args",
+    "_check_candle_key_collision",
+    "_check_incremental_hl_bar_coverage",
+    "_claim_indicator_name",
+    "_get_incremental_indicator_instance",
+    "_get_incremental_registration",
+    "_intrabar_interval_ns",
+    "_intrabar_label",
+    "_intrabar_stream_allowed",
+    "_live_subscribe_logger",
+    "_normalize_incremental_input_mode",
+    "_normalize_indicator_symbols",
+    "_note_confirmed_base_bar",
+    "_peek_base_intrabar",
+    "_peek_forming_bar",
+    "_peek_intrabar_indicators",
+    "_prepare_indicators",
+    "_report_declared_indicator",
+    "_resolve_incremental_indicator_symbol",
+    "_resolve_indicator_name",
+    "_track_intrabar_partial",
+    "_update_incremental_indicators",
+    "_verify_intrabar_label",
+]
