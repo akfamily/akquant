@@ -273,7 +273,7 @@ def resolve_instrument_spec(
     default_stamp_tax_schedule: Sequence[Tuple[Any, float]] = (),
     default_slippage: Optional[Mapping[str, Any]] = None,
     default_volume_limit_pct: float = 0.0,
-    default_round_fill_price: bool = True,
+    default_round_fill_price: bool = False,
     default_sources: Optional[Mapping[str, str]] = None,
     default_lot_size: Optional[float] = None,
     default_lot_source: Optional[str] = None,

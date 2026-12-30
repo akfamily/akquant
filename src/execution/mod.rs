@@ -21,6 +21,7 @@ pub use slippage::{FixedSlippage, PercentSlippage, SlippageModel, TickSlippage, 
 use crate::context::EngineContext;
 use crate::event::Event;
 use crate::model::Order;
+use std::collections::{HashMap, HashSet};
 
 /// 交易执行接口 (Execution Client Trait)
 pub trait ExecutionClient: Send + Sync {
@@ -93,6 +94,32 @@ pub trait ExecutionClient: Send + Sync {
         _limit_down_key: &str,
     ) {
     }
+
+    /// 集合竞价行情成交量为 0 时是否严格不成交(仅回测有效)。
+    ///
+    /// `false`(缺省)沿用兼容行为: 零量竞价照常按竞价价统一撮合且不受成交量限制;
+    /// `true` 时 bar 来源的零量竞价不统一撮合, 在途订单保留并按原 TIF 处理。
+    fn set_stock_auction_options(&mut self, _strict_zero_volume: bool) {}
+
+    /// 滑点后的成交价是否按标的 `tick_size` 向不利方向取整(仅回测有效)。
+    fn set_round_fill_price(&mut self, _round: bool) {}
+
+    /// 按品种覆盖滑点后成交价是否按 `tick_size` 向不利方向取整(仅回测有效)。
+    ///
+    /// 键为标的代码; 未列出的标的回落到 [`Self::set_round_fill_price`] 的全局开关。
+    fn set_round_fill_price_overrides(&mut self, _overrides: HashMap<String, bool>) {}
+
+    /// 按品种覆盖成交量限制比例(仅回测有效)。
+    ///
+    /// 键为标的代码, 值为比例(0 表示不限制); 未列出的标的回落到
+    /// [`Self::set_volume_limit`] 的全局值。
+    fn set_volume_limit_overrides(&mut self, _overrides: HashMap<String, f64>) {}
+
+    /// 设置执行时不可交易的 `标的 → bar 时间戳(ns)` 表(仅回测有效)。
+    ///
+    /// 命中时该根 bar 不撮合该标的的在途订单: 不成交、不释放资金,
+    /// 余单按原 TIF 处理。
+    fn set_execution_trade_state_blocks(&mut self, _blocks: HashMap<String, HashSet<i64>>) {}
 
     /// 是否为实盘模式
     fn is_live(&self) -> bool {

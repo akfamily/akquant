@@ -46,6 +46,12 @@ pub struct MatchContext<'a> {
     /// bar 撮合时把含滑点的成交价钳在当根 `[最低价, 最高价]` 内(滑点不产生当根
     /// 没出现过的价格)。只作用于 `Event::Bar`。
     pub clamp_slippage_to_bar: bool,
+    /// 滑点后的成交价按标的 `tick_size` 向不利方向取整(买向上、卖向下),
+    /// 取整后再校验委托限价、涨跌停与 bar 高低边界。
+    pub round_fill_price: bool,
+    /// 本事件上该标的处于不可交易状态(执行时按 state_provider 复核):
+    /// 本根 bar 不成交, 订单保留并按原 TIF 处理。
+    pub trade_state_blocked: bool,
 }
 
 /// 撮合器接口

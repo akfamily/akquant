@@ -33,6 +33,43 @@ impl ExecutionClient for SimulatedExecutionClient {
         self.stock_clamp_slippage_to_bar = clamp_to_bar;
     }
 
+    fn set_stock_auction_options(&mut self, strict_zero_volume: bool) {
+        self.strict_zero_volume_auction = strict_zero_volume;
+    }
+
+    fn set_round_fill_price(&mut self, round: bool) {
+        self.round_fill_price = round;
+    }
+
+    fn set_round_fill_price_overrides(&mut self, overrides: HashMap<String, bool>) {
+        self.round_fill_price_overrides = overrides;
+    }
+
+    fn set_volume_limit_overrides(&mut self, overrides: HashMap<String, f64>) {
+        self.volume_limit_overrides = overrides
+            .into_iter()
+            .map(|(symbol, limit)| {
+                let pct = Decimal::from_f64(limit).unwrap_or_else(|| {
+                    log::warn!(target: "akquant.execution.simulated",
+                        "{}",
+                        render_log_message(
+                            format!(
+                                "Invalid volume limit {limit} for {symbol}, defaulting to 0.0"
+                            ),
+                            AkqLogContext::new().phase("execution"),
+                        )
+                    );
+                    Decimal::ZERO
+                });
+                (symbol, pct)
+            })
+            .collect();
+    }
+
+    fn set_execution_trade_state_blocks(&mut self, blocks: HashMap<String, HashSet<i64>>) {
+        self.execution_trade_state_blocks = blocks;
+    }
+
     fn set_stock_price_limit_options(
         &mut self,
         enabled: bool,

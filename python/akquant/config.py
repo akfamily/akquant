@@ -1,4 +1,5 @@
 import functools
+import math
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from enum import Enum
@@ -196,6 +197,10 @@ class InstrumentConfig:
                      {"type": "percent", "value": 0.0002}、
                      {"type": "fixed", "value": 0.2} 或
                      {"type": "ticks", "value": 1}；不再接受裸数字。
+    :param volume_limit_pct: 该品种的成交量限制比例（0 表示不限制），覆盖
+                             `StrategyConfig.volume_limit_pct` / 运行级入参。
+    :param round_fill_price: 该品种滑点后成交价是否按 tick_size 向不利方向取整
+                             （bool），覆盖 `StrategyConfig.round_fill_price`。
 
     **Option Specific:**
     :param option_type: "CALL" or "PUT".
@@ -237,6 +242,8 @@ class InstrumentConfig:
     stamp_tax_rate: Any = UNSET
     transfer_fee_rate: Any = UNSET
     slippage: Any = UNSET
+    volume_limit_pct: Any = UNSET
+    round_fill_price: Any = UNSET
 
     # Option specific
     option_type: Optional[InstrumentOptionTypeInput] = None
@@ -361,6 +368,20 @@ class InstrumentConfig:
             else:
                 self.sellable_after_days = validate_sellable_after_days(
                     self.asset_type, self.sellable_after_days, symbol=self.symbol
+                )
+        if self.volume_limit_pct is not UNSET and self.volume_limit_pct is not None:
+            volume_limit = float(self.volume_limit_pct)
+            if not math.isfinite(volume_limit) or volume_limit < 0:
+                raise ValueError(
+                    "volume_limit_pct must be a finite number >= 0, "
+                    f"got {self.volume_limit_pct!r}"
+                )
+            self.volume_limit_pct = volume_limit
+        if self.round_fill_price is not UNSET and self.round_fill_price is not None:
+            if not isinstance(self.round_fill_price, bool):
+                raise ValueError(
+                    "round_fill_price must be bool or UNSET, "
+                    f"got {self.round_fill_price!r}"
                 )
         for flag_name in (
             "enforce_tick_size",
@@ -531,7 +552,10 @@ class StrategyConfig:
 
     **Execution Behavior:**
     :param enable_fractional_shares: Allow fractional share trading. Default False.
-    :param round_fill_price: Round execution price to tick size. Default True.
+    :param round_fill_price: Round slippage-adjusted fill price to tick size in the
+                             adverse direction (buy up, sell down). Default False.
+                             After rounding, a fill that would violate the order's
+                             limit price does not execute.
     :param slippage: Global slippage policy. 必须显式写为
                      {"type": "percent", "value": 0.0002}、
                      {"type": "fixed", "value": 0.2} 或
@@ -569,7 +593,7 @@ class StrategyConfig:
 
     # Execution
     enable_fractional_shares: bool = False
-    round_fill_price: bool = True
+    round_fill_price: bool = False
     slippage: Optional[Dict[str, Any]] = None
     volume_limit_pct: float = 0.0  # 0 表示不限制; 0.25 即最多成交 bar 成交量的 25%
     zero_volume_orders: Optional[Literal["reject", "keep_intraday"]] = None

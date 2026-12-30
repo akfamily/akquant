@@ -266,6 +266,7 @@ class _RegisteredResumeInstruments(NamedTuple):
 class _ConfiguredResumeMarket(NamedTuple):
     resolved_policy_warm_start: Any
     resume_zero_volume_orders: Any
+    resume_round_fill_price: Any
 
 
 class _StartedResumeStrategies(NamedTuple):
@@ -1485,7 +1486,7 @@ def _register_resume_instruments(
             stamp_tax_schedule=resolved_stamp_tax_schedule,
             normalized_global_slippage=normalized_global_slippage,
             volume_limit_pct=warm_start_volume_limit,
-            round_fill_price=bool(getattr(strategy_config, "round_fill_price", True)),
+            round_fill_price=bool(getattr(strategy_config, "round_fill_price", False)),
             explicit_defaults=resume_explicit_defaults,
         ),
     )
@@ -1680,6 +1681,19 @@ def _configure_resume_market_and_fees(
 
     _apply_volume_limit(engine, warm_start_volume_limit)
 
+    # 滑点后按 tick 取整: 引擎状态不保留, 续跑须与 run_backtest 一样重新下发。
+    # 本次 config.strategy_config 优先, 否则沿用存档值。
+    _resume_strategy_config = config.strategy_config if config is not None else None
+    if _resume_strategy_config is not None:
+        resume_round_fill_price = bool(
+            getattr(_resume_strategy_config, "round_fill_price", False)
+        )
+    else:
+        resume_round_fill_price = bool(
+            restored_backtest_config.get("round_fill_price", False)
+        )
+    engine.set_round_fill_price(resume_round_fill_price)
+
     restored_initial_market_value = float(restored_cash)
     try:
         account_metrics = engine.get_account_metrics()
@@ -1723,6 +1737,7 @@ def _configure_resume_market_and_fees(
     return _ConfiguredResumeMarket(
         resolved_policy_warm_start=resolved_policy_warm_start,
         resume_zero_volume_orders=resume_zero_volume_orders,
+        resume_round_fill_price=resume_round_fill_price,
     )
 
 
@@ -1914,6 +1929,7 @@ def _run_resume_engine_and_build_result(
     resume_exec_params: Any,
     resume_market_rules: Any,
     resume_risk_config: Any,
+    resume_round_fill_price: Any,
     resume_zero_volume_orders: Any,
     show_progress: Any,
     slot_strategy_instances: Any,
@@ -1995,6 +2011,7 @@ def _run_resume_engine_and_build_result(
         market_rules=resume_market_rules,
         broker_profile=resume_broker_profile,
         zero_volume_orders=resume_zero_volume_orders,
+        round_fill_price=resume_round_fill_price,
         transfer_fee_rate=transfer_fee,
         min_commission=min_commission,
         default_sellable_after_days=default_override,

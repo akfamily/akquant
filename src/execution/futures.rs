@@ -88,6 +88,8 @@ mod tests {
             simulated_ticks: false,
             price_limit: None,
             clamp_slippage_to_bar: false,
+            round_fill_price: false,
+            trade_state_blocked: false,
         }
     }
 

@@ -96,6 +96,12 @@ class _FakeEngine:
     def set_stock_slippage_price_bounds(self, *a: Any) -> None:
         pass
 
+    def set_stock_auction_options(self, *a: Any) -> None:
+        pass
+
+    def set_execution_trade_state_blocks(self, *a: Any) -> None:
+        pass
+
     def set_stock_fee_policy(self, *a: Any) -> None:
         pass
 

@@ -8,8 +8,12 @@
 
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, cast
 
+import numpy as np
+import pandas as pd
+
 from ..config import BacktestConfig
 from ..execution_params import _broker_profile_defaults as _broker_profile_defaults
+from ..order_rules import MarketRulesResolver
 from ..rules import (
     BrokerProfile,
     CNFuturesRules,
@@ -72,6 +76,61 @@ def _apply_market_rules_config(
     )
     if rules.slippage_price_bounds == "bar_hl":
         engine.set_stock_slippage_price_bounds(True)
+    engine.set_stock_auction_options(rules.auction_zero_volume == "no_fill")
+
+
+def _frame_bar_timestamps_ns(df: Any) -> List[int]:
+    """取指标数据表索引里的 bar 时间戳(UTC 纳秒, 升序); 非 DatetimeIndex 返回空."""
+    if not isinstance(df.index, pd.DatetimeIndex) or len(df.index) == 0:
+        return []
+    stamps = df.index
+    if stamps.tz is None:
+        stamps = stamps.tz_localize("UTC")
+    utc_index = cast(
+        pd.DatetimeIndex, stamps.tz_convert("UTC").astype("datetime64[ns, UTC]")
+    )
+    valid = ~np.asarray(utc_index.isna(), dtype=bool)
+    ns = pd.Series(utc_index[valid], copy=False).astype("int64").to_numpy()
+    return sorted(int(v) for v in ns)
+
+
+def _apply_execution_trade_state_blocks(
+    engine: Any,
+    market_rules: Optional[MarketRulesConfig],
+    data_map: Optional[Mapping[str, Any]],
+    timezone: str,
+) -> None:
+    """执行时交易状态复核(#556): 预解析逐 bar 的不可交易标记并下发给引擎.
+
+    开启 ``state_provider_execution_check`` 时, 对每个标的的每根 bar 执行
+    事件时间戳调用一次 ``state_provider``(与下单前预检同口径: 传入策略时区
+    的 ``pd.Timestamp``), 收集不可交易的时间戳(UTC 纳秒)交给引擎; 撮合时
+    命中即本根不成交, 订单保留并按原 TIF 处理。只覆盖 bar 数据
+    (DataFrame / dict / List[Bar] / catalog); DataFeed 与 tick 输入暂无标记。
+    """
+    if market_rules is None or not bool(
+        getattr(market_rules, "state_provider_execution_check", False)
+    ):
+        engine.set_execution_trade_state_blocks({})
+        return
+    blocks: Dict[str, List[int]] = {}
+    if data_map:
+        resolver = MarketRulesResolver(market_rules)
+        for symbol, df in data_map.items():
+            if df is None:
+                continue
+            stamps = _frame_bar_timestamps_ns(df)
+            if not stamps:
+                continue
+            blocked: List[int] = []
+            for ns in stamps:
+                local_ts = pd.Timestamp(ns, unit="ns", tz="UTC").tz_convert(timezone)
+                state = resolver.resolve_trade_state(str(symbol), local_ts)
+                if state is not None and not bool(state.tradeable):
+                    blocked.append(ns)
+            if blocked:
+                blocks[str(symbol)] = blocked
+    engine.set_execution_trade_state_blocks(blocks)
 
 
 _REMOVED_RUN_ARGS: Dict[str, str] = {

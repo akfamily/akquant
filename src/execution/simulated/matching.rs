@@ -150,7 +150,11 @@ impl SimulatedExecutionClient {
                         instrument,
                         execution_policy_core: Self::effective_policy(order, ctx),
                         slippage: self.slippage_model.as_ref(),
-                        volume_limit_pct: self.volume_limit_pct,
+                        volume_limit_pct: self
+                            .volume_limit_overrides
+                            .get(&order.symbol)
+                            .copied()
+                            .unwrap_or(self.volume_limit_pct),
                         volume_used: match event {
                             Event::Bar(bar) => self
                                 .bar_volume_used
@@ -183,6 +187,18 @@ impl SimulatedExecutionClient {
                                 instrument.asset_type(),
                                 AssetType::Stock | AssetType::Fund | AssetType::Futures
                             ),
+                        round_fill_price: self
+                            .round_fill_price_overrides
+                            .get(&order.symbol)
+                            .copied()
+                            .unwrap_or(self.round_fill_price),
+                        trade_state_blocked: match event {
+                            Event::Bar(bar) => self
+                                .execution_trade_state_blocks
+                                .get(&bar.symbol)
+                                .is_some_and(|stamps| stamps.contains(&bar.timestamp)),
+                            _ => false,
+                        },
                     };
                     let report_opt = matcher.match_order(order, &match_ctx);
                     if let Some(mut report) = report_opt {
