@@ -16,10 +16,11 @@ import threading
 import time
 from typing import Any, cast
 
+import akquant._optimize_worker as optimize_worker
 import numpy as np
 import pandas as pd
 import pytest
-from akquant import StopFlag, Strategy, optimize, run_backtest, run_grid_search
+from akquant import StopFlag, Strategy, run_backtest, run_grid_search
 from akquant import backtest as backtest_pkg
 from akquant.params import IntParam
 
@@ -108,7 +109,7 @@ def test_run_from_checkpoint_accepts_stop_flag() -> None:
 
 def test_grid_timeout_does_not_pile_up_threads(monkeypatch: pytest.MonkeyPatch) -> None:
     """超时的组合停下来后线程回收，峰值不随组合数增长."""
-    monkeypatch.setattr(optimize, "_STOP_GRACE_SECONDS", 2.0)
+    monkeypatch.setattr(optimize_worker, "_STOP_GRACE_SECONDS", 2.0)
 
     data = _bars()
     total = len(data)
@@ -162,12 +163,12 @@ def test_grid_timeout_does_not_pile_up_threads(monkeypatch: pytest.MonkeyPatch) 
 
 def test_grid_aborts_when_task_cannot_stop(monkeypatch: pytest.MonkeyPatch) -> None:
     """任务无视停止请求时中止整个优化，而不是继续开线程."""
-    monkeypatch.setattr(optimize, "_STOP_GRACE_SECONDS", 0.3)
+    monkeypatch.setattr(optimize_worker, "_STOP_GRACE_SECONDS", 0.3)
 
     def _hang(*_args: Any, **_kwargs: Any) -> None:
         time.sleep(1.0)
 
-    monkeypatch.setattr(optimize, "_run_backtest_safe", _hang)
+    monkeypatch.setattr(optimize_worker, "_run_backtest_safe", _hang)
 
     with pytest.raises(RuntimeError, match="停止"):
         run_grid_search(

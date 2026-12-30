@@ -5977,7 +5977,7 @@ def test_rust_context_parser_extracts_stop_limit_deferred_fields() -> None:
 
 def test_run_single_backtest_uses_worker_shared_kwargs() -> None:
     """并行 worker 从 initializer 下发的共享参数取 data，任务里不再带 data."""
-    from akquant import optimize as opt
+    import akquant._optimize_worker as opt
 
     data = _build_benchmark_data(n=20, symbol="OPT_SHARED")
     old_shared = opt._WORKER_SHARED_KWARGS
