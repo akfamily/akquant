@@ -5,13 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.40] - 2026-12-30
 
 ### Added
 
 - **三入口执行参数统一解析**：新增 `akquant.execution_params.resolve_execution_params`，`run_backtest`、`run_from_checkpoint` 与 `run_live`（paper 会话）的佣金策略/佣金率、印花税税率/时间表、过户费、最低佣金、滑点与成交量限制统一走同一函数，优先级为显式入参 > 显式 `broker_profile` > `strategy_config` > checkpoint 存档（续跑）> 继承自存档的 `broker_profile` > 默认零成本；返回值 `ExecutionParams` 带 `sources` 逐字段来源标签。
 - **`run_live` 补全 paper 执行参数**：新增 `commission_policy`（支持 `percent` / `fixed` / `per_unit`）、`stamp_tax_schedule` 与 `strategy_config`（只读取执行成本字段）；paper 撮合按佣金策略下发（`set_stock_fee_policy` / `set_fund_fee_policy`），`broker_live` 传这三项报 `ValueError`。
 - **执行参数来源审计**：`result.resolved_config["execution_param_sources"]` 记录本次运行每个执行参数（佣金、印花税、过户费、最低佣金、滑点、成交量限制）的解析来源（`explicit` / `broker_profile` / `strategy_config` / `checkpoint` / `default`），`run_backtest` 与 `run_from_checkpoint` 均写入。
+- **券商通用扩展通道**：`Strategy` 新增 `list_broker_extensions() -> tuple[str, ...]` 与 `get_broker_extension(name)`，用于访问统一下单/查询语义之外的券商专有业务（如打新、逆回购、可转债转股/回售、盘后固定价格交易）；`TraderGatewayBase` 增加两者默认实现（默认无扩展），`BrokerExecution` 按网关可选方法委托、名字未声明或网关返回 `None` 时抛 `ValueError` 并列出可用扩展名，`SimExecution` 在回测与 `paper` 下 `list_broker_extensions()` 恒为空、`get_broker_extension` 抛 `RuntimeError`，旧式未实现该方法的网关同样返回空列表；`ExecutionBackend` 协议同步新增这两个方法，中英文文档与教材补充接入约定。
 
 ### Changed
 
@@ -20,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **显式 `broker_profile` 的印花税时间表优先于 `strategy_config`**：此前 `run_backtest` 中 `strategy_config.stamp_tax_schedule` 会压过显式传入的模板时间表，与「显式入参 > `broker_profile` > `strategy_config`」口径不一致，现已统一。
 - **期货涨跌停撮合拦截**：行情 bar 带 `limit_up` / `limit_down`（`Bar.extra` 同名键，缺省无此列）且品种级 `validation.price_limit` 为真时，期货 bar 撮合与股票/基金同口径拦截（买单成交价达涨停、卖单达跌停不成交，成交价先钳制到板内）；`slippage_price_bounds="bar_hl"` 的当根高低价钳制也同步覆盖期货。此前这两项只对股票/基金生效，期货即使行情带涨跌停列也不拦截。期权仍不拦截（期权撮合不做 tick 校验）。
 - **移除旧存档兼容分支与引擎方法探测**：删除旧快照 0.25 量限兼容（`execution_params` 的 `restored_features` / `volume_limit_explicit` 分支）、旧存档特性标记告警（`snapshot_features`、`history_tick_split` / `history_window_series` 缺失告警；schema v3 闸门之后均不可达），以及回测/实盘对同包 `Engine` 方法的 `hasattr` / `getattr(..., None)` 兼容探测与回退分支（旧 `set_stock_fee_rules` / `set_fund_fee_rules` / `set_stock_fee_policy` 等）；`akquant.pyi` 补齐 `set_days_per_year`、`set_risk_free_rate`、`set_initial_cash_reference`、`get_account_metrics`、`set_session_deadline_ns` 存根。
+- **内部结构整理**：`Strategy` 按职责拆为 mixin 并将 `strategy_*` 模块迁入 `strategy` 子包；`BacktestResult`、`LiveRunner`、`run_backtest` / `run_from_checkpoint`、`log`、`order_submitter`、`ctp/native`、`option`、`indicators`、`trading_api`、`plot/report`、`optimize`、`backtest/_rule_dispatch` 等拆为私有子模块或阶段函数；Rust 侧拆分 `engine/core`、执行器、窗口、日历、上下文、成交跟踪与结算、`DataProcessor` 等大模块，内联测试抽为独立文件；CI 新增 clippy 检查与 pytest 覆盖率报告（暂不设门槛）。对外 API 与行为不变。
 
 ### Fixed
 
