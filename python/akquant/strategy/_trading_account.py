@@ -149,6 +149,22 @@ def get_execution_capabilities(strategy: Any) -> Dict[str, Any]:
     return _sim_capabilities(strategy)
 
 
+def list_broker_extensions(strategy: Any) -> tuple[str, ...]:
+    """返回当前券商网关声明的扩展名（经执行后端；回测/paper 为空）."""
+    execution = getattr(strategy, "execution", None)
+    if execution is not None:
+        return tuple(execution.list_broker_extensions())
+    return ()
+
+
+def get_broker_extension(strategy: Any, name: str) -> Any:
+    """按名取券商专有服务对象（仅 broker_live 可用，经执行后端）."""
+    execution = getattr(strategy, "execution", None)
+    if execution is not None:
+        return execution.get_broker_extension(name)
+    raise RuntimeError(f"券商扩展 {name!r} 仅在 broker_live 下可用；当前为模拟执行")
+
+
 def get_portfolio_value(strategy: Any) -> float:
     """计算当前投资组合总价值 (现金 + 持仓市值)（经执行后端）."""
     return float(strategy.execution.get_portfolio_value())

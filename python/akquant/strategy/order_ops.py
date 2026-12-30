@@ -32,10 +32,16 @@ from .trading_api import cancel_all_orders as _cancel_all_orders_impl
 from .trading_api import cancel_group as _cancel_group_impl
 from .trading_api import cancel_order as _cancel_order_impl
 from .trading_api import (
+    get_broker_extension as _get_broker_extension_impl,
+)
+from .trading_api import (
     get_execution_capabilities as _get_execution_capabilities_impl,
 )
 from .trading_api import (
     get_last_target_positions_plan as _get_last_target_positions_plan_impl,
+)
+from .trading_api import (
+    list_broker_extensions as _list_broker_extensions_impl,
 )
 from .trading_api import sell as _sell_impl
 from .trading_api import submit_order as _submit_order_impl
@@ -286,6 +292,20 @@ class _OrderOpsMixin:
     def get_execution_capabilities(self) -> Dict[str, Any]:
         """获取当前执行能力描述."""
         return _get_execution_capabilities_impl(self)
+
+    def list_broker_extensions(self) -> tuple[str, ...]:
+        """返回当前券商网关声明的扩展名（回测/paper 为空）."""
+        return _list_broker_extensions_impl(self)
+
+    def get_broker_extension(self, name: str) -> Any:
+        """按名取券商专有服务对象（仅 broker_live 下可用）.
+
+        典型用法::
+
+            if "business" in self.list_broker_extensions():
+                service = self.get_broker_extension("business")
+        """
+        return _get_broker_extension_impl(self, name)
 
     def get_last_target_positions_plan(self) -> Dict[str, Any]:
         """获取最近一次 rebalance_positions() 生成的调仓计划."""

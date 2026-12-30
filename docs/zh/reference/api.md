@@ -1332,6 +1332,8 @@ def on_pre_open(self, event: Dict[str, Any]) -> None:
     *   期货保证金账户下，`equity` 表示账户权益，`margin` 表示已占用保证金，`notional_value` 表示期货名义敞口，`unrealized_pnl` 表示浮动盈亏；期货持仓不会像股票那样把全额名义本金直接计入 `cash` 扣减，也不会把名义敞口直接映射为 `market_value`。
     *   `cash` 是现金余额，`available_cash` 才是可用于新开仓的资金，与下单被拒时日志里的 `Available` 口径相近（后者另按 `safety_margin` 折减）。期货保证金账户下开仓不从 `cash` 扣减保证金，因此 `cash` 通常大于 `available_cash`；股票现金账户下没有挂单时二者相等。权益不足以覆盖占用与冻结时 `available_cash` 为负数。
     *   在策略回调内，如果你只想读取“当前账户总权益”，优先使用 `equity`；其口径与 `get_account()["equity"]` 对齐。
+*   `list_broker_extensions() -> tuple[str, ...]`: 返回当前券商网关声明的扩展名。仅经柜台交易（`trading_mode="broker_live"`）时可能有值；回测与模拟盘（`paper`）恒为空；旧式券商网关未实现扩展通道时也为空。用法见[接入新券商](../advanced/adding_a_broker.md)。
+*   `get_broker_extension(name: str) -> Any`: 按名取券商专有的服务对象（如打新、逆回购、盘后固定价格交易等服务，具体类型与字段由插件定义，核心不感知）。仅 `broker_live` 下可用：回测/模拟盘固定抛 `RuntimeError`；`name` 未在 `list_broker_extensions()` 中声明（或网关返回 `None`）时抛 `ValueError`，消息里带可用扩展名。建议先用 `if "xxx" in self.list_broker_extensions():` 判断。
 *   `get_order(order_id) -> Order`: 获取指定订单详情。
 *   `get_open_orders(symbol) -> List[Order]`: 获取当前未完成订单列表。
 *   `get_trades() -> List[ClosedTrade]`: 获取所有已平仓交易记录。

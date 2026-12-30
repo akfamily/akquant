@@ -582,6 +582,24 @@ class BrokerExecution:
         """返回当前执行后端支持的能力标记."""
         return dict(self._submitter._get_execution_capabilities())
 
+    def list_broker_extensions(self) -> tuple[str, ...]:
+        """返回券商网关声明的扩展名（旧式网关未实现时为空）."""
+        lister = getattr(self._gw, "list_broker_extensions", None)
+        if not callable(lister):
+            return ()
+        return tuple(str(name) for name in lister())
+
+    def get_broker_extension(self, name: str) -> Any:
+        """按名取券商专有服务对象，经网关可选方法委托."""
+        available = self.list_broker_extensions()
+        getter = getattr(self._gw, "get_broker_extension", None)
+        if not callable(getter) or name not in available:
+            raise ValueError(f"券商扩展 {name!r} 不可用；可用扩展: {list(available)}")
+        extension = getter(name)
+        if extension is None:
+            raise ValueError(f"券商扩展 {name!r} 返回空值；可用扩展: {list(available)}")
+        return extension
+
     @property
     def state_cache(self) -> BrokerStateCache:
         """暴露底层状态缓存，便于测试/上层复用."""

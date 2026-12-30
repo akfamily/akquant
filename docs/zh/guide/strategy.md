@@ -1302,6 +1302,15 @@ AKQuant 当前的订单语义已经不再是单纯的 `side`，而是 `side + po
 
 对不支持显式开平或做空的 broker，AKQuant 会在下单前直接给出明确错误，而不是静默降级。
 
+统一下单/查询语义之外的**券商专有业务**（如打新、逆回购、可转债转股/回售、盘后固定价格交易）由券商插件通过通用扩展通道暴露：
+
+```python
+if "business" in self.list_broker_extensions():
+    business = self.get_broker_extension("business")  # 对象类型与字段由插件定义
+```
+
+`list_broker_extensions() -> tuple[str, ...]` 返回当前券商网关声明的扩展名，回测与 `paper` 下恒为空（旧式网关也为空）；`get_broker_extension(name)` 仅在 `broker_live` 下可用，回测/`paper` 抛 `RuntimeError`，名字未声明（或网关返回 `None`）抛 `ValueError` 并在消息里列出可用扩展名。插件侧约定见[接入新券商](../advanced/adding_a_broker.md)。
+
 *   **撤单 (Cancel Order)**:
     *   `self.cancel_order(order_id)`: 撤销指定订单。可传订单号、下单返回的 `OrderReceipt`，或 `get_open_orders()` 返回的订单对象；传其他类型会抛 `TypeError`。
     *   `self.cancel_group(group_id)`: 按 `group_id` 撤销一个逻辑委托拆出的全部腿。

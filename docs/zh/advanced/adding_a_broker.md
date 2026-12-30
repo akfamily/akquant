@@ -140,6 +140,34 @@ broker 共享的管件：回调注册、id 反查表、以及默认的
   `python/akquant/gateway/order_errors.py`（`_DEFINITE_REJECT_TYPES` 目前只收
   `RISK_REJECTED` 与 `NON_RETRYABLE`；其余含未知一律按状态未知处理）。
 
+- `list_broker_extensions() -> tuple[str, ...]` /
+  `get_broker_extension(name: str) -> Any` —— **通用券商扩展通道**，用于暴露
+  不属于统一下单/查询语义的柜台专有业务（如打新、逆回购、可转债转股/回售、
+  盘后固定价格交易等）。框架只在 `broker_live` 下把调用经
+  `strategy.execution` 透传到交易网关；策略侧用
+  `self.list_broker_extensions()` 判断可用性、`self.get_broker_extension(name)`
+  取服务对象，对象类型与字段由插件自行定义，核心不感知。
+
+  以 `qmfquant-middleware` 为例（`src/qmfquant_middleware/adapter.py`）：
+
+  ```python
+  def list_broker_extensions(self) -> tuple[str, ...]:
+      """声明业务扩展名."""
+      return ("business",)
+
+  def get_broker_extension(self, name: str) -> Any:
+      """按名返回业务服务对象."""
+      if name == "business":
+          return self._business
+      raise KeyError(name)
+  ```
+
+  **缺省与错误语义**：`TraderGatewayBase` 默认声明空扩展、`get_broker_extension`
+  抛 `KeyError`；未继承基类且未实现这两个方法的旧式网关视同不支持。策略在
+  `broker_live` 下取未声明的扩展名会抛 `ValueError`（消息列出可用扩展名）；
+  回测与模拟盘（`paper`）调 `get_broker_extension` 固定抛 `RuntimeError`，因此
+  共用代码里应先看 `self.list_broker_extensions()`（回测/paper 恒为空）。
+
 ## 4. `place_order` 里的路由与 id 映射
 
 `UnifiedOrderRequest` 里的 `asset_type` 用来在 `place_order` 内部路由到不同

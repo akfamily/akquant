@@ -346,6 +346,16 @@ print(caps["position_effect"])
 
 在 broker_live 场景下，返回结果通常还会带上 `broker_name`、`supported_position_effects` 等更细的 broker 能力字段，可用于决定是否启用 `close_today` / `close_yesterday` 这类更细粒度语义。
 
+统一下单/查询语义覆盖不到的柜台专有业务（如打新、逆回购、可转债转股/回售、盘后固定价格交易）不在 `get_execution_capabilities()` 里，而是由券商插件通过通用扩展通道按名暴露：
+
+```python
+if "business" in self.list_broker_extensions():
+    business = self.get_broker_extension("business")
+    # 具体方法由券商插件定义
+```
+
+`list_broker_extensions()` 在回测与 `paper` 下恒为空，`get_broker_extension()` 仅在 `broker_live` 下可用（其它模式抛 `RuntimeError`）；取未声明的名字抛 `ValueError`。因此同一套策略代码先判断再用即可安全兼容回测。
+
 ### 5.3.6 信用账户参数与账户快照
 
 当你在股票场景做融资/融券回测时，需要在 `RiskConfig` 中显式启用信用账户模式：

@@ -88,3 +88,12 @@ class TraderGatewayBase:
     def sync_today_trades(self) -> list[UnifiedTrade]:
         """Default: nothing to re-sync."""
         return []
+
+    # --- 券商扩展通道（可选覆盖）---
+    def list_broker_extensions(self) -> tuple[str, ...]:
+        """声明本网关可暴露的券商扩展名（默认无扩展）."""
+        return ()
+
+    def get_broker_extension(self, name: str) -> object:
+        """按名返回券商专有服务对象；默认不支持任何扩展."""
+        raise KeyError(name)

@@ -84,3 +84,11 @@ class SimExecution:
     def capabilities(self) -> dict[str, Any]:
         """返回当前执行后端支持的能力标记."""
         return api._sim_capabilities(self._s)
+
+    def list_broker_extensions(self) -> tuple[str, ...]:
+        """回测/paper 无券商专有扩展."""
+        return ()
+
+    def get_broker_extension(self, name: str) -> Any:
+        """回测/paper 不提供券商扩展."""
+        raise RuntimeError(f"券商扩展 {name!r} 仅在 broker_live 下可用；当前为模拟执行")

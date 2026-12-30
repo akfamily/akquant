@@ -31,6 +31,7 @@ from ._trading_account import (
     _supports_short_targets,
     get_account,
     get_available_position,
+    get_broker_extension,
     get_buying_power,
     get_cash,
     get_execution_capabilities,
@@ -42,6 +43,7 @@ from ._trading_account import (
     get_position,
     get_position_detail,
     get_positions,
+    list_broker_extensions,
     resolve_symbol,
 )
 from ._trading_cancel import (
@@ -207,6 +209,7 @@ __all__ = [
     "cover",
     "get_account",
     "get_available_position",
+    "get_broker_extension",
     "get_buying_power",
     "get_cash",
     "get_execution_capabilities",
@@ -218,6 +221,7 @@ __all__ = [
     "get_position",
     "get_position_detail",
     "get_positions",
+    "list_broker_extensions",
     "logger",
     "order_target",
     "order_target_percent",
