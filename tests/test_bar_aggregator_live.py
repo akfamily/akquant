@@ -53,12 +53,12 @@ def test_ctp_gateway_never_requests_start_stamp_and_flushes(
     monkeypatch: pytest.MonkeyPatch, emit_ticks: bool
 ) -> None:
     """只出 bar 与双流都不再传起点戳参数，且后台线程定时调用 flush_due."""
-    from akquant.gateway.brokers.ctp import native
+    from akquant.gateway.brokers.ctp import _ctp_market
 
-    monkeypatch.setattr(native, "HAS_OPENCTP", True)
-    monkeypatch.setattr(native, "BarAggregator", _RecordingAggregator)
+    monkeypatch.setattr(_ctp_market, "HAS_OPENCTP", True)
+    monkeypatch.setattr(_ctp_market, "BarAggregator", _RecordingAggregator)
     _RecordingAggregator.instances.clear()
-    gw = native.CTPMarketGateway(
+    gw = _ctp_market.CTPMarketGateway(
         feed=DataFeed(),
         symbols=["rb2401"],
         front_url="tcp://test",
@@ -86,16 +86,18 @@ def test_ctp_bar_only_emits_end_stamped_bars(monkeypatch: pytest.MonkeyPatch) ->
     """只出 bar 的 CTP 网关经真实聚合器推出的 bar 为终点戳且带 interval_start."""
     import pandas as pd
     from akquant import Bar, Strategy, run_backtest
-    from akquant.gateway.brokers.ctp import native
+    from akquant.gateway.brokers.ctp import _ctp_market
 
     t0 = pd.Timestamp("2024-01-02 09:31:00", tz="Asia/Shanghai").value
     minute = 60 * S
     # 右闭分桶: 09:31:01 与 09:31:30 属于 (09:31, 09:32], 09:32:05 封闭它
     clock = iter([t0 + S, t0 + 30 * S, t0 + minute + 5 * S])
-    monkeypatch.setattr(native, "HAS_OPENCTP", True)
-    monkeypatch.setattr(native, "time", SimpleNamespace(time_ns=lambda: next(clock)))
+    monkeypatch.setattr(_ctp_market, "HAS_OPENCTP", True)
+    monkeypatch.setattr(
+        _ctp_market, "time", SimpleNamespace(time_ns=lambda: next(clock))
+    )
     feed = DataFeed()
-    gw = native.CTPMarketGateway(
+    gw = _ctp_market.CTPMarketGateway(
         feed=feed, symbols=["rb2401"], front_url="tcp://test", emit_bars=True
     )
     assert gw.emit_ticks is False

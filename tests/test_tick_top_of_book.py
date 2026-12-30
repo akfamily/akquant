@@ -7,7 +7,7 @@ from typing import Any, List, cast
 import pytest
 from akquant import DataFeed, Strategy, run_backtest
 from akquant.akquant import Tick
-from akquant.gateway.brokers.ctp import native as ctp_native
+from akquant.gateway.brokers.ctp import _ctp_market as ctp_market
 
 DBL_MAX = sys.float_info.max
 NS = 1_700_000_000_000_000_000
@@ -85,9 +85,9 @@ def test_ctp_gateway_fills_top_of_book(
     monkeypatch: pytest.MonkeyPatch, bid: float, ask: float, expected: tuple
 ) -> None:
     """CTP 网关把 BidPrice1/AskPrice1 填进 Tick, 无报价的一侧为 None."""
-    monkeypatch.setattr(ctp_native, "HAS_OPENCTP", True)
+    monkeypatch.setattr(ctp_market, "HAS_OPENCTP", True)
     feed = _FakeFeed()
-    gw = ctp_native.CTPMarketGateway(
+    gw = ctp_market.CTPMarketGateway(
         feed=cast(Any, feed),
         symbols=["m2401-C-3000"],
         front_url="tcp://test",
