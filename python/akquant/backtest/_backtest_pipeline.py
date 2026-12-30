@@ -15,7 +15,11 @@ import pandas as pd
 from ..akquant import AssetType, DataFeed, Tick
 from ..analyzer_plugin import AnalyzerManager
 from ..config import DEFAULT_INITIAL_CASH, RiskConfig
-from ..execution_params import SlippagePolicy, resolve_execution_params
+from ..execution_params import (
+    CommissionPolicy,
+    SlippagePolicy,
+    resolve_execution_params,
+)
 from ..indicator_script import merge_indicators_into_slots
 from ..log import get_logger, has_configured_handler, register_logger
 from ..risk import apply_risk_config
@@ -82,7 +86,6 @@ from ._option_helpers import (
 )
 from ._price_limits import _handle_price_limit_missing, _symbols_with_limit_columns
 from ._rule_dispatch import (
-    CommissionPolicy,
     FillPolicy,
     _apply_instrument_overrides,
     _apply_strategy_config_overrides,

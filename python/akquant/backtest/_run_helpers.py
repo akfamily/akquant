@@ -12,6 +12,7 @@ from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple, cast
 
 from ..analyzer_plugin import AnalyzerManager
 from ..config import RiskConfig
+from ..execution_params import CommissionPolicy, SlippagePolicy
 from ..indicator_recording import (
     IndicatorRecorder,
     IndicatorSink,
@@ -21,11 +22,7 @@ from ..rules import BrokerProfile, MarketRulesConfig
 from ..strategy import Strategy, StrategyConfigurationError
 from ..strategy.framework_hooks import collect_cross_section_timer_entries
 from ._execution_policy import ResolvedExecutionPolicy
-from ._rule_dispatch import (
-    CommissionPolicy,
-    SlippagePolicy,
-    _build_backtest_log_extra,
-)
+from ._rule_dispatch import _build_backtest_log_extra
 from ._runtime_helpers import _clear_pre_trade_checks
 from ._session_helpers import _risk_config_snapshot
 from .result import BacktestResult

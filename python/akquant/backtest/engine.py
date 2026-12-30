@@ -31,6 +31,10 @@ from ..config import (
     RiskConfig,
 )
 from ..execution_params import (
+    CommissionPolicy,
+    SlippageInput,
+)
+from ..execution_params import (
     _normalize_commission_policy as _normalize_commission_policy,
 )
 from ..execution_params import (
@@ -91,11 +95,7 @@ from . import (
     _strategy_factory,
     _stream_runtime,
 )
-from ._rule_dispatch import (
-    CommissionPolicy,
-    FillPolicy,
-    SlippageInput,
-)
+from ._rule_dispatch import FillPolicy
 from .fill_mode import FillMode
 from .result import BacktestResult
 

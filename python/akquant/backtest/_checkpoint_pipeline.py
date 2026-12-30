@@ -19,6 +19,7 @@ from ..config import RiskConfig
 from ..execution_params import (
     OVERRIDE_SOURCES,
     SOURCE_BROKER_PROFILE,
+    CommissionPolicy,
     SlippagePolicy,
     resolve_execution_params,
 )
@@ -103,7 +104,6 @@ from ._price_limits import (
     _symbols_with_limit_columns,
 )
 from ._rule_dispatch import (
-    CommissionPolicy,
     FillPolicy,
     _apply_instrument_overrides,
     _apply_strategy_config_overrides,
