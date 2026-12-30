@@ -785,7 +785,7 @@ mod tests {
     }
 
     fn sh_on(day: u32, h: u32, m: u32, s: u32) -> i64 {
-        LocalClock::new(Some("Asia/Shanghai"), 8 * 3600).from_local(
+        LocalClock::new(Some("Asia/Shanghai"), 8 * 3600).local_to_nanos(
             chrono::NaiveDate::from_ymd_opt(2024, 1, day)
                 .unwrap()
                 .and_hms_opt(h, m, s)

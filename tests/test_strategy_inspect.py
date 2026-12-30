@@ -7,7 +7,7 @@ from typing import Any, Optional
 import akquant as aq
 import pytest
 from _plot_cases import CASES
-from akquant.strategy_inspect import ClassInfo
+from akquant.strategy.inspection import ClassInfo
 
 DUAL = """
 import akquant as aq

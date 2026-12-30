@@ -12,7 +12,7 @@ def test_new_strategy_has_sim_execution_bound() -> None:
 
 def test_capabilities_from_execution_when_no_injection() -> None:
     """未注入 get_execution_capabilities 时应回退到 execution.capabilities()."""
-    from akquant.strategy_trading_api import get_execution_capabilities
+    from akquant.strategy.trading_api import get_execution_capabilities
 
     s = Strategy.__new__(Strategy)
     assert get_execution_capabilities(s).get("broker_live") is False

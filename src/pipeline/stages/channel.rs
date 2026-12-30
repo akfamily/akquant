@@ -214,7 +214,6 @@ fn emit_execution_reports_for_current_event(engine: &mut Engine) {
     };
 
     let reports = engine.execution_model.on_event(&event, &ctx);
-    drop(ctx);
     drop(prices);
     for report in reports {
         let _ = engine.event_manager.send(report);
@@ -482,7 +481,7 @@ mod tests {
     fn creation_session_inside_after_trading_is_closed() {
         let day = NaiveDate::from_ymd_opt(2024, 1, 2).unwrap();
         let close = crate::calendar::clock::LocalClock::new(Some("Asia/Shanghai"), 8 * 3600)
-            .from_local(day.and_hms_opt(15, 0, 0).unwrap());
+            .local_to_nanos(day.and_hms_opt(15, 0, 0).unwrap());
         let mut order = Order::test_new(
             "o1",
             "600000.SH",
@@ -588,7 +587,7 @@ mod tests {
                 market: None,
                 board: None,
                 multiplier: dec!(10),
-                margin_ratio: margin_ratio,
+                margin_ratio,
                 tick_size: dec!(1),
                 lot_size: Decimal::ONE,
                 min_quantity: None,

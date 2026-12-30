@@ -6,6 +6,13 @@ use std::collections::VecDeque;
 use super::moving_average_core::EMA;
 use crate::indicators::is_zero;
 
+/// 多输出指标 `update_many` 的返回：三条等长的 numpy 数组。
+type ThreeArrays<'py> = (
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+);
+
 #[gen_stub_pyclass]
 #[pyclass(from_py_object)]
 #[derive(Debug, Clone)]
@@ -73,15 +80,7 @@ impl MACD {
         self.current_value
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> (
-        Bound<'py, PyArray1<f64>>,
-        Bound<'py, PyArray1<f64>>,
-        Bound<'py, PyArray1<f64>>,
-    ) {
+    pub fn update_many<'py>(&mut self, py: Python<'py>, values: Vec<f64>) -> ThreeArrays<'py> {
         let mut macd = Vec::with_capacity(values.len());
         let mut signal = Vec::with_capacity(values.len());
         let mut hist = Vec::with_capacity(values.len());

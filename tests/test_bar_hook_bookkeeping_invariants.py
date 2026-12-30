@@ -88,7 +88,7 @@ def _run() -> _CrossSectionOnly:
 def test_on_expiry_delivered_to_timer_driven_strategy() -> None:
     """on_expiry 的送达不得依赖策略是否覆写 on_bar.
 
-    check_expiry_events 全仓只有两个调用点(strategy_events.py 的 bar 与 tick
+    check_expiry_events 全仓只有两个调用点(strategy/events.py 的 bar 与 tick
     路径), on_timer_event 不调用它. 因此任何"跳过 bar 级回调"的改动都会让
     on_expiry 彻底失联.
     """

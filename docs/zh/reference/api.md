@@ -712,7 +712,7 @@ class BrokerProfile:
     lot_size: Optional[int] = None
 ```
 
-内置模板：`cn_stock_standard`、`cn_stock_t1_low_fee`、`cn_stock_sim_high_slippage`（`BUILTIN_BROKER_PROFILES`）。`broker_profile` 不再接受字典（抛 `TypeError`），旧名 `cn_stock_miniqmt` 抛 `ValueError` 并提示改名为 `cn_stock_standard`。`BrokerProfile.lot_size` 当前只在回测/续跑中作为未显式设置 `lot_size` 品种的运行级兜底（来源标 `broker_profile`），实盘解析以 `Instrument.lot_size` 为准，也不会单独下发到撮合层。实盘 paper 撮合与回测共用同一套解析：显式 `run_live(commission_rate=..., slippage=...)` 等参数优先，其次取 `broker_profile` 模板，都没有时默认零成本。
+内置模板：`cn_stock_standard`、`cn_stock_t1_low_fee`、`cn_stock_sim_high_slippage`（`BUILTIN_BROKER_PROFILES`）。`broker_profile` 不再接受字典（抛 `TypeError`），旧名 `cn_stock_miniqmt` 抛 `ValueError` 并提示改名为 `cn_stock_standard`。`BrokerProfile.lot_size` 当前只在回测/续跑中作为未显式设置 `lot_size` 品种的运行级兜底（来源标 `broker_profile`），实盘解析以 `Instrument.lot_size` 为准，也不会单独下发到撮合层。实盘 paper 撮合与回测、续跑共用同一套执行参数解析（`resolve_execution_params`）：显式 `run_live(commission_rate=..., slippage=...)` 等参数优先，其次取显式 `broker_profile` 模板、`strategy_config`，都没有时默认零成本。
 
 ### `akquant.CNStockRules`
 
@@ -886,7 +886,7 @@ BacktestConfig (回测场景)
 | 涨跌停口径 | `MarketRulesConfig.price_limit_mode` | `"strict"` | `"strict"` 触板即拦（RQAlpha 口径）；`"one_word"` 只在整根 bar 贴板时才拦 |
 | 涨跌停价列名 | `MarketRulesConfig.limit_up_key` / `limit_down_key` | `"limit_up"` / `"limit_down"` | 行情 DataFrame 里自定义数值列的列名，随 bar 进入 `Bar.extra` |
 | 涨跌停比例缺失 | `MarketRulesConfig.price_limit_missing` | `"warn"` | CN 品种既无涨跌停列也推不出比例时：`"allow"` 静默放行，`"warn"` 告警并放行，`"error"` 抛 `ValueError` |
-| 含滑点成交价的边界 | `MarketRulesConfig.slippage_price_bounds` | `"limit_only"` | `"limit_only"` 只受涨跌停板约束，窄幅 bar 上滑点可以把成交价推出当根最高、最低价（视为冲击成本）；`"bar_hl"` 把成交价钳在当根 `[最低价, 最高价]` 内，一字 bar 上滑点为零。只作用于股票/基金的 bar 撮合 |
+| 含滑点成交价的边界 | `MarketRulesConfig.slippage_price_bounds` | `"limit_only"` | `"limit_only"` 只受涨跌停板约束，窄幅 bar 上滑点可以把成交价推出当根最高、最低价（视为冲击成本）；`"bar_hl"` 把成交价钳在当根 `[最低价, 最高价]` 内，一字 bar 上滑点为零。只作用于股票、基金与期货的 bar 撮合 |
 | 交易日状态 | `MarketRulesConfig.state_provider` / `state_provider_strict` | `None` / `False` | `fn(symbol, timestamp) -> TradeState \| None`；返回 `None` 且严格模式时视为不可交易 |
 | 规则表 | `MarketRulesConfig.rule_tables` | `()` | 可选 `CNStockRules()` / `CNFuturesRules(...)` / `CNOptionsRules(...)` 或自定义表 |
 | 涨跌停规则表 | `MarketRulesConfig.price_limit_table` | `CNStockPriceLimitTable()` | 按板块与生效日期查涨跌幅比例，可替换 |
@@ -914,7 +914,7 @@ config = BacktestConfig(
 * 该方向的涨跌停价缺失、为 `NaN` 或非正数时放行；不模拟排队位置，也不区分"封单量"。
 * `price_limit_mode="strict"`（缺省）只要成交价触板就拦，与 RQAlpha 的 `price_limit` 口径一致；`"one_word"` 只在整根 bar 贴板（买单：最低价仍在涨停；卖单：最高价仍在跌停）时才拦，盘中打开过板即放行。
 * 只作用于 bar 撮合：tick 事件、以及 `simulate_ticks` 生成的模拟 tick 不带涨跌停信息，不拦截。
-* 只作用于股票与基金标的：期货、期权等其他资产类型即使行情里带同名列也不拦截。
+* 作用于股票、基金与期货标的：期权等其他资产类型即使行情里带同名列也不拦截。期货缺省不带涨跌停列，需要拦截时在行情里提供 `limit_up` / `limit_down` 列（或 `Bar.extra` 中同名键）。
 * 涨跌停价按每根 bar 读取，退市整理期、ST 等不同幅度的涨跌停板由行情数据本身给出即可：
 
 ```python
@@ -1332,6 +1332,8 @@ def on_pre_open(self, event: Dict[str, Any]) -> None:
     *   期货保证金账户下，`equity` 表示账户权益，`margin` 表示已占用保证金，`notional_value` 表示期货名义敞口，`unrealized_pnl` 表示浮动盈亏；期货持仓不会像股票那样把全额名义本金直接计入 `cash` 扣减，也不会把名义敞口直接映射为 `market_value`。
     *   `cash` 是现金余额，`available_cash` 才是可用于新开仓的资金，与下单被拒时日志里的 `Available` 口径相近（后者另按 `safety_margin` 折减）。期货保证金账户下开仓不从 `cash` 扣减保证金，因此 `cash` 通常大于 `available_cash`；股票现金账户下没有挂单时二者相等。权益不足以覆盖占用与冻结时 `available_cash` 为负数。
     *   在策略回调内，如果你只想读取“当前账户总权益”，优先使用 `equity`；其口径与 `get_account()["equity"]` 对齐。
+*   `list_broker_extensions() -> tuple[str, ...]`: 返回当前券商网关声明的扩展名。仅经柜台交易（`trading_mode="broker_live"`）时可能有值；回测与模拟盘（`paper`）恒为空；旧式券商网关未实现扩展通道时也为空。用法见[接入新券商](../advanced/adding_a_broker.md)。
+*   `get_broker_extension(name: str) -> Any`: 按名取券商专有的服务对象（如打新、逆回购、盘后固定价格交易等服务，具体类型与字段由插件定义，核心不感知）。仅 `broker_live` 下可用：回测/模拟盘固定抛 `RuntimeError`；`name` 未在 `list_broker_extensions()` 中声明（或网关返回 `None`）时抛 `ValueError`，消息里带可用扩展名。建议先用 `if "xxx" in self.list_broker_extensions():` 判断。
 *   `get_order(order_id) -> Order`: 获取指定订单详情。
 *   `get_open_orders(symbol) -> List[Order]`: 获取当前未完成订单列表。
 *   `get_trades() -> List[ClosedTrade]`: 获取所有已平仓交易记录。
@@ -1616,16 +1618,19 @@ run_live(
 run_live(
     ...,
     trading_mode="paper",
-    commission_rate=0.0001,
-    stamp_tax_rate=0.0005,
+    commission_policy={"type": "percent", "value": 0.0001},
+    stamp_tax_schedule=[("2008-09-19", 0.001), ("2023-08-28", 0.0005)],
     min_commission=5.0,
     slippage={"type": "percent", "value": 0.0005},
     volume_limit_pct=0.25,
+    strategy_config=StrategyConfig(commission_rate=0.0001),
 )
 ```
 
-*   **只作用于 `trading_mode="paper"`**：paper 会话由 AKQuant 自己撮合，与回测是同一个撮合器，这六个参数与 `run_backtest` 同名同义，用来让模拟盘与回测按同一口径成交。`broker_live` 由柜台撮合，成交价、成交量与手续费都以柜台回报为准，传了任一参数即抛 `ValueError`。
-*   `commission_rate` / `transfer_fee_rate` / `min_commission`：作用于股票与基金（ETF）；`stamp_tax_rate` 只在股票卖出时收取。不传任何费率参数、也不传 `broker_profile` 时默认零成本（与 `run_backtest` 一致）；传 `broker_profile` 时取模板的费率、滑点、成交量限制与印花税时间表，显式参数优先于模板，显式 `stamp_tax_rate` 时不查时间表。会话里只有期货/期权标的却传了费率参数时抛 `ValueError`，混有股票/基金时告警一次。
+*   **只作用于 `trading_mode="paper"`**：paper 会话由 AKQuant 自己撮合，与回测是同一个撮合器，这些参数与 `run_backtest` 同名同义，用来让模拟盘与回测按同一口径成交。`broker_live` 由柜台撮合，成交价、成交量与手续费都以柜台回报为准，传了任一参数（含 `strategy_config`）即抛 `ValueError`。
+*   **统一解析**：paper 与 `run_backtest` / `run_from_checkpoint` 共用同一个解析函数，优先级为显式参数 > 显式 `broker_profile` > `strategy_config` > 默认零成本（与 `run_backtest` 一致）。`strategy_config` 只读取费率、印花税、滑点与成交量限制字段（`commission_policy`、`commission_rate`、`stamp_tax_rate`、`stamp_tax_schedule`、`transfer_fee_rate`、`min_commission`、`slippage`、`volume_limit_pct`），其余字段不影响实盘会话。
+*   `commission_policy` / `commission_rate` / `transfer_fee_rate` / `min_commission`：作用于股票与基金（ETF），`commission_policy` 支持 `percent`、`fixed`、`per_unit` 三种口径（同 `run_backtest`）；`stamp_tax_rate` 只在股票卖出时收取。不传任何费率参数、也不传 `broker_profile` 时默认零成本；传 `broker_profile` 时取模板的费率、滑点、成交量限制与印花税时间表，显式参数优先于模板，显式 `stamp_tax_rate` 时不查时间表。会话里只有期货/期权标的却传了费率参数时抛 `ValueError`，混有股票/基金时告警一次。
+*   `stamp_tax_schedule`：印花税时间表 `[(生效日, 税率), ...]`，按每笔卖出的成交日查表（与 `run_backtest(stamp_tax_schedule=)` 同格式）；与 `stamp_tax_rate` 同时传报 `ValueError`。
 *   `slippage`：与 `run_backtest(slippage=)` 同格式，`{"type": "percent" | "fixed" | "ticks" | "zero", "value": ...}`，不接受裸数字；`ticks` 按每个标的自己的 `tick_size` 换算。不传则无滑点。
 *   `volume_limit_pct`：单根 bar 最多成交该 bar 成交量的这一比例，截断量按手数取整，未成交部分留到后续 bar；不传或 `0` 表示不限制。行情源的成交量单位要与下单数量一致（AKShare 部分接口的成交量单位是“手”）。
 *   取值须为有限的非负数，非法值在连接网关之前报错。

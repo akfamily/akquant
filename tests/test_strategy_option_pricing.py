@@ -1105,7 +1105,7 @@ def test_switching_config_invalidates_cache() -> None:
 
 def _count_implied_vol(monkeypatch: Any) -> List[int]:
     """统计定价内核被调用的次数与每次的合约数."""
-    from akquant import strategy_option as module
+    from akquant.strategy import _option_valuation as module
 
     calls: List[int] = []
     original = module._implied_vol

@@ -1,8 +1,4 @@
-import datetime as dt_module
 import os
-import sys
-import warnings
-from types import SimpleNamespace
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -17,7 +13,6 @@ from typing import (
     Tuple,
     Type,
     Union,
-    cast,
 )
 
 import pandas as pd
@@ -30,26 +25,32 @@ from ..akquant import (
     StopFlag,
     Tick,
 )
-from ..analyzer_plugin import AnalyzerManager, AnalyzerPlugin
+from ..analyzer_plugin import AnalyzerPlugin
 from ..config import (
-    DEFAULT_INITIAL_CASH,
     BacktestConfig,
     RiskConfig,
+)
+from ..execution_params import (
+    CommissionPolicy,
+    SlippageInput,
+)
+from ..execution_params import (
+    _normalize_commission_policy as _normalize_commission_policy,
+)
+from ..execution_params import (
+    _normalize_slippage_policy as _normalize_slippage_policy,
+)
+from ..execution_params import (
+    _normalize_stamp_tax_schedule as _normalize_stamp_tax_schedule,
 )
 from ..feed_adapter import DataFeedAdapter
 from ..indicator_recording import (
     IndicatorSink,
 )
-from ..indicator_script import Indicator, merge_indicators_into_slots
-from ..log import get_logger, has_configured_handler, register_logger
-from ..normalize import (
-    coerce_to_pandas,
-    dataframe_to_arrays,
-    to_indicator_frame,
-)
+from ..indicator_script import Indicator
+from ..log import get_logger as get_logger
 from ..order_rules import MarketRulesResolver
 from ..pre_trade import PreTradeCheck, validate_pre_trade_checks
-from ..risk import apply_risk_config
 from ..rules import (
     BrokerProfile,
     CNFuturesRules,
@@ -57,47 +58,26 @@ from ..rules import (
     MarketRulesConfig,
     find_rule_table,
 )
-from ..rules.models import UNSET, InstrumentSpec, RuleSource
-from ..rules.resolver import InstrumentRuleResolver
-from ..rules.snapshot import instrument_snapshot_from_spec
-from ..rules.tables.cn_stock import CNStockPriceLimitTable
 from ..sessions_config import (
     SessionsArg,
-    build_session_resolver,
-    normalize_sessions,
     normalize_trading_calendar,
     parse_asset_type_name,
 )
 from ..strategy import (
-    InstrumentSnapshot,
     Strategy,
     StrategyRuntimeConfig,
-    ensure_run_info_untampered,
-    reconcile_strategy_id,
 )
-from ..strategy_framework_hooks import (
+from ..strategy.framework_hooks import (
     collect_cross_section_timer_entries,
-    configure_engine_lifecycle_dispatch,
 )
-from ..strategy_loader import resolve_strategy_input
-from ..strategy_run_info import (
+from ..strategy.run_info import (
     freeze_run_info,
     reject_context_keys_shadowing_internals,
     reject_framework_context_keys,
 )
-from ..strategy_runtime_config import apply_strategy_runtime_config
-from ..strategy_window import (
-    configure_engine_window_subscriptions,
-    freeze_window_subscriptions,
-)
-from ..trading_rules import (
-    SOURCE_CHECKPOINT,
-    SOURCE_EXPLICIT_DEFAULT,
-    SOURCE_MARKET_DEFAULT,
-    validate_default_sellable_after_days,
-)
-from ..window_preload import apply_window_preload
 from . import (
+    _backtest_pipeline,
+    _checkpoint_pipeline,
     _config_helpers,
     _data_loading,
     _date_rewrite,
@@ -115,11 +95,7 @@ from . import (
     _strategy_factory,
     _stream_runtime,
 )
-from ._rule_dispatch import (
-    CommissionPolicy,
-    FillPolicy,
-    SlippageInput,
-)
+from ._rule_dispatch import FillPolicy
 from .fill_mode import FillMode
 from .result import BacktestResult
 
@@ -191,11 +167,6 @@ _tick_size_map_from_config = _price_limits._tick_size_map_from_config
 _derive_frame_price_limits = _price_limits._derive_frame_price_limits
 _fill_limit_columns = _price_limits._fill_limit_columns
 _maybe_derive_price_limit_columns = _price_limits._maybe_derive_price_limit_columns
-_normalize_commission_policy = _rule_dispatch._normalize_commission_policy
-_normalize_slippage_policy = _rule_dispatch._normalize_slippage_policy
-_normalize_stamp_tax_schedule = _rule_dispatch._normalize_stamp_tax_schedule
-_resolve_stamp_tax_schedule = _rule_dispatch._resolve_stamp_tax_schedule
-_resolve_stock_fee_rules = _rule_dispatch._resolve_stock_fee_rules
 _apply_strategy_config_overrides = _rule_dispatch._apply_strategy_config_overrides
 _validate_strategy_risk_inputs = _rule_dispatch._validate_strategy_risk_inputs
 _normalize_strategy_fill_policy_map = _rule_dispatch._normalize_strategy_fill_policy_map
@@ -255,7 +226,6 @@ _REMOVED_RUN_ARGS = _config_helpers._REMOVED_RUN_ARGS
 
 _attach_result_runtime_metadata = _run_helpers._attach_result_runtime_metadata
 _assemble_backtest_result = _run_helpers._assemble_backtest_result
-_resolve_warm_start_volume_limit = _run_helpers._resolve_warm_start_volume_limit
 _build_resolved_backtest_config = _run_helpers._build_resolved_backtest_config
 _attach_indicator_recorder = _run_helpers._attach_indicator_recorder
 _attach_notify_emitter = _run_helpers._attach_notify_emitter
@@ -327,17 +297,8 @@ _build_session_trading_days = _session_helpers._build_session_trading_days
 
 _collect_cross_section_entries_impl = collect_cross_section_timer_entries
 DEFAULT_TIMEZONE = _session_helpers.DEFAULT_TIMEZONE
-_LEGACY_FILL_POLICY_DICT_MSG = (
-    "fill_policy no longer accepts a dict. Use a FillMode object instead:\n"
-    '  {"price_basis": "open"}                                   -> NextOpen()\n'
-    '  {"price_basis": "close", "bar_offset": 0}                 -> CurrentClose()\n'
-    '  {"price_basis": "close", "bar_offset": 0,\n'
-    '   "temporal": "next_event"}                                -> '
-    'CurrentClose(timer_fill_timing="deferred")\n'
-    '  {"price_basis": "close", "bar_offset": 1}                 -> NextClose()\n'
-    '  {"price_basis": "ohlc4"}                                  -> NextAverage()\n'
-    '  {"price_basis": "hl2"}                                    -> NextHighLowMid()'
-)
+# 文案定义已移入 akquant.backtest._execution_policy；保留旧名供本模块与既有调用方使用。
+_LEGACY_FILL_POLICY_DICT_MSG = _execution_policy._LEGACY_FILL_POLICY_DICT_MSG
 
 
 def make_fill_policy(*args: object, **kwargs: object) -> "FillMode":
@@ -349,27 +310,9 @@ def make_fill_policy(*args: object, **kwargs: object) -> "FillMode":
     )
 
 
-def _prime_framework_cross_section_timers(
-    strategies: Sequence[Strategy], engine: Any
-) -> None:
-    """Prime daily after-bar rebalance timers before the event loop starts."""
-    add_timer = getattr(engine, "add_timer", None)
-    if not callable(add_timer):
-        return
-
-    unique_timers: dict[str, int] = {}
-    for current_strategy in strategies:
-        entries = _collect_cross_section_entries_impl(current_strategy)
-        if entries:
-            current_strategy._framework_cross_section_timers_registered = True
-        for timestamp_ns, payload in entries:
-            unique_timers[payload] = int(timestamp_ns)
-
-    for payload, timestamp_ns in sorted(
-        unique_timers.items(),
-        key=lambda item: (int(item[1]), item[0]),
-    ):
-        add_timer(timestamp_ns, payload)
+_prime_framework_cross_section_timers = (
+    _run_helpers._prime_framework_cross_section_timers
+)
 
 
 # 已搬入 akquant.sessions_config；保留旧私有名供本模块与既有调用方使用。
@@ -554,7 +497,6 @@ def run_backtest(
         定时器触发下单是否延迟到下一事件成交。
         旧的 dict 形式与 ``make_fill_policy(...)`` 已移除，
         传入 dict 会抛出 ``TypeError``。
-    :param legacy_execution_policy_compat: 已移除，不再支持。
     :param strict_strategy_params: 是否严格校验策略构造参数。True 时若参数不匹配将抛错；
                                    False 时保持兼容行为（忽略未知参数并在失败时
                                    回退无参构造）。
@@ -749,1459 +691,432 @@ def run_backtest(
             board_by_symbol=board_by_symbol,
         )
     reject_framework_context_keys(context)
-    strategy_config = config.strategy_config if config is not None else None
+
     (
-        strategy_id,
+        effective_strategy_id,
+        event_stats_snapshot,
+        indicator_stream_emitter,
+        lot_size,
+        lot_size_default_source,
+        portfolio_risk_budget,
+        prepared_stream_runtime,
+        profile,
+        risk_budget_mode,
+        risk_budget_reset_daily,
         strategies_by_slot,
-        strategy_max_order_value,
-        strategy_max_order_size,
-        strategy_max_position_size,
+        strategy_commission,
+        strategy_config,
+        strategy_fill_policy,
+        strategy_input,
         strategy_max_daily_loss,
         strategy_max_drawdown,
-        strategy_reduce_only_after_risk,
-        strategy_risk_cooldown_bars,
+        strategy_max_order_size,
+        strategy_max_order_value,
+        strategy_max_position_size,
         strategy_priority,
+        strategy_reduce_only_after_risk,
         strategy_risk_budget,
-        strategy_fill_policy,
-        strategy_slippage,
-        strategy_commission,
-        portfolio_risk_budget,
+        strategy_risk_cooldown_bars,
         strategy_runtime_config,
-        strategy_source,
-        strategy_loader,
-        strategy_loader_options,
-    ) = _apply_strategy_config_overrides(
-        strategy_config=strategy_config,
-        strategy_id=strategy_id,
-        strategies_by_slot=strategies_by_slot,
-        strategy_max_order_value=strategy_max_order_value,
-        strategy_max_order_size=strategy_max_order_size,
-        strategy_max_position_size=strategy_max_position_size,
-        strategy_max_daily_loss=strategy_max_daily_loss,
-        strategy_max_drawdown=strategy_max_drawdown,
-        strategy_reduce_only_after_risk=strategy_reduce_only_after_risk,
-        strategy_risk_cooldown_bars=strategy_risk_cooldown_bars,
-        strategy_priority=strategy_priority,
-        strategy_risk_budget=strategy_risk_budget,
-        strategy_fill_policy=strategy_fill_policy,
-        strategy_slippage=strategy_slippage,
-        strategy_commission=strategy_commission,
-        portfolio_risk_budget=portfolio_risk_budget,
-        strategy_runtime_config=strategy_runtime_config,
-        strategy_source=strategy_source,
-        strategy_loader=strategy_loader,
-        strategy_loader_options=strategy_loader_options,
-    )
-    stamp_tax_rate_explicit = stamp_tax_rate is not None
-    explicit_commission_rate = commission_rate
-    explicit_stamp_tax_rate = stamp_tax_rate
-    explicit_transfer_fee_rate = transfer_fee_rate
-    explicit_min_commission = min_commission
-    explicit_slippage = slippage
-    explicit_volume_limit_pct = volume_limit_pct
-    explicit_stamp_tax_schedule = stamp_tax_schedule
-    explicit_lot_size = lot_size
-    raw_profile = broker_profile
-    if raw_profile is None and config is not None:
-        raw_profile = config.broker_profile
-    profile = _resolve_broker_profile(raw_profile)
-    broker_profile_values = _broker_profile_defaults(profile)
-    if broker_profile_values:
-        if initial_cash is None:
-            initial_cash = cast(
-                Optional[float], broker_profile_values.get("initial_cash")
-            )
-        if commission_rate is None:
-            commission_rate = cast(
-                Optional[float], broker_profile_values.get("commission_rate")
-            )
-        if slippage is None:
-            slippage = cast(SlippageInput, broker_profile_values.get("slippage"))
-        if volume_limit_pct is None:
-            volume_limit_pct = cast(
-                Optional[float], broker_profile_values.get("volume_limit_pct")
-            )
-        if lot_size is None:
-            lot_size = cast(
-                Optional[Union[int, Dict[str, int]]],
-                broker_profile_values.get("lot_size"),
-            )
-        if stamp_tax_rate is None:
-            stamp_tax_rate = cast(
-                Optional[float], broker_profile_values.get("stamp_tax_rate")
-            )
-        if transfer_fee_rate is None:
-            transfer_fee_rate = cast(
-                Optional[float], broker_profile_values.get("transfer_fee_rate")
-            )
-        if min_commission is None:
-            min_commission = cast(
-                Optional[float], broker_profile_values.get("min_commission")
-            )
-    # 运行级 lot_size 回退的来源: 显式入参 > 券商模板 > 框架默认(1.0)。
-    if explicit_lot_size is not None:
-        lot_size_default_source = RuleSource.EXPLICIT_DEFAULT.value
-    elif lot_size is not None:
-        lot_size_default_source = RuleSource.BROKER_PROFILE.value
-    else:
-        lot_size_default_source = RuleSource.FRAMEWORK_DEFAULT.value
-    # 指标脚本是"只画图不交易"的 slot: 复用多策略拓扑, 在风控校验之前并入 slot 表,
-    # 让后续所有按 slot key 的校验/归属/窗口订阅合并对它一视同仁。
-    # 先解析策略(含 strategy_source 加载), 让类定义行的 id 参与 strategy_id 对账:
-    # 否则从源码加载的策略写了 id= 会被静默忽略。
-    strategy_input = resolve_strategy_input(
-        strategy=strategy,
-        strategy_source=strategy_source,
-        strategy_loader=strategy_loader,
-        strategy_loader_options=strategy_loader_options,
-    )
-    strategy_id = reconcile_strategy_id(strategy_input, strategy_id)
-    strategies_by_slot = merge_indicators_into_slots(
-        strategy_id, strategies_by_slot, indicators
-    )
-    portfolio_risk_budget, risk_budget_mode = _validate_strategy_risk_inputs(
-        strategies_by_slot=strategies_by_slot,
-        strategy_max_order_value=strategy_max_order_value,
-        strategy_max_order_size=strategy_max_order_size,
-        strategy_max_position_size=strategy_max_position_size,
-        strategy_max_daily_loss=strategy_max_daily_loss,
-        strategy_max_drawdown=strategy_max_drawdown,
-        strategy_reduce_only_after_risk=strategy_reduce_only_after_risk,
-        strategy_risk_cooldown_bars=strategy_risk_cooldown_bars,
-        strategy_priority=strategy_priority,
-        strategy_risk_budget=strategy_risk_budget,
-        portfolio_risk_budget=portfolio_risk_budget,
-        risk_budget_mode=risk_budget_mode,
-    )
-    risk_budget_reset_daily = bool(risk_budget_reset_daily)
-    effective_strategy_id = strategy_id or "_default"
-    indicator_stream_requested = (
-        on_event is not None or kwargs.get("_stream_on_event") is not None
-    )
-    prepared_stream_runtime = _prepare_stream_runtime(
-        on_event=on_event,
-        kwargs=kwargs,
-        owner_strategy_id=effective_strategy_id,
-        patch_owner_strategy_id=True,
-    )
-    stream_on_event = prepared_stream_runtime.stream_on_event
-    indicator_stream_emitter = (
-        prepared_stream_runtime.indicator_stream_emitter
-        if indicator_stream_requested
-        else None
-    )
-    event_stats_snapshot = prepared_stream_runtime.event_stats_snapshot
-    stream_progress_interval = prepared_stream_runtime.stream_progress_interval
-    stream_equity_interval = prepared_stream_runtime.stream_equity_interval
-    stream_batch_size = prepared_stream_runtime.stream_batch_size
-    stream_max_buffer = prepared_stream_runtime.stream_max_buffer
-    stream_error_mode = prepared_stream_runtime.stream_error_mode
-    stream_mode = prepared_stream_runtime.stream_mode
-
-    # 0. 设置默认值 (如果未传入且未在 Config 中设置)
-    # 优先级: 参数 > Config > 默认值
-
-    # Defaults
-    DEFAULT_COMMISSION_RATE = 0.0
-    DEFAULT_SHOW_PROGRESS = True
-    DEFAULT_HISTORY_DEPTH = 0
-
-    # Resolve Initial Cash
-    if initial_cash is None:
-        if config and config.strategy_config:
-            initial_cash = config.strategy_config.initial_cash
-        else:
-            initial_cash = DEFAULT_INITIAL_CASH
-
-    (
-        resolved_commission_policy,
-        stamp_tax_rate,
-        transfer_fee_rate,
-        min_commission,
-    ) = _resolve_stock_fee_rules(
-        commission_policy=commission_policy,
-        commission_rate=commission_rate,
-        stamp_tax_rate=stamp_tax_rate,
-        transfer_fee_rate=transfer_fee_rate,
-        min_commission=min_commission,
-        broker_profile_values=broker_profile_values,
-        strategy_config=strategy_config,
-    )
-    if (
-        stamp_tax_schedule is None
-        and not stamp_tax_rate_explicit
-        and config is not None
-        and config.strategy_config is not None
-    ):
-        stamp_tax_schedule = config.strategy_config.stamp_tax_schedule
-    resolved_stamp_tax_schedule = _resolve_stamp_tax_schedule(
-        stamp_tax_schedule,
-        rate_explicit=stamp_tax_rate_explicit,
-        broker_profile_values=broker_profile_values,
-    )
-    if resolved_stamp_tax_schedule:
-        # 固定税率取时间表最新一档: 策略读到的 self.stamp_tax_rate 即现行税率
-        stamp_tax_rate = resolved_stamp_tax_schedule[-1][1]
-    commission_policy = resolved_commission_policy
-    commission_rate = (
-        float(commission_policy["value"])
-        if commission_policy["type"] == "percent"
-        else DEFAULT_COMMISSION_RATE
-    )
-
-    # Resolve Slippage & Volume Limit
-    if slippage is None:
-        if config and config.strategy_config:
-            slippage = config.strategy_config.slippage
-
-    if volume_limit_pct is None:
-        if config and config.strategy_config:
-            volume_limit_pct = config.strategy_config.volume_limit_pct
-        else:
-            volume_limit_pct = 0.0
-
-    # Resolve Timezone
-    if timezone is None:
-        if config and config.timezone:
-            timezone = config.timezone
-        else:
-            timezone = DEFAULT_TIMEZONE
-
-    # 运行级默认覆盖 (Optional): 未传时各品种按 market + 资产类别默认解析.
-    default_override = (
-        validate_default_sellable_after_days(default_sellable_after_days)
-        if default_sellable_after_days is not None
-        else None
-    )
-    default_days_source = (
-        SOURCE_EXPLICIT_DEFAULT
-        if default_override is not None
-        else SOURCE_MARKET_DEFAULT
-    )
-
-    # 交易时段表与交易日历：在这里构造解析器即完成参数校验(未知模板名/空日历报错)
-    calendar_days = _normalize_trading_calendar(trading_calendar)
-    session_map = normalize_sessions(sessions)
-    session_resolver = build_session_resolver(session_map, calendar_days, timezone)
-
-    # Resolve Show Progress
-    if show_progress is None:
-        if config and config.show_progress is not None:
-            show_progress = config.show_progress
-        else:
-            show_progress = DEFAULT_SHOW_PROGRESS
-
-    # Resolve History Depth
-    if history_depth is None:
-        if config and config.history_depth is not None:
-            history_depth = config.history_depth
-        else:
-            history_depth = DEFAULT_HISTORY_DEPTH
-
-    # 1. 确保日志已初始化
-    logger = get_logger("backtest")
-    if not has_configured_handler(logger.name, namespace_only=True):
-        register_logger(console=True, level="INFO")
-        logger = get_logger("backtest")
-    date_only_rewriter = _DateOnlyRewriter(
-        session_resolver,
-        timezone,
-        logger,
-        warn_non_session_day=calendar_days is not None,
-    )
-    normalized_analyzers = _coerce_analyzer_plugins(analyzer_plugins)
-
-    # 1.2 检查 PyCharm 环境下的进度条可见性
-    if show_progress and "PYCHARM_HOSTED" in os.environ:
-        # PyCharm Console 或 Run 窗口未开启模拟终端时，isatty 通常为 False
-        if not sys.stderr.isatty():
-            logger.warning(
-                "Progress bar might be invisible in PyCharm. "
-                "Solution: Enable 'Emulate terminal in output console' "
-                "in Run Configuration."
-            )
-
-    # 1.5 处理 Config 覆盖 (剩余部分)
-    # Resolve effective start/end time for filtering
-    # Priority: explicit argument > config
-
-    if start_time is None:
-        if config and config.start_time:
-            start_time = config.start_time
-
-    if end_time is None:
-        if config and config.end_time:
-            end_time = config.end_time
-
-    # Handle strategy_params explicitly
-    if "strategy_params" in kwargs:
-        s_params = kwargs.pop("strategy_params")
-        if isinstance(s_params, dict):
-            kwargs.update(s_params)
-    if "strategy_runtime_config" in kwargs:
-        kwargs_runtime_config = kwargs.pop("strategy_runtime_config")
-        if strategy_runtime_config is None:
-            strategy_runtime_config = kwargs_runtime_config
-    symbols, effective_symbols, symbols_explicit = _resolve_effective_symbols(
-        symbols=symbols,
-        kwargs=kwargs,
-        api_name="run_backtest",
-    )
-
-    strategy_kwargs = dict(kwargs)
-    if start_time and _accepts_strategy_kwarg(strategy_input, "start_time"):
-        strategy_kwargs["start_time"] = start_time
-    if end_time and _accepts_strategy_kwarg(strategy_input, "end_time"):
-        strategy_kwargs["end_time"] = end_time
-    if (
-        symbols is not None
-        and "symbols" not in strategy_kwargs
-        and _accepts_strategy_kwarg(strategy_input, "symbols")
-    ):
-        strategy_kwargs["symbols"] = symbols
-    strategy_instance = _build_strategy_instance(
-        strategy_input,
-        strategy_kwargs,
-        strict_strategy_params,
-        logger,
-        initialize,
-        on_start,
-        on_resume,
-        on_train_signal,
-        on_stop,
-        on_tick,
-        on_order,
-        on_trade,
-        on_reject,
-        on_before_trading,
-        on_after_trading,
-        on_cross_section,
-        on_portfolio_update,
-        on_error,
-        on_expiry,
-        on_pre_open,
-        on_timer,
-        context,
-        on_bars=on_bars,
-        run_info=frozen_run_info,
-    )
-    slot_strategy_instances: Dict[str, Strategy] = {}
-    if strategies_by_slot:
-        for slot_key, slot_strategy_input in strategies_by_slot.items():
-            slot_key_str = str(slot_key).strip()
-            if not slot_key_str:
-                raise ValueError("strategy slot id cannot be empty")
-            slot_strategy_kwargs = dict(kwargs)
-            if symbols is not None and _accepts_strategy_kwarg(
-                slot_strategy_input, "symbols"
-            ):
-                slot_strategy_kwargs["symbols"] = symbols
-            if start_time and _accepts_strategy_kwarg(
-                slot_strategy_input, "start_time"
-            ):
-                slot_strategy_kwargs["start_time"] = start_time
-            if end_time and _accepts_strategy_kwarg(slot_strategy_input, "end_time"):
-                slot_strategy_kwargs["end_time"] = end_time
-            slot_strategy_instances[slot_key_str] = _build_strategy_instance(
-                slot_strategy_input,
-                slot_strategy_kwargs,
-                strict_strategy_params,
-                logger,
-                initialize,
-                on_start,
-                on_resume,
-                on_train_signal,
-                on_stop,
-                on_tick,
-                on_order,
-                on_trade,
-                on_reject,
-                on_before_trading,
-                on_after_trading,
-                on_cross_section,
-                on_portfolio_update,
-                on_error,
-                on_expiry,
-                on_pre_open,
-                on_timer,
-                context,
-                on_bars=on_bars,
-                run_info=frozen_run_info,
-            )
-    all_strategy_instances = [strategy_instance, *slot_strategy_instances.values()]
-    configured_slot_ids = [effective_strategy_id]
-    for slot_key in slot_strategy_instances.keys():
-        if slot_key not in configured_slot_ids:
-            configured_slot_ids.append(slot_key)
-    normalized_strategy_fill_policy = _normalize_strategy_fill_policy_map(
-        strategy_fill_policy,
-        configured_slot_ids,
-        logger,
-    )
-    normalized_strategy_slippage = _normalize_strategy_slippage_map(
         strategy_slippage,
-        configured_slot_ids,
-        logger,
-    )
-    normalized_strategy_commission = _normalize_strategy_commission_map(
-        strategy_commission,
-        configured_slot_ids,
-    )
-    setattr(strategy_instance, "_owner_strategy_id", effective_strategy_id)
-    for slot_key, slot_strategy in slot_strategy_instances.items():
-        setattr(slot_strategy, "_owner_strategy_id", slot_key)
-    # 数据周期注入 self.freq(只读)。freq 此前只用于 tick→bar 聚合、用完即弃,
-    # 策略没有任何途径知道自己跑在什么周期上。纯 bar 数据不传 freq 时保持 None
-    # (不从相邻 bar 时间戳差推断: 停牌/跨日/午休会让它给出错误答案)。
-    # 多策略槽位共用同一份数据, 故所有实例注入同一个值。
-    for current_strategy in all_strategy_instances:
-        setattr(current_strategy, "_framework_freq", freq)
-    # 运行信息(self.run_info): 每次运行都写, 不传时写空映射, 传入实例上次运行留下
-    # 的值不沿用。各槽位与指标脚本共用同一份只读对象。
-    for current_strategy in all_strategy_instances:
-        ensure_run_info_untampered(current_strategy)
-        current_strategy._framework_run_info = frozen_run_info
-        # 回测里 is_live 恒为 False: 实例上残留的实盘标记不带进回测
-        current_strategy._framework_is_live = False
-    indicator_recorder = _attach_indicator_recorder(
-        stream_emitter=indicator_stream_emitter,
-        strategy_instance=strategy_instance,
-        slot_strategy_instances=slot_strategy_instances,
-        recorder=indicator_recorder,
-    )
-    _attach_notify_emitter(
-        strategy_instance,
-        slot_strategy_instances,
-        prepared_stream_runtime.user_stream_emitter,
-    )
-    setattr(strategy_instance, "_slot_strategies", dict(slot_strategy_instances))
-    setattr(strategy_instance, "_strategy_slot_ids", list(configured_slot_ids))
-    if normalized_strategy_fill_policy is not None:
-        for current_strategy in all_strategy_instances:
-            setattr(
-                current_strategy,
-                "_strategy_fill_policy_map",
-                dict(normalized_strategy_fill_policy),
-            )
-    if normalized_strategy_slippage is not None:
-        for current_strategy in all_strategy_instances:
-            setattr(
-                current_strategy,
-                "_strategy_slippage_map",
-                dict(normalized_strategy_slippage),
-            )
-    if normalized_strategy_commission is not None:
-        for current_strategy in all_strategy_instances:
-            setattr(
-                current_strategy,
-                "_strategy_commission_map",
-                dict(normalized_strategy_commission),
-            )
-
-    if strategy_runtime_config is not None and isinstance(strategy_instance, Strategy):
-        apply_strategy_runtime_config(
-            strategy_instance,
-            strategy_runtime_config,
-            runtime_config_override,
-            logger,
-        )
-        for slot_strategy in slot_strategy_instances.values():
-            apply_strategy_runtime_config(
-                slot_strategy,
-                strategy_runtime_config,
-                runtime_config_override,
-                logger,
-            )
-
-    # 注入 context
-    if context:
-        for current_strategy in all_strategy_instances:
-            if hasattr(current_strategy, "_context"):
-                continue
-            reject_context_keys_shadowing_internals(current_strategy, context)
-            for k, v in context.items():
-                setattr(current_strategy, k, v)
-        # context 注入之后再写一次运行信息: 无论 context 里放了什么键, 策略读到的
-        # 都是调用方传入的那一份。
-        for current_strategy in all_strategy_instances:
-            ensure_run_info_untampered(current_strategy)
-            current_strategy._framework_run_info = frozen_run_info
-
-    # 注入 Config 中的 Risk Config
-    if config and config.strategy_config and config.strategy_config.risk:
-        for current_strategy in all_strategy_instances:
-            if hasattr(current_strategy, "risk_config"):
-                current_strategy.risk_config = config.strategy_config.risk  # type: ignore
-
-    # 注入费率/手数配置到 Strategy 实例(单一真源 _cost_config, 绕过费率只读 setter)。
-    # commission_policy 此处已归一(见上 resolved_commission_policy); commission_rate 由
-    # policy 派生, 不再单独注入。lot_size=None 时不覆盖(保留策略 __init__ 里的赋值)。
-    for current_strategy in all_strategy_instances:
-        inject = getattr(current_strategy, "_inject_cost_config", None)
-        if callable(inject):
-            inject(
-                commission_policy=commission_policy,
-                min_commission=min_commission,
-                stamp_tax_rate=stamp_tax_rate,
-                stamp_tax_schedule=resolved_stamp_tax_schedule,
-                transfer_fee_rate=transfer_fee_rate,
-                lot_size=lot_size,
-            )
-
-    normalized_global_slippage = _normalize_slippage_policy(
-        slippage,
-        logger=logger,
-        scope="Global",
-    )
-    explicit_defaults: Dict[str, Any] = {}
-    if explicit_commission_rate is not None:
-        explicit_defaults["commission_rate"] = float(explicit_commission_rate)
-    if explicit_min_commission is not None:
-        explicit_defaults["min_commission"] = float(explicit_min_commission)
-    if explicit_stamp_tax_rate is not None:
-        explicit_defaults["stamp_tax_rate"] = float(explicit_stamp_tax_rate)
-    if explicit_transfer_fee_rate is not None:
-        explicit_defaults["transfer_fee_rate"] = float(explicit_transfer_fee_rate)
-    if explicit_slippage is not None:
-        explicit_defaults["slippage"] = dict(normalized_global_slippage)
-    if explicit_volume_limit_pct is not None:
-        explicit_defaults["volume_limit_pct"] = float(explicit_volume_limit_pct)
-    if explicit_stamp_tax_schedule is not None:
-        explicit_defaults["stamp_tax_schedule"] = resolved_stamp_tax_schedule
-    resolver = InstrumentRuleResolver(
-        market_rules=resolved_market_rules,
-        broker_profile=profile,
-        price_limit_table=resolved_market_rules.price_limit_table,
-        default_sellable_after_days=default_override,
-        timezone=timezone,
-        defaults=_resolver_defaults(
-            commission_rate=commission_rate,
-            min_commission=min_commission,
-            stamp_tax_rate=stamp_tax_rate,
-            transfer_fee_rate=transfer_fee_rate,
-            stamp_tax_schedule=resolved_stamp_tax_schedule,
-            normalized_global_slippage=normalized_global_slippage,
-            volume_limit_pct=volume_limit_pct,
-            round_fill_price=bool(getattr(strategy_config, "round_fill_price", True)),
-            explicit_defaults=explicit_defaults,
-        ),
-    )
-    preliminary_symbols: List[str] = list(effective_symbols)
-    if config and config.instruments:
-        for s in config.instruments:
-            if s not in preliminary_symbols:
-                preliminary_symbols.append(s)
-    preliminary_inst_conf_map: Dict[str, Any] = {}
-    if config and config.instruments_config:
-        if isinstance(config.instruments_config, list):
-            for conf_item in config.instruments_config:
-                if conf_item.symbol not in preliminary_inst_conf_map:
-                    preliminary_inst_conf_map[conf_item.symbol] = conf_item
-        elif isinstance(config.instruments_config, dict):
-            for k, v in config.instruments_config.items():
-                if k not in preliminary_inst_conf_map:
-                    preliminary_inst_conf_map[k] = v
-    preliminary_prebuilt_instruments: Dict[str, Any] = {}
-    if "instruments" in kwargs:
-        raw_instruments = kwargs["instruments"]
-        if isinstance(raw_instruments, list):
-            for item in raw_instruments:
-                preliminary_prebuilt_instruments[item.symbol] = item
-        elif isinstance(raw_instruments, dict):
-            preliminary_prebuilt_instruments.update(raw_instruments)
-    preliminary_default_expiry = _normalize_expiry_date_yyyymmdd(
-        kwargs.get("expiry_date", None)
-    )
-    preliminary_default_option_type = kwargs.get("option_type", None)
-    preliminary_default_option_margin_model = kwargs.get("option_margin_model", None)
-    preliminary_default_strike_price = kwargs.get("strike_price", None)
-    preliminary_default_asset_type = kwargs.get("asset_type", AssetType.Stock)
-    preliminary_default_multiplier = kwargs.get("multiplier", 1.0)
-    preliminary_default_margin_ratio = kwargs.get("margin_ratio", 1.0)
-    # tick_size 缺省值按 asset_type 分流(基金 0.001, 其余 0.01), 显式传入的
-    # tick_size 仍优先——见 _default_tick_size_for_asset_type。
-    preliminary_default_tick_size = kwargs.get(
-        "tick_size", _default_tick_size_for_asset_type(preliminary_default_asset_type)
-    )
-    preliminary_lot_size = lot_size if lot_size is not None else 1
-    preliminary_default_implied_volatility = kwargs.get("implied_volatility", None)
-    preliminary_default_reference_volatility = kwargs.get("reference_volatility", None)
-    preliminary_default_settlement_type = _settlement_type_to_upper_name(
-        kwargs.get("settlement_type", None)
-    )
-    preliminary_default_settlement_price = kwargs.get("settlement_price", None)
-    preliminary_snapshots: Dict[str, InstrumentSnapshot] = {}
-    for sym in preliminary_symbols:
-        if sym in preliminary_prebuilt_instruments:
-            prebuilt = preliminary_prebuilt_instruments[sym]
-            prebuilt_asset = _asset_type_to_upper_name(
-                getattr(prebuilt, "asset_type", "")
-            )
-            raw_sellable = getattr(prebuilt, "sellable_after_days", UNSET)
-            if raw_sellable is None:
-                raw_sellable = UNSET
-            raw_price_limit = getattr(prebuilt, "price_limit_pct", UNSET)
-            if raw_price_limit is None:
-                raw_price_limit = UNSET
-            preliminary_prebuilt_spec = resolver.resolve(
-                sym,
-                prebuilt_asset,
-                market=getattr(prebuilt, "market", UNSET),
-                board=getattr(prebuilt, "board", UNSET),
-                tick_size=getattr(prebuilt, "tick_size", UNSET),
-                lot_size=getattr(prebuilt, "lot_size", UNSET),
-                multiplier=getattr(prebuilt, "multiplier", UNSET),
-                margin_ratio=getattr(prebuilt, "margin_ratio", UNSET),
-                min_quantity=getattr(prebuilt, "min_quantity", UNSET),
-                quantity_step=getattr(prebuilt, "quantity_step", UNSET),
-                sellable_after_days=raw_sellable,
-                price_limit_pct=raw_price_limit,
-                option_margin_model=getattr(prebuilt, "option_margin_model", UNSET),
-                option_type=getattr(prebuilt, "option_type", UNSET),
-                strike_price=getattr(prebuilt, "strike_price", UNSET),
-                expiry_date=getattr(prebuilt, "expiry_date", UNSET),
-                underlying_symbol=getattr(prebuilt, "underlying_symbol", UNSET),
-                implied_volatility=getattr(prebuilt, "implied_volatility", UNSET),
-                reference_volatility=getattr(prebuilt, "reference_volatility", UNSET),
-                settlement_type=getattr(prebuilt, "settlement_type", UNSET),
-                settlement_price=getattr(prebuilt, "settlement_price", UNSET),
-                trading_date=None,
-                contract_source=RuleSource.INSTRUMENT_OBJECT.value,
-                explicit_sellable_source=RuleSource.INSTRUMENT_OBJECT.value,
-            )
-            preliminary_snapshots[sym] = instrument_snapshot_from_spec(
-                preliminary_prebuilt_spec,
-                sell_odd_lot_exempt=_sell_odd_lot_exempt_for(market_rule_resolver, sym),
-            )
-            continue
-        conf = preliminary_inst_conf_map.get(sym)
-        symbol_lot_size: Optional[float] = None
-        if isinstance(preliminary_lot_size, int):
-            symbol_lot_size = float(preliminary_lot_size)
-        elif isinstance(preliminary_lot_size, dict):
-            raw_lot = preliminary_lot_size.get(sym)
-            if raw_lot is not None:
-                symbol_lot_size = float(raw_lot)
-        if conf is None:
-            preliminary_default_spec = resolver.resolve(
-                sym,
-                preliminary_default_asset_type,
-                tick_size=preliminary_default_tick_size,
-                lot_size=float(symbol_lot_size or 1.0),
-                multiplier=preliminary_default_multiplier,
-                margin_ratio=preliminary_default_margin_ratio,
-                option_margin_model=preliminary_default_option_margin_model,
-                option_type=preliminary_default_option_type,
-                strike_price=preliminary_default_strike_price,
-                expiry_date=preliminary_default_expiry,
-                underlying_symbol=None,
-                implied_volatility=preliminary_default_implied_volatility,
-                reference_volatility=preliminary_default_reference_volatility,
-                settlement_type=preliminary_default_settlement_type,
-                settlement_price=preliminary_default_settlement_price,
-                trading_date=None,
-                contract_source=RuleSource.FRAMEWORK_DEFAULT.value,
-            )
-            preliminary_snapshots[sym] = instrument_snapshot_from_spec(
-                preliminary_default_spec,
-                sell_odd_lot_exempt=_sell_odd_lot_exempt_for(market_rule_resolver, sym),
-            )
-            continue
-        conf_static_attrs = getattr(conf, "static_attrs", {})
-        if conf_static_attrs is None:
-            conf_static_attrs = {}
-        if not isinstance(conf_static_attrs, dict):
-            raise TypeError("InstrumentConfig.static_attrs must be Dict[str, scalar]")
-        preliminary_conf_spec = _resolve_config_spec(
-            resolver,
-            conf,
-            preliminary_default_asset_type,
-            trading_date=None,
-            fallback_lot_size=symbol_lot_size,
-            fallback_lot_source=lot_size_default_source,
-        )
-        preliminary_snapshots[sym] = instrument_snapshot_from_spec(
-            preliminary_conf_spec,
-            static_attrs=conf_static_attrs,
-            sell_odd_lot_exempt=_sell_odd_lot_exempt_for(market_rule_resolver, sym),
-        )
-    for current_strategy in all_strategy_instances:
-        current_strategy._set_instrument_snapshots(preliminary_snapshots)
-        current_strategy._market_rules_resolver = market_rule_resolver
-        current_strategy._market_rules_config = resolved_market_rules
-
-    # symbols 白名单下发给策略实例(供 subscribe() 校验用): 必须在 on_start 之前,
-    # 这样 on_start 里的 subscribe 才会被挡住。只在显式传了 symbols 时校验,
-    # 且只在回测路径设——实盘的 subscribe 是正常的动态订阅手段, 不校验。
-    # 无条件赋值(而非只在 symbols_explicit 时才赋值): 策略实例可能是从 checkpoint
-    # 恢复的, `_symbol_whitelist` 会随对象一起被 pickle 持久化(load_checkpoint 用
-    # 默认 __dict__ 整体恢复, 会覆盖 Strategy.__new__ 设的 None)——若本次调用
-    # 没显式传 symbols 却不去覆盖它, 就会沿用上一段 checkpoint 里的旧白名单,
-    # 与本次「不传 symbols = 不过滤」的意图相矛盾。
-    # 用 effective_symbols(已归一 List[str])而非原始 symbols: 此处的 `symbols`
-    # 仍是 _resolve_effective_symbols 的第一个返回值, 未经归一——symbols="600519"
-    # 这种受支持的字符串写法下 set(symbols) 会把它拆成单字符集合, 使 subscribe()
-    # 把合法的自身标的都拦下来。用 _merge_symbol_whitelist_sources 在此时(on_start
-    # 之前)就把 config.instruments 与 __init__ 里已有的 _subscriptions 并进来,
-    # 使这里下发的白名单与下面(:3101 附近, on_start 之后)重新合并出的 `symbols`
-    # 在未发生 on_start 内 subscribe 的前提下一致。
-    whitelist_for_strategy = (
-        set(
-            _merge_symbol_whitelist_sources(
-                effective_symbols,
-                config,
-                strategy_instance,
-                *slot_strategy_instances.values(),
-            )
-        )
-        if symbols_explicit
-        else None
-    )
-    strategy_instance._symbol_whitelist = whitelist_for_strategy
-    for slot_strategy in slot_strategy_instances.values():
-        slot_strategy._symbol_whitelist = whitelist_for_strategy
-
-    # subscribe_bars 只认 __init__: 必须在 on_start 之前冻结, 否则 on_start 里的
-    # subscribe_bars 因为还没冻结而悄悄成功(第二次真正的 on_start 被
-    # _start_initialized 挡住, 不会再触发), 直到引擎启动都不会报错。
-    freeze_window_subscriptions(all_strategy_instances)
-
-    # on_start 早于正式引擎的创建, 先挂上开跑前的账户视图, 让它读得到初始资金。
-    _attach_prestart_account_view(
-        all_strategy_instances,
-        _build_prestart_view_engine(initial_cash, config, risk_config),
-    )
-
-    # 调用 on_start 获取订阅
-    # 注意：现在调用 _on_start_internal 来触发自动发现
-    if hasattr(strategy_instance, "_on_start_internal"):
-        strategy_instance._on_start_internal()
-    elif hasattr(strategy_instance, "on_start"):
-        strategy_instance.on_start()
-    for slot_strategy in slot_strategy_instances.values():
-        if hasattr(slot_strategy, "_on_start_internal"):
-            slot_strategy._on_start_internal()
-        elif hasattr(slot_strategy, "on_start"):
-            slot_strategy.on_start()
-
-    _, effective_depth = _resolve_runtime_warmup_depth(
-        strategy_instance=strategy_instance,
-        history_depth=history_depth,
-        warmup_period=warmup_period,
-        logger=logger,
-    )
-    manual_history_depth = max(
-        int(getattr(current_strategy, "_history_depth", 0))
-        for current_strategy in all_strategy_instances
-    )
-    indicator_warmup_depth = max(
-        _resolve_incremental_indicator_warmup_depth(current_strategy)
-        for current_strategy in all_strategy_instances
-    )
-    effective_depth = max(effective_depth, manual_history_depth, indicator_warmup_depth)
-    preserve_pre_start_history = bool(start_time) and effective_depth > 0
-    load_start_time = None if preserve_pre_start_history else start_time
-    active_start_time_ns = (
-        _to_active_start_time_ns(start_time, timezone)
-        if preserve_pre_start_history
-        else None
-    )
-    for current_strategy in all_strategy_instances:
-        setattr(current_strategy, "_active_start_time_ns", active_start_time_ns)
-
-    # 只有日期的数据改写到交易日收盘时刻时, 按与合约构建一致的优先级取资产类型
-    session_asset_type_of = _build_session_asset_type_of(
-        preliminary_prebuilt_instruments,
-        preliminary_inst_conf_map,
-        preliminary_default_asset_type,
-        [
-            tpl.symbol_prefix
-            for tpl in (
-                futures_rules.instrument_templates_by_symbol_prefix
-                if futures_rules is not None
-                else ()
-            )
-        ],
-    )
-    session_underlying_of = _build_session_underlying_of(
-        preliminary_prebuilt_instruments, preliminary_inst_conf_map
-    )
-    daily_inferrer = _StampedDailyInferrer(
-        session_resolver, timezone, session_asset_type_of, logger
-    )
-
-    # 3. 准备数据源和 Symbol
-    feed = DataFeed()
-    symbols = []
-    data_map_for_indicators: Dict[str, pd.DataFrame] = {}
-    # 前置过滤: List[Bar] 形态在构建 feed 前跳过白名单外的标的, 省掉排序/
-    # 构建 feed 与按 symbol 分组算指标 df 的开销。与 DataFrame(:3221 附近)、
-    # dict(:3250 附近) 两段用同一判据, 三种能枚举内容的形态在 symbols 上的
-    # 行为保持一致 —— 语义仍由 Rust 层白名单兜底(Task 1), 这里纯属优化,
-    # 覆盖不到 DataFeed 对象这种无法枚举的形态也无妨。
-    filtered_out_symbols: set[str] = set()
-    # Catalog 路径逐标的读取失败时记入此集合(:3464 附近), 供运行前零数据比对
-    # (:4572 附近)去重——那条已有英文 warning, 不需要再叠一条中文的。
-    catalog_missing_symbols: set[str] = set()
-
-    # 合并 effective_symbols + config.instruments + 各策略当前的 _subscriptions
-    # (含 on_start 里新增的订阅——此时 on_start 已跑完)。与上面(:3048 附近,
-    # on_start 之前)下发给策略实例供 subscribe() 校验的白名单复用同一个合并
-    # 函数, 避免两处手写而漂移出不一致的顺序。
-    symbols = _merge_symbol_whitelist_sources(
-        effective_symbols,
-        config,
-        strategy_instance,
-        *slot_strategy_instances.values(),
-    )
-
-    analyzer_manager = AnalyzerManager()
-    for plugin in normalized_analyzers:
-        analyzer_manager.register(plugin)
-    for current_strategy in all_strategy_instances:
-        setattr(current_strategy, "_analyzer_manager", analyzer_manager)
-
-    # Determine Data Loading Strategy
-    # bar 数据声明的周期, 用于填 bar 区间起点; 见下方 freq 说明
-    # freq 对含 Tick 的列表是聚合周期(合成 bar 的区间由聚合器填);
-    # 对 bar 数据(含 data=None 时从 catalog 加载的)是声明的 bar 周期: 区间起点
-    # = 时间戳 - 周期; 日历周期(周/月/季/年)取同品种上一根的时间戳。
-    # DataFeed 输入已由调用方建好, 只注入 self.freq。
-    if (
-        simulate_ticks
-        and isinstance(data, list)
-        and any(isinstance(item, Tick) for item in data)
-    ):
-        raise ValueError(
-            "simulate_ticks=True 时数据里不能有真实 tick: 模拟 tick 由引擎按 K 线生成。"
-            "已有 tick 数据时去掉 simulate_ticks"
-        )
-    bar_period: Optional[_BarPeriod] = None
-    if freq is not None and not (
-        isinstance(data, list) and any(isinstance(item, Tick) for item in data)
-    ):
-        bar_period = _parse_bar_period(freq)
-    (
-        data,
-        feed,
-        symbols,
-        session_resolver,
-        calendar_adjustments,
-    ) = _load_backtest_data(
-        data,
-        feed=feed,
-        symbols=symbols,
-        data_map_for_indicators=data_map_for_indicators,
-        filtered_out_symbols=filtered_out_symbols,
-        catalog_missing_symbols=catalog_missing_symbols,
-        date_only_rewriter=date_only_rewriter,
-        daily_inferrer=daily_inferrer,
-        bar_period=bar_period,
-        all_strategy_instances=all_strategy_instances,
-        load_start_time=load_start_time,
-        end_time=end_time,
-        timezone=timezone,
-        freq=freq,
-        session_resolver=session_resolver,
-        calendar_days=calendar_days,
-        session_asset_type_of=session_asset_type_of,
-        session_underlying_of=session_underlying_of,
-        catalog_path=catalog_path,
-        logger=logger,
-    )
-
-    # Inject timezone to strategy
-    for current_strategy in all_strategy_instances:
-        current_strategy.timezone = timezone
-
-    # Inject trading days to strategy (for schedule_daily)
-    all_strategy_instances = [strategy_instance, *slot_strategy_instances.values()]
-    # 未传 trading_calendar：数据里出现过行情的日期并入交易日历（见
-    # _calendar_adjustments_from_data），下面的交易日列表与引擎都用修正后的日历。
-    # 含 Tick 的列表已在 _load_backtest_data 聚合前算好修正量并换过解析器，
-    # 这里不再重算（对已修正的解析器重算会丢掉补入的交易日）。
-    # 没有数据表的输入（自建 DataFeed、含 Tick 的列表）从 feed 里读 K 线索引，
-    # 否则交易日列表为空、schedule_* 与 on_cross_section 都无从登记。
-    event_index = (
-        _sorted_event_index(data_map_for_indicators)
-        if data_map_for_indicators
-        else _feed_event_index(feed)
-    )
-    if data_map_for_indicators or event_index is not None:
-        if (
-            calendar_adjustments is None
-            and calendar_days is None
-            and event_index is not None
-        ):
-            calendar_adjustments = _calendar_adjustments_from_data(
-                event_index[0], session_resolver, timezone
-            )
-            if calendar_adjustments is not None and any(calendar_adjustments):
-                session_resolver = session_resolver.with_calendar_adjustments(
-                    *calendar_adjustments
-                )
-                # 策略上的 tick 合成 bar 解析器与主解析器共用对象：
-                # with_calendar_adjustments 返回新对象，须同步重新注入。
-                for current_strategy in all_strategy_instances:
-                    if "_framework_tick_bar_resolver" in getattr(
-                        current_strategy, "__dict__", {}
-                    ):
-                        setattr(
-                            current_strategy,
-                            "_framework_tick_bar_resolver",
-                            session_resolver,
-                        )
-        (
-            all_dates,
-            day_cross_section_timestamps,
-        ) = _build_session_trading_days(
-            data_map_for_indicators, session_resolver, timezone, event_index
-        )
-
-        for current_strategy in all_strategy_instances:
-            if hasattr(current_strategy, "_trading_days") and all_dates:
-                current_strategy._trading_days = all_dates
-            if hasattr(current_strategy, "_trading_day_cross_section_timestamps"):
-                current_strategy._trading_day_cross_section_timestamps = (
-                    day_cross_section_timestamps
-                )
-
-    # 4. 配置引擎
-    engine = Engine()
-    # 可编程停止: 引擎在每个时间片开始前读取, 命中后按正常收尾路径中断。
-    # 参数优化用它把「超时」真正兑现成停止, 而不是留一个继续跑的线程。
-    if stop_flag is not None:
-        engine.set_stop_flag(stop_flag)
-    cast(Any, engine).active_start_time_ns = active_start_time_ns
-    for current_strategy in all_strategy_instances:
-        setattr(current_strategy, "_engine", engine)
-        setattr(current_strategy, "_framework_in_backtest", True)
-    _prime_framework_cross_section_timers(all_strategy_instances, engine)
-    if analyzer_manager.plugins:
-        analyzer_manager.on_start(
-            {
-                "engine": engine,
-                "strategy": strategy_instance,
-                "strategies": list(all_strategy_instances),
-                "slot_strategy_map": {
-                    effective_strategy_id: strategy_instance,
-                    **slot_strategy_instances,
-                },
-                "symbols": list(symbols),
-            }
-        )
-    if hasattr(engine, "set_timezone_name"):
-        cast(Any, engine).set_timezone_name(timezone)
-    else:
-        offset_delta = pd.Timestamp.now(tz=timezone).utcoffset()
-        if offset_delta is None:
-            raise ValueError(f"Invalid timezone: {timezone}")
-        offset = int(offset_delta.total_seconds())
-        engine.set_timezone(offset)
-    engine.configure_sessions(session_map, calendar_days)
-    if calendar_adjustments is not None:
-        engine.set_calendar_adjustments(*calendar_adjustments)
-    if hasattr(engine, "set_days_per_year"):
-        cast(Any, engine).set_days_per_year(
-            getattr(config, "days_per_year", 252.0) if config else 252.0
-        )
-    if hasattr(engine, "set_risk_free_rate"):
-        cast(Any, engine).set_risk_free_rate(
-            getattr(config, "risk_free_rate", 0.0) if config else 0.0
-        )
-    engine.set_cash(initial_cash)
-    if hasattr(engine, "set_default_strategy_id"):
-        cast(Any, engine).set_default_strategy_id(effective_strategy_id)
-    if (
-        strategies_by_slot
-        and hasattr(engine, "set_strategy_slots")
-        and hasattr(engine, "set_strategy_for_slot")
-    ):
-        cast(Any, engine).set_strategy_slots(configured_slot_ids)
-        for slot_index, slot_id in enumerate(configured_slot_ids):
-            assigned_strategy: Optional[Strategy] = None
-            if slot_id == effective_strategy_id:
-                assigned_strategy = strategy_instance
-            else:
-                assigned_strategy = slot_strategy_instances.get(slot_id)
-            if assigned_strategy is not None:
-                cast(Any, engine).set_strategy_for_slot(slot_index, assigned_strategy)
-    _apply_strategy_risk_limits_to_engine(
-        engine,
-        configured_slot_ids=configured_slot_ids,
-        strategy_priority=strategy_priority,
-        strategy_risk_budget=strategy_risk_budget,
+        stream_batch_size,
+        stream_equity_interval,
+        stream_error_mode,
+        stream_max_buffer,
+        stream_mode,
+        stream_on_event,
+        stream_progress_interval,
+    ) = _backtest_pipeline._resolve_strategy_run_setup(
+        broker_profile=broker_profile,
+        config=config,
+        indicators=indicators,
+        kwargs=kwargs,
+        lot_size=lot_size,
+        on_event=on_event,
         portfolio_risk_budget=portfolio_risk_budget,
         risk_budget_mode=risk_budget_mode,
         risk_budget_reset_daily=risk_budget_reset_daily,
-        strategy_max_order_value=strategy_max_order_value,
-        strategy_max_order_size=strategy_max_order_size,
-        strategy_max_position_size=strategy_max_position_size,
+        strategies_by_slot=strategies_by_slot,
+        strategy=strategy,
+        strategy_commission=strategy_commission,
+        strategy_fill_policy=strategy_fill_policy,
+        strategy_id=strategy_id,
+        strategy_loader=strategy_loader,
+        strategy_loader_options=strategy_loader_options,
         strategy_max_daily_loss=strategy_max_daily_loss,
         strategy_max_drawdown=strategy_max_drawdown,
+        strategy_max_order_size=strategy_max_order_size,
+        strategy_max_order_value=strategy_max_order_value,
+        strategy_max_position_size=strategy_max_position_size,
+        strategy_priority=strategy_priority,
         strategy_reduce_only_after_risk=strategy_reduce_only_after_risk,
+        strategy_risk_budget=strategy_risk_budget,
         strategy_risk_cooldown_bars=strategy_risk_cooldown_bars,
+        strategy_runtime_config=strategy_runtime_config,
+        strategy_slippage=strategy_slippage,
+        strategy_source=strategy_source,
     )
-    if history_depth > 0:
-        engine.set_history_depth(history_depth)
-    if (
-        zero_volume_orders is None
-        and config is not None
-        and config.strategy_config is not None
-    ):
-        zero_volume_orders = config.strategy_config.zero_volume_orders
-    zero_volume_orders = cast(
-        Literal["reject", "keep_intraday"],
-        _resolve_zero_volume_orders(zero_volume_orders),
-    )
-    if zero_volume_orders == "keep_intraday":
-        cast(Any, engine).set_keep_orders_on_zero_volume(True)
-    if simulate_ticks:
-        engine.set_simulate_ticks(True)
-        logger.info(
-            "simulate_ticks=True: 每根 K 线模拟四个 tick(开、两个极值、收)"
-            "驱动 on_tick; 同一根 K 线内的先后顺序是假设的, 不含盘口信息"
-        )
-    for current_strategy in all_strategy_instances:
-        if simulate_ticks:
-            # 所有标的按 tick/bar 双流处理: 基础周期指标只由 K 线推进(spec S16)。
-            setattr(current_strategy, "_framework_dual_stream", True)
-        # 每次回测都写: 策略实例复用时, 关闭开关的后一次要把上一次的 True 复位。
-        setattr(current_strategy, "_framework_simulated_ticks", simulate_ticks)
-        # 实例上一次运行留下的下单前检查不沿用; 本次的检查在开跑前才写上(见下)。
-        current_strategy._framework_pre_trade_checks = ()
-        # "收到过 tick"每次回测复位(实例复用时不带上一次的); 上一次中途失败
-        # 留下的待还原最新价一并丢掉。
-        current_strategy._framework_tick_seen = False
-        current_strategy.__dict__.pop("_sim_tick_saved_state", None)
-    if stream_on_event is not None:
-        cast(Any, engine).set_stream_callback(stream_on_event)
-        cast(Any, engine).set_stream_options(
-            stream_progress_interval,
-            stream_equity_interval,
-            stream_batch_size,
-            stream_max_buffer,
-            stream_error_mode,
-            stream_mode,
-        )
 
-    # 市场规则开关在注册自定义撮合器之前下发(与既有顺序保持一致)。
-    _apply_market_rules_config(engine, resolved_market_rules)
-
-    # Register Custom Matchers
-    if custom_matchers:
-        for asset_type, matcher in custom_matchers.items():
-            try:
-                cast(Any, engine).register_custom_matcher(asset_type, matcher)
-            except Exception as e:
-                logger.warning(
-                    "Failed to register custom matcher for %s: %s",
-                    asset_type,
-                    e,
-                )
-
-    if fill_policy is not None:
-        if isinstance(fill_policy, FillMode):
-            _pb, _bo, _tp = fill_policy._to_core()
-            fill_policy = {"price_basis": _pb, "bar_offset": _bo, "temporal": _tp}
-        elif isinstance(fill_policy, dict):
-            raise TypeError(_LEGACY_FILL_POLICY_DICT_MSG)
-
-    resolved_policy = _resolve_execution_policy(
-        execution_mode="next_open",
-        timer_execution_policy="same_cycle",
-        fill_policy=fill_policy,
-        logger=logger,
-    )
-    if not hasattr(engine, "set_fill_mode"):
-        raise RuntimeError(
-            "Engine binary does not expose set_fill_mode; please rebuild bindings"
-        )
-    cast(Any, engine).set_fill_mode(
-        resolved_policy.execution_mode,
-        resolved_policy.temporal,
-    )
-    default_fill_policy: FillPolicy = {
-        "price_basis": resolved_policy.price_basis,
-        "bar_offset": resolved_policy.bar_offset,
-        "temporal": resolved_policy.temporal,
-    }
-    for current_strategy in all_strategy_instances:
-        setattr(current_strategy, "_default_fill_policy", dict(default_fill_policy))
-
-    # 4.1 市场规则配置
-    has_futures_instruments = False
-    has_options_instruments = False
-    has_non_futures_instruments = False
-    if config is not None:
-        if config.instruments_config:
-            configured_items = (
-                config.instruments_config
-                if isinstance(config.instruments_config, list)
-                else config.instruments_config.values()
-            )
-            for inst in configured_items:
-                raw_asset = _effective_asset_type(inst)
-                if raw_asset is None or raw_asset is UNSET:
-                    has_non_futures_instruments = True
-                    continue
-                asset_name = _parse_asset_type_name(raw_asset)
-                if asset_name == "futures":
-                    has_futures_instruments = True
-                elif asset_name == "option":
-                    has_options_instruments = True
-                    has_non_futures_instruments = True
-                else:
-                    has_non_futures_instruments = True
-    if not has_futures_instruments or not has_options_instruments:
-        default_asset_name = _parse_asset_type_name(
-            kwargs.get("asset_type", AssetType.Stock)
-        )
-        if not has_futures_instruments:
-            has_futures_instruments = default_asset_name == "futures"
-        if not has_options_instruments:
-            has_options_instruments = default_asset_name == "option"
-    if (
-        not has_futures_instruments
-        and futures_rules is not None
-        and futures_rules.instrument_templates_by_symbol_prefix
-    ):
-        has_futures_instruments = True
-
-    # 市场模型只按资产类别/显式配置选择, 与 T+1 解耦: STOCK/FUND/FUTURES/OPTION
-    # 走 ChinaMarket(费率口径与品种规则), 只有 Crypto/Forex 走 SimpleMarket。
-    # T+1 规则由各 Instrument 的 sellable_after_days 在撮合/日终结算中执行,
-    # 两个市场模型共用同一套冻结/解冻逻辑。
-    routing_instruments = kwargs.get("instruments") or []
-    if isinstance(routing_instruments, dict):
-        routing_instruments = list(routing_instruments.values())
-    has_simple_only_instruments = any(
-        str(
-            getattr(
-                getattr(ic, "asset_type", None),
-                "value",
-                getattr(ic, "asset_type", ""),
-            )
-        )
-        .strip()
-        .upper()
-        in {"CRYPTO", "FOREX"}
-        for ic in routing_instruments
-    )
-    market_model_is_china = _select_market_model(
-        engine,
+    (
+        calendar_days,
+        commission_policy,
+        commission_rate,
+        date_only_rewriter,
+        default_days_source,
+        default_override,
+        effective_symbols,
+        end_time,
+        exec_params,
+        history_depth,
+        initial_cash,
+        logger,
+        min_commission,
+        normalized_analyzers,
+        resolved_stamp_tax_schedule,
+        session_map,
+        session_resolver,
+        show_progress,
+        stamp_tax_rate,
+        start_time,
+        strategy_kwargs,
+        strategy_runtime_config,
+        symbols,
+        symbols_explicit,
+        timezone,
+        transfer_fee_rate,
+        volume_limit_pct,
+    ) = _backtest_pipeline._resolve_run_defaults(
+        analyzer_plugins=analyzer_plugins,
         commission_policy=commission_policy,
-        futures_rules=futures_rules,
-        options_rules=options_rules,
-        has_simple_only_instruments=has_simple_only_instruments,
-        has_futures_instruments=has_futures_instruments,
-        has_options_instruments=has_options_instruments,
-        has_non_futures_instruments=has_non_futures_instruments,
-        logger=logger,
-    )
-
-    # 回测与实盘都按各品种真实交易时段撮合，时段表由 sessions= 决定。
-    # 无论使用 SimpleMarket 还是 ChinaMarket，都尝试使用统一佣金策略接口。
-    _apply_stock_fee_policy(
-        engine,
-        commission_policy=commission_policy,
+        commission_rate=commission_rate,
+        config=config,
+        default_sellable_after_days=default_sellable_after_days,
+        end_time=end_time,
+        history_depth=history_depth,
+        initial_cash=initial_cash,
+        kwargs=kwargs,
+        min_commission=min_commission,
+        profile=profile,
+        sessions=sessions,
+        show_progress=show_progress,
+        slippage=slippage,
         stamp_tax_rate=stamp_tax_rate,
+        stamp_tax_schedule=stamp_tax_schedule,
+        start_time=start_time,
+        strategy_config=strategy_config,
+        strategy_input=strategy_input,
+        strategy_runtime_config=strategy_runtime_config,
+        symbols=symbols,
+        timezone=timezone,
+        trading_calendar=trading_calendar,
         transfer_fee_rate=transfer_fee_rate,
-        min_commission=min_commission,
-        stamp_tax_schedule=resolved_stamp_tax_schedule,
-        logger=logger,
+        volume_limit_pct=volume_limit_pct,
     )
 
-    # Configure Execution parameters
-    _apply_slippage_policy(engine, normalized_global_slippage, logger)
-
-    # 0 表示不限制; 任何解析出来的值都下发, 不能拿默认值当哨兵跳过 (#409)
-    _apply_volume_limit(engine, volume_limit_pct, logger)
-
-    _apply_global_fee_rules(
-        engine,
-        commission_policy=commission_policy,
-        futures_rules=futures_rules,
-        options_rules=options_rules,
-        market_rules=resolved_market_rules,
-        has_futures_instruments=has_futures_instruments,
-        has_options_instruments=has_options_instruments,
-        market_model_is_china=market_model_is_china,
-        transfer_fee_rate=transfer_fee_rate,
-        min_commission=min_commission,
+    (
+        slot_strategy_instances,
+        strategy_instance,
+    ) = _backtest_pipeline._build_run_strategies(
+        context=context,
+        end_time=end_time,
+        frozen_run_info=frozen_run_info,
+        initialize=initialize,
         kwargs=kwargs,
         logger=logger,
-        log_strategy_id=effective_strategy_id,
+        on_after_trading=on_after_trading,
+        on_bars=on_bars,
+        on_before_trading=on_before_trading,
+        on_cross_section=on_cross_section,
+        on_error=on_error,
+        on_expiry=on_expiry,
+        on_order=on_order,
+        on_portfolio_update=on_portfolio_update,
+        on_pre_open=on_pre_open,
+        on_reject=on_reject,
+        on_resume=on_resume,
+        on_start=on_start,
+        on_stop=on_stop,
+        on_tick=on_tick,
+        on_timer=on_timer,
+        on_trade=on_trade,
+        on_train_signal=on_train_signal,
+        start_time=start_time,
+        strategies_by_slot=strategies_by_slot,
+        strategy_input=strategy_input,
+        strategy_kwargs=strategy_kwargs,
+        strict_strategy_params=strict_strategy_params,
+        symbols=symbols,
     )
 
-    # Apply Risk Config
-
-    # 1. Start with config from BacktestConfig
-    current_risk_config: Optional[RiskConfig] = None
-    if config and config.strategy_config and config.strategy_config.risk:
-        current_risk_config = config.strategy_config.risk
-
-    # 2. If risk_config (dict or object) is provided, merge/override
-    current_risk_config = _merge_risk_config(
-        current_risk_config,
-        risk_config,
-        logger,
-        _build_backtest_log_extra(
-            phase="risk",
-            strategy_id=effective_strategy_id,
-            slot=effective_strategy_id,
-        ),
+    (
+        all_strategy_instances,
+        configured_slot_ids,
+        indicator_recorder,
+    ) = _backtest_pipeline._attach_run_strategies(
+        commission_policy=commission_policy,
+        config=config,
+        context=context,
+        effective_strategy_id=effective_strategy_id,
+        freq=freq,
+        frozen_run_info=frozen_run_info,
+        indicator_recorder=indicator_recorder,
+        indicator_stream_emitter=indicator_stream_emitter,
+        logger=logger,
+        lot_size=lot_size,
+        min_commission=min_commission,
+        prepared_stream_runtime=prepared_stream_runtime,
+        reject_shadowing=reject_context_keys_shadowing_internals,
+        resolved_stamp_tax_schedule=resolved_stamp_tax_schedule,
+        runtime_config_override=runtime_config_override,
+        slot_strategy_instances=slot_strategy_instances,
+        stamp_tax_rate=stamp_tax_rate,
+        strategy_commission=strategy_commission,
+        strategy_fill_policy=strategy_fill_policy,
+        strategy_instance=strategy_instance,
+        strategy_runtime_config=strategy_runtime_config,
+        strategy_slippage=strategy_slippage,
+        transfer_fee_rate=transfer_fee_rate,
     )
 
-    # 3. Apply if exists
-    if current_risk_config:
-        apply_risk_config(engine, current_risk_config)
-
-    # Get current manager
-    rm = engine.risk_manager
-    engine.risk_manager = rm
-
-    # 5. 添加标的
-    # 解析 Instrument Config
-    inst_conf_map = {}
-
-    # Handle explicit Instrument objects passed via kwargs
-    prebuilt_instruments = {}
-    if "instruments" in kwargs:
-        obs = kwargs["instruments"]
-        if isinstance(obs, list):
-            for o in obs:
-                prebuilt_instruments[o.symbol] = o
-        elif isinstance(obs, dict):
-            prebuilt_instruments.update(obs)
-
-    # From BacktestConfig
-    if config and config.instruments_config:
-        if isinstance(config.instruments_config, list):
-            for c in config.instruments_config:
-                if c.symbol not in inst_conf_map:
-                    inst_conf_map[c.symbol] = c
-        elif isinstance(config.instruments_config, dict):
-            for k, v in config.instruments_config.items():
-                if k not in inst_conf_map:
-                    inst_conf_map[k] = v
-
-    # 品种规格与默认值(优先级: 预构建 Instrument > InstrumentConfig > 运行级默认)
-    # 规则表按首个交易日查生效规则: 优先显式 start_time, 否则已加载数据最早时间戳
-    run_trading_date = _resolve_first_trading_date(
-        start_time, timezone, data_map_for_indicators
+    (
+        normalized_global_slippage,
+        resolver,
+    ) = _backtest_pipeline._build_run_rule_resolver(
+        commission_rate=commission_rate,
+        default_override=default_override,
+        exec_params=exec_params,
+        min_commission=min_commission,
+        profile=profile,
+        resolved_market_rules=resolved_market_rules,
+        resolved_stamp_tax_schedule=resolved_stamp_tax_schedule,
+        stamp_tax_rate=stamp_tax_rate,
+        strategy_config=strategy_config,
+        timezone=timezone,
+        transfer_fee_rate=transfer_fee_rate,
+        volume_limit_pct=volume_limit_pct,
     )
-    instrument_specs, instrument_snapshots = _register_instrument_specs(
-        engine,
-        symbols,
-        prebuilt_instruments=prebuilt_instruments,
-        inst_conf_map=inst_conf_map,
-        resolver=resolver,
-        market_rule_resolver=market_rule_resolver,
-        futures_rules=futures_rules,
-        defaults=_instrument_defaults_from_kwargs(kwargs),
+
+    (
+        preliminary_default_asset_type,
+        preliminary_inst_conf_map,
+        preliminary_prebuilt_instruments,
+    ) = _backtest_pipeline._build_preliminary_snapshots(
+        all_strategy_instances=all_strategy_instances,
+        config=config,
+        effective_symbols=effective_symbols,
+        kwargs=kwargs,
         lot_size=lot_size,
         lot_size_default_source=lot_size_default_source,
-        run_trading_date=run_trading_date,
+        market_rule_resolver=market_rule_resolver,
+        resolved_market_rules=resolved_market_rules,
+        resolver=resolver,
     )
 
-    _handle_price_limit_missing(
-        resolved_market_rules,
-        instrument_specs,
-        logger,
-        _symbols_with_limit_columns(
-            data,
-            resolved_market_rules.limit_up_key,
-            resolved_market_rules.limit_down_key,
-        ),
-    )
-    _apply_instrument_overrides(
-        engine, all_strategy_instances, instrument_specs, logger
-    )
-
-    for current_strategy in all_strategy_instances:
-        current_strategy._set_instrument_snapshots(instrument_snapshots)
-        # 运行级市场规则与当日状态解析器(预检时按行情时间解析停牌等)
-        current_strategy._market_rules_resolver = market_rule_resolver
-        current_strategy._market_rules_config = resolved_market_rules
-
-    # 被前置过滤掉的标的只发一条汇总日志, 不逐个刷屏 —— 传全市场数据只关心
-    # 几个标的是本变更的主要动机场景, 逐标的告警会淹没输出。
-    if filtered_out_symbols:
-        logger.info(
-            "已过滤 %d 个不在 symbols 中的标的: %s",
-            len(filtered_out_symbols),
-            ", ".join(sorted(filtered_out_symbols)),
-        )
-
-    # 运行前比对: symbols 里有没有标的实际数据集合里压根没有(能枚举的形态才行——
-    # data_map_for_indicators 为空时说明走的是 DataFeed 对象输入, 它只写不读,
-    # Python 无从枚举, 只能留给会话末 Strategy._check_symbol_data_coverage 兜底)。
-    # 与 filtered_out_symbols(用户主动排除)、adapter 泄漏 warning(数据里有、但
-    # 未被请求)是三个不相交的集合——这里是"白名单里有、但数据里没有"。
-    symbol_data_missing: set[str] = set()
-    # 用 `data_map_for_indicators or catalog_missing_symbols` 而非只看
-    # `data_map_for_indicators`: Catalog 路径下若**全部**请求标的都读取失败,
-    # `data_map_for_indicators` 会是空 dict(falsy), 导致这段整体被跳过——
-    # 下面"跳过已经报过英文 warning 的标的"与"记入 _symbol_data_warned 防止
-    # 会话末重复告警"两步都不会执行, 于是 catalog_missing_symbols 里的标的会在
-    # 会话末被 `_check_symbol_data_coverage` 再报一次中文告警, 与运行前的英文
-    # warning 重复。全空只是"部分读不到"的极限场景, 去重逻辑理应对称覆盖。
-    if symbols_explicit and (data_map_for_indicators or catalog_missing_symbols):
-        symbol_data_missing = set(symbols) - set(data_map_for_indicators.keys())
-        # Catalog 路径逐标的读取失败已经报过一条英文 warning(:3464 附近), 不再
-        # 对这些标的重复报中文告警——但仍要记入 _symbol_data_warned(见下方
-        # 整体 update), 否则会话末 _check_symbol_data_coverage 会再报第二次。
-        for sym in sorted(symbol_data_missing - catalog_missing_symbols):
-            logger.warning(
-                "标的 %s 在 symbols 中但数据里没有它: 该标的全程不会有任何行情"
-                "事件。常见原因是标的代码写错、数据源未覆盖、或所选时间范围内"
-                "无交易。",
-                sym,
-            )
-        if symbol_data_missing:
-            strategy_instance._symbol_data_warned = set(symbol_data_missing)
-            for slot_strategy in slot_strategy_instances.values():
-                slot_strategy._symbol_data_warned = set(symbol_data_missing)
-
-    _warn_unmatched_instrument_config(config, data_map_for_indicators, logger)
-
-    # symbols 白名单: 只在用户显式传了 symbols 时启用。
-    # 不得直接用局部变量 `symbols`——它在上面的数据加载分支(DataFrame/dict/
-    # adapter, :3253/:3334/:3338/:3389 附近)里会被数据里检测到的标的反向
-    # 改写/追加, 一旦发生, 这里下发的就不再是用户请求的白名单而是"用户请求 ∪
-    # 数据里出现过的标的"——对 Rust 层形同没有过滤, 复活了这个改动本要消灭的
-    # 缺陷(未列入白名单的标的照样撮合、套用默认合约参数)。改用干净的合并结果:
-    # 重新调用 _merge_symbol_whitelist_sources(与 run_from_checkpoint 的
-    # 对应下发点一致, 见 :6098 附近), 从未被污染的 effective_symbols 出发合并
-    # config.instruments 与各策略当前的 _subscriptions(此时 on_start 已跑完,
-    # 能看到 on_start 里新增的订阅)。
-    if symbols_explicit:
-        engine.set_symbol_whitelist(
-            _merge_symbol_whitelist_sources(
-                effective_symbols,
-                config,
-                strategy_instance,
-                *slot_strategy_instances.values(),
-            )
-        )
-
-    # 多周期窗口订阅下发(无订阅时零开销)。必须在 engine.run() 之前; 放在白名单之后
-    # 是为了与 run_from_checkpoint 的下发点对称。
-    configure_engine_window_subscriptions(engine, all_strategy_instances, freq, logger)
-    configure_engine_lifecycle_dispatch(engine, all_strategy_instances)
-
-    # 6. 添加数据
-    engine.add_data(feed)
-
-    # 7. 运行回测
-    logger.info("Running backtest via run_backtest()...")
-
-    if effective_depth > 0:
-        for current_strategy in all_strategy_instances:
-            current_strategy.set_history_depth(effective_depth)
-
-    # 7.4 用日线给日线、周线、月线窗口预热。排在基础周期指标引导(7.5)之前:
-    # 引导之后, 早于 start_time 的 bar 不再推进增量指标。
-    if window_preload is not None:
-        apply_window_preload(
-            engine,
-            all_strategy_instances,
-            window_preload,
-            allowed_symbols=(
-                set(effective_symbols)
-                if symbols_explicit and effective_symbols
-                else None
-            ),
-            tz=timezone,
-            history_depth=max(int(effective_depth), int(history_depth)),
-            logger=logger,
-            symbols=(
-                sorted(effective_symbols)
-                if symbols_explicit
-                else sorted(data_map_for_indicators)
-            ),
-        )
-
-    # 7.5 Prepare Indicators (Precompute mode only)
-    if data_map_for_indicators:
-        for current_strategy in all_strategy_instances:
-            if _should_prepare_precomputed_indicators(current_strategy) and hasattr(
-                current_strategy, "_prepare_indicators"
-            ):
-                current_strategy._prepare_indicators(data_map_for_indicators)
-            if hasattr(current_strategy, "_bootstrap_incremental_indicators"):
-                current_strategy._bootstrap_incremental_indicators(
-                    data_map_for_indicators
-                )
-
-    # 下单前检查: 紧贴开跑才写到各策略实例上(不传为空元组; 在 context 注入之后,
-    # context 里的键换不掉它), 运行结束(含异常退出)即复位, 不留在实例上。
-    for current_strategy in all_strategy_instances:
-        current_strategy._framework_pre_trade_checks = checked_pre_trade_checks
-    engine_summary: str = ""
-    try:
-        engine_summary = str(engine.run(strategy_instance, show_progress))
-    except Exception as e:
-        logger.error(
-            "Backtest failed: %s",
-            e,
-            extra=_build_backtest_log_extra(
-                phase="backtest",
-                strategy_id=effective_strategy_id,
-                slot=effective_strategy_id,
-            ),
-        )
-        raise e
-    finally:
-        _run_helpers._finalize_strategy_on_stop(
-            engine=engine,
-            stream_on_event=stream_on_event,
-            logger=logger,
-            strategy_instance=strategy_instance,
-            slot_strategy_instances=slot_strategy_instances,
-            all_strategy_instances=all_strategy_instances,
-        )
-
-    if not simulate_ticks:
-        _warn_on_tick_never_fired(all_strategy_instances, logger)
-    elif not any(s._framework_tick_seen for s in all_strategy_instances):
-        logger.warning(
-            "simulate_ticks=True, 但整场回测没有生成任何模拟 tick, on_tick 没有执行。"
-            "只有连续竞价时段、成交量大于 0 的 K 线才生成; K 线没有区间起点时按时间戳"
-            "前 1ns 判断时段, 落在集合竞价等非连续竞价时段的不生成。"
-            "请传 freq=(如 freq='1min'、'1d')声明 K 线周期"
-        )
-
-    return _assemble_backtest_result(
-        engine=engine,
-        timezone=timezone,
-        initial_cash=initial_cash,
-        strategy_instance=strategy_instance,
-        indicator_recorder=indicator_recorder,
-        prepared_stream_runtime=prepared_stream_runtime,
-        engine_summary=engine_summary,
-        event_stats_snapshot=event_stats_snapshot,
-        owner_strategy_id=effective_strategy_id,
-        resolved_policy=resolved_policy,
-        slippage_policy=normalized_global_slippage,
-        volume_limit_pct=volume_limit_pct,
-        commission_policy=commission_policy,
-        stamp_tax_rate=stamp_tax_rate,
-        stamp_tax_schedule=resolved_stamp_tax_schedule,
-        market_rules=resolved_market_rules,
-        broker_profile=profile,
-        zero_volume_orders=zero_volume_orders,
-        transfer_fee_rate=transfer_fee_rate,
-        min_commission=min_commission,
-        default_sellable_after_days=default_override,
-        history_depth=history_depth,
-        risk_config=current_risk_config,
-        default_days_source=default_days_source,
-        instrument_specs=instrument_specs,
-        analyzer_manager=analyzer_manager,
+    _backtest_pipeline._apply_run_whitelist_and_freeze(
         all_strategy_instances=all_strategy_instances,
+        config=config,
+        effective_symbols=effective_symbols,
         slot_strategy_instances=slot_strategy_instances,
+        strategy_instance=strategy_instance,
+        symbols_explicit=symbols_explicit,
+    )
+
+    (
+        active_start_time_ns,
+        daily_inferrer,
+        effective_depth,
+        load_start_time,
+        session_asset_type_of,
+        session_underlying_of,
+    ) = _backtest_pipeline._start_run_strategies(
+        all_strategy_instances=all_strategy_instances,
+        config=config,
+        futures_rules=futures_rules,
+        history_depth=history_depth,
+        initial_cash=initial_cash,
+        logger=logger,
+        preliminary_default_asset_type=preliminary_default_asset_type,
+        preliminary_inst_conf_map=preliminary_inst_conf_map,
+        preliminary_prebuilt_instruments=preliminary_prebuilt_instruments,
+        risk_config=risk_config,
+        session_resolver=session_resolver,
+        slot_strategy_instances=slot_strategy_instances,
+        start_time=start_time,
+        strategy_instance=strategy_instance,
+        timezone=timezone,
+        warmup_period=warmup_period,
+    )
+
+    (
+        all_strategy_instances,
+        analyzer_manager,
+        calendar_adjustments,
+        catalog_missing_symbols,
+        data,
+        data_map_for_indicators,
+        feed,
+        filtered_out_symbols,
+        symbols,
+    ) = _backtest_pipeline._load_run_data(
+        all_strategy_instances=all_strategy_instances,
+        calendar_days=calendar_days,
+        catalog_path=catalog_path,
+        config=config,
+        daily_inferrer=daily_inferrer,
+        data=data,
+        date_only_rewriter=date_only_rewriter,
+        effective_symbols=effective_symbols,
+        end_time=end_time,
+        freq=freq,
+        load_start_time=load_start_time,
+        logger=logger,
+        normalized_analyzers=normalized_analyzers,
+        session_asset_type_of=session_asset_type_of,
+        session_resolver=session_resolver,
+        session_underlying_of=session_underlying_of,
+        simulate_ticks=simulate_ticks,
+        slot_strategy_instances=slot_strategy_instances,
+        strategy_instance=strategy_instance,
+        timezone=timezone,
+    )
+
+    # 4. 配置引擎
+    engine = Engine()
+
+    (
+        resolved_policy,
+        zero_volume_orders,
+    ) = _backtest_pipeline._configure_run_engine(
+        active_start_time_ns=active_start_time_ns,
+        all_strategy_instances=all_strategy_instances,
+        analyzer_manager=analyzer_manager,
+        calendar_adjustments=calendar_adjustments,
+        calendar_days=calendar_days,
+        config=config,
+        configured_slot_ids=configured_slot_ids,
+        custom_matchers=custom_matchers,
+        effective_strategy_id=effective_strategy_id,
+        engine=engine,
+        fill_policy=fill_policy,
+        history_depth=history_depth,
+        initial_cash=initial_cash,
+        logger=logger,
+        portfolio_risk_budget=portfolio_risk_budget,
+        resolved_market_rules=resolved_market_rules,
+        risk_budget_mode=risk_budget_mode,
+        risk_budget_reset_daily=risk_budget_reset_daily,
+        session_map=session_map,
+        simulate_ticks=simulate_ticks,
+        slot_strategy_instances=slot_strategy_instances,
+        stop_flag=stop_flag,
+        strategies_by_slot=strategies_by_slot,
+        strategy_instance=strategy_instance,
+        strategy_max_daily_loss=strategy_max_daily_loss,
+        strategy_max_drawdown=strategy_max_drawdown,
+        strategy_max_order_size=strategy_max_order_size,
+        strategy_max_order_value=strategy_max_order_value,
+        strategy_max_position_size=strategy_max_position_size,
+        strategy_priority=strategy_priority,
+        strategy_reduce_only_after_risk=strategy_reduce_only_after_risk,
+        strategy_risk_budget=strategy_risk_budget,
+        strategy_risk_cooldown_bars=strategy_risk_cooldown_bars,
+        stream_batch_size=stream_batch_size,
+        stream_equity_interval=stream_equity_interval,
+        stream_error_mode=stream_error_mode,
+        stream_max_buffer=stream_max_buffer,
+        stream_mode=stream_mode,
+        stream_on_event=stream_on_event,
+        stream_progress_interval=stream_progress_interval,
+        symbols=symbols,
+        timezone=timezone,
+        zero_volume_orders=zero_volume_orders,
+    )
+
+    (current_risk_config,) = _backtest_pipeline._apply_run_market_model_and_risk(
+        commission_policy=commission_policy,
+        config=config,
+        effective_strategy_id=effective_strategy_id,
+        engine=engine,
+        futures_rules=futures_rules,
+        kwargs=kwargs,
+        logger=logger,
+        min_commission=min_commission,
+        normalized_global_slippage=normalized_global_slippage,
+        options_rules=options_rules,
+        resolved_market_rules=resolved_market_rules,
+        resolved_stamp_tax_schedule=resolved_stamp_tax_schedule,
+        risk_config=risk_config,
+        stamp_tax_rate=stamp_tax_rate,
+        transfer_fee_rate=transfer_fee_rate,
+        volume_limit_pct=volume_limit_pct,
+    )
+
+    (instrument_specs,) = _backtest_pipeline._register_run_instruments(
+        all_strategy_instances=all_strategy_instances,
+        catalog_missing_symbols=catalog_missing_symbols,
+        config=config,
+        data=data,
+        data_map_for_indicators=data_map_for_indicators,
+        effective_symbols=effective_symbols,
+        engine=engine,
+        feed=feed,
+        filtered_out_symbols=filtered_out_symbols,
+        freq=freq,
+        futures_rules=futures_rules,
+        kwargs=kwargs,
+        logger=logger,
+        lot_size=lot_size,
+        lot_size_default_source=lot_size_default_source,
+        market_rule_resolver=market_rule_resolver,
+        resolved_market_rules=resolved_market_rules,
+        resolver=resolver,
+        slot_strategy_instances=slot_strategy_instances,
+        start_time=start_time,
+        strategy_instance=strategy_instance,
+        symbols=symbols,
+        symbols_explicit=symbols_explicit,
+        timezone=timezone,
+    )
+
+    return _backtest_pipeline._execute_run_and_build_result(
+        all_strategy_instances=all_strategy_instances,
+        analyzer_manager=analyzer_manager,
+        checked_pre_trade_checks=checked_pre_trade_checks,
+        commission_policy=commission_policy,
+        current_risk_config=current_risk_config,
+        data_map_for_indicators=data_map_for_indicators,
+        default_days_source=default_days_source,
+        default_override=default_override,
+        effective_depth=effective_depth,
+        effective_strategy_id=effective_strategy_id,
+        effective_symbols=effective_symbols,
+        engine=engine,
+        event_stats_snapshot=event_stats_snapshot,
+        exec_params=exec_params,
+        history_depth=history_depth,
+        indicator_recorder=indicator_recorder,
+        initial_cash=initial_cash,
+        instrument_specs=instrument_specs,
+        logger=logger,
+        min_commission=min_commission,
+        normalized_global_slippage=normalized_global_slippage,
+        prepared_stream_runtime=prepared_stream_runtime,
+        profile=profile,
+        resolved_market_rules=resolved_market_rules,
+        resolved_policy=resolved_policy,
+        resolved_stamp_tax_schedule=resolved_stamp_tax_schedule,
+        show_progress=show_progress,
+        simulate_ticks=simulate_ticks,
+        slot_strategy_instances=slot_strategy_instances,
+        stamp_tax_rate=stamp_tax_rate,
+        strategy_instance=strategy_instance,
+        stream_on_event=stream_on_event,
+        symbols_explicit=symbols_explicit,
+        timezone=timezone,
+        transfer_fee_rate=transfer_fee_rate,
+        volume_limit_pct=volume_limit_pct,
+        window_preload=window_preload,
+        zero_volume_orders=zero_volume_orders,
     )
 
 
@@ -2282,1554 +1197,352 @@ def run_from_checkpoint(
         ``config.broker_profile``，其次存档里的已解析模板
     :param stop_flag: 可编程停止标志，与 ``run_backtest`` 同义
     """
-    import os
-
-    from ..checkpoint import _ensure_supported_schema, load_checkpoint
-
-    if "simulate_ticks" in kwargs:
-        raise ValueError(
-            "run_from_checkpoint 不接受 simulate_ticks: 模拟 tick 不支持存档续跑"
-            "(只用于 run_backtest)"
-        )
-    _reject_removed_run_args(kwargs, "run_from_checkpoint")
-    frozen_run_info = freeze_run_info(run_info)
-    checked_pre_trade_checks = validate_pre_trade_checks(pre_trade_checks)
-
-    logger = get_logger("backtest")
-    if not has_configured_handler(logger.name, namespace_only=True):
-        register_logger(console=True, level="INFO")
-        logger = get_logger("backtest")
-    strategy_config = config.strategy_config if config is not None else None
     (
-        strategy_id,
+        calendar_days,
+        checked_pre_trade_checks,
+        effective_symbols,
+        event_stats_snapshot,
+        fill_policy_override,
+        frozen_run_info,
+        has_fill_policy_override,
+        indicator_stream_emitter,
+        logger,
+        portfolio_risk_budget,
+        prepared_stream_runtime,
+        raw_symbols_arg,
+        risk_budget_mode,
+        risk_budget_reset_daily,
+        session_asset_type_of,
+        session_conf_map,
+        session_map,
+        session_prebuilt,
+        session_underlying_of,
         strategies_by_slot,
-        strategy_max_order_value,
-        strategy_max_order_size,
-        strategy_max_position_size,
+        strategy_commission,
+        strategy_config,
+        strategy_fill_policy,
+        strategy_id,
         strategy_max_daily_loss,
         strategy_max_drawdown,
-        strategy_reduce_only_after_risk,
-        strategy_risk_cooldown_bars,
+        strategy_max_order_size,
+        strategy_max_order_value,
+        strategy_max_position_size,
         strategy_priority,
+        strategy_reduce_only_after_risk,
         strategy_risk_budget,
-        strategy_fill_policy,
-        strategy_slippage,
-        strategy_commission,
-        portfolio_risk_budget,
+        strategy_risk_cooldown_bars,
         strategy_runtime_config,
-        _ignored_strategy_source,
-        _ignored_strategy_loader,
-        _ignored_strategy_loader_options,
-    ) = _apply_strategy_config_overrides(
-        strategy_config=strategy_config,
-        strategy_id=strategy_id,
-        strategies_by_slot=strategies_by_slot,
-        strategy_max_order_value=strategy_max_order_value,
-        strategy_max_order_size=strategy_max_order_size,
-        strategy_max_position_size=strategy_max_position_size,
-        strategy_max_daily_loss=strategy_max_daily_loss,
-        strategy_max_drawdown=strategy_max_drawdown,
-        strategy_reduce_only_after_risk=strategy_reduce_only_after_risk,
-        strategy_risk_cooldown_bars=strategy_risk_cooldown_bars,
-        strategy_priority=strategy_priority,
-        strategy_risk_budget=strategy_risk_budget,
-        strategy_fill_policy=strategy_fill_policy,
-        strategy_slippage=strategy_slippage,
-        strategy_commission=strategy_commission,
-        portfolio_risk_budget=portfolio_risk_budget,
-        strategy_runtime_config=strategy_runtime_config,
-        strategy_source=None,
-        strategy_loader=None,
-        strategy_loader_options=None,
-    )
-    portfolio_risk_budget, risk_budget_mode = _validate_strategy_risk_inputs(
-        strategies_by_slot=strategies_by_slot,
-        strategy_max_order_value=strategy_max_order_value,
-        strategy_max_order_size=strategy_max_order_size,
-        strategy_max_position_size=strategy_max_position_size,
-        strategy_max_daily_loss=strategy_max_daily_loss,
-        strategy_max_drawdown=strategy_max_drawdown,
-        strategy_reduce_only_after_risk=strategy_reduce_only_after_risk,
-        strategy_risk_cooldown_bars=strategy_risk_cooldown_bars,
-        strategy_priority=strategy_priority,
-        strategy_risk_budget=strategy_risk_budget,
-        portfolio_risk_budget=portfolio_risk_budget,
-        risk_budget_mode=risk_budget_mode,
-    )
-    risk_budget_reset_daily = bool(risk_budget_reset_daily)
-    indicator_stream_requested = (
-        on_event is not None or kwargs.get("_stream_on_event") is not None
-    )
-    prepared_stream_runtime = _prepare_stream_runtime(on_event=on_event, kwargs=kwargs)
-    stream_on_event = prepared_stream_runtime.stream_on_event
-    indicator_stream_emitter = (
-        prepared_stream_runtime.indicator_stream_emitter
-        if indicator_stream_requested
-        else None
-    )
-    event_stats_snapshot = prepared_stream_runtime.event_stats_snapshot
-    stream_progress_interval = prepared_stream_runtime.stream_progress_interval
-    stream_equity_interval = prepared_stream_runtime.stream_equity_interval
-    stream_batch_size = prepared_stream_runtime.stream_batch_size
-    stream_max_buffer = prepared_stream_runtime.stream_max_buffer
-    stream_error_mode = prepared_stream_runtime.stream_error_mode
-    stream_mode = prepared_stream_runtime.stream_mode
-    legacy_mode_override = "execution_mode" in kwargs
-    legacy_timer_override = "timer_execution_policy" in kwargs
-    has_fill_policy_override = "fill_policy" in kwargs
-    if "t_plus_one" in kwargs:
-        raise TypeError(
-            "run_from_checkpoint() 已移除 t_plus_one；请改用 "
-            "default_sellable_after_days=0/1，或在 InstrumentConfig 上设置 "
-            "sellable_after_days"
-        )
-    _raise_if_legacy_execution_policy_used(
-        legacy_mode_used=legacy_mode_override,
-        legacy_timer_used=legacy_timer_override,
-        api_name="run_from_checkpoint",
-    )
-    fill_policy_override = cast(Optional[FillPolicy], kwargs.pop("fill_policy", None))
-    # 显式 fill_policy 覆盖与 run_backtest 对称：接 FillMode、拒 dict（硬切断）。
-    # 注意：这里只处理"用户显式入参"，不影响下方 restored_backtest_config 快照分支
-    # ——那是 checkpoint 文件里的内部序列化 dict，不是公共 API 输入，须原样透传。
-    if fill_policy_override is not None:
-        if isinstance(fill_policy_override, FillMode):
-            _pb, _bo, _tp = fill_policy_override._to_core()
-            fill_policy_override = {
-                "price_basis": _pb,
-                "bar_offset": _bo,
-                "temporal": _tp,
-            }
-        elif isinstance(fill_policy_override, dict):
-            raise TypeError(_LEGACY_FILL_POLICY_DICT_MSG)
-    # 交易时段表与交易日历的归一(同 run_backtest)；时段/时区的取值校验在
-    # 载入存档、合并存档配置后的 SessionResolver 构造处完成(此处不提前构造,
-    # 避免用尚未解析的时区建一个随即丢弃的解析器)。
-    calendar_days = _normalize_trading_calendar(trading_calendar)
-    session_map = normalize_sessions(sessions)
-    session_prebuilt: Dict[str, Any] = {}
-    raw_session_instruments = kwargs.get("instruments")
-    if isinstance(raw_session_instruments, list):
-        session_prebuilt = {item.symbol: item for item in raw_session_instruments}
-    elif isinstance(raw_session_instruments, dict):
-        session_prebuilt = dict(raw_session_instruments)
-    session_conf_map: Dict[str, Any] = {}
-    if config and config.instruments_config:
-        if isinstance(config.instruments_config, list):
-            for conf_item in config.instruments_config:
-                session_conf_map.setdefault(conf_item.symbol, conf_item)
-        elif isinstance(config.instruments_config, dict):
-            for key, value in config.instruments_config.items():
-                session_conf_map.setdefault(key, value)
-    session_asset_type_of = _build_session_asset_type_of(
-        session_prebuilt,
-        session_conf_map,
-        kwargs.get("asset_type", AssetType.Stock),
-        [],
-    )
-    session_underlying_of = _build_session_underlying_of(
-        session_prebuilt, session_conf_map
-    )
-    raw_symbols_arg = symbols
-    symbols, effective_symbols, symbols_explicit = _resolve_effective_symbols(
-        symbols=symbols,
+        strategy_slippage,
+        stream_batch_size,
+        stream_equity_interval,
+        stream_error_mode,
+        stream_max_buffer,
+        stream_mode,
+        stream_on_event,
+        stream_progress_interval,
+        symbols_explicit,
+    ) = _checkpoint_pipeline._resolve_resume_setup(
+        config=config,
         kwargs=kwargs,
-        api_name="run_from_checkpoint",
+        on_event=on_event,
+        portfolio_risk_budget=portfolio_risk_budget,
+        pre_trade_checks=pre_trade_checks,
+        risk_budget_mode=risk_budget_mode,
+        risk_budget_reset_daily=risk_budget_reset_daily,
+        run_info=run_info,
+        sessions=sessions,
+        strategies_by_slot=strategies_by_slot,
+        strategy_commission=strategy_commission,
+        strategy_fill_policy=strategy_fill_policy,
+        strategy_id=strategy_id,
+        strategy_max_daily_loss=strategy_max_daily_loss,
+        strategy_max_drawdown=strategy_max_drawdown,
+        strategy_max_order_size=strategy_max_order_size,
+        strategy_max_order_value=strategy_max_order_value,
+        strategy_max_position_size=strategy_max_position_size,
+        strategy_priority=strategy_priority,
+        strategy_reduce_only_after_risk=strategy_reduce_only_after_risk,
+        strategy_risk_budget=strategy_risk_budget,
+        strategy_risk_cooldown_bars=strategy_risk_cooldown_bars,
+        strategy_runtime_config=strategy_runtime_config,
+        strategy_slippage=strategy_slippage,
+        symbols=symbols,
+        trading_calendar=trading_calendar,
     )
 
-    if not os.path.exists(checkpoint_path):
-        raise FileNotFoundError(f"Checkpoint not found: {checkpoint_path}")
-
-    # 先载入存档、后接数据源: 只有日期数据的改写要用存档里已有的合约算会话级收盘
-    logger.info(f"Resuming from checkpoint: {checkpoint_path}")
-    engine, strategy_instance = load_checkpoint(checkpoint_path, None)
-    # 可编程停止, 与 run_backtest 同一口径(任意线程置位, 时间片之间收尾)
-    if stop_flag is not None:
-        engine.set_stop_flag(stop_flag)
-    _reject_simulated_tick_checkpoint(strategy_instance)
-    # 快照持久化的运行时配置 (issue #282)；旧快照为 None，走逐项推导降级路径
-    restored_backtest_config = getattr(
-        strategy_instance, "_warm_start_backtest_config", None
+    (
+        activate_resume_symbols,
+        bar_period,
+        calendar_days,
+        daily_inferrer,
+        date_only_rewriter,
+        engine,
+        profile_explicit,
+        restored_backtest_config,
+        restored_spec_map,
+        resume_broker_profile,
+        resume_futures_rules,
+        resume_market_rule_resolver,
+        resume_market_rules,
+        resume_options_rules,
+        session_map,
+        session_resolver,
+        strategy_instance,
+        timezone_name,
+    ) = _checkpoint_pipeline._load_resume_checkpoint(
+        broker_profile=broker_profile,
+        calendar_days=calendar_days,
+        checkpoint_path=checkpoint_path,
+        config=config,
+        kwargs=kwargs,
+        logger=logger,
+        market_rules=market_rules,
+        session_asset_type_of=session_asset_type_of,
+        session_conf_map=session_conf_map,
+        session_map=session_map,
+        session_prebuilt=session_prebuilt,
+        session_underlying_of=session_underlying_of,
+        stop_flag=stop_flag,
     )
-    if not isinstance(restored_backtest_config, dict):
-        restored_backtest_config = {}
-    _ensure_supported_schema(
-        getattr(strategy_instance, "_warm_start_checkpoint_schema", None)
+
+    (
+        data,
+        data_map_for_indicators,
+        feed,
+        filtered_out_symbols,
+    ) = _checkpoint_pipeline._prepare_resume_data_frame(
+        config=config,
+        data=data,
+        raw_symbols_arg=raw_symbols_arg,
+        restored_spec_map=restored_spec_map,
+        resume_market_rule_resolver=resume_market_rule_resolver,
+        resume_market_rules=resume_market_rules,
+        timezone_name=timezone_name,
     )
-    # 运行级策略优先级: 显式参数 > config > 存档 > 默认；状态提供者不可序列化，
-    # 存档中恢复的 rule_tables 以 from_policy_dict 重建。
-    restored_market_rules_payload = restored_backtest_config.get("market_rules")
-    if market_rules is not None:
-        resume_market_rules = _resolve_market_rules_arg(market_rules, None)
-    elif config is not None and config.market_rules is not None:
-        resume_market_rules = _resolve_market_rules_arg(None, config)
-    elif isinstance(restored_market_rules_payload, Mapping):
-        resume_market_rules = MarketRulesConfig.from_policy_dict(
-            restored_market_rules_payload
-        )
-    else:
-        resume_market_rules = MarketRulesConfig()
-    resume_market_rule_resolver = MarketRulesResolver(resume_market_rules)
-    resume_futures_rules = find_rule_table(resume_market_rules, CNFuturesRules)
-    resume_options_rules = find_rule_table(resume_market_rules, CNOptionsRules)
-    restored_broker_profile_payload = restored_backtest_config.get("broker_profile")
-    profile_explicit = broker_profile is not None or (
-        config is not None and config.broker_profile is not None
+
+    (feed,) = _checkpoint_pipeline._build_resume_feed(
+        activate_resume_symbols=activate_resume_symbols,
+        bar_period=bar_period,
+        daily_inferrer=daily_inferrer,
+        data=data,
+        data_map_for_indicators=data_map_for_indicators,
+        date_only_rewriter=date_only_rewriter,
+        effective_symbols=effective_symbols,
+        filtered_out_symbols=filtered_out_symbols,
+        kwargs=kwargs,
+        logger=logger,
+        timezone_name=timezone_name,
     )
-    if broker_profile is not None:
-        resume_broker_profile = _resolve_broker_profile(broker_profile)
-    elif config is not None and config.broker_profile is not None:
-        resume_broker_profile = _resolve_broker_profile(config.broker_profile)
-    elif isinstance(restored_broker_profile_payload, Mapping):
-        resume_broker_profile = _resolve_broker_profile(
-            BrokerProfile.from_dict(restored_broker_profile_payload)
-        )
-    else:
-        resume_broker_profile = None
-    restored_spec_map: Dict[str, InstrumentSpec] = {}
-    raw_restored_specs = restored_backtest_config.get("instrument_specs")
-    if isinstance(raw_restored_specs, Mapping):
-        for sym, payload in raw_restored_specs.items():
-            if isinstance(payload, Mapping):
-                try:
-                    restored_spec_map[str(sym)] = InstrumentSpec.from_dict(payload)
-                except (KeyError, TypeError, ValueError):
-                    continue
-    if not restored_spec_map:
-        raw_restored_rules = restored_backtest_config.get("instrument_rules")
-        if isinstance(raw_restored_rules, Mapping) and isinstance(
-            raw_restored_rules.get("instruments"), Mapping
-        ):
-            for sym, payload in raw_restored_rules["instruments"].items():
-                if isinstance(payload, Mapping):
-                    try:
-                        restored_spec_map[str(sym)] = InstrumentSpec.from_dict(payload)
-                    except (KeyError, TypeError, ValueError):
-                        continue
-    # 时区先于时段解析、日期数据改写与数据加载确定：未传沿用存档（引擎状态不含时区）
-    timezone_name = _resolve_resume_timezone(
-        kwargs.get("timezone"), restored_backtest_config, logger
-    )
-    if hasattr(engine, "set_timezone_name"):
-        cast(Any, engine).set_timezone_name(timezone_name)
-    session_map, calendar_days = _merge_saved_session_config(
-        engine, session_map, calendar_days, logger
-    )
-    session_resolver = build_session_resolver(session_map, calendar_days, timezone_name)
-    date_only_rewriter = _DateOnlyRewriter(session_resolver, timezone_name, logger)
-    daily_inferrer = _StampedDailyInferrer(
-        session_resolver, timezone_name, session_asset_type_of, logger
-    )
-    # 存档里的 self.freq 即 bar 周期(续跑不支持 tick 输入); 解析不了按未声明处理。
-    # 日历周期的“上一根”只从本次传入的数据里取: 存档不记各品种最后一根的时间戳,
-    # 续接数据没有带上存档前那一根时, 该品种第一根退回名义长度。
-    try:
-        bar_period = _parse_bar_period(
-            getattr(strategy_instance, "_framework_freq", None)
-        )
-    except ValueError:
-        bar_period = None
-    saved_session_asset_types = _saved_session_asset_types(strategy_instance)
-    saved_session_underlyings = _saved_session_underlyings(strategy_instance)
-    resume_extra_symbols = [
-        *session_prebuilt,
-        *session_conf_map,
-        *(config.instruments if config and config.instruments else []),
-    ]
-
-    def activate_resume_symbols(data_symbols: Iterable[str]) -> None:
-        # 与续跑登记的合约一致: 存档已有合约 + 本次数据与配置里的标的
-        fresh = [*(str(s) for s in data_symbols), *resume_extra_symbols]
-        fresh_set = set(fresh)
-        date_only_rewriter.activate(
-            [*saved_session_asset_types, *fresh],
-            session_asset_type_of,
-            {k: v for k, v in saved_session_asset_types.items() if k not in fresh_set},
-            underlying_of=session_underlying_of,
-            known_underlyings={
-                k: v for k, v in saved_session_underlyings.items() if k not in fresh_set
-            },
-        )
-
-    # 1. 准备数据源
-    feed = None
-    data_map_for_indicators: Dict[str, pd.DataFrame] = {}
-    # 与 run_backtest 对称(见该函数 :3150 附近同名注释): 记录被 symbols 白名单
-    # 挡在 Python 前置过滤之外的标的, 供下面(:6132 附近)补发与 run_backtest
-    # 一致的汇总 INFO 日志——两条入口的可观测性不应该有差异。
-    filtered_out_symbols: set[str] = set()
-
-    # polars / pyarrow 输入统一转 pandas, 复用既有数据路径(issue #298)
-    data = coerce_to_pandas(data)
-    # 行情缺涨跌停列时先按续跑规则推导并补齐(与 run_backtest 同一口径):
-    # 显式 InstrumentConfig 优先, 其次是存档 InstrumentSpec 的静态比例(优先于
-    # 规则表, 但低于当日 TradeState), 最后才查规则表; 须在数据装入 DataFeed
-    # 之前改写 DataFrame/dict。
-    if resume_market_rules.enforce_price_limit:
-        resume_static_by_symbol: Dict[str, Optional[float]] = {}
-        resume_pct_by_symbol, resume_board_by_symbol = (
-            _explicit_price_limit_maps_from_config(config)
-        )
-        config_switch_symbols = _explicit_validation_switch_symbols_from_config(config)
-        for sym, cp_spec in restored_spec_map.items():
-            if sym not in resume_pct_by_symbol and sym not in config_switch_symbols:
-                if (
-                    cp_spec.sources.get("enforce_price_limit")
-                    in _EXPLICIT_OR_CHECKPOINT_SOURCES
-                    and cp_spec.explicit_switches.get("price_limit") is False
-                ):
-                    # 存档里显式关闭涨跌停: 0 抑制规则表推导与后续缺列告警/报错
-                    resume_pct_by_symbol[sym] = 0.0
-                else:
-                    pct = cp_spec.trading.price_limit_pct
-                    # None 表示存档无静态规则: 用 0.0 抑制规则表查表, 当日状态仍可覆盖
-                    resume_static_by_symbol[sym] = pct if pct is not None else 0.0
-            if cp_spec.identity.board and sym not in resume_board_by_symbol:
-                resume_board_by_symbol[sym] = cp_spec.identity.board
-        derive_items: List[Any] = []
-        if config is not None and config.instruments_config:
-            raw_derive = config.instruments_config
-            derive_items = (
-                list(raw_derive.values())
-                if isinstance(raw_derive, dict)
-                else list(raw_derive)
-            )
-        derive_symbols = {str(getattr(item, "symbol", "")) for item in derive_items}
-        for sym, cp_spec in restored_spec_map.items():
-            if sym in derive_symbols:
-                continue
-            derive_items.append(
-                SimpleNamespace(
-                    symbol=sym,
-                    tick_size=cp_spec.contract.tick_size,
-                    asset_type=cp_spec.identity.asset_type,
-                )
-            )
-        derive_config: Any = SimpleNamespace(
-            instruments_config=derive_items,
-            timezone=timezone_name,
-        )
-        data = _maybe_derive_price_limit_columns(
-            data,
-            resume_market_rule_resolver,
-            resume_market_rules,
-            raw_symbols_arg,
-            derive_config,
-            static_price_limit_by_symbol=resume_static_by_symbol,
-            explicit_price_limit_by_symbol=resume_pct_by_symbol,
-            price_limit_table=resume_market_rules.price_limit_table,
-            board_by_symbol=resume_board_by_symbol,
-        )
-
-    if isinstance(data, DataFeed):
-        feed = data
-        _ensure_feed_sorted(feed, logger)
-        _fill_feed_interval_starts(feed, daily_inferrer, activate_resume_symbols)
-    elif _is_data_feed_adapter(data):
-        feed = DataFeed()
-        adapter_data_map, leaked_adapter_symbols = _load_data_map_from_adapter(
-            adapter=data,
-            symbols=list(effective_symbols),
-            start_time=kwargs.get("start_time"),
-            end_time=kwargs.get("end_time"),
-            timezone=timezone_name,
-        )
-        if leaked_adapter_symbols:
-            logger.warning(
-                "DataFeedAdapter 返回了 %d 个未请求的标的, 已丢弃: %s",
-                len(leaked_adapter_symbols),
-                ", ".join(sorted(leaked_adapter_symbols)),
-            )
-        loaded_count = 0
-        activate_resume_symbols(
-            sym for sym, df in adapter_data_map.items() if not df.empty
-        )
-        for sym, df in adapter_data_map.items():
-            if not df.empty:
-                df_prep, date_only = _rewrite_date_only_frame(
-                    to_indicator_frame(df, tz=date_only_rewriter.timezone),
-                    date_only_rewriter,
-                )
-                data_map_for_indicators[sym] = df_prep
-                arrays = dataframe_to_arrays(
-                    df_prep, symbol=sym, tz=date_only_rewriter.timezone
-                )
-                interval_starts = _arrays_interval_starts(
-                    arrays,
-                    date_only=date_only,
-                    period=bar_period,
-                    fixer=daily_inferrer,
-                )
-                feed.add_arrays(
-                    *arrays,  # type: ignore[arg-type]
-                    interval_starts=interval_starts,
-                )
-                loaded_count += 1
-        if loaded_count > 0:
-            feed.sort()
-    elif data is not None:
-        # Convert DataFrame/List to DataFeed
-        feed = DataFeed()
-        symbols = list(effective_symbols)
-
-        data_map = {}
-        # Copied logic from run_backtest for data loading
-        if isinstance(data, pd.DataFrame):
-            df_input = data
-            if not isinstance(df_input.index, pd.DatetimeIndex):
-                found_date = False
-                for col in ["date", "timestamp", "datetime", "Date", "Timestamp"]:
-                    if col in df_input.columns:
-                        df_input = df_input.set_index(col)
-                        found_date = True
-                        break
-
-                if not found_date:
-                    try:
-                        df_input.index = pd.to_datetime(df_input.index)
-                    except Exception:
-                        pass
-
-            # 非 DatetimeIndex 索引统一转 datetime(兼容 pandas 2.x str dtype)
-            if not isinstance(df_input.index, pd.DatetimeIndex):
-                try:
-                    df_input.index = pd.to_datetime(df_input.index)
-                except Exception:
-                    pass
-
-            if isinstance(df_input.index, pd.DatetimeIndex):
-                df_input = _filter_datetime_index_frame_by_runtime_window(
-                    df_input,
-                    kwargs.get("start_time"),
-                    kwargs.get("end_time"),
-                    timezone_name,
-                )
-
-            df_prepared = to_indicator_frame(df_input, tz=date_only_rewriter.timezone)
-            if "symbol" in df_prepared.columns:
-                df_prepared = df_prepared.copy()
-                df_prepared["symbol"] = df_prepared["symbol"].astype(str)
-                filter_symbols = bool(symbols and "BENCHMARK" not in symbols)
-                if filter_symbols:
-                    # 与 run_backtest 同一手法(:3320 附近): isin 是整体布尔索引,
-                    # 拿不到"被剔除了哪些", 只能靠过滤前后的 symbol 集合求差集。
-                    pre_filter_symbols = set(df_prepared["symbol"].unique())
-                    df_prepared = df_prepared[df_prepared["symbol"].isin(symbols)]
-                    filtered_out_symbols.update(pre_filter_symbols.difference(symbols))
-                if not df_prepared.empty:
-                    grouped = df_prepared.groupby("symbol", sort=False)
-                    data_map = {
-                        str(grouped_symbol): grouped_df.copy()
-                        for grouped_symbol, grouped_df in grouped
-                    }
-            elif len(symbols) == 1:
-                data_map = {symbols[0]: df_prepared}
-            else:
-                raise ValueError(
-                    "Multi-symbol DataFrame input must contain a 'symbol' column"
-                )
-        elif isinstance(data, list) and data and isinstance(data[0], Bar):
-            # Convert List[Bar] to DataFrame for indicators
-            # We assume all bars are for the same symbol (or single symbol context)
-            activate_resume_symbols(
-                str(bar.symbol)
-                for bar in data  # type: ignore[union-attr]
-            )
-            resume_bars: List[Any] = _rewrite_date_only_bars(
-                data,  # type: ignore[arg-type]
-                date_only_rewriter,
-                bar_period,
-                daily_inferrer,
-            )
-            feed.add_bars(resume_bars)
-
-            # Construct DataFrame for indicator calculation
-            # Group by symbol just in case
-            # (BacktestDataInput 因 Task 4 加宽含 Tick, 但本分支的
-            # isinstance(data[0], Bar) 运行时守卫未变——run_from_checkpoint 的
-            # tick 支持不在本任务范围内, 这里只是 mypy 静态类型跟着别名变宽而已,
-            # 无逻辑改动)
-            bars_by_sym: Dict[str, List[Dict[str, Any]]] = {}
-            for bar in resume_bars:
-                if bar.symbol not in bars_by_sym:
-                    bars_by_sym[bar.symbol] = []
-                bars_by_sym[bar.symbol].append(
-                    {
-                        "timestamp": pd.Timestamp(bar.timestamp, unit="ns", tz="UTC"),
-                        "open": bar.open,  # type: ignore[union-attr]
-                        "high": bar.high,  # type: ignore[union-attr]
-                        "low": bar.low,  # type: ignore[union-attr]
-                        "close": bar.close,  # type: ignore[union-attr]
-                        "volume": bar.volume,
-                    }
-                )
-
-            for sym, records in bars_by_sym.items():
-                df = pd.DataFrame(records)
-                if not df.empty:
-                    df = df.set_index("timestamp")
-                    df = df.sort_index()
-                    data_map_for_indicators[sym] = df
-
-        elif isinstance(data, dict):
-            # 与 run_backtest 的 dict 分支对称(:3351 附近): 显式传了 symbols 时
-            # 同样只放行白名单内的标的, 被挡下的记入 filtered_out_symbols 供下面
-            # 的汇总 INFO 日志复用。
-            filter_symbols = bool(symbols and "BENCHMARK" not in symbols)
-            if filter_symbols:
-                data_map = {}
-                for sym, df in data.items():
-                    if sym not in symbols:
-                        filtered_out_symbols.add(sym)
-                        continue
-                    data_map[sym] = df
-            else:
-                data_map = data
-        else:
-            data_map = {}
-
-        loaded_count = 0
-        activate_resume_symbols(sym for sym, df in data_map.items() if not df.empty)
-        for sym, df in data_map.items():
-            if not df.empty:
-                df, date_only = _rewrite_date_only_frame(
-                    to_indicator_frame(df, tz=date_only_rewriter.timezone),
-                    date_only_rewriter,
-                )
-                data_map_for_indicators[sym] = df
-                arrays = dataframe_to_arrays(
-                    df, symbol=sym, tz=date_only_rewriter.timezone
-                )
-                interval_starts = _arrays_interval_starts(
-                    arrays,
-                    date_only=date_only,
-                    period=bar_period,
-                    fixer=daily_inferrer,
-                )
-                feed.add_arrays(
-                    *arrays,  # type: ignore[arg-type]
-                    interval_starts=interval_starts,
-                )
-                loaded_count += 1
-
-        if loaded_count > 0:
-            feed.sort()
 
     if feed:
         engine.add_data(feed)
     engine.configure_sessions(session_map, calendar_days)
-    restored_strategy_id = str(
-        getattr(strategy_instance, "_owner_strategy_id", "") or ""
-    ).strip()
-    restored_engine_strategy_id = ""
-    if hasattr(engine, "get_default_strategy_id"):
-        restored_engine_strategy_id = str(
-            cast(Any, engine).get_default_strategy_id() or ""
-        ).strip()
-    effective_strategy_id = (
-        str(strategy_id).strip()
-        if strategy_id is not None and str(strategy_id).strip()
-        else restored_strategy_id or restored_engine_strategy_id or "_default"
-    )
-    restored_slot_ids: List[str] = []
-    slot_fetcher = None
-    if hasattr(engine, "get_strategy_slot_ids"):
-        slot_fetcher = cast(Any, engine).get_strategy_slot_ids
-    elif hasattr(engine, "get_strategy_slots"):
-        slot_fetcher = cast(Any, engine).get_strategy_slots
-    if slot_fetcher is not None:
-        try:
-            slot_ids = slot_fetcher()
-            if isinstance(slot_ids, list):
-                restored_slot_ids = [
-                    str(slot_id).strip() for slot_id in slot_ids if str(slot_id).strip()
-                ]
-        except Exception:
-            restored_slot_ids = []
 
-    restored_slot_strategy_instances: Dict[str, Strategy] = {}
-    raw_restored_slot_strategies = getattr(strategy_instance, "_slot_strategies", None)
-    if isinstance(raw_restored_slot_strategies, dict):
-        for slot_key, slot_strategy in raw_restored_slot_strategies.items():
-            slot_key_str = str(slot_key).strip()
-            if not slot_key_str:
-                continue
-            if isinstance(slot_strategy, Strategy):
-                restored_slot_strategy_instances[slot_key_str] = slot_strategy
-
-    slot_strategy_instances = dict(restored_slot_strategy_instances)
-    if strategies_by_slot:
-        slot_strategy_instances = {}
-        for slot_key, slot_strategy_input in strategies_by_slot.items():
-            slot_key_str = str(slot_key).strip()
-            if not slot_key_str:
-                raise ValueError("strategy slot id cannot be empty")
-            slot_strategy_instances[slot_key_str] = _build_strategy_instance(
-                slot_strategy_input,
-                strategy_kwargs={},
-                strict_strategy_params=False,
-                logger=logger,
-                initialize=None,
-                on_start=None,
-                on_resume=None,
-                on_train_signal=None,
-                on_stop=None,
-                on_tick=None,
-                on_order=None,
-                on_trade=None,
-                on_reject=None,
-                on_before_trading=None,
-                on_after_trading=None,
-                on_cross_section=None,
-                on_portfolio_update=None,
-                on_error=None,
-                on_expiry=None,
-                on_pre_open=None,
-                on_timer=None,
-                context=None,
-                run_info=frozen_run_info,
-            )
-
-    configured_slot_ids = [effective_strategy_id]
-    source_slot_ids = (
-        list(slot_strategy_instances.keys())
-        if slot_strategy_instances
-        else restored_slot_ids
-    )
-    for slot_key in source_slot_ids:
-        if slot_key not in configured_slot_ids:
-            configured_slot_ids.append(slot_key)
-    normalized_strategy_fill_policy = _normalize_strategy_fill_policy_map(
-        strategy_fill_policy,
-        configured_slot_ids,
-        logger,
-    )
-    normalized_strategy_slippage = _normalize_strategy_slippage_map(
-        strategy_slippage,
-        configured_slot_ids,
-        logger,
-    )
-    normalized_strategy_commission = _normalize_strategy_commission_map(
-        strategy_commission,
-        configured_slot_ids,
-    )
-
-    setattr(strategy_instance, "_owner_strategy_id", effective_strategy_id)
-    for slot_key, slot_strategy in slot_strategy_instances.items():
-        setattr(slot_strategy, "_owner_strategy_id", slot_key)
-    indicator_recorder = _attach_indicator_recorder(
-        stream_emitter=indicator_stream_emitter,
-        strategy_instance=strategy_instance,
-        slot_strategy_instances=slot_strategy_instances,
-        recorder=indicator_recorder,
-    )
-    _attach_notify_emitter(
-        strategy_instance,
-        slot_strategy_instances,
-        prepared_stream_runtime.user_stream_emitter,
-    )
-    setattr(strategy_instance, "_slot_strategies", dict(slot_strategy_instances))
-    setattr(strategy_instance, "_strategy_slot_ids", list(configured_slot_ids))
-    # 无条件赋值(而非只在 normalized_strategy_* is not None 时才赋值): 恢复出来的
-    # 策略实例的 `_strategy_fill_policy_map` / `_strategy_slippage_map` /
-    # `_strategy_commission_map` 是上一段 checkpoint 存档时随对象一起被
-    # save_checkpoint 整体 pickle 下来的旧值(load_checkpoint 用默认 __dict__
-    # 整体恢复, 会原样带出旧 map)——本次若没显式传对应的 strategy_* 参数, 必须
-    # 显式置 None 覆盖它, 否则旧 map 会继续生效, 并静默压过本次显式传的运行级
-    # fill_policy/slippage/commission_rate(见 strategy_trading_api.py 里
-    # _resolve_effective_order_* 的解析顺序: 策略级 map 命中就直接返回, 根本不会
-    # 走到运行级默认值)。置 None 而非 {}: 与消费端 `if not policy_map: return
-    # None` 的判据等价(两者都是"无覆盖"), 且 None 与该属性未被设置过时的
-    # getattr 默认值一致, 不引入第三种状态。
-    for current_strategy in [strategy_instance, *slot_strategy_instances.values()]:
-        # 续跑不支持模拟 tick(存档来源已在载入后检查): 标记复位; "收到过 tick"
-        # 每段续跑重新判断。
-        setattr(current_strategy, "_framework_simulated_ticks", False)
-        current_strategy._framework_tick_seen = False
-        # 存档里不保存下单前检查; 本次传入的在开跑前才写上(见下)
-        current_strategy._framework_pre_trade_checks = ()
-        # 运行信息以本次调用为准(存档里本就没有, 见 Strategy.__getstate__)
-        ensure_run_info_untampered(current_strategy)
-        current_strategy._framework_run_info = frozen_run_info
-        current_strategy._framework_is_live = False
-        setattr(
-            current_strategy,
-            "_strategy_fill_policy_map",
-            dict(normalized_strategy_fill_policy)
-            if normalized_strategy_fill_policy is not None
-            else None,
-        )
-        setattr(
-            current_strategy,
-            "_strategy_slippage_map",
-            dict(normalized_strategy_slippage)
-            if normalized_strategy_slippage is not None
-            else None,
-        )
-        setattr(
-            current_strategy,
-            "_strategy_commission_map",
-            dict(normalized_strategy_commission)
-            if normalized_strategy_commission is not None
-            else None,
-        )
-
-    if configured_slot_ids and hasattr(engine, "set_strategy_slots"):
-        cast(Any, engine).set_strategy_slots(configured_slot_ids)
-    if hasattr(engine, "set_default_strategy_id"):
-        cast(Any, engine).set_default_strategy_id(effective_strategy_id)
-    if hasattr(engine, "set_strategy_for_slot"):
-        for slot_index, slot_id in enumerate(configured_slot_ids):
-            assigned_strategy: Strategy
-            if slot_id == effective_strategy_id:
-                assigned_strategy = strategy_instance
-            else:
-                assigned_strategy = slot_strategy_instances.get(
-                    slot_id, strategy_instance
-                )
-            cast(Any, engine).set_strategy_for_slot(slot_index, assigned_strategy)
-
-    if "strategy_runtime_config" in kwargs:
-        kwargs_runtime_config = kwargs.pop("strategy_runtime_config")
-        if strategy_runtime_config is None:
-            strategy_runtime_config = kwargs_runtime_config
-    if strategy_runtime_config is not None and isinstance(strategy_instance, Strategy):
-        apply_strategy_runtime_config(
-            strategy_instance,
-            strategy_runtime_config,
-            runtime_config_override,
-            logger,
-        )
-        for slot_strategy in slot_strategy_instances.values():
-            apply_strategy_runtime_config(
-                slot_strategy,
-                strategy_runtime_config,
-                runtime_config_override,
-                logger,
-            )
-    _apply_strategy_risk_limits_to_engine(
-        engine,
-        configured_slot_ids=configured_slot_ids,
-        strategy_priority=strategy_priority,
-        strategy_risk_budget=strategy_risk_budget,
-        portfolio_risk_budget=portfolio_risk_budget,
-        risk_budget_mode=risk_budget_mode,
-        risk_budget_reset_daily=risk_budget_reset_daily,
-        strategy_max_order_value=strategy_max_order_value,
-        strategy_max_order_size=strategy_max_order_size,
-        strategy_max_position_size=strategy_max_position_size,
-        strategy_max_daily_loss=strategy_max_daily_loss,
-        strategy_max_drawdown=strategy_max_drawdown,
-        strategy_reduce_only_after_risk=strategy_reduce_only_after_risk,
-        strategy_risk_cooldown_bars=strategy_risk_cooldown_bars,
-    )
-
-    all_strategy_instances = [strategy_instance, *slot_strategy_instances.values()]
-    for current_strategy in all_strategy_instances:
-        current_strategy.timezone = timezone_name
-    # 风控配置：引擎状态不含风控，未传时用存档快照重建并按 run_backtest 方式应用
-    resume_risk_config = _resolve_resume_risk_config(
-        config,
-        cast(Optional[Union[Dict[str, Any], RiskConfig]], kwargs.get("risk_config")),
-        restored_backtest_config,
-        logger,
-        _build_backtest_log_extra(
-            phase="risk",
-            strategy_id=effective_strategy_id,
-            slot=effective_strategy_id,
-        ),
-    )
-    if resume_risk_config is not None:
-        apply_risk_config(engine, resume_risk_config)
-    snapshot_features = getattr(strategy_instance, "_warm_start_snapshot_features", {})
-    if not isinstance(snapshot_features, dict):
-        snapshot_features = {}
-    history_buffer_snapshot_available = bool(
-        snapshot_features.get("history_buffer_snapshot", False)
-    )
-    history_tracking_enabled = any(
-        int(getattr(current_strategy, "_history_depth", 0)) > 0
-        for current_strategy in all_strategy_instances
-    )
-    if history_tracking_enabled and not history_buffer_snapshot_available:
-        warning_message = (
-            "The checkpoint was created by an older AKQuant version and does not "
-            "include the history buffer snapshot. Checkpoint resume can continue, but "
-            "`get_history()` / `get_history_symbols()` may differ from a full backtest "
-            "until the checkpoint is regenerated with a newer version."
-        )
-        warnings.warn(warning_message, RuntimeWarning, stacklevel=2)
-        logger.warning(warning_message)
-    for current_strategy in all_strategy_instances:
-        setattr(current_strategy, "_framework_in_backtest", True)
-    resume_event_index = (
-        _sorted_event_index(data_map_for_indicators)
-        if data_map_for_indicators
-        else (_feed_event_index(feed) if feed is not None else None)
-    )
-    if data_map_for_indicators or resume_event_index is not None:
-        (
-            all_dates,
-            day_cross_section_timestamps,
-        ) = _build_session_trading_days(
-            data_map_for_indicators,
-            session_resolver,
-            timezone_name,
-            resume_event_index,
-        )
-
-        for current_strategy in all_strategy_instances:
-            if all_dates and hasattr(current_strategy, "_trading_days"):
-                current_strategy._trading_days = all_dates
-            if hasattr(current_strategy, "_trading_day_cross_section_timestamps"):
-                current_strategy._trading_day_cross_section_timestamps = (
-                    day_cross_section_timestamps
-                )
-            setattr(current_strategy, "_engine", engine)
-
-    # Capture restored cash BEFORE running (for correct initial_market_value in result)
-    restored_cash = engine.portfolio.cash
-    logger.info(f"Restored engine cash: {restored_cash}")
-
-    # 2.5 重新注册标的 (Instrument)
-    # 引擎快照通常不包含静态配置 (Instrument)，因此需要为热启动阶段
-    # 重新注入相关 instrument。这里尽量与 run_backtest 保持相同解析规则，
-    # 以保证 instruments_config / instruments / 默认参数在冷热启动下语义一致。
-    broker_profile_values = _broker_profile_defaults(resume_broker_profile)
-    restored_default_days: Optional[int] = None
-    raw_restored_rules = restored_backtest_config.get("instrument_rules")
-    if isinstance(raw_restored_rules, Mapping):
-        raw_restored_default = raw_restored_rules.get("default_sellable_after_days")
-        if isinstance(raw_restored_default, int) and not isinstance(
-            raw_restored_default, bool
-        ):
-            restored_default_days = raw_restored_default
-
-    # 默认规则优先级：显式入参 > 存档已解析配置 > 市场/资产类别默认。
-    # 品种级规则优先于这里
-    # (见 restored_spec_map 与 InstrumentConfig.sellable_after_days)。
-    default_override: Optional[int] = None
-    default_days_source = SOURCE_MARKET_DEFAULT
-    if "default_sellable_after_days" in kwargs:
-        default_override = validate_default_sellable_after_days(
-            kwargs.get("default_sellable_after_days")
-        )
-        default_days_source = SOURCE_EXPLICIT_DEFAULT
-    elif restored_backtest_config.get("default_sellable_after_days") is not None:
-        default_override = validate_default_sellable_after_days(
-            restored_backtest_config.get("default_sellable_after_days")
-        )
-        default_days_source = SOURCE_CHECKPOINT
-    elif restored_default_days is not None:
-        default_override = restored_default_days
-        default_days_source = SOURCE_CHECKPOINT
-
-    symbols_to_add: set[str] = set()
-    if data_map_for_indicators:
-        symbols_to_add.update(data_map_for_indicators.keys())
-
-    # 如果 data 是 List[Bar]，也收集其中的 symbol
-    if isinstance(data, list) and data and isinstance(data[0], Bar):
-        for bar in data:  # 只检查前几个可能不够，但通常数据是单一标的
-            symbols_to_add.add(bar.symbol)
-            # 优化: 如果列表很大，只检查第一个和最后一个? 或者假设单一标的?
-            # 这里简单起见，只取第一个，假设列表是针对单一或少数几个标的
-            break
-
-    try:
-        if hasattr(strategy_instance, "symbol"):
-            s = strategy_instance.symbol
-            if s:
-                symbols_to_add.add(s)
-    except Exception:
-        # symbol property might raise error if no current bar/tick
-        pass
-
-    if config and config.instruments:
-        for config_symbol in config.instruments:
-            symbols_to_add.add(config_symbol)
-
-    inst_conf_map: Dict[str, Any] = {}
-    if config and config.instruments_config:
-        if isinstance(config.instruments_config, list):
-            for conf_item in config.instruments_config:
-                if conf_item.symbol not in inst_conf_map:
-                    inst_conf_map[conf_item.symbol] = conf_item
-                    symbols_to_add.add(conf_item.symbol)
-        elif isinstance(config.instruments_config, dict):
-            for key, value in config.instruments_config.items():
-                if key not in inst_conf_map:
-                    inst_conf_map[key] = value
-                    symbols_to_add.add(key)
-
-    prebuilt_instruments: Dict[str, Any] = {}
-    if "instruments" in kwargs:
-        raw_instruments = kwargs["instruments"]
-        if isinstance(raw_instruments, list):
-            for item in raw_instruments:
-                prebuilt_instruments[item.symbol] = item
-                symbols_to_add.add(item.symbol)
-        elif isinstance(raw_instruments, dict):
-            for key, value in raw_instruments.items():
-                prebuilt_instruments[key] = value
-                symbols_to_add.add(key)
-
-    explicit_lot_size = kwargs.get("lot_size")
-    lot_size: Any = explicit_lot_size
-    if lot_size is None and broker_profile_values:
-        lot_size = cast(
-            Optional[Union[int, Dict[str, int]]],
-            broker_profile_values.get("lot_size"),
-        )
-    lot_size_default_source = (
-        RuleSource.EXPLICIT_DEFAULT.value
-        if explicit_lot_size is not None
-        else (
-            RuleSource.BROKER_PROFILE.value
-            if lot_size is not None
-            else RuleSource.FRAMEWORK_DEFAULT.value
-        )
-    )
-
-    existing_instrument_snapshots = dict(
-        getattr(strategy_instance, "_instrument_snapshots", {})
-    )
-    price_limit_table = (
-        resume_market_rules.price_limit_table or CNStockPriceLimitTable()
-    )
-    # 续跑段的规则表查询日: 本次 start_time > 本段数据最早时间戳 > 存档交易日
-    # （存档最后已结算/当前交易日）。存档交易日只是 DataFeed 无时间戳时的兜底；
-    # 若它恰好落在规则生效日边界另一侧，查询结果可能与续跑首日不同。
-    checkpoint_day: Optional[dt_module.date] = None
-    for attr_name in ("last_settled_trading_day", "current_trading_day"):
-        try:
-            saved_day = getattr(engine, attr_name, None)
-        except Exception:
-            saved_day = None
-        if isinstance(saved_day, dt_module.datetime):
-            saved_day = saved_day.date()
-        if isinstance(saved_day, dt_module.date):
-            checkpoint_day = saved_day
-            break
-    run_trading_date = _resolve_first_trading_date(
-        kwargs.get("start_time"),
-        timezone_name,
-        data_map_for_indicators,
-        fallback=checkpoint_day,
-    )
-    # 费率/印花税/滑点/量限的解析提前到 resolver 之前: 续跑新增品种的审计
-    # 成本/执行默认值必须与 2.6/2.7 下发到引擎的全局值完全一致。
-    # 优先级：显式入参 > 本次显式 broker_profile > config.strategy_config >
-    # checkpoint 存档 > 默认。
-    resume_override_fields: set[str] = set()
-    if commission_policy is not None or kwargs.get("commission_policy") is not None:
-        resume_override_fields.add("commission_rate")
-    if kwargs.get("commission_rate") is not None:
-        resume_override_fields.add("commission_rate")
-    if commission_policy is None:
-        commission_policy = cast(
-            Optional[CommissionPolicy], kwargs.get("commission_policy")
-        )
-    if commission_policy is None and not (
-        profile_explicit and broker_profile_values.get("commission_rate") is not None
-    ):
-        restored_commission = restored_backtest_config.get("commission_policy")
-        if isinstance(restored_commission, dict):
-            commission_policy = cast(CommissionPolicy, dict(restored_commission))
-    commission_rate_value = cast(Optional[float], kwargs.get("commission_rate"))
-    raw_stamp_tax_arg = kwargs.get("stamp_tax_rate")
-    stamp_tax_rate_value = cast(Optional[float], raw_stamp_tax_arg)
-    if stamp_tax_rate_value is None and not (
-        profile_explicit and broker_profile_values.get("stamp_tax_rate") is not None
-    ):
-        stamp_tax_rate_value = cast(
-            Optional[float], restored_backtest_config.get("stamp_tax_rate")
-        )
-    raw_transfer_fee_arg = kwargs.get("transfer_fee_rate")
-    transfer_fee_rate_value = cast(Optional[float], raw_transfer_fee_arg)
-    if transfer_fee_rate_value is None and not (
-        profile_explicit and broker_profile_values.get("transfer_fee_rate") is not None
-    ):
-        transfer_fee_rate_value = cast(
-            Optional[float], restored_backtest_config.get("transfer_fee_rate")
-        )
-    raw_min_commission_arg = kwargs.get("min_commission")
-    min_commission_value = cast(Optional[float], raw_min_commission_arg)
-    if min_commission_value is None and not (
-        profile_explicit and broker_profile_values.get("min_commission") is not None
-    ):
-        min_commission_value = cast(
-            Optional[float], restored_backtest_config.get("min_commission")
-        )
     (
-        resolved_commission_policy,
-        stamp_tax,
-        transfer_fee,
-        min_commission,
-    ) = _resolve_stock_fee_rules(
-        commission_policy=commission_policy,
-        commission_rate=commission_rate_value,
-        stamp_tax_rate=stamp_tax_rate_value,
-        transfer_fee_rate=transfer_fee_rate_value,
-        min_commission=min_commission_value,
-        broker_profile_values=broker_profile_values,
-        strategy_config=strategy_config,
-    )
-    # 印花税时间表优先级：显式入参 > 显式固定税率（不查表）> config >
-    # 显式模板 > 存档 > 模板。
-    resume_rate_explicit = raw_stamp_tax_arg is not None
-    resume_schedule_input = kwargs.get("stamp_tax_schedule")
-    if (
-        resume_schedule_input is None
-        and not resume_rate_explicit
-        and config is not None
-        and config.strategy_config is not None
-    ):
-        resume_schedule_input = config.strategy_config.stamp_tax_schedule
-    if (
-        resume_schedule_input is None
-        and not resume_rate_explicit
-        and not (
-            profile_explicit
-            and broker_profile_values.get("stamp_tax_schedule") is not None
-        )
-    ):
-        resume_schedule_input = restored_backtest_config.get("stamp_tax_schedule")
-    resolved_stamp_tax_schedule = _resolve_stamp_tax_schedule(
-        resume_schedule_input,
-        rate_explicit=resume_rate_explicit,
-        broker_profile_values=broker_profile_values,
-    )
-    if resolved_stamp_tax_schedule:
-        stamp_tax = resolved_stamp_tax_schedule[-1][1]
-    resume_commission_rate = (
-        float(resolved_commission_policy["value"])
-        if resolved_commission_policy["type"] == "percent"
-        else 0.0
-    )
-    resume_explicit_defaults: Dict[str, Any] = {}
-    if commission_rate_value is not None:
-        resume_explicit_defaults["commission_rate"] = float(commission_rate_value)
-    if raw_min_commission_arg is not None:
-        resume_explicit_defaults["min_commission"] = float(raw_min_commission_arg)
-    if raw_stamp_tax_arg is not None:
-        resume_explicit_defaults["stamp_tax_rate"] = float(raw_stamp_tax_arg)
-    if raw_transfer_fee_arg is not None:
-        resume_explicit_defaults["transfer_fee_rate"] = float(raw_transfer_fee_arg)
-    if kwargs.get("stamp_tax_schedule") is not None:
-        resume_explicit_defaults["stamp_tax_schedule"] = resolved_stamp_tax_schedule
-    if raw_min_commission_arg is not None:
-        resume_override_fields.add("min_commission")
-    if raw_stamp_tax_arg is not None:
-        resume_override_fields.add("stamp_tax_rate")
-        # 显式固定税率不查时间表, 不能被存档时间表覆盖.
-        resume_override_fields.add("stamp_tax_schedule")
-    if raw_transfer_fee_arg is not None:
-        resume_override_fields.add("transfer_fee_rate")
-    if kwargs.get("stamp_tax_schedule") is not None:
-        resume_override_fields.add("stamp_tax_schedule")
-    if kwargs.get("slippage") is not None:
-        resume_override_fields.add("slippage")
-    if kwargs.get("volume_limit_pct") is not None:
-        resume_override_fields.add("volume_limit_pct")
-    if profile_explicit:
-        for field_name in (
-            "commission_rate",
-            "min_commission",
-            "stamp_tax_rate",
-            "transfer_fee_rate",
-            "stamp_tax_schedule",
-            "slippage",
-            "volume_limit_pct",
-        ):
-            if broker_profile_values.get(field_name) is not None:
-                resume_override_fields.add(field_name)
-    if strategy_config is not None:
-        if getattr(strategy_config, "slippage", None) is not None:
-            resume_override_fields.add("slippage")
-        if getattr(strategy_config, "stamp_tax_schedule", None):
-            resume_override_fields.add("stamp_tax_schedule")
-        if config is not None:
-            resume_override_fields.add("volume_limit_pct")
-
-    warm_start_slippage: SlippageInput = cast(SlippageInput, kwargs.get("slippage"))
-    if (
-        warm_start_slippage is None
-        and profile_explicit
-        and broker_profile_values.get("slippage") is not None
-    ):
-        warm_start_slippage = cast(SlippageInput, broker_profile_values.get("slippage"))
-    if warm_start_slippage is None and strategy_config is not None:
-        warm_start_slippage = strategy_config.slippage
-    if warm_start_slippage is None:
-        warm_start_slippage = cast(
-            SlippageInput, restored_backtest_config.get("slippage")
-        )
-    normalized_global_slippage = _normalize_slippage_policy(
-        warm_start_slippage,
+        configured_slot_ids,
+        effective_strategy_id,
+        indicator_recorder,
+        slot_strategy_instances,
+    ) = _checkpoint_pipeline._restore_resume_strategies(
+        engine=engine,
+        frozen_run_info=frozen_run_info,
+        indicator_recorder=indicator_recorder,
+        indicator_stream_emitter=indicator_stream_emitter,
         logger=logger,
-        scope="Global",
-    )
-    if kwargs.get("slippage") is not None:
-        resume_explicit_defaults["slippage"] = dict(normalized_global_slippage)
-
-    restored_snapshot_features = cast(
-        Mapping[str, Any],
-        getattr(strategy_instance, "_warm_start_snapshot_features", None) or {},
-    )
-    if (
-        kwargs.get("volume_limit_pct") is None
-        and profile_explicit
-        and broker_profile_values.get("volume_limit_pct") is not None
-    ):
-        warm_start_volume_limit = float(broker_profile_values["volume_limit_pct"])
-    else:
-        warm_start_volume_limit = _resolve_warm_start_volume_limit(
-            cast(Optional[float], kwargs.get("volume_limit_pct")),
-            strategy_config,
-            restored_backtest_config,
-            restored_snapshot_features,
-        )
-    if kwargs.get("volume_limit_pct") is not None:
-        resume_explicit_defaults["volume_limit_pct"] = float(kwargs["volume_limit_pct"])
-
-    resume_resolver = InstrumentRuleResolver(
-        market_rules=resume_market_rules,
-        broker_profile=resume_broker_profile,
-        price_limit_table=price_limit_table,
-        default_sellable_after_days=default_override,
-        timezone=timezone_name,
-        defaults=_resolver_defaults(
-            commission_rate=resume_commission_rate,
-            min_commission=min_commission,
-            stamp_tax_rate=stamp_tax,
-            transfer_fee_rate=transfer_fee,
-            stamp_tax_schedule=resolved_stamp_tax_schedule,
-            normalized_global_slippage=normalized_global_slippage,
-            volume_limit_pct=warm_start_volume_limit,
-            round_fill_price=bool(getattr(strategy_config, "round_fill_price", True)),
-            explicit_defaults=resume_explicit_defaults,
-        ),
-    )
-    instrument_specs, warm_start_instrument_snapshots = _register_instrument_specs(
-        engine,
-        sorted(symbols_to_add),
-        prebuilt_instruments=prebuilt_instruments,
-        inst_conf_map=inst_conf_map,
-        resolver=resume_resolver,
-        market_rule_resolver=resume_market_rule_resolver,
-        futures_rules=resume_futures_rules,
-        defaults=_instrument_defaults_from_kwargs(kwargs),
-        lot_size=lot_size,
-        lot_size_default_source=lot_size_default_source,
-        run_trading_date=run_trading_date,
-        restored_spec_map=restored_spec_map,
-        resume_market_rules=resume_market_rules,
-        keep_broker_profile=profile_explicit,
-        override_fields=resume_override_fields,
-        logger=logger,
-        log_checkpoint=True,
-        include_market=True,
+        prepared_stream_runtime=prepared_stream_runtime,
+        strategies_by_slot=strategies_by_slot,
+        strategy_commission=strategy_commission,
+        strategy_fill_policy=strategy_fill_policy,
+        strategy_id=strategy_id,
+        strategy_instance=strategy_instance,
+        strategy_slippage=strategy_slippage,
     )
 
-    _handle_price_limit_missing(
-        resume_market_rules,
-        instrument_specs,
-        logger,
-        _symbols_with_limit_columns(
-            data,
-            resume_market_rules.limit_up_key,
-            resume_market_rules.limit_down_key,
-        ),
-    )
-    merged_instrument_snapshots = dict(existing_instrument_snapshots)
-    merged_instrument_snapshots.update(warm_start_instrument_snapshots)
-    for current_strategy in all_strategy_instances:
-        current_strategy._set_instrument_snapshots(merged_instrument_snapshots)
-        current_strategy._market_rules_resolver = resume_market_rule_resolver
-        current_strategy._market_rules_config = resume_market_rules
-
-    # 2.6 Re-configure Market Model
-    # 费率/印花税已在 2.5 解析仪表规格之前完成(见 resume_resolver 构造处),
-    # 此处只需按 2.5 重新登记的标的与快照选择市场模型并下发费率。
-    # 市场选择与 run_backtest 对齐期权口径: 含期权(且未走期货市场)时由
-    # _apply_option_market_rules 选 China/Simple。必须在 set_stock_fee_policy 之前,
-    # use_china_market() 会重置股票费率。
-    # 判定来源: 本段 instruments_config + 合约快照(第一段登记、从 checkpoint 恢复的
-    # existing_instrument_snapshots, 以及本段新建的 warm_start_instrument_snapshots,
-    # 含 instruments= 预构建合约)。二者在上方 2.5 节已构建完成。快照 asset_type 为
-    # 大写字符串("OPTION"/"FUTURES")。
-    snapshot_asset_types = {
-        str(getattr(snap, "asset_type", "") or "").upper()
-        for snap in [
-            *existing_instrument_snapshots.values(),
-            *warm_start_instrument_snapshots.values(),
-        ]
-    }
-    configured_asset_names = [
-        _parse_asset_type_name(_effective_asset_type(c))
-        for c in inst_conf_map.values()
-        if _effective_asset_type(c) is not None
-        and _effective_asset_type(c) is not UNSET
-    ]
-    has_options_instruments = (
-        "OPTION" in snapshot_asset_types or "option" in configured_asset_names
-    )
-    has_futures_instruments = (
-        "FUTURES" in snapshot_asset_types or "futures" in configured_asset_names
-    )
-    has_non_futures_instruments = any(
-        asset and asset != "FUTURES" for asset in snapshot_asset_types
-    ) or any(name != "futures" for name in configured_asset_names)
-    has_simple_only_instruments = any(
-        asset in {"CRYPTO", "FOREX"} for asset in snapshot_asset_types
-    )
-    market_model_is_china = _select_market_model(
-        engine,
-        commission_policy=resolved_commission_policy,
-        futures_rules=resume_futures_rules,
-        options_rules=resume_options_rules,
-        has_simple_only_instruments=has_simple_only_instruments,
-        has_futures_instruments=has_futures_instruments,
-        has_options_instruments=has_options_instruments,
-        has_non_futures_instruments=has_non_futures_instruments,
-        logger=logger,
-    )
-
-    _apply_stock_fee_policy(
-        engine,
-        commission_policy=resolved_commission_policy,
-        stamp_tax_rate=stamp_tax,
-        transfer_fee_rate=transfer_fee,
-        min_commission=min_commission,
-        stamp_tax_schedule=resolved_stamp_tax_schedule,
-        logger=logger,
-        log_resume=True,
-    )
-    # 零量 bar 的处理同样不在引擎状态里: 本次传入的优先, 否则沿用存档。
-    resume_zero_volume_input = kwargs.get("zero_volume_orders")
-    if (
-        resume_zero_volume_input is None
-        and config is not None
-        and config.strategy_config is not None
-    ):
-        resume_zero_volume_input = config.strategy_config.zero_volume_orders
-    resume_zero_volume_orders = _resolve_zero_volume_orders(
-        resume_zero_volume_input,
-        restored_backtest_config.get("zero_volume_orders"),
-    )
-    if resume_zero_volume_orders == "keep_intraday":
-        cast(Any, engine).set_keep_orders_on_zero_volume(True)
-    # 股票/基金撮合开关(tick 校验、涨跌停拦截、滑点边界)引擎状态不保留, 续跑须重新
-    # 下发；resume_market_rules 已在上方按 显式参数 > config > 存档 > 默认 解析。
-    _apply_market_rules_config(engine, resume_market_rules)
-    _apply_global_fee_rules(
-        engine,
-        commission_policy=resolved_commission_policy,
-        futures_rules=resume_futures_rules,
-        options_rules=resume_options_rules,
-        market_rules=resume_market_rules,
-        has_futures_instruments=has_futures_instruments,
-        has_options_instruments=has_options_instruments,
-        market_model_is_china=market_model_is_china,
-        transfer_fee_rate=transfer_fee,
-        min_commission=min_commission,
+    (
+        all_strategy_instances,
+        restored_cash,
+        resume_risk_config,
+    ) = _checkpoint_pipeline._attach_resume_runtime(
+        config=config,
+        configured_slot_ids=configured_slot_ids,
+        data_map_for_indicators=data_map_for_indicators,
+        effective_strategy_id=effective_strategy_id,
+        engine=engine,
+        feed=feed,
         kwargs=kwargs,
         logger=logger,
-        log_strategy_id=effective_strategy_id,
+        portfolio_risk_budget=portfolio_risk_budget,
+        restored_backtest_config=restored_backtest_config,
+        risk_budget_mode=risk_budget_mode,
+        risk_budget_reset_daily=risk_budget_reset_daily,
+        runtime_config_override=runtime_config_override,
+        session_resolver=session_resolver,
+        slot_strategy_instances=slot_strategy_instances,
+        strategy_instance=strategy_instance,
+        strategy_max_daily_loss=strategy_max_daily_loss,
+        strategy_max_drawdown=strategy_max_drawdown,
+        strategy_max_order_size=strategy_max_order_size,
+        strategy_max_order_value=strategy_max_order_value,
+        strategy_max_position_size=strategy_max_position_size,
+        strategy_priority=strategy_priority,
+        strategy_reduce_only_after_risk=strategy_reduce_only_after_risk,
+        strategy_risk_budget=strategy_risk_budget,
+        strategy_risk_cooldown_bars=strategy_risk_cooldown_bars,
+        strategy_runtime_config=strategy_runtime_config,
+        timezone_name=timezone_name,
     )
 
-    # 按品种费用覆盖/滑点映射: 引擎快照与策略 pickle 都不可靠地携带这些静态配置,
-    # 续跑须与 run_backtest 一样重新下发。须在市场选择与全局费率之后; 此处策略实例
-    # 已装配完成(见上方 strategy_instance / slot_strategy_instances)。
-    _apply_instrument_overrides(
-        engine,
-        [strategy_instance, *slot_strategy_instances.values()],
+    (
+        default_days_source,
+        default_override,
+        existing_instrument_snapshots,
+        inst_conf_map,
+        lot_size,
+        lot_size_default_source,
+        prebuilt_instruments,
+        price_limit_table,
+        symbols_to_add,
+    ) = _checkpoint_pipeline._collect_resume_instrument_inputs(
+        config=config,
+        data=data,
+        data_map_for_indicators=data_map_for_indicators,
+        kwargs=kwargs,
+        restored_backtest_config=restored_backtest_config,
+        resume_broker_profile=resume_broker_profile,
+        resume_market_rules=resume_market_rules,
+        strategy_instance=strategy_instance,
+    )
+
+    (
         instrument_specs,
-        logger,
-    )
-
-    # 2.7 Re-configure Slippage & Volume Limit (issue #282)
-    # 引擎状态不保留滑点/量比配置，热启动须与 run_backtest 一样重新应用，
-    # 否则二阶段会按原价撮合。解析已在 2.5 之前完成(与 resolver 默认共用)。
-    _apply_slippage_policy(engine, normalized_global_slippage, logger)
-
-    _apply_volume_limit(
-        engine, warm_start_volume_limit, logger, warn_if_unsupported=False
-    )
-
-    restored_initial_market_value = float(restored_cash)
-    if hasattr(engine, "get_account_metrics"):
-        try:
-            account_metrics = cast(Any, engine).get_account_metrics()
-            if isinstance(account_metrics, tuple) and len(account_metrics) >= 1:
-                restored_initial_market_value = float(account_metrics[0])
-        except Exception:
-            restored_initial_market_value = float(restored_cash)
-    if hasattr(engine, "set_initial_cash_reference"):
-        cast(Any, engine).set_initial_cash_reference(restored_initial_market_value)
-    # fill_policy 优先级：显式入参 > 快照配置。缺省时继承快照 (issue #282)
-    effective_fill_policy = fill_policy_override
-    apply_fill_policy = has_fill_policy_override
-    if not apply_fill_policy:
-        restored_fill_policy = restored_backtest_config.get("fill_policy")
-        if isinstance(restored_fill_policy, dict):
-            effective_fill_policy = cast(FillPolicy, dict(restored_fill_policy))
-            apply_fill_policy = True
-    resolved_policy_warm_start: Optional[ResolvedExecutionPolicy] = None
-    if apply_fill_policy:
-        resolved_policy_warm_start = _resolve_execution_policy(
-            execution_mode="next_open",
-            timer_execution_policy="same_cycle",
-            fill_policy=effective_fill_policy,
-            logger=logger,
-        )
-        if not hasattr(engine, "set_fill_mode"):
-            raise RuntimeError(
-                "Engine binary does not expose set_fill_mode; please rebuild bindings"
-            )
-        cast(Any, engine).set_fill_mode(
-            resolved_policy_warm_start.execution_mode,
-            resolved_policy_warm_start.temporal,
-        )
-    if stream_on_event is not None:
-        cast(Any, engine).set_stream_callback(stream_on_event)
-        cast(Any, engine).set_stream_options(
-            stream_progress_interval,
-            stream_equity_interval,
-            stream_batch_size,
-            stream_max_buffer,
-            stream_error_mode,
-            stream_mode,
-        )
-    _prime_framework_cross_section_timers(all_strategy_instances, engine)
-
-    # symbols 白名单下发给策略实例(供 subscribe() 校验用): 必须在 on_start 之前,
-    # 这样 on_start 里的 subscribe 才会被挡住。与下面(on_start 之后)的
-    # engine.set_symbol_whitelist 是两个不同的下发点, 不要合并。
-    # 无条件赋值(而非只在 symbols_explicit 时才赋值): 恢复出来的策略实例的
-    # `_symbol_whitelist` 是上一段 checkpoint 存档时随对象一起 pickle 下来的
-    # 旧值(load_checkpoint 用默认 __dict__ 整体恢复, 会原样带出旧白名单)——
-    # 本次若没显式传 symbols, 必须显式置 None 覆盖它, 否则会沿用上一段的旧白名单,
-    # 与「这次不传 symbols = 不过滤」的意图相矛盾, 且引擎层(下面的
-    # engine.set_symbol_whitelist, 同一个 guard 不执行 ⇒ 不过滤)与策略层
-    # (仍按旧白名单拦截 subscribe)会出现矛盾的两副面孔。
-    # 用 effective_symbols 而非原始 symbols: 与 run_backtest 同一个理由(见该函数
-    # 同名注释)——`symbols` 未经归一, symbols="600519" 这种字符串写法下
-    # set(symbols) 会拆成单字符集合。
-    whitelist_for_strategy = (
-        set(
-            _merge_symbol_whitelist_sources(
-                effective_symbols,
-                config,
-                strategy_instance,
-                *slot_strategy_instances.values(),
-            )
-        )
-        if symbols_explicit
-        else None
-    )
-    strategy_instance._symbol_whitelist = whitelist_for_strategy
-    for slot_strategy in slot_strategy_instances.values():
-        slot_strategy._symbol_whitelist = whitelist_for_strategy
-
-    # subscribe_bars 只认 __init__: 与 run_backtest 对称, 必须在 on_start 之前冻结。
-    freeze_window_subscriptions(all_strategy_instances)
-
-    # 引擎已还原资金与持仓: on_resume / on_start 读到的是恢复出来的账户。
-    _attach_prestart_account_view(all_strategy_instances, engine)
-
-    if hasattr(strategy_instance, "_on_start_internal"):
-        strategy_instance._on_start_internal()
-    elif hasattr(strategy_instance, "on_start"):
-        if hasattr(strategy_instance, "is_restored") and strategy_instance.is_restored:
-            if hasattr(strategy_instance, "on_resume"):
-                strategy_instance.on_resume()
-        strategy_instance.on_start()
-    for slot_strategy in slot_strategy_instances.values():
-        if hasattr(slot_strategy, "_on_start_internal"):
-            slot_strategy._on_start_internal()
-        elif hasattr(slot_strategy, "on_start"):
-            if hasattr(slot_strategy, "is_restored") and slot_strategy.is_restored:
-                if hasattr(slot_strategy, "on_resume"):
-                    slot_strategy.on_resume()
-            slot_strategy.on_start()
-
-    # symbols 白名单: 只在用户显式传了 symbols 时启用, 与 run_backtest 对称。
-    # 白名单取合并后的集合(effective_symbols + config.instruments + 各策略的
-    # _subscriptions) —— 放在 on_start 之后是有意的: __init__/on_start 里的
-    # subscribe 到这里才确定。add_data 已在上面 load_checkpoint() 内部执行过,
-    # 但白名单只需在 engine.run() 之前生效即可, 过滤发生在事件分发时(见
-    # set_symbol_whitelist 的实现)。DataFeed 对象输入只能靠这一层过滤 —— 它
-    # 只写不读, Python 无从枚举内容。
-    whitelist_symbols = _merge_symbol_whitelist_sources(
-        effective_symbols,
-        config,
-        strategy_instance,
-        *slot_strategy_instances.values(),
-    )
-    if symbols_explicit:
-        engine.set_symbol_whitelist(whitelist_symbols)
-
-    # 多周期窗口订阅下发(无订阅时零开销), 与 run_backtest 对称。本函数没有
-    # `freq` 形参(基础周期是 checkpoint 存档时随策略实例一起 pickle 下来的),
-    # 从恢复出的策略实例上取 `_framework_freq`。
-    configure_engine_window_subscriptions(
-        engine,
-        all_strategy_instances,
-        getattr(strategy_instance, "_framework_freq", None),
-        logger,
-    )
-    configure_engine_lifecycle_dispatch(engine, all_strategy_instances)
-
-    # 被前置过滤掉的标的只发一条汇总日志, 与 run_backtest 对称(见该函数同名
-    # 注释, :4572 附近)——两条入口的可观测性不应该有差异。
-    if filtered_out_symbols:
-        logger.info(
-            "已过滤 %d 个不在 symbols 中的标的: %s",
-            len(filtered_out_symbols),
-            ", ".join(sorted(filtered_out_symbols)),
-        )
-
-    # 运行前比对: 与 run_backtest 对称(见该函数同名注释)。symbols 里有没有标的
-    # 实际数据集合里压根没有——data_map_for_indicators 为空说明走的是 DataFeed
-    # 对象输入, 只能留给会话末 Strategy._check_symbol_data_coverage 兜底。
-    # 用 whitelist_symbols(合并后, 与上面下发给引擎的白名单是同一个集合)而非
-    # effective_symbols——否则仅通过 config.instruments 或各策略 _subscriptions
-    # 进白名单、且零数据的标的会被漏检(运行前与会话末双重漏报)。
-    if symbols_explicit and data_map_for_indicators:
-        symbol_data_missing = set(whitelist_symbols) - set(
-            data_map_for_indicators.keys()
-        )
-        for sym in sorted(symbol_data_missing):
-            logger.warning(
-                "标的 %s 在 symbols 中但数据里没有它: 该标的全程不会有任何行情"
-                "事件。常见原因是标的代码写错、数据源未覆盖、或所选时间范围内"
-                "无交易。",
-                sym,
-            )
-        if symbol_data_missing:
-            strategy_instance._symbol_data_warned = set(symbol_data_missing)
-            for slot_strategy in slot_strategy_instances.values():
-                slot_strategy._symbol_data_warned = set(symbol_data_missing)
-
-    # 热启动同样会踩「配置 symbol 与数据 symbol 对不上 → 配置被静默丢弃」这一条,
-    # 与冷启动共用同一个 helper(只在这里多一个调用点, 语义完全一致)。
-    _warn_unmatched_instrument_config(config, data_map_for_indicators, logger)
-
-    if data_map_for_indicators:
-        for current_strategy in all_strategy_instances:
-            if _should_prepare_precomputed_indicators(current_strategy) and hasattr(
-                current_strategy, "_prepare_indicators"
-            ):
-                try:
-                    current_strategy._prepare_indicators(data_map_for_indicators)
-                except Exception as e:
-                    logger.error(
-                        f"Failed to update indicators for checkpoint resume: {e}"
-                    )
-            if hasattr(current_strategy, "_bootstrap_incremental_indicators"):
-                try:
-                    current_strategy._bootstrap_incremental_indicators(
-                        data_map_for_indicators
-                    )
-                except Exception as e:
-                    logger.error(
-                        f"Failed to bootstrap incremental indicators on resume: {e}"
-                    )
-
-    # 4. 运行
-
-    # 下单前检查: 与 run_backtest 相同, 紧贴开跑才写上, 运行结束即复位。
-    for current_strategy in all_strategy_instances:
-        current_strategy._framework_pre_trade_checks = checked_pre_trade_checks
-    engine_summary: str = ""
-    try:
-        engine_summary = str(engine.run(strategy_instance, show_progress))
-    except Exception as e:
-        logger.error(
-            "Checkpoint resume backtest failed: %s",
-            e,
-            extra=_build_backtest_log_extra(
-                phase="backtest",
-                strategy_id=effective_strategy_id,
-                slot=effective_strategy_id,
-            ),
-        )
-        raise e
-    finally:
-        _run_helpers._finalize_strategy_on_stop(
-            engine=engine,
-            stream_on_event=stream_on_event,
-            logger=logger,
-            strategy_instance=strategy_instance,
-            slot_strategy_instances=slot_strategy_instances,
-            all_strategy_instances=all_strategy_instances,
-        )
-
-    _warn_on_tick_never_fired(
-        [strategy_instance, *slot_strategy_instances.values()], logger
-    )
-
-    result = BacktestResult(
-        engine.get_results(),
-        timezone=timezone_name,
-        initial_cash=float(restored_cash),
-        strategy=strategy_instance,
+        min_commission,
+        normalized_global_slippage,
+        resolved_commission_policy,
+        resolved_stamp_tax_schedule,
+        resume_exec_params,
+        stamp_tax,
+        transfer_fee,
+        warm_start_instrument_snapshots,
+        warm_start_volume_limit,
+    ) = _checkpoint_pipeline._register_resume_instruments(
+        all_strategy_instances=all_strategy_instances,
+        commission_policy=commission_policy,
+        data=data,
+        data_map_for_indicators=data_map_for_indicators,
+        default_override=default_override,
         engine=engine,
-        indicator_outputs=indicator_recorder.build_payload(),
-        user_messages=prepared_stream_runtime.user_message_records,
+        existing_instrument_snapshots=existing_instrument_snapshots,
+        inst_conf_map=inst_conf_map,
+        kwargs=kwargs,
+        logger=logger,
+        lot_size=lot_size,
+        lot_size_default_source=lot_size_default_source,
+        prebuilt_instruments=prebuilt_instruments,
+        price_limit_table=price_limit_table,
+        profile_explicit=profile_explicit,
+        restored_backtest_config=restored_backtest_config,
+        restored_spec_map=restored_spec_map,
+        resume_broker_profile=resume_broker_profile,
+        resume_futures_rules=resume_futures_rules,
+        resume_market_rule_resolver=resume_market_rule_resolver,
+        resume_market_rules=resume_market_rules,
+        strategy_config=strategy_config,
+        symbols_to_add=symbols_to_add,
+        timezone_name=timezone_name,
     )
-    try:
-        result.initial_cash = float(result.metrics.initial_market_value)
-    except Exception:
-        pass
-    _attach_result_runtime_metadata(
-        result=result,
-        engine_summary=engine_summary,
-        event_stats_snapshot=event_stats_snapshot,
-        owner_strategy_id=effective_strategy_id,
-        resolved_policy=resolved_policy_warm_start,
-    )
-    # 续跑结果同样挂已解析配置，供再次存档后链式续跑：以存档为底，覆盖本段
-    # 实际生效的值；本段没有生效值的项（无风控、未设成交策略）保留存档原值
-    audit_instrument_rules: Dict[str, Any] = {}
-    for sym, cp_spec in restored_spec_map.items():
-        if sym in instrument_specs:
-            continue
-        audit_instrument_rules[sym] = cp_spec.to_dict()
-    for sym, spec in instrument_specs.items():
-        audit_instrument_rules[sym] = spec.to_dict()
-    segment_resolved = _build_resolved_backtest_config(
-        slippage_policy=normalized_global_slippage,
-        volume_limit_pct=warm_start_volume_limit,
-        commission_policy=resolved_commission_policy,
-        stamp_tax_rate=stamp_tax,
-        stamp_tax_schedule=resolved_stamp_tax_schedule,
-        market_rules=resume_market_rules,
-        broker_profile=resume_broker_profile,
-        zero_volume_orders=resume_zero_volume_orders,
-        transfer_fee_rate=transfer_fee,
+
+    (
+        resolved_policy_warm_start,
+        resume_zero_volume_orders,
+    ) = _checkpoint_pipeline._configure_resume_market_and_fees(
+        all_strategy_instances=all_strategy_instances,
+        config=config,
+        engine=engine,
+        existing_instrument_snapshots=existing_instrument_snapshots,
+        fill_policy_override=fill_policy_override,
+        has_fill_policy_override=has_fill_policy_override,
+        inst_conf_map=inst_conf_map,
+        instrument_specs=instrument_specs,
+        kwargs=kwargs,
+        logger=logger,
         min_commission=min_commission,
-        default_sellable_after_days=default_override,
-        timezone=timezone_name,
-        history_depth=int(
-            restored_backtest_config.get(
-                "history_depth", getattr(strategy_instance, "_history_depth", 0)
-            )
-            or 0
-        ),
-        resolved_policy=resolved_policy_warm_start,
-        risk_config=resume_risk_config,
-        instrument_rules={
-            "default_sellable_after_days": default_override,
-            "default_source": default_days_source,
-            "instruments": audit_instrument_rules,
-        },
+        normalized_global_slippage=normalized_global_slippage,
+        resolved_commission_policy=resolved_commission_policy,
+        resolved_stamp_tax_schedule=resolved_stamp_tax_schedule,
+        restored_backtest_config=restored_backtest_config,
+        restored_cash=restored_cash,
+        resume_futures_rules=resume_futures_rules,
+        resume_market_rules=resume_market_rules,
+        resume_options_rules=resume_options_rules,
+        slot_strategy_instances=slot_strategy_instances,
+        stamp_tax=stamp_tax,
+        strategy_instance=strategy_instance,
+        stream_batch_size=stream_batch_size,
+        stream_equity_interval=stream_equity_interval,
+        stream_error_mode=stream_error_mode,
+        stream_max_buffer=stream_max_buffer,
+        stream_mode=stream_mode,
+        stream_on_event=stream_on_event,
+        stream_progress_interval=stream_progress_interval,
+        transfer_fee=transfer_fee,
+        warm_start_instrument_snapshots=warm_start_instrument_snapshots,
+        warm_start_volume_limit=warm_start_volume_limit,
     )
-    if resume_risk_config is None:
-        segment_resolved.pop("risk_config", None)
-    result.resolved_config = {**restored_backtest_config, **segment_resolved}
-    # 旧存档的已移除字段不进入新结果，避免再次存档时写回旧结构。
-    result.resolved_config.pop("t_plus_one", None)
-    return result
+
+    (whitelist_symbols,) = _checkpoint_pipeline._start_resume_strategies(
+        all_strategy_instances=all_strategy_instances,
+        config=config,
+        effective_symbols=effective_symbols,
+        engine=engine,
+        logger=logger,
+        slot_strategy_instances=slot_strategy_instances,
+        strategy_instance=strategy_instance,
+        symbols_explicit=symbols_explicit,
+    )
+
+    _checkpoint_pipeline._warn_and_prepare_resume_indicators(
+        all_strategy_instances=all_strategy_instances,
+        config=config,
+        data_map_for_indicators=data_map_for_indicators,
+        filtered_out_symbols=filtered_out_symbols,
+        logger=logger,
+        slot_strategy_instances=slot_strategy_instances,
+        strategy_instance=strategy_instance,
+        symbols_explicit=symbols_explicit,
+        whitelist_symbols=whitelist_symbols,
+    )
+
+    return _checkpoint_pipeline._run_resume_engine_and_build_result(
+        all_strategy_instances=all_strategy_instances,
+        checked_pre_trade_checks=checked_pre_trade_checks,
+        default_days_source=default_days_source,
+        default_override=default_override,
+        effective_strategy_id=effective_strategy_id,
+        engine=engine,
+        event_stats_snapshot=event_stats_snapshot,
+        indicator_recorder=indicator_recorder,
+        instrument_specs=instrument_specs,
+        logger=logger,
+        min_commission=min_commission,
+        normalized_global_slippage=normalized_global_slippage,
+        prepared_stream_runtime=prepared_stream_runtime,
+        resolved_commission_policy=resolved_commission_policy,
+        resolved_policy_warm_start=resolved_policy_warm_start,
+        resolved_stamp_tax_schedule=resolved_stamp_tax_schedule,
+        restored_backtest_config=restored_backtest_config,
+        restored_cash=restored_cash,
+        restored_spec_map=restored_spec_map,
+        resume_broker_profile=resume_broker_profile,
+        resume_exec_params=resume_exec_params,
+        resume_market_rules=resume_market_rules,
+        resume_risk_config=resume_risk_config,
+        resume_zero_volume_orders=resume_zero_volume_orders,
+        show_progress=show_progress,
+        slot_strategy_instances=slot_strategy_instances,
+        stamp_tax=stamp_tax,
+        strategy_instance=strategy_instance,
+        stream_on_event=stream_on_event,
+        timezone_name=timezone_name,
+        transfer_fee=transfer_fee,
+        warm_start_volume_limit=warm_start_volume_limit,
+    )

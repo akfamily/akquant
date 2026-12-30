@@ -15,9 +15,9 @@ import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-import akquant.strategy_loader as loader_mod
+import akquant.strategy.loader as loader_mod
 import pytest
-from akquant.strategy_loader import resolve_strategy_input
+from akquant.strategy.loader import resolve_strategy_input
 
 STRATEGY_SRC = "\n".join(
     [

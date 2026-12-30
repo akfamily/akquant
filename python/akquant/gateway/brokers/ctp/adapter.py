@@ -36,7 +36,7 @@ class CTPMarketAdapter:
         :class:`CTPMarketGateway` — this adapter does no fallback logic of its
         own, the per-parameter ``use_aggregator`` alias resolution and the
         both-False guard live entirely in the gateway (see
-        ``ctp/native.py::CTPMarketGateway.__init__``). Keeping the adapter a
+        ``ctp/_ctp_market.py::CTPMarketGateway.__init__``). Keeping the adapter a
         dumb pass-through avoids having two places that could disagree on the
         fallback semantics.
         """

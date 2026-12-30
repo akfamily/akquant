@@ -178,6 +178,75 @@ def test_hint_corrects_default_calendar_before_day_opens(
     assert "2024-10-01" in corrected[0] and "2024-10-07" in corrected[0]
 
 
+def test_hint_correction_rebuilds_session_clamp_resolver(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """日历被行情源交易日提示修正后，重建收盘钳制解析器并重新下发给网关与策略."""
+    from akquant.gateway.brokers.replay.gateway import ReplayMarketGateway
+
+    calls: List[Tuple[Any, int]] = []
+
+    def hook(self: Any, resolver: Any, grace_ns: int) -> None:
+        calls.append((resolver, grace_ns))
+
+    monkeypatch.setattr(
+        ReplayMarketGateway, "configure_session_clamp", hook, raising=False
+    )
+    hint = (_ns("2024-09-30 20:00"), dt.date(2024, 10, 8), "test")
+    runner, strategy = _run_replay(monkeypatch, _HOLIDAY_STAMPS, [hint])
+
+    assert len(calls) == 2, calls
+    before, grace_before = calls[0]
+    after, grace_after = calls[1]
+    assert grace_before == grace_after == 0
+    assert before is not after
+    # 修正前按工作日推算：10-01 是交易日；修正后 10-01～10-07 被剔除、10-08 补入
+    assert before.is_session_day(dt.date(2024, 10, 1))
+    assert not after.is_session_day(dt.date(2024, 10, 1))
+    assert after.is_session_day(dt.date(2024, 10, 8))
+    # 网关、runner 与策略上的解析器都换成修正后的
+    assert runner._tick_bar_resolver is after
+    assert strategy.__dict__["_framework_tick_bar_resolver"] is after
+
+
+def test_hint_correction_callbacks_accumulate_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """多次日历修正的回调解析器保留此前修正（回调收到累计修正量）.
+
+    第一次 hint 剔除国庆假期 10-01～10-07；第二次 hint 报告 10-10 夜间属 10-12
+    （周六），补入 10-12 并剔除原推算交易日 10-11。最后一次下发的解析器须同时
+    保留两次修正：10-01 与 10-11 都不是交易日，10-12 是交易日。
+    """
+    from akquant.gateway.brokers.replay.gateway import ReplayMarketGateway
+
+    calls: List[Tuple[Any, int]] = []
+
+    def hook(self: Any, resolver: Any, grace_ns: int) -> None:
+        calls.append((resolver, grace_ns))
+
+    monkeypatch.setattr(
+        ReplayMarketGateway, "configure_session_clamp", hook, raising=False
+    )
+    stamps = [
+        "2024-09-30 10:00",
+        "2024-10-08 10:00",
+        "2024-10-10 10:00",
+        "2024-10-12 10:00",
+    ]
+    hints = [
+        (_ns("2024-09-30 20:00"), dt.date(2024, 10, 8), "test"),
+        (_ns("2024-10-10 20:00"), dt.date(2024, 10, 12), "test"),
+    ]
+    _run_replay(monkeypatch, stamps, hints)
+
+    assert len(calls) == 3, calls
+    final = calls[-1][0]
+    assert not final.is_session_day(dt.date(2024, 10, 1))
+    assert not final.is_session_day(dt.date(2024, 10, 11))
+    assert final.is_session_day(dt.date(2024, 10, 12))
+
+
 def test_hint_correction_survives_checkpoint_roundtrip(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

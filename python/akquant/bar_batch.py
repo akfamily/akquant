@@ -117,7 +117,7 @@ def wants_bar_batches(strategy: Any) -> bool:
     """策略是否重写了 ``on_bars``(按类判定, 结果缓存)."""
     cached = strategy.__dict__.get("_framework_wants_bar_batches")
     if cached is None:
-        from .strategy_framework_hooks import _strategy_overrides_callback
+        from .strategy.framework_hooks import _strategy_overrides_callback
 
         cached = _strategy_overrides_callback(strategy, "on_bars")
         strategy._framework_wants_bar_batches = cached
@@ -132,7 +132,7 @@ def wants_live_cross_section(strategy: Any) -> bool:
     """
     cached = strategy.__dict__.get("_framework_live_cross_section")
     if cached is None:
-        from .strategy_framework_hooks import _strategy_overrides_callback
+        from .strategy.framework_hooks import _strategy_overrides_callback
 
         cached = bool(
             getattr(strategy, "_live_market_data_owner", False)
@@ -284,7 +284,7 @@ def flush_at_replay_end(strategy: Any) -> None:
 
 
 def _fire(strategy: Any, state: _BarSliceState, reason: str) -> None:
-    from .strategy_framework_hooks import _run_in_framework_phase
+    from .strategy.framework_hooks import _run_in_framework_phase
 
     slice_ts = int(state.slice_ts or 0)
     all_symbols = set(state.bars)
@@ -330,7 +330,7 @@ def _maybe_fire_cross_section(
     时段(未开盘的品种, 如没有夜盘的期货)则继续等; 在交易时段却没有 bar 的按停牌
     处理、不等。先见到更晚时间片而派发的批次不触发(历史里已有那根更晚的 bar)。
     """
-    from .strategy_framework_hooks import _run_in_framework_phase
+    from .strategy.framework_hooks import _run_in_framework_phase
 
     ctx = strategy.ctx
     day = getattr(ctx, "trading_day", None)

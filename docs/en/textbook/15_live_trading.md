@@ -8,6 +8,7 @@ This chapter is currently maintained in Chinese first.
 - Live execution semantics note:
   - CTP supports `execution_semantics_mode` with `strict` (default) and `compatible`.
   - In `strict`, terminal order states are confirmed by `OnRtnOrder` callbacks.
+- Broker-specific services note: unified order/query semantics do not cover broker-specific business (IPO subscription, reverse repo, convertible-bond conversion/putback, after-hours fixed-price trading). Broker plugins expose them through the generic extension channel (`list_broker_extensions()` / `get_broker_extension(name)` on the gateway); strategies call `self.list_broker_extensions()` then `self.get_broker_extension(name)`. The channel is available only under `broker_live` — empty / `RuntimeError` in backtests and `paper`.
 - Practice links:
   - Primary example: [examples/textbook/ch15_live_trading.py](https://github.com/akfamily/akquant/blob/main/examples/textbook/ch15_live_trading.py)
   - Extended example: [examples/textbook/ch15_strategy_loader.py](https://github.com/akfamily/akquant/blob/main/examples/textbook/ch15_strategy_loader.py) (its synthetic 1-minute bars start at 09:31 Beijing time on 2024-01-02, inside A-share continuous trading, so no closed-session warnings)

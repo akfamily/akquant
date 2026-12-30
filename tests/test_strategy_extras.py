@@ -1,7 +1,6 @@
 import datetime as dt
 import logging
 import pickle
-import warnings
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Iterator, Optional, cast
@@ -18,7 +17,6 @@ from akquant import (
     SessionResolver,
     StrategyConfig,
     configure_logging,
-    load_checkpoint,
     register_logger,
     register_strategy_loader,
     run_backtest,
@@ -44,7 +42,7 @@ from akquant.backtest.fill_mode import (
 from akquant.config import RiskConfig
 from akquant.gateway.order_receipt import OrderReceipt
 from akquant.strategy import Strategy, StrategyRuntimeConfig
-from akquant.strategy_framework_hooks import dispatch_lifecycle_timer
+from akquant.strategy.framework_hooks import dispatch_lifecycle_timer
 
 
 @pytest.fixture(autouse=True)
@@ -1853,88 +1851,6 @@ def test_run_warm_start_preserves_get_history_window(tmp_path: Path) -> None:
             full_history,
             equal_nan=True,
         )
-
-
-def test_run_warm_start_warns_for_legacy_checkpoint_without_history_feature_marker(
-    tmp_path: Path,
-) -> None:
-    """Warm start should warn when a checkpoint lacks the history-buffer marker."""
-    checkpoint = tmp_path / "snapshot_legacy_history.pkl"
-    phase1 = _make_bars("2023-01-01", 4)
-    phase2 = _make_bars("2023-01-05", 2, start_price=104.0)
-
-    result1 = run_backtest(
-        data=phase1,
-        strategy=WarmStartHistoryContinuityStrategy,
-        symbols="TEST",
-        initial_cash=100000.0,
-        show_progress=False,
-    )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
-
-    with checkpoint.open("rb") as fh:
-        snapshot = pickle.load(fh)
-    snapshot.pop("snapshot_features", None)
-    with checkpoint.open("wb") as fh:
-        pickle.dump(snapshot, fh)
-
-    with pytest.warns(RuntimeWarning, match="history buffer snapshot"):
-        result2 = run_from_checkpoint(
-            checkpoint_path=str(checkpoint),
-            data=phase2,
-            symbols="TEST",
-            show_progress=False,
-        )
-    assert result2.strategy is not None
-
-
-def test_load_checkpoint_warns_for_pre_tick_split_snapshot(tmp_path: Path) -> None:
-    """load_checkpoint should warn when 'history_tick_split' marker is absent.
-
-    Checkpoints saved before the tick/bar history-buffer split share the old
-    'data' container for both bar and tick history. Restoring one of those
-    into the current Rust HistoryBuffer loads 'data' as bar history and
-    leaves 'tick_data' empty (serde default) -- if the original strategy had
-    tick history, a resumed run would silently end up with a truncated tick
-    window, or hit the dual-stream ambiguity error once new ticks arrive.
-    load_checkpoint must surface this loudly instead of staying silent.
-    """
-    checkpoint = tmp_path / "snapshot_pre_tick_split.pkl"
-    phase1 = _make_bars("2023-01-01", 4)
-
-    result1 = run_backtest(
-        data=phase1,
-        strategy=WarmStartHistoryContinuityStrategy,
-        symbols="TEST",
-        initial_cash=100000.0,
-        show_progress=False,
-    )
-    save_checkpoint(result1.engine, result1.strategy, str(checkpoint), config=result1)  # type: ignore[arg-type]
-
-    # Simulate a checkpoint written by a version that already had the
-    # history-buffer-snapshot feature but predates the tick/bar split: keep
-    # 'history_buffer_snapshot' but drop the newer 'history_tick_split' flag.
-    with checkpoint.open("rb") as fh:
-        snapshot = pickle.load(fh)
-    assert snapshot["snapshot_features"]["history_tick_split"] is True
-    snapshot["snapshot_features"].pop("history_tick_split", None)
-    with checkpoint.open("wb") as fh:
-        pickle.dump(snapshot, fh)
-
-    with pytest.warns(RuntimeWarning, match="tick/bar history-buffer split"):
-        engine, strategy = load_checkpoint(str(checkpoint))
-    assert strategy is not None
-    assert engine is not None
-
-    # A checkpoint carrying both markers must stay silent.
-    with checkpoint.open("rb") as fh:
-        current_snapshot = pickle.load(fh)
-    current_snapshot["snapshot_features"]["history_tick_split"] = True
-    with checkpoint.open("wb") as fh:
-        pickle.dump(current_snapshot, fh)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        load_checkpoint(str(checkpoint))
 
 
 def test_run_warm_start_respects_instruments_config_and_merges_snapshots(
@@ -4036,7 +3952,7 @@ def test_runtime_config_defaults_derive_from_dataclass() -> None:
     """
     from dataclasses import fields
 
-    from akquant.strategy_runtime_config import RUNTIME_CONFIG_DEFAULTS
+    from akquant.strategy.runtime_config import RUNTIME_CONFIG_DEFAULTS
 
     assert RUNTIME_CONFIG_DEFAULTS == {
         f.name: f.default for f in fields(StrategyRuntimeConfig)
@@ -4048,7 +3964,7 @@ def test_read_side_resolves_every_config_field() -> None:
     """每个字段都要能被读取侧解析出来, 不能有字段只写得进读不出来."""
     from dataclasses import fields
 
-    from akquant.strategy_framework_hooks import _runtime_option
+    from akquant.strategy.framework_hooks import _runtime_option
 
     strategy = ErrorHookStrategy()
     strategy.runtime_config = StrategyRuntimeConfig()
@@ -4060,12 +3976,12 @@ def test_runtime_config_reexported_from_every_path() -> None:
     """三条对外导入路径必须是同一个类, 搬迁不能破坏 ``from akquant import ...``."""
     import akquant
     import akquant.strategy
-    import akquant.strategy_runtime_config
+    import akquant.strategy.runtime_config
 
     assert (
         akquant.StrategyRuntimeConfig
         is akquant.strategy.StrategyRuntimeConfig
-        is akquant.strategy_runtime_config.StrategyRuntimeConfig
+        is akquant.strategy.runtime_config.StrategyRuntimeConfig
     )
 
 
@@ -6463,7 +6379,7 @@ def test_checkpoint_resume_explicit_fill_policy_overrides_stale_strategy_map(
     根因: save_checkpoint 把整个策略对象 pickle 落盘, `_strategy_fill_policy_map`
     随对象整体恢复; 若 run_from_checkpoint 只在本次显式传了
     strategy_fill_policy 时才 setattr, 本次不传就不会清空旧 map —— 而
-    strategy_trading_api.py 的 `_resolve_effective_order_fill_policy` 优先命中
+    strategy/trading_api.py 的 `_resolve_effective_order_fill_policy` 优先命中
     策略级 map, 命中后直接返回, 根本不会走到本次显式传的运行级 fill_policy。
     """
     register_logger(console=False, level="INFO")

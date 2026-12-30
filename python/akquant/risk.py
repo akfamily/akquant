@@ -83,11 +83,7 @@ def apply_risk_config(engine: "Engine", config: Optional[PyRiskConfig]) -> None:
     # Use the dedicated setter method to ensure the update propagates to the Engine
     # Direct attribute assignment (engine.risk_manager.config = ...) might only
     # update a copy
-    if hasattr(engine, "set_risk_config"):
-        engine.set_risk_config(rust_config)
-    else:
-        # Fallback for older versions or if method is missing
-        engine.risk_manager.config = rust_config
+    engine.set_risk_config(rust_config)
 
     # Apply dynamic rules (max_position_pct, sector_concentration)
     # These are not part of Rust RiskConfig struct but are handled by RiskManager

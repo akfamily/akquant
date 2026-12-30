@@ -1,6 +1,5 @@
 import os
 import pickle
-import warnings
 from importlib import metadata
 from typing import Any, Optional, Tuple
 
@@ -12,6 +11,30 @@ logger = get_logger("checkpoint")
 #: 当前 checkpoint 快照 schema 版本 (v3：引擎状态带 AKQS 版本头，Instrument 改为
 #: core + kind 布局)。旧版本存档不再支持静默推断。
 CHECKPOINT_SCHEMA_VERSION = 3
+
+#: 迁移到 ``akquant.strategy`` 子包后改过名的模块: 旧名 -> 新名.
+_LEGACY_STRATEGY_MODULE_RENAMES = {
+    "inspect": "inspection",
+    "logging": "log",
+    "time": "timing",
+}
+
+
+def _remap_legacy_strategy_module(module: str) -> str:
+    """把旧存档 pickle 里记录的 ``akquant.strategy_*`` 模块名映射到子包路径."""
+    prefix = "akquant.strategy_"
+    if not module.startswith(prefix):
+        return module
+    suffix = module[len(prefix) :]
+    suffix = _LEGACY_STRATEGY_MODULE_RENAMES.get(suffix, suffix)
+    return f"akquant.strategy.{suffix}"
+
+
+class _CheckpointUnpickler(pickle.Unpickler):
+    """兼容旧存档: 策略模块迁入 ``akquant.strategy`` 子包前的 pickle 引用仍可解析."""
+
+    def find_class(self, module: str, name: str) -> Any:
+        return super().find_class(_remap_legacy_strategy_module(module), name)
 
 
 def _ensure_supported_schema(schema_version: Any) -> None:
@@ -90,34 +113,20 @@ def save_checkpoint(
     engine_bytes = engine.get_state_bytes()  # type: ignore[attr-defined]
 
     default_strategy_id = str(getattr(strategy, "_owner_strategy_id", "") or "").strip()
-    if (
-        not default_strategy_id
-        and hasattr(engine, "get_default_strategy_id")
-        and callable(getattr(engine, "get_default_strategy_id"))
-    ):
+    if not default_strategy_id:
         default_strategy_id = str(engine.get_default_strategy_id() or "").strip()
     if not default_strategy_id:
         default_strategy_id = "_default"
 
     slot_ids: list[str] = []
-    slot_fetcher = None
-    if hasattr(engine, "get_strategy_slot_ids") and callable(
-        getattr(engine, "get_strategy_slot_ids")
-    ):
-        slot_fetcher = engine.get_strategy_slot_ids
-    elif hasattr(engine, "get_strategy_slots") and callable(
-        getattr(engine, "get_strategy_slots")
-    ):
-        slot_fetcher = engine.get_strategy_slots
-    if slot_fetcher is not None:
-        try:
-            slot_ids = [
-                str(slot_id).strip()
-                for slot_id in slot_fetcher()
-                if str(slot_id).strip()
-            ]
-        except Exception:
-            slot_ids = []
+    try:
+        slot_ids = [
+            str(slot_id).strip()
+            for slot_id in engine.get_strategy_slot_ids()
+            if str(slot_id).strip()
+        ]
+    except Exception:
+        slot_ids = []
     if not slot_ids:
         raw_slot_ids = getattr(strategy, "_strategy_slot_ids", [])
         if isinstance(raw_slot_ids, list):
@@ -152,24 +161,6 @@ def save_checkpoint(
         "strategy_topology": {
             "default_strategy_id": default_strategy_id,
             "slot_ids": slot_ids,
-        },
-        "snapshot_features": {
-            "history_buffer_snapshot": True,
-            # 标记该存档由「已拆分 tick/bar 历史序列」的版本生成 (tick/bar dual
-            # stream plan)。旧存档 (无此标记) 恢复时, Rust 侧的
-            # `From<HistoryBufferSnapshot> for HistoryBuffer` 会把旧的共享
-            # `data` 容器整体当作 bar 序列装载, 而 `tick_data` 因
-            # `#[serde(default)]` 留空——见 load_checkpoint 里的告警。
-            "history_tick_split": True,
-            # 标记该存档携带原生多周期窗口序列 (native multi-timeframe plan):
-            # HistoryBufferSnapshot.window_data 与
-            # EngineSnapshot.window_aggregator_state。旧存档 (无此标记) 恢复后,
-            # 若策略声明了 subscribe_bars(), 窗口历史与在制窗口都会从空开始——
-            # 见 load_checkpoint 里的告警。
-            "history_window_series": True,
-            # 标记该存档的 backtest_config.volume_limit_pct 是真实生效值 (#409)。
-            # 旧存档在未传量限时也记 0.25, 恢复时按“不限制”处理。
-            "volume_limit_explicit": True,
         },
         "backtest_config": backtest_config,
         "instrument_specs": instrument_specs,
@@ -213,7 +204,7 @@ def load_checkpoint(
         raise FileNotFoundError(f"Checkpoint file not found: {filepath}")
 
     with open(filepath, "rb") as f:
-        snapshot = pickle.load(f)
+        snapshot = _CheckpointUnpickler(f).load()
 
     schema_version = snapshot.get("schema_version")
     _ensure_supported_schema(schema_version)
@@ -223,61 +214,6 @@ def load_checkpoint(
     topology = snapshot.get("strategy_topology", {})
     if not isinstance(topology, dict):
         topology = {}
-    snapshot_features = snapshot.get("snapshot_features", {})
-    if not isinstance(snapshot_features, dict):
-        snapshot_features = {}
-
-    history_buffer_snapshot_available = bool(
-        snapshot_features.get("history_buffer_snapshot", False)
-    )
-    history_tick_split_available = bool(
-        snapshot_features.get("history_tick_split", False)
-    )
-    if history_buffer_snapshot_available and not history_tick_split_available:
-        # 该存档由「history buffer snapshot」功能已上线、但 tick/bar 历史序列
-        # 尚未拆分的旧版本生成。当时 bar/tick 共用同一个 `data` 容器；恢复时
-        # Rust 侧 `From<HistoryBufferSnapshot> for HistoryBuffer` 会把这个旧
-        # `data` 整体当作 bar 序列装载, 新的 `tick_data` 容器留空。若原策略
-        # 含 tick 数据, 续跑后同一 symbol 会同时拥有 bar 与 tick 两条历史序
-        # 列: 取历史时可能撞“同时存在 bar 与 tick 两条历史序列”的 ValueError；
-        # 若显式传 freq='tick' 规避, 又只能拿到续跑后新写入的 tick 数据,
-        # 历史窗口会静默变短。不做自动迁移 (旧存档里的数据本就无法区分
-        # 哪些是 tick、哪些是 bar), 仅提前告警, 建议用当前版本重新生成检查点。
-        warning_message = (
-            "Checkpoint '%s' was created before the tick/bar history-buffer "
-            "split (snapshot_features missing 'history_tick_split'). If the "
-            "original strategy consumed tick data, that data was stored in "
-            "the old shared history buffer and will be restored as bar "
-            "history; new ticks written after resume land in a separate "
-            "tick history. get_history()/get_history_symbols() may then raise "
-            '"two history sequences exist" for that symbol, or (if you '
-            "pass freq='tick' to dodge that) silently return a truncated "
-            "tick window. Regenerate the checkpoint with the current "
-            "AKQuant version to avoid this. If the checkpoint's run never "
-            "involved tick data (bar-only backtest or live session), this "
-            "warning does not apply and can be ignored." % filepath
-        )
-        warnings.warn(warning_message, RuntimeWarning, stacklevel=2)
-        logger.warning(warning_message)
-
-    history_window_series_available = bool(
-        snapshot_features.get("history_window_series", False)
-    )
-    if (
-        history_buffer_snapshot_available
-        and not history_window_series_available
-        and getattr(strategy, "_window_subscriptions", None)
-    ):
-        warning_message = (
-            "Checkpoint '%s' predates native multi-timeframe window series "
-            "(snapshot_features missing 'history_window_series') but the strategy "
-            "declares subscribe_bars(). Window history and the in-progress window "
-            "start empty after resume: get_history(freq=<window>) returns NaN until "
-            "new windows close, and freq-scoped incremental indicators warm up again. "
-            "Regenerate the checkpoint with the current AKQuant version." % filepath
-        )
-        warnings.warn(warning_message, RuntimeWarning, stacklevel=2)
-        logger.warning(warning_message)
 
     # 2. Initialize new Engine
     engine = Engine()
@@ -305,7 +241,6 @@ def load_checkpoint(
         ]
         if normalized_slot_ids:
             setattr(strategy, "_strategy_slot_ids", normalized_slot_ids)
-    setattr(strategy, "_warm_start_snapshot_features", dict(snapshot_features))
     setattr(strategy, "_warm_start_checkpoint_schema", schema_version)
     # 携带检查点持久化的运行时配置，供 run_from_checkpoint 自动继承 (issue #282)
     restored_config = snapshot.get("backtest_config")

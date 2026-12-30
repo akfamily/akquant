@@ -121,7 +121,7 @@ broker 共享的管件：回调注册、id 反查表、以及默认的
   而是每次都触发 `on_error` + CRITICAL 日志。这正是本次改动要修的症状，插件
   作者不实现它就会在自己的 broker 上原样复现。
 
-  以 `akquant-middleware` 的实现为例（`src/akquant_middleware/adapter.py`）：
+  以 `qmfquant-middleware` 的实现为例（`src/qmfquant_middleware/adapter.py`）：
 
   ```python
   def classify_order_error(self, exc: BaseException) -> UnifiedErrorType:
@@ -139,6 +139,34 @@ broker 共享的管件：回调注册、id 反查表、以及默认的
   `UnifiedErrorType` 的取值与「哪些分类会被视为明确拒单」定义在
   `python/akquant/gateway/order_errors.py`（`_DEFINITE_REJECT_TYPES` 目前只收
   `RISK_REJECTED` 与 `NON_RETRYABLE`；其余含未知一律按状态未知处理）。
+
+- `list_broker_extensions() -> tuple[str, ...]` /
+  `get_broker_extension(name: str) -> Any` —— **通用券商扩展通道**，用于暴露
+  不属于统一下单/查询语义的柜台专有业务（如打新、逆回购、可转债转股/回售、
+  盘后固定价格交易等）。框架只在 `broker_live` 下把调用经
+  `strategy.execution` 透传到交易网关；策略侧用
+  `self.list_broker_extensions()` 判断可用性、`self.get_broker_extension(name)`
+  取服务对象，对象类型与字段由插件自行定义，核心不感知。
+
+  以 `qmfquant-middleware` 为例（`src/qmfquant_middleware/adapter.py`）：
+
+  ```python
+  def list_broker_extensions(self) -> tuple[str, ...]:
+      """声明业务扩展名."""
+      return ("business",)
+
+  def get_broker_extension(self, name: str) -> Any:
+      """按名返回业务服务对象."""
+      if name == "business":
+          return self._business
+      raise KeyError(name)
+  ```
+
+  **缺省与错误语义**：`TraderGatewayBase` 默认声明空扩展、`get_broker_extension`
+  抛 `KeyError`；未继承基类且未实现这两个方法的旧式网关视同不支持。策略在
+  `broker_live` 下取未声明的扩展名会抛 `ValueError`（消息列出可用扩展名）；
+  回测与模拟盘（`paper`）调 `get_broker_extension` 固定抛 `RuntimeError`，因此
+  共用代码里应先看 `self.list_broker_extensions()`（回测/paper 恒为空）。
 
 ## 4. `place_order` 里的路由与 id 映射
 
@@ -194,7 +222,7 @@ return GatewayBundle(
 3. **不要复用 `create_default_mapper()` 里的单字符码值。** 那张表是 CTP 口径
    （`0`=全部成交、`5`=已撤单），与恒生《数据词典》1203「委托状态」的数字码
    （`0`=未报、`5`=部撤、`8`=已成）**完全冲突**。接非 CTP 柜台请自带映射表——
-   `akquant-middleware` 就是把整张表收在自己的 `mapper.py` 里的。
+   `qmfquant-middleware` 就是把整张表收在自己的 `mapper.py` 里的。
 
 ## 恢复节奏与柜台限流
 

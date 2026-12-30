@@ -389,7 +389,7 @@ def test_broker_profile_ignored_for_broker_live_params() -> None:
         instruments=[],
         broker_profile="cn_stock_standard",
     )
-    assert params.commission_rate == 0.0
+    assert params.commission_policy == {"type": "percent", "value": 0.0}
     assert params.slippage is None
 
 

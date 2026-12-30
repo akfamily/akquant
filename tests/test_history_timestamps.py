@@ -17,8 +17,8 @@ from akquant import (
     Strategy,
     Tick,
     run_backtest,
-    strategy_history,
 )
+from akquant.strategy import history as strategy_history
 
 TZ = "Asia/Shanghai"
 OHLCV = ["open", "high", "low", "close", "volume"]
@@ -782,7 +782,7 @@ class _FakeTimestampsCtx:
 
 
 class _FakeTimestampsStrategy:
-    """最小策略替身: 只提供 strategy_history 时间戳函数依赖的属性."""
+    """最小策略替身: 只提供 strategy.history 时间戳函数依赖的属性."""
 
     def __init__(self, raw: Any) -> None:
         self.ctx = _FakeTimestampsCtx(raw)

@@ -14,7 +14,7 @@ from akquant import run_backtest
 from akquant.akquant import Bar
 from akquant.backtest.engine import FunctionalStrategy
 from akquant.backtest.fill_mode import CurrentClose
-from akquant.strategy_framework_hooks import _strategy_overrides_callback
+from akquant.strategy.framework_hooks import _strategy_overrides_callback
 
 SYMBOL = "FUNC_HOOKS_DEMO"
 

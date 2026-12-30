@@ -172,7 +172,7 @@ def test_jittered_sync_interval_stays_within_ten_percent(monkeypatch: Any) -> No
     """抖动落在 [base*0.9, base*1.1] 闭区间内, 断言不依赖真实随机数取值."""
     from akquant.live._runner import LiveRunner
 
-    monkeypatch.setattr("akquant.live._runner.random.uniform", lambda a, b: a)
+    monkeypatch.setattr("akquant.live._broker_dispatch.random.uniform", lambda a, b: a)
     runner = LiveRunner.__new__(LiveRunner)
     runner._broker_sync_interval_sec = 30.0
 

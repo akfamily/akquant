@@ -1,6 +1,6 @@
 """多标的下 warmup_period 门槛必须按 symbol 独立计数.
 
-根因: strategy_events.py 里驱动 warmup 门槛的 ``strategy._bar_count`` 是跨
+根因: strategy/events.py 里驱动 warmup 门槛的 ``strategy._bar_count`` 是跨
 symbol 的全局计数器, 但历史缓冲区是 per-symbol 的。M 个 symbol 交替产生 bar
 事件时, 每个 symbol 实际只攒到约 ``ceil(warmup_period / M)`` 根真实历史就被
 放行, 官方示例里 ``warmup_period = long_window`` 这类写法在多标的下全部失效

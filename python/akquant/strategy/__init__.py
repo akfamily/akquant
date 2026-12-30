@@ -1,0 +1,684 @@
+import datetime as dt
+import inspect
+import sys
+import warnings
+from collections import defaultdict
+from dataclasses import dataclass, field
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    ClassVar,
+    Deque,
+    Dict,
+    List,
+    Literal,
+    Mapping,
+    Optional,
+    Tuple,
+    Type,
+    Union,
+    cast,
+)
+
+import numpy as np
+import pandas as pd
+from pydantic import create_model
+
+from ..akquant import (
+    Bar,
+    StrategyContext,
+    Tick,
+    TimeInForce,
+)
+from ..indicator_declaration import (
+    IndicatorDeclaration,
+)
+from ..indicator_recording import IndicatorRecorder
+from ..params import ParamModel, ParamSpec, legacy_init_warning_message
+from ..sizer import Sizer
+from .account import _AccountQueryMixin
+from .callbacks import _EventCallbacksMixin
+from .history_api import _HistoryMixin
+from .indicator_api import _IndicatorMixin
+from .indicators import _TICK_SOURCE_ATTR as _TICK_SOURCE_ATTR
+from .indicators import (
+    _TICK_UNSUPPORTED_INPUT_MODES as _TICK_UNSUPPORTED_INPUT_MODES,
+)
+from .indicators import _live_subscribe_logger as _live_subscribe_logger
+from .lifecycle import _LifecycleMixin
+from .order_ops import _OrderOpsMixin
+from .position_ops import _PositionOpsMixin
+from .properties import _RuntimePropsMixin
+from .recording_api import _RecordingMixin
+from .run_info import EMPTY_RUN_INFO
+from .runtime_config import (
+    REMOVED_PRECISE_BOUNDARY_FIELD,
+    StrategyRuntimeConfig,
+    removed_precise_boundary_message,
+)
+from .schedule import _ScheduleMixin
+from .state import new_strategy_instance as _new_strategy_instance
+from .state import strategy_getstate as _strategy_getstate
+from .state import strategy_setstate as _strategy_setstate
+from .window import WindowSubscription
+from .window_api import _WindowMixin
+
+if TYPE_CHECKING:
+    from ..ml.model import QuantModel
+    from ..precomputed import PrecomputedIndicator
+
+
+class StrategyConfigurationError(ValueError):
+    """策略配置在会话结束时被判定为无效, 须让调用方看到.
+
+    继承 ``ValueError`` 以保持向后兼容: 既有代码若 ``except ValueError`` 仍能接住。
+
+    **为什么需要一个专用类型**: 这类校验从 ``_on_stop_internal`` 抛出, 而 engine 的
+    ``_on_stop_internal()`` 调用点刻意用 ``except Exception: logger.error(...)`` 容忍
+    **用户** ``on_stop`` 里的 bug——不让一个收尾期的用户错误毁掉整个回测结果。那份宽容
+    要保留, 但框架自己的配置校验必须穿透, 否则静默失效: 用户拿到全 0 的指标却毫不知情。
+    engine 的 handler 因此只重抛本类型。
+    """
+
+
+InstrumentStaticValue = Union[str, int, float, bool]
+InstrumentAssetTypeName = Literal["STOCK", "FUTURES", "FUND", "OPTION"]
+InstrumentOptionTypeName = Literal["CALL", "PUT"]
+InstrumentOptionMarginModelName = Literal[
+    "RATIO",
+    "CHINA_SINGLE_LEG",
+    "US_BROKER_SINGLE_LEG",
+    "US_BROKER_SINGLE_LEG_VOL_ADJUSTED",
+]
+InstrumentSettlementMode = Literal[
+    "CASH", "SETTLEMENT_PRICE", "FORCE_CLOSE", "PHYSICAL"
+]
+
+
+@dataclass(frozen=True)
+class InstrumentSnapshot:
+    """策略侧可访问的标的静态属性快照."""
+
+    symbol: str
+    asset_type: InstrumentAssetTypeName
+    multiplier: float
+    margin_ratio: float
+    tick_size: float
+    lot_size: float
+    min_quantity: Optional[float] = None
+    quantity_step: Optional[float] = None
+    sellable_after_days: int = 0
+    option_margin_model: Optional[InstrumentOptionMarginModelName] = None
+    option_type: Optional[InstrumentOptionTypeName] = None
+    strike_price: Optional[float] = None
+    expiry_date: Optional[int] = None
+    underlying_symbol: Optional[str] = None
+    implied_volatility: Optional[float] = None
+    reference_volatility: Optional[float] = None
+    settlement_type: Optional[InstrumentSettlementMode] = None
+    settlement_price: Optional[float] = None
+    static_attrs: Dict[str, InstrumentStaticValue] = field(default_factory=dict)
+    sell_odd_lot_exempt: bool = True
+
+
+def _finalize_param_model(model_cls: type, *, module_name: str, name: str) -> type:
+    """
+    为动态生成的参数模型类修正 __module__/__qualname__ 并注册到目标模块.
+
+    pydantic ``create_model`` 生成的类默认不是模块的可寻址属性，
+    直接 pickle 其实例会因找不到类而失败；注册后可正常按模块+名称定位。
+
+    :param model_cls: 待修正的动态模型类
+    :param module_name: 目标模块名（通常取自拥有该模型的 Strategy 子类 ``__module__``）
+    :param name: 注册到目标模块的属性名
+    :return: 修正后的模型类
+    """
+    model_cls.__module__ = module_name
+    model_cls.__qualname__ = name
+    target_module = sys.modules.get(module_name)
+    if target_module is not None:
+        setattr(target_module, name, model_cls)
+    return model_cls
+
+
+def _legacy_init_arg_names(func: Any) -> List[str]:
+    """取出 __init__ 中除 self/*args/**kwargs 外的命名参数名.
+
+    :param func: 待检查的 ``__init__`` 函数对象
+    :return: 命名参数名列表; 签名不可读时返回空列表
+    """
+    try:
+        signature = inspect.signature(func)
+    except (TypeError, ValueError):
+        return []
+    names: List[str] = []
+    for name, parameter in signature.parameters.items():
+        if name == "self":
+            continue
+        if parameter.kind in (
+            inspect.Parameter.VAR_POSITIONAL,
+            inspect.Parameter.VAR_KEYWORD,
+        ):
+            continue
+        names.append(name)
+    return names
+
+
+def _validate_script_label(field: str, value: Any, cls_name: str) -> Optional[str]:
+    """校验类定义行的 title/id: 省略为 None, 给了就必须是非空字符串."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise TypeError(f"{cls_name}: {field}= 必须是字符串, 收到 {value!r}")
+    text = value.strip()
+    if not text:
+        raise ValueError(f"{cls_name}: {field}= 不能为空")
+    return text
+
+
+class Strategy(
+    _AccountQueryMixin,
+    _EventCallbacksMixin,
+    _HistoryMixin,
+    _IndicatorMixin,
+    _LifecycleMixin,
+    _OrderOpsMixin,
+    _PositionOpsMixin,
+    _RecordingMixin,
+    _RuntimePropsMixin,
+    _ScheduleMixin,
+    _WindowMixin,
+):
+    """
+    策略基类 (Base Strategy Class).
+
+    采用事件驱动设计
+
+    :ivar bars_deadline_seconds: 实盘 ``on_bars`` 的截止时间(秒): 时间片时刻之后最多
+        等这么久, 未到齐也派发; 回测不使用
+    :ivar state_variables: 实盘要保存的策略属性名, 配合 ``run_live(state_store=...)``:
+        每批成交回调之后与会话结束时保存, 下一次会话在 ``on_start`` 之后恢复。取值须能
+        无损写入 JSON(数、字符串、布尔、None、列表、字符串键的字典); 回测里不起作用
+    """
+
+    ctx: Optional[StrategyContext]
+    execution_mode: Optional[Any]
+    execution: Any
+    sizer: Sizer
+    current_bar: Optional[Bar]
+    current_tick: Optional[Tick]
+    _history_depth: int
+    # Rust maintains HistoryBuffer for indicator calculation.
+    # Python side accesses it via self.ctx.history() (efficient copy).
+    # No duplicate storage in Python.
+    _precomputed_indicators: List["PrecomputedIndicator"]
+    _incremental_indicators: Dict[str, IndicatorDeclaration]
+    _subscriptions: List[str]
+    _live_market_data_owner: bool
+    _warned_live_subscriptions: set[str]
+    _last_prices: Dict[str, float]
+    _rolling_train_window: int
+    _rolling_step: int
+    # 全局 bar 事件计数(不分 symbol), 供 ML 滚动训练节奏使用(见 strategy/ml.py)。
+    # warmup 门槛请用 per-symbol 的 _symbol_bar_counts, 不要复用这个字段。
+    _bar_count: int
+    # 无 validation_config 时滚动训练用的阈值状态: 上次触发训练时的
+    # _bar_count(见 strategy/ml.py::should_trigger_training/
+    # consume_training_trigger)。
+    _last_train_bar_count: int
+    # 回测且用户显式传了 symbols 时, 由 engine.py 设为 symbols 集合; subscribe()
+    # 据此校验。None 表示不校验(未显式传 symbols, 或实盘)。
+    _symbol_whitelist: Optional[set[str]]
+    # 运行前(engine.py)已经就"symbols 里零数据的标的"告警过的集合, 供
+    # `_check_symbol_data_coverage` 去重——同一标的不应该运行前报一次、会话末
+    # 又报一次。见该方法文档字符串。
+    _symbol_data_warned: set[str]
+    _model_configured: bool
+    model: Optional["QuantModel"]
+    _ml_validation_lifecycle: bool
+    _ml_model_template: Optional["QuantModel"]
+    _ml_active_model: Optional["QuantModel"]
+    _ml_pending_model: Optional["QuantModel"]
+    _ml_pending_activation_bar: Optional[int]
+    _ml_active_window_index: int
+    _ml_active_window_start_bar: Optional[int]
+    _ml_active_window_end_bar: Optional[int]
+    _ml_pending_window_index: int
+    _ml_pending_window_start_bar: Optional[int]
+    _ml_pending_window_end_bar: Optional[int]
+    _pending_canceled_order_ids: set[str]
+    _pending_canceled_order_id_queue: Deque[str]
+    _is_restored: bool
+    _start_initialized: bool
+    _order_group_lock: Any
+    timezone: str = "Asia/Shanghai"
+    #: 每个 (标的, 绘图类型) 最多保留的存活对象数，超出淘汰最早创建的
+    #: （同 Pine max_labels_count）
+    max_drawings_per_kind: int = 500
+    warmup_period: int = 0
+    #: 实盘 ``on_bars`` 的截止时间（秒）：时间片时刻之后最多等这么久，未到齐也派发。
+    #: 须大于行情源自身的补发窗口；回测不使用（按时间片边界派发）。
+    bars_deadline_seconds: float = 5.0
+    #: 实盘要保存的策略属性名, 配合 ``run_live(state_store=...)``: 每批成交回调之后与
+    #: 会话结束时保存, 下一次会话在 ``on_start`` 之后恢复。取值须能无损写入 JSON
+    #: (数、字符串、布尔、None、列表、字符串键的字典)。持仓以柜台为准, 不需要列入。
+    state_variables: ClassVar[Tuple[str, ...]] = ()
+    _runtime_config: StrategyRuntimeConfig
+    _last_event_type: str = ""  # "bar" or "tick"
+    #: 用户消息出口(strategy.notify.notify 的落点): 由运行入口按会话挂上,
+    #: 不入存档(见 __getstate__); 为 None 时 notify 静默 no-op。
+    _notify_emitter: Optional[Callable[[Optional[str], str, Dict[str, str]], None]]
+    _hold_bars: "defaultdict[str, int]"
+    _last_position_signs: "defaultdict[str, float]"
+    _symbol_bar_counts: "defaultdict[str, int]"
+    # 热启动兼容标记: 当前快照是否缺 _symbol_bar_counts(早于该字段落地的旧
+    # 存档), 由 __setstate__ 置位, on_bar_event 据此在每个 symbol 首次出现
+    # 时改用实际恢复的历史深度回填, 而不是从 0 重新计数(见
+    # strategy/events.py::_next_symbol_warmup_count)。
+    _symbol_bar_counts_needs_history_backfill: bool
+    # 实盘 preload_history: runner 挂上回放序列, _on_start_internal 末尾消费
+    # (见 strategy/preload.py); 回放期间 _indicator_phase 为 "preload", 随
+    # record_indicator 进指标流事件的 phase 字段。
+    _preload_events: List[Bar]
+    # 预热序列的只读快照: 消费 _preload_events 后仍供 preload_bars 读取;
+    # 属会话级运行时状态, 不入存档(见 __getstate__)。
+    _preload_bars: Tuple[Bar, ...]
+    _preload_overlap_guard: Dict[str, int]
+    # slot 打 _defer_preload_replay, 由主策略按 _preload_followers 代为回放
+    # (见 live/_runner.py::_apply_preload_history)
+    _defer_preload_replay: bool
+    _preload_followers: List["Strategy"]
+    _indicator_phase: str
+    _stats_final: bool = False
+    _framework_before_trading_done_date: Optional[dt.date]
+    _framework_after_trading_done_date: Optional[dt.date]
+    _framework_pre_open_done_date: Optional[dt.date]
+    _framework_last_portfolio_state: Any
+    _framework_portfolio_dirty: bool
+    _framework_expiry_event_keys: set[Tuple[Any, ...]]
+    _framework_live_stop_dispatched: bool
+    _framework_in_pre_open_phase: bool
+    _framework_phase: Optional[str]
+    _framework_history_cutoff_ns: Optional[int]
+    _framework_freq: Optional[str]
+    #: run_info 的只读内容(见 strategy/run_info.py); 由运行入口每次写入, 不入存档
+    _framework_run_info: Mapping[str, Any]
+    _framework_dual_stream: Union[bool, frozenset[str]]
+    #: simulate_ticks 是否打开(回测入口每次写实例属性); 其余入口(实盘、续跑)取这里的
+    #: 缺省值, 热路径只读一个布尔属性
+    _framework_simulated_ticks: bool = False
+    #: 本次运行的下单前检查(run_backtest / run_live 的 pre_trade_checks, 每次运行都
+    #: 写实例属性); 不传时为空元组, 下单路径只读这一个属性。不入存档、不随 pickle 带走
+    _framework_pre_trade_checks: Tuple[Any, ...] = ()
+    #: 本次运行是否收到过 tick(真实与模拟都算), 供回测结束时判断 on_tick 是否从未
+    #: 触发; 收到第一个 tick 时写一次 True, 每次回测开始时复位
+    _framework_tick_seen: bool = False
+    _framework_use_previous_account_snapshot: bool
+    _framework_previous_account_details: Optional[Dict[str, float]]
+    # 开跑前的账户视图: on_start / on_resume 早于第一个行情事件, ctx 还没绑定,
+    # 账户与持仓的读数由它提供(见 strategy.trading_api._account_view)。
+    _framework_prestart_ctx: Any
+    # 实盘会话句柄(同会话的全部策略实例与订阅标的): 只在 run_live 运行期间非空,
+    # replace_history 靠它判断"在实盘会话里"并找到要一起重建的其他实例。
+    _framework_live_session: Any
+    # is_live 的内容: run_live 在任何 on_start 之前写 True、会话结束时写回 False。
+    # 与上面的会话句柄分开: 句柄紧贴主循环才挂上(晚于槽位策略的 on_start)。
+    _framework_is_live: bool
+    # run_backtest / run_from_checkpoint 写 True: schedule_* 拿不到交易日列表时据此
+    # 报错, 而不是落到实盘的逐次登记(单独构造的实例不受影响)。
+    _framework_in_backtest: bool
+    # 本次运行生效的 MarketRulesResolver / MarketRulesConfig (不入存档).
+    _market_rules_resolver: Any = None
+    _market_rules_config: Any = None
+    _framework_emit_previous_portfolio_snapshot: bool
+    _framework_current_callback: Optional[str]
+    _framework_current_order: Optional[Any]
+    _framework_current_trade: Optional[Any]
+    _framework_cross_section_done_date: Optional[dt.date]
+    _framework_cross_section_timers_registered: bool
+    _trading_day_cross_section_timestamps: Dict[str, int]
+    _oco_groups: Dict[str, set[str]]
+    _oco_order_to_group: Dict[str, str]
+    _order_group_members: Dict[str, Tuple[str, ...]]
+    _use_engine_oco: bool
+    _pending_engine_oco_groups: List[Tuple[str, str, str]]
+    _use_engine_bracket: bool
+    _pending_engine_bracket_plans: List[
+        Tuple[
+            str,
+            Optional[float],
+            Optional[float],
+            Optional[TimeInForce],
+            Optional[str],
+            Optional[str],
+        ]
+    ]
+    _pending_brackets: Dict[str, Dict[str, Any]]
+    _order_group_seq: int
+    _pending_schedules: List[Tuple[Union[str, dt.datetime, pd.Timestamp], str]]
+    _pending_daily_timers: List[Tuple[str, str]]
+    _pending_periodic_timers: List[Tuple[str, str, str]]
+    _instrument_snapshots: Dict[str, InstrumentSnapshot]
+    _indicator_recorder: Optional[IndicatorRecorder]
+    _window_subscriptions: List["WindowSubscription"]
+    _window_subscriptions_frozen: bool
+
+    _trading_days: List[pd.Timestamp]
+
+    # 成本/手数配置单一真源(经下方 property 暴露: 费率只读, lot_size 可写)
+    _cost_config: Dict[str, Any]
+
+    __param_model__: "type[ParamModel]"
+    params: "ParamModel"
+    # 本类命名空间中直接声明的 ParamSpec 字段快照（供子类沿 MRO 合并；
+    # 因基类字段在自身 __init_subclass__ 中即被 delattr，不能再从 vars(base)
+    # 重新扫描）。
+    __own_param_specs__: Dict[str, ParamSpec] = {}
+
+    #: 由 ``aq.Indicator`` 置 True。self.I 的绘图默认值与检查接口都据此区分脚本类型。
+    _aq_is_indicator_script: ClassVar[bool] = False
+    #: 类定义行 ``title=`` 的值; 每个类各自赋值, 不从父类继承。
+    _aq_title: ClassVar[Optional[str]] = None
+    #: 类定义行 ``id=`` 的值; 每个类各自赋值, 不从父类继承。
+    _aq_id: ClassVar[Optional[str]] = None
+
+    def __init_subclass__(
+        cls,
+        *,
+        title: Optional[str] = None,
+        id: Optional[str] = None,
+        **kwargs: Any,
+    ) -> None:
+        """接收类定义行的 title/id, 并收集 ParamSpec 字段构建只读 __param_model__."""
+        if "overlay" in kwargs:
+            raise TypeError(
+                f"{cls.__name__}: overlay= 只适用于 aq.Indicator 指标脚本, "
+                "策略里的指标位置用 self.I(pane=) 指定"
+            )
+        if "replaces_price" in kwargs:
+            raise TypeError(
+                f"{cls.__name__}: replaces_price= 只适用于 aq.Indicator 指标脚本"
+                "(且须同时写 overlay=True)"
+            )
+        super().__init_subclass__(**kwargs)
+        if REMOVED_PRECISE_BOUNDARY_FIELD in vars(cls):
+            raise ValueError(
+                removed_precise_boundary_message(f"策略类 {cls.__name__} 类属性")
+            )
+        # run_info 由运行入口的调用方填写; 子类(含经 mixin)自己定义同名属性会遮住
+        # 它, 策略读到的就成了自己写死的值, 而作者以为读的是调用方给的。按 MRO
+        # 找到第一个定义它的类, 不是 Strategy 就报错。
+        run_info_owner = next(
+            (klass for klass in cls.__mro__ if "run_info" in vars(klass)), None
+        )
+        if run_info_owner is not Strategy:
+            owner_name = getattr(run_info_owner, "__qualname__", "?")
+            raise TypeError(
+                f"{cls.__name__}: run_info 是框架属性(只读, 由 run_backtest/run_live "
+                f"等入口的 run_info= 传入), 不能在策略类里定义; {owner_name} 定义了"
+                "同名属性, 请改名"
+            )
+        cls._aq_title = _validate_script_label("title", title, cls.__name__)
+        cls._aq_id = _validate_script_label("id", id, cls.__name__)
+        # 记录当前类命名空间中直接声明的字段
+        own_specs: Dict[str, ParamSpec] = {
+            name: value
+            for name, value in list(vars(cls).items())
+            if isinstance(value, ParamSpec)
+        }
+        cls.__own_param_specs__ = own_specs
+        # 沿 MRO 合并各级自身声明的字段（子类覆盖父类同名字段）
+        collected: Dict[str, ParamSpec] = {}
+        for base in reversed(cls.__mro__):
+            collected.update(vars(base).get("__own_param_specs__", {}))
+        # 从当前类命名空间移除字段属性，强制走 self.params
+        for name in own_specs:
+            delattr(cls, name)
+        field_defs: Dict[str, Any] = {
+            name: (spec.python_type, spec.field_info)
+            for name, spec in collected.items()
+        }
+        model_name = f"{cls.__name__}Params"
+        model_cls = create_model(model_name, __base__=ParamModel, **field_defs)
+        cls.__param_model__ = _finalize_param_model(
+            model_cls, module_name=cls.__module__, name=model_name
+        )
+        # 遗留写法早诊断: __init__ 命名参数中存在未声明为内联字段的名字 =>
+        # 这些参数永远传不进来。判据落在参数级而非"零字段"级——最常见的中间态
+        # 是半迁移(部分字段已内联, __init__ 里还剩几个没搬), 若仍按"零字段才算
+        # 遗留写法"判断会在这种最该被提醒的场景下漏报。
+        # 只看本类自己定义的 __init__(vars(cls)), 避免子类继承时重复告警。
+        # 按模块豁免 akquant 包自身: VectorizedStrategy/FunctionalStrategy 等内部
+        # 包装类的构造参数是依赖注入(回调/预算数据), 不是"可调策略参数", 迁移文案
+        # 对它们不适用; 用户模块(examples/tests 等)不受此豁免影响。
+        # 用等值/带点前缀判断而非裸 startswith("akquant"): 避免把 akquant_extra
+        # 之类名字前缀相似但并非 akquant 包本身的第三方/插件模块一并豁免。
+        module_name = str(cls.__module__)
+        is_akquant_internal = module_name == "akquant" or module_name.startswith(
+            "akquant."
+        )
+        if "__init__" in vars(cls) and not is_akquant_internal:
+            legacy_args = _legacy_init_arg_names(vars(cls)["__init__"])
+            unmigrated_args = [name for name in legacy_args if name not in field_defs]
+            if unmigrated_args:
+                warnings.warn(
+                    legacy_init_warning_message(
+                        strategy_name=cls.__name__,
+                        init_arg_names=unmigrated_args,
+                        some_fields_declared=bool(field_defs),
+                    ),
+                    UserWarning,
+                    stacklevel=2,
+                )
+
+    # 基类默认空模型；子类由 __init_subclass__ 覆盖
+    __param_model__ = _finalize_param_model(
+        create_model("StrategyParams", __base__=ParamModel),
+        module_name=__name__,
+        name="StrategyParams",
+    )
+
+    def __new__(cls, *args: Any, **kwargs: Any) -> "Strategy":
+        """Create a new Strategy instance."""
+        return cast("Strategy", _new_strategy_instance(cls, *args, **kwargs))
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """初始化（参数已在 __new__ 注入 self.params，此处吞掉多余 kwargs）."""
+        self._owner_strategy_id: Optional[str] = None
+        # 类是否覆盖了 on_forming_bar: 决定是否维护未收盘帧的过期水位
+        self._has_forming_callback = (
+            type(self).on_forming_bar is not Strategy.on_forming_bar
+        )
+
+    def __getstate__(self) -> Dict[str, Any]:
+        """Pickle 序列化支持."""
+        return _strategy_getstate(self)
+
+    def __setstate__(self, state: Dict[str, Any]) -> None:
+        """Pickle 反序列化支持."""
+        _strategy_setstate(self, state)
+
+    @property
+    def run_info(self) -> Mapping[str, Any]:
+        """本次运行的运行信息(只读映射), 由运行入口的调用方经 ``run_info=`` 传入.
+
+        ``run_backtest``、``run_live``、``run_grid_search``、``run_walk_forward``、
+        ``run_from_checkpoint`` 都接受这个参数。框架不解释其中的键, 只原样交给策略,
+        常见用法是由启动运行的宿主程序放入运行者的标识, 策略在 ``on_start`` 里自行
+        判断是否允许运行(不允许就抛异常)。
+
+        - 从 ``on_start`` 起可用(函数式策略的 ``initialize`` 里也可用); 策略类的
+          ``__init__`` 里还没交给引擎, 读到的是空映射。没传时也是空映射。
+        - 内容是传入值的深拷贝, 整个结构只读: 嵌套的字典同样不能改, 列表变成
+          ``tuple``。不能整体赋值替换。
+        - 多槽位策略与指标脚本读到同一份内容。
+        - 不入存档: 续跑时以本次 ``run_from_checkpoint(run_info=)`` 为准, 不传即为空。
+
+        它只是调用方传进来的数据, 可信程度取决于启动这次运行的程序; 写在策略源码里的
+        校验, 能改源码的人也能删掉。
+
+        :return: 只读映射, 值为 str/int/float/bool/None 及由它们组成的 tuple/映射
+        """
+        return cast(
+            Mapping[str, Any], getattr(self, "_framework_run_info", EMPTY_RUN_INFO)
+        )
+
+    @run_info.setter
+    def run_info(self, value: Any) -> None:
+        raise AttributeError(
+            "run_info 是只读属性: 内容由运行入口传入, 请用 run_backtest(run_info=...) "
+            "或 run_live(run_info=...) 设置; 策略里要改动请先复制, "
+            "如 info = dict(self.run_info)"
+        )
+
+    @classmethod
+    def resolve_title(cls) -> str:
+        """显示名: 类定义行的 ``title``, 省略时为类名."""
+        return cls._aq_title or cls.__name__
+
+    @classmethod
+    def resolve_id(cls) -> Optional[str]:
+        """机器标识: 类定义行的 ``id``; 策略省略时为 None(沿用 strategy_id 默认值)."""
+        return cls._aq_id
+
+
+def reconcile_strategy_id(strategy: Any, strategy_id: Optional[str]) -> Optional[str]:
+    """合并类定义行的 ``id`` 与入口参数 ``strategy_id``.
+
+    只给其一取给出的那个; 都给且不一致抛 ValueError(不静默二选一)。
+    ``strategy`` 不是 Strategy 类/实例(None、函数式策略、待加载的源码)时原样返回。
+    """
+    cls = strategy if isinstance(strategy, type) else type(strategy)
+    if not (isinstance(cls, type) and issubclass(cls, Strategy)):
+        return strategy_id
+    declared = cls.resolve_id()
+    given = (str(strategy_id).strip() or None) if strategy_id is not None else None
+    if declared is None:
+        return strategy_id
+    if given is not None and given != declared:
+        raise ValueError(
+            f"strategy_id={given!r} 与 {cls.__name__} 类定义行的 id={declared!r} 不一致"
+        )
+    return declared
+
+
+def instantiate_strategy(
+    cls: Type["Strategy"], params: Mapping[str, Any]
+) -> "Strategy":
+    """用策略参数实例化 Strategy 子类, ``__init__`` 只收到它能接收的参数.
+
+    参数仍由 ``Strategy.__new__`` 校验并注入 ``self.params``; 与
+    ``cls(**params)`` 的区别只在于调用 ``__init__`` 时的实参: 签名含 ``**kwargs``
+    则全部传入, 否则只传签名中显式出现的参数名, 这样 ``def __init__(self)``
+    不必为了吞参数而写 ``**kwargs``。语义对齐 ``type.__call__``: 仅当
+    ``__new__`` 返回 ``cls`` 的实例时才调 ``__init__``。签名取不到时原样全传。
+
+    用户给 ``cls`` 定义了自己的元类 ``__call__`` 时, 直接走 ``cls(**params)``
+    以保持原有行为(元类 ``__call__`` 仍被调用一次)。
+    """
+    kwargs = dict(params)
+    if type(cls).__call__ is not type.__call__:
+        return cast("Strategy", cls(**kwargs))
+    obj = cls.__new__(cls, **kwargs)
+    if not isinstance(obj, cls):
+        return cast("Strategy", obj)
+    init = type(obj).__init__
+    try:
+        sig = inspect.signature(init)
+    except (TypeError, ValueError):
+        init_kwargs = kwargs
+    else:
+        sig_params = list(sig.parameters.values())[1:]  # 去掉 self
+        if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in sig_params):
+            init_kwargs = kwargs
+        else:
+            names = {
+                p.name
+                for p in sig_params
+                if p.kind
+                in (
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                    inspect.Parameter.KEYWORD_ONLY,
+                )
+            }
+            init_kwargs = {k: v for k, v in kwargs.items() if k in names}
+    init(obj, **init_kwargs)
+    return obj
+
+
+class VectorizedStrategy(Strategy):
+    """
+    向量化策略基类 (Vectorized Strategy Base Class).
+
+    支持预计算指标的高速回测模式.
+    用户应在回测前使用 Pandas/Numpy 计算好所有指标,
+    然后通过本类提供的高速游标访问机制在 on_bar 中读取.
+    """
+
+    def __init__(self, precalculated_data: Dict[str, Dict[str, np.ndarray]]) -> None:
+        """
+        Initialize VectorizedStrategy.
+
+        :param precalculated_data: 预计算数据字典
+                                  Structure: {symbol: {indicator_name: numpy_array}}
+        """
+        super().__init__()
+        self.precalc = precalculated_data
+        # 游标管理: {symbol: index}
+        self.cursors: defaultdict[str, int] = defaultdict(int)
+
+        # 默认禁用 Python 侧历史数据缓存以提升性能
+        self.set_history_depth(0)
+
+    def _on_bar_event(self, bar: Bar, ctx: StrategyContext) -> None:
+        """Wrap the user on_bar handler internally."""
+        super()._on_bar_event(bar, ctx)
+        self.cursors[bar.symbol] += 1
+
+    def get_value(self, name: str, symbol: Optional[str] = None) -> float:
+        """
+        获取当前 Bar 对应的预计算指标值.
+
+        Args:
+            name: 指标名称
+            symbol: 标的代码 (如果不填, 默认使用当前 Bar 的 symbol)
+
+        Returns:
+            指标值 (float). 如果不存在或越界，返回 nan.
+        """
+        symbol = self._resolve_symbol(symbol)
+        idx = self.cursors[symbol]
+
+        try:
+            return float(self.precalc[symbol][name][idx])
+        except (KeyError, IndexError):
+            return float("nan")
+
+
+#: Strategy.run_info 原本的只读属性对象; 运行入口据此发现它被替换
+_RUN_INFO_PROPERTY = vars(Strategy)["run_info"]
+
+
+def ensure_run_info_untampered(strategy: Any) -> None:
+    """运行开始前确认 ``run_info`` 仍是框架的只读属性.
+
+    类定义时的检查拦不住定义之后的赋值(``MyStrategy.run_info = ...``、
+    ``Strategy.run_info = ...``): 那样会让这个类、甚至同一进程里之后的所有运行读到
+    被替换的值而不是调用方传入的值。运行入口对每个策略实例调用本函数, 发现即报错。
+
+    :param strategy: 即将运行的策略实例
+    :raises TypeError: ``run_info`` 已被替换
+    """
+    owner = next(
+        (klass for klass in type(strategy).__mro__ if "run_info" in vars(klass)), None
+    )
+    if (
+        owner is not Strategy
+        or vars(Strategy).get("run_info") is not _RUN_INFO_PROPERTY
+    ):
+        owner_name = getattr(owner, "__qualname__", "?")
+        raise TypeError(
+            f"{type(strategy).__name__}: run_info 是框架的只读属性, 不能替换"
+            f"(发现它在 {owner_name} 上被重新赋值); 请去掉这处赋值后重新运行"
+        )

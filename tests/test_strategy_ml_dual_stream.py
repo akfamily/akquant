@@ -3,12 +3,12 @@
 背景: `get_rolling_data()` 固定取 open/high/low/close/volume 五个字段, 而
 `get_history`/`get_history_fields` 的既定规则是——同一 symbol 若同时存在 bar
 与 tick 两条历史序列(双流), 省略 `freq` 会显式报 `ValueError`, 要求调用方
-指定取哪条(不静默选一条)。`strategy_ml.on_train_signal` 此前硬写了不带
+指定取哪条(不静默选一条)。`strategy.ml.on_train_signal` 此前硬写了不带
 `freq` 的 `get_rolling_data()` 调用, 双流下这个 `ValueError` 会被外层
 `except Exception` 吞掉降级成一行 WARNING, 训练一次也不会真正发生, 但回测
 照常跑完、照常出报告——完全静默。
 
-修复后 `strategy_ml._fetch_rolling_data_for_training` 会在捕获到这个特定的
+修复后 `strategy.ml._fetch_rolling_data_for_training` 会在捕获到这个特定的
 "双流歧义"错误时自动退回 `freq='bar'` 重试(ML 训练需要真实 OHLCV, tick 序列
 没有真实 open/high/low, 双流下只能选 bar); 单流场景(只有 bar 或只有 tick)
 不会触发这个 except 分支, 行为与此前完全一致。

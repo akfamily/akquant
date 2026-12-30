@@ -1,6 +1,5 @@
 """成交量限制 volume_limit_pct 的下发与截断规则 (#409)."""
 
-import pickle
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +14,6 @@ from akquant import (
     run_from_checkpoint,
     save_checkpoint,
 )
-from akquant.backtest.engine import _resolve_warm_start_volume_limit
 
 SYMBOL = "VOLCAP"
 
@@ -185,60 +183,12 @@ def _resume_fills(checkpoint: Path) -> list[float]:
     return [float(trade.quantity) for trade in phase2.executions]
 
 
-def test_warm_start_inherits_explicit_quarter_from_new_snapshot(
+def test_warm_start_inherits_explicit_quarter_from_snapshot(
     tmp_path: Path,
 ) -> None:
-    """新快照带 volume_limit_explicit 标记: 续跑不传量限也继承存档里的 0.25."""
+    """续跑不传量限时继承存档里的 0.25."""
     checkpoint = _save_quarter_checkpoint(tmp_path)
-    with open(checkpoint, "rb") as f:
-        snapshot = pickle.load(f)
-    assert snapshot["snapshot_features"]["volume_limit_explicit"] is True
-    assert snapshot["backtest_config"]["volume_limit_pct"] == 0.25
     assert _resume_fills(checkpoint) == [2500.0, 500.0]
-
-
-def test_warm_start_legacy_snapshot_quarter_means_unlimited(tmp_path: Path) -> None:
-    """旧快照(无标记)里的 0.25 是当年的默认值, 续跑按不限制, 一次成交 3000 股."""
-    checkpoint = _save_quarter_checkpoint(tmp_path)
-    with open(checkpoint, "rb") as f:
-        snapshot = pickle.load(f)
-    del snapshot["snapshot_features"]["volume_limit_explicit"]
-    with open(checkpoint, "wb") as f:
-        pickle.dump(snapshot, f)
-    assert _resume_fills(checkpoint) == [3000.0]
-
-
-def test_resolve_warm_start_volume_limit_precedence() -> None:
-    """优先级: 显式入参 > strategy_config > 快照记录."""
-    restored = {"volume_limit_pct": 0.25}
-    features = {"volume_limit_explicit": True}
-    config = StrategyConfig(volume_limit_pct=0.1)
-    assert _resolve_warm_start_volume_limit(None, config, restored, features) == 0.1
-    assert _resolve_warm_start_volume_limit(0.3, config, restored, features) == 0.3
-    # strategy_config 的 0 同样是显式值, 不会被快照里的 0.25 顶掉
-    zero = StrategyConfig(volume_limit_pct=0.0)
-    assert _resolve_warm_start_volume_limit(None, zero, restored, features) == 0.0
-
-
-def test_legacy_snapshot_default_quarter_means_unlimited() -> None:
-    """旧快照(无 volume_limit_explicit 标记)里的 0.25 是当年的默认值, 实际不限制."""
-    assert (
-        _resolve_warm_start_volume_limit(None, None, {"volume_limit_pct": 0.25}, {})
-        == 0.0
-    )
-    assert (
-        _resolve_warm_start_volume_limit(
-            None, None, {"volume_limit_pct": 0.25}, {"volume_limit_explicit": True}
-        )
-        == 0.25
-    )
-    assert (
-        _resolve_warm_start_volume_limit(
-            0.1, None, {"volume_limit_pct": 0.25}, {"volume_limit_explicit": True}
-        )
-        == 0.1
-    )
-    assert _resolve_warm_start_volume_limit(None, None, {}, {}) == 0.0
 
 
 class _BuyOnceRecordingOrders(_BuyOnce):

@@ -295,6 +295,15 @@ def test_live_runner_configures_engine_slots_for_primary_and_secondary() -> None
         def set_strategy_for_slot(self, slot_index: int, strategy: Any) -> None:
             self.slot_strategies[slot_index] = strategy
 
+        def set_portfolio_risk_budget_limit(self, limit: float | None) -> None:
+            pass
+
+        def set_risk_budget_mode(self, mode: str) -> None:
+            pass
+
+        def set_risk_budget_reset_daily(self, reset: bool) -> None:
+            pass
+
     class _DummyStrategy(Strategy):
         def on_bar(self, bar: Any) -> None:
             _ = bar
@@ -339,6 +348,15 @@ def test_live_runner_clears_pickle_residue_symbol_whitelist_for_slots() -> None:
             pass
 
         def set_strategy_for_slot(self, slot_index: int, strategy: Any) -> None:
+            pass
+
+        def set_portfolio_risk_budget_limit(self, limit: float | None) -> None:
+            pass
+
+        def set_risk_budget_mode(self, mode: str) -> None:
+            pass
+
+        def set_risk_budget_reset_daily(self, reset: bool) -> None:
             pass
 
     class _DummyStrategy(Strategy):

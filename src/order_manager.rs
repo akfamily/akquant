@@ -506,6 +506,7 @@ impl OrderManager {
 
     /// 处理成交列表
     /// 包括资金调整、持仓更新、PnL 计算等
+    #[allow(clippy::too_many_arguments)]
     pub fn process_trades(
         &mut self,
         mut trades: Vec<Trade>,

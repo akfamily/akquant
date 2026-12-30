@@ -150,3 +150,9 @@ class ExecutionBackend(Protocol):
 
     def capabilities(self) -> dict[str, Any]:
         """返回当前执行后端支持的能力标记."""
+
+    def list_broker_extensions(self) -> tuple[str, ...]:
+        """返回券商网关声明的扩展名（回测/paper 为空）."""
+
+    def get_broker_extension(self, name: str) -> Any:
+        """按名取券商专有服务对象（仅 broker_live 可用）."""

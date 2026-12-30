@@ -9,15 +9,15 @@ import pandas as pd
 import pytest
 from akquant import Bar, Strategy, run_backtest
 from akquant.akquant import AssetType, Instrument, LiveTradeStats
-from akquant.gateway.broker_stats import BrokerTradeStats
-from akquant.gateway.broker_strategy_api import wrap_state_invalidation
-from akquant.gateway.models import (
+from akquant.gateway.broker_models import (
     UnifiedAccount,
     UnifiedOrderSnapshot,
     UnifiedOrderStatus,
     UnifiedPosition,
     UnifiedTrade,
 )
+from akquant.gateway.broker_stats import BrokerTradeStats
+from akquant.gateway.broker_strategy_api import wrap_state_invalidation
 from akquant.live._runner import LiveRunner
 
 
@@ -547,7 +547,7 @@ def test_runner_counts_session_prefixed_trade() -> None:
 
 def test_broker_live_self_stats_reports_trade_fields() -> None:
     """broker_live 下 self.stats 的交易类字段来自统计器，不再只有 equity."""
-    from akquant.strategy_stats import _broker_live_stats
+    from akquant.strategy.stats import _broker_live_stats
 
     gw = _Gw([UnifiedPosition("600000.SH", 100, 100, avg_price=10.0)])
     runner, slots = _runner(gw)
@@ -604,7 +604,7 @@ def test_per_bar_equity_never_queries_broker(caplog: pytest.LogCaptureFixture) -
     """每 bar 权益采样只读已缓存的账户：柜台查询一直失败时不查询、不打异常日志."""
     from akquant.gateway.broker_execution import BrokerExecution
     from akquant.gateway.broker_state_cache import BrokerStateCache
-    from akquant.strategy_events import _feed_broker_stats_equity
+    from akquant.strategy.events import _feed_broker_stats_equity
 
     class _DownGw:
         def __init__(self) -> None:
@@ -642,7 +642,7 @@ def test_per_bar_equity_never_queries_broker(caplog: pytest.LogCaptureFixture) -
 
 def test_broker_live_stats_equity_none_when_account_unavailable() -> None:
     """柜台账户从未加载成功时 equity 是 None，不是 0.0."""
-    from akquant.strategy_stats import _broker_live_stats
+    from akquant.strategy.stats import _broker_live_stats
 
     class _FailGw(_Gw):
         def query_account(self) -> UnifiedAccount:

@@ -1761,6 +1761,41 @@ def test_live_runner_configures_session_clamp_on_market_gateway(
     )
 
 
+def test_calendar_override_rebuild_failure_keeps_previous_resolver(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """日历修正后重建钳制解析器失败只告警, 保留原解析器, 会话继续."""
+    from types import SimpleNamespace
+
+    from akquant import SessionResolver
+    from akquant.live._runner import LiveRunner
+
+    base = SessionResolver()
+    calls: List[Tuple[Any, int]] = []
+
+    def failing_hook(resolver: Any, grace_ns: int) -> None:
+        calls.append((resolver, grace_ns))
+        raise RuntimeError("钩子故障")
+
+    fake = SimpleNamespace(
+        _session_clamp_base_resolver=base,
+        _session_clamp_hook=failing_hook,
+        _session_clamp_grace_ns=10,
+        _tick_bar_resolver="old",
+        _session_clamp_targets=[],
+        _runner_log_extra=lambda phase: {},
+    )
+    with caplog.at_level("WARNING", logger="akquant"):
+        LiveRunner._on_calendar_overrides(
+            fake,  # type: ignore[arg-type]
+            [dt.date(2024, 10, 8)],
+            [],
+        )
+    assert len(calls) == 1
+    assert fake._tick_bar_resolver == "old"
+    assert any("重建收盘钳制解析器失败" in r.getMessage() for r in caplog.records)
+
+
 def test_session_clamp_resolver_follows_option_underlying_futures() -> None:
     """Runner 构造的解析器带期权 → 标的映射：商品期权按标的期货的时段表取收盘与开盘."""
     from types import SimpleNamespace

@@ -76,7 +76,7 @@ class BrokerExecution:
     """broker_live 后端：柜台为唯一真相."""
 
     #: 持仓以柜台为准(引擎上下文里的持仓不记柜台成交)。框架里按持仓做判断的地方
-    #: 据此改读本后端, 见 ``strategy_events._position_for_holding_bars``。
+    #: 据此改读本后端, 见 ``strategy.events._position_for_holding_bars``。
     tracks_broker_positions = True
 
     def __init__(
@@ -98,7 +98,7 @@ class BrokerExecution:
         self._stop_book = LocalStopBook()
         self._stop_seq = 0
         # 会话级交易统计器(BrokerRuntime.install_submitter 挂上, 所有 slot 共用);
-        # self.stats 与每 bar 的权益采样经它取数, 见 strategy_stats/strategy_events。
+        # self.stats 与每 bar 的权益采样经它取数, 见 strategy.stats/strategy.events。
         self.trade_stats: Optional[BrokerTradeStats] = None
 
     def _owner_strategy_id(self) -> str | None:
@@ -581,6 +581,24 @@ class BrokerExecution:
     def capabilities(self) -> dict[str, Any]:
         """返回当前执行后端支持的能力标记."""
         return dict(self._submitter._get_execution_capabilities())
+
+    def list_broker_extensions(self) -> tuple[str, ...]:
+        """返回券商网关声明的扩展名（旧式网关未实现时为空）."""
+        lister = getattr(self._gw, "list_broker_extensions", None)
+        if not callable(lister):
+            return ()
+        return tuple(str(name) for name in lister())
+
+    def get_broker_extension(self, name: str) -> Any:
+        """按名取券商专有服务对象，经网关可选方法委托."""
+        available = self.list_broker_extensions()
+        getter = getattr(self._gw, "get_broker_extension", None)
+        if not callable(getter) or name not in available:
+            raise ValueError(f"券商扩展 {name!r} 不可用；可用扩展: {list(available)}")
+        extension = getter(name)
+        if extension is None:
+            raise ValueError(f"券商扩展 {name!r} 返回空值；可用扩展: {list(available)}")
+        return extension
 
     @property
     def state_cache(self) -> BrokerStateCache:

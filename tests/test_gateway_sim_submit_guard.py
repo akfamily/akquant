@@ -2,7 +2,7 @@ from typing import Any
 
 import pytest
 from akquant.execution.sim import SimExecution
-from akquant.strategy_trading_api import submit_order
+from akquant.strategy.trading_api import submit_order
 
 
 class _SimStrategy:
@@ -47,8 +47,8 @@ def test_sim_rejects_non_stock_asset_type() -> None:
 
 def test_strategy_submit_order_forwards_asset_type(monkeypatch: Any) -> None:
     """Strategy.submit_order exposes and forwards asset_type to the impl."""
-    from akquant import strategy as strat_mod
     from akquant.strategy import Strategy
+    from akquant.strategy import order_ops as strat_mod
 
     captured: dict[str, Any] = {}
 

@@ -73,6 +73,10 @@ python examples/61_signal_platform_webhook.py
 2. 某个 broker 是否真正支持 A 股集合竞价专用委托、新股/新债打新、券商特定价格类型与业务代码，取决于该 broker adapter 是否已经补齐对应柜台语义。
 
 因此，A 股集合竞价专用委托、打新这类场景不在内置接口的范围内，需要通过自定义 broker 落地。
+插件可以通过 akquant 的**通用券商扩展通道**（网关可选方法 `list_broker_extensions()` /
+`get_broker_extension(name)`）把柜台专有业务暴露给策略：策略里先看
+`self.list_broker_extensions()`，再按名取服务对象。这条通道只在 `broker_live` 下可用，
+回测与 `paper` 会话固定不可用，因此共用代码里应先判断再调用（见《接入新券商》）。
 
 CTP 交易链路支持 `execution_semantics_mode`：
 
@@ -187,7 +191,7 @@ run_live(
 1. **先跑 paper（模拟盘）**：同一套 `Strategy` 代码先以 `paper` 模式运行，确认信号、下单与日志链路无误，再切 `broker_live`。切勿跳过这一步直接实盘。
 2. **查询执行能力再下单**：实盘前用 `self.get_execution_capabilities()` 读取 `account_mode`、`supports_short_sell`、`position_effect` 等字段，据此决定是否启用做空、`close_today` 等语义，避免回测能跑、实盘被拒。
 3. **数据源切换**：把历史重放的 `DataFeed` 换成实时行情源，由对应 broker gateway 驱动。若策略逻辑依赖数据周期，用只读属性 `self.freq` 读取（回测由 `run_backtest(freq=)` 注入，实盘由行情网关声明，两侧口径统一），不要把周期写死或另传一份参数；网关未声明时它是 `None`，需显式处理。实盘历史缓冲默认是空的，启动后 `get_history` 要等会话内攒够才有值；用 `run_live(preload_history=...)` 在启动前灌入历史，首根实盘 bar 就能取到，`self.I()` 指标也会先回放历史再接着算实时（见《自定义指标指南》「实盘历史预热」）。不要用“先跑回测再接实盘”来拼历史，接缝处指标会跳变。只画图、不交易的指标写成 `aq.Indicator` 指标脚本，用 `run_live(indicators=[...])` 叠加，与回测 `run_backtest(indicators=[...])` 同一写法；指标点带各脚本自己的 `owner_strategy_id`，前端可按脚本区分主图/附图（见第 5 章 5.5.6）。
-4. **网关选型要清醒**：内置的实盘柜台接口只有 CTP（期货）；A 股实盘需要自定义 broker，集合竞价专用委托、打新等场景同样要在自定义 broker 里实现（见 15.1.2 与《自定义 Broker 注册/生产接入清单》）。
+4. **网关选型要清醒**：内置的实盘柜台接口只有 CTP（期货）；A 股实盘需要自定义 broker，集合竞价专用委托、打新等柜台专有业务由自定义 broker 实现，可经通用扩展通道（`list_broker_extensions()` / `get_broker_extension(name)`）暴露给策略（见 15.1.2 与《自定义 Broker 注册/生产接入清单》）。
 5. **成交语义从严**：CTP 链路使用 `execution_semantics_mode="strict"`（默认、推荐生产）——撤单/拒单/成交等**终态一律以柜台 `OnRtnOrder` 回报为准**，不要凭本地请求成功就推进状态（详见 15.2.2）。
 6. **风控前置必须开**：实盘务必显式配置 RMS 前置风控（单笔最大委托量、资金使用率、日内撤单次数、策略级止损），它是防"乌龙指"的最后一道防线（见 15.3）。
 7. **重启后的状态要自己管**：`run_live` 没有断点恢复——重启后持仓、资金、柜台挂单从柜台重新同步，指标历史用 `preload_history` 回灌，但本地止损单、OCO/括号单关系和策略实例里的变量都会丢，需要策略在启动后按当前持仓重建，或自行落盘。`save_checkpoint` / `run_from_checkpoint` 只用于回测与历史回放的续跑，不能恢复实盘会话（见 15.5.4、15.6.2）。

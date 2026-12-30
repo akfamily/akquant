@@ -13,7 +13,7 @@ import pandas as pd
 from akquant import Strategy, run_backtest
 from akquant.akquant import Bar
 from akquant.backtest.fill_mode import CurrentClose
-from akquant.strategy_framework_hooks import (
+from akquant.strategy.framework_hooks import (
     _needs_portfolio_update,
     _strategy_overrides_callback,
 )

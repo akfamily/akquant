@@ -326,6 +326,12 @@ impl HT_TRENDLINE {
     }
 }
 
+impl Default for HT_TRENDLINE {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub fn register_classes(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<MAMA>()?;
     m.add_class::<HT_TRENDLINE>()?;

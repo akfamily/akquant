@@ -279,7 +279,7 @@ result = run_backtest(
 | `volume_limit_pct` | 成交量限制比例 |
 | `lot_size` | 每手数量 |
 
-模板只提供成本与执行默认值，不携带交易制度规则；显式参数优先于模板值。自定义模板可直接构造 `BrokerProfile(name="my_broker", commission_rate=0.0002, ...)` 传入。`BrokerProfile.lot_size` 目前只在回测/续跑中作为未显式设置 `lot_size` 品种的运行级兜底（解析来源标 `broker_profile`）；实盘解析不使用该字段（以 `Instrument.lot_size` 为准），也不会单独下发到撮合层。实盘 paper 撮合与回测共用同一套解析：显式 `run_live(commission_rate=..., slippage=...)` 等参数优先，其次取 `broker_profile` 模板，都没有时默认零成本；`broker_profile` 同时参与实盘品种规格解析与策略侧快照。
+模板只提供成本与执行默认值，不携带交易制度规则；显式参数优先于模板值。自定义模板可直接构造 `BrokerProfile(name="my_broker", commission_rate=0.0002, ...)` 传入。`BrokerProfile.lot_size` 目前只在回测/续跑中作为未显式设置 `lot_size` 品种的运行级兜底（解析来源标 `broker_profile`）；实盘解析不使用该字段（以 `Instrument.lot_size` 为准），也不会单独下发到撮合层。实盘 paper 撮合与回测、续跑共用同一套执行参数解析（`resolve_execution_params`）：显式 `run_live(commission_rate=..., slippage=...)` 等参数优先，其次取显式 `broker_profile` 模板、`strategy_config`，都没有时默认零成本；`broker_profile` 同时参与实盘品种规格解析与策略侧快照。
 
 ### 12.3 常用组合
 
@@ -323,6 +323,8 @@ result = run_backtest(
 - `explicit_switches`：品种配置或合约对象上显式设置的校验开关原值（如 `{"price_limit": false}`），用于区分“显式关闭”与“解析后有效值为 false”。
 
 `price_limit_pct` 的来源优先级为：显式品种配置 > 每日交易状态 > 生效日期规则表 > 无。
+
+`resolved_config["execution_param_sources"]` 记录本次运行每个执行参数（`commission_rate`、`stamp_tax_rate`、`stamp_tax_schedule`、`transfer_fee_rate`、`min_commission`、`slippage`、`volume_limit_pct`）的解析来源，取值为 `explicit`（显式入参）、`broker_profile`（模板）、`strategy_config`（`StrategyConfig`）、`checkpoint`（续跑存档）或 `default`（默认零成本）；三入口（`run_backtest`、`run_from_checkpoint`、`run_live` paper）共用同一解析函数 `akquant.execution_params.resolve_execution_params`，优先级为显式入参 > 显式 `broker_profile` > `strategy_config` > checkpoint 存档 > 继承自存档的 `broker_profile` > 默认零成本。
 
 `resolved_config` 同时保存 `market_rules`（`MarketRulesConfig.policy_dict()`）与 `broker_profile`（`BrokerProfile.to_dict()`）。续跑时规则优先级为：**显式新配置 > checkpoint 存档规则 > 规则表/默认**。显式传入的新 `broker_profile` 会覆盖存档模板，并重新解析全局费率/滑点/量限与品种成本/执行（审计来源标 `broker_profile`）；不重传配置时，存档里的品种级费用覆盖与滑点仍会重新下发到引擎，续跑新增品种的审计成本/执行默认值与引擎实际值一致。`state_provider` 与自定义 `price_limit_table` 不随存档序列化，续跑需要重新传入（见 [Warm Start 注意事项](warm_start.md)）。checkpoint schema 已升级到 v3（`CHECKPOINT_SCHEMA_VERSION = 3`），引擎状态字节带 `AKQS` 版本头（`b"AKQS"` + u32 小端 schema 版本 + msgpack）；v2 及更早或缺少版本头的旧存档不兼容，读取时抛 `ValueError`，旧存档请用旧版本读取或重新运行生成。
 

@@ -661,7 +661,7 @@ impl DataClient for RealtimeDataClient {
 
 pub enum FeedAction {
     Event(Box<Event>),
-    Timer(i64),
+    Timer,
     Wait,
     End,
 }

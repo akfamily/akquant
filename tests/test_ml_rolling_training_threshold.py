@@ -1,6 +1,6 @@
 """set_rolling_window 不带 validation_config 时, 训练触发必须是阈值语义而非取模.
 
-根因: ``strategy_ml.should_trigger_training`` 在没有 ``validation_config`` 的
+根因: ``strategy.ml.should_trigger_training`` 在没有 ``validation_config`` 的
 分支此前用 ``_bar_count % _rolling_step == 0`` 判断是否触发训练。这对"任何
 一次被跳过的 bar 事件"都不健壮——per-symbol warmup 门槛(见
 ``tests/test_warmup_period_per_symbol.py``)会让某个 symbol 的部分 bar 事件

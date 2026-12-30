@@ -98,7 +98,7 @@ def initialize(ctx: Any) -> None:
 
     另一个坑：计数器必须沿用类风格版的 `_bar_count` 名字。它看着像「私有状态」，
     实际是**引擎自己维护的字段**——引擎在每根 Bar 派发 on_bar 之前就会把它 +1
-    （见 akquant/strategy_events.py 里 `strategy._bar_count += 1`），策略里再
+    （见 akquant/strategy/events.py 里 `strategy._bar_count += 1`），策略里再
     `+= 1` 相当于一根 Bar 累加两次，且预热期内引擎已先累加过一截。
     类风格版的 `% 20 == 0` 重训练节奏正建立在这个叠加后的计数上，
     改名成 ctx.bar_count 会得到一个「干净」的计数器，重训练次数会从 40 次掉到

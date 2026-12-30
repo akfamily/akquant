@@ -9,7 +9,7 @@ from typing import Any, Optional
 import akquant as aq
 import pandas as pd
 from akquant import Bar, Indicator, Strategy, run_backtest
-from akquant.strategy_stats import StrategyStats
+from akquant.strategy.stats import StrategyStats
 
 SYMBOL = "AAA"
 # 有赢有亏;末尾 3 根让最后一笔买入成交后不再卖出,期末留有持仓。

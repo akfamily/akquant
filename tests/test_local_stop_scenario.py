@@ -1,12 +1,12 @@
-"""端到端: broker_live 提交 stop → 经 strategy_events 钩子喂价 → 触发提交底层单."""
+"""端到端: broker_live 提交 stop → 经 strategy.events 钩子喂价 → 触发提交底层单."""
 
 from types import SimpleNamespace
 from typing import Any, cast
 
-from akquant import strategy_events
 from akquant.gateway.broker_execution import BrokerExecution
 from akquant.gateway.broker_state_cache import BrokerStateCache
 from akquant.gateway.order_receipt import OrderReceipt
+from akquant.strategy import events as strategy_events
 
 
 class _Cache:

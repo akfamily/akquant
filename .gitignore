@@ -50,7 +50,7 @@ CLAUDE.md
 # ── AI 工作流文档（内部，不公开）──
 docs/superpowers
 
-# ── 私有 broker 已拆分为独立包（akquant-qmf / akquant-middleware，独立私有仓）──
+# ── 私有 broker 已拆分为独立包（akquant-qmf / qmfquant-middleware，独立私有仓）──
 #    以下规则防止插件仓的实现代码被误提交回本公开仓
 /python/akquant/gateway/brokers/qmf/
 /python/akquant/gateway/brokers/middleware/
@@ -64,3 +64,7 @@ docs/superpowers
 # ── golden 测试的"当前运行"产物（每次运行由 runner 重新生成并与 baselines 比对，
 #    无需入库；baselines/ 才是锁定的参照）──
 /tests/golden/current/
+
+# ── 覆盖率产物（pytest --cov 本地运行与 CI 上传用）──
+.coverage
+coverage.xml

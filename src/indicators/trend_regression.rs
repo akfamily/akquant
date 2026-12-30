@@ -431,7 +431,7 @@ impl CORREL {
             return Err(PyValueError::new_err("xs/ys length mismatch"));
         }
         let mut out = Vec::with_capacity(xs.len());
-        for (x, y) in xs.into_iter().zip(ys.into_iter()) {
+        for (x, y) in xs.into_iter().zip(ys) {
             out.push(self.update(x, y).unwrap_or(f64::NAN));
         }
         Ok(PyArray1::from_vec(py, out))
@@ -518,7 +518,7 @@ impl BETA {
             return Err(PyValueError::new_err("xs/ys length mismatch"));
         }
         let mut out = Vec::with_capacity(xs.len());
-        for (x, y) in xs.into_iter().zip(ys.into_iter()) {
+        for (x, y) in xs.into_iter().zip(ys) {
             out.push(self.update(x, y).unwrap_or(f64::NAN));
         }
         Ok(PyArray1::from_vec(py, out))
@@ -588,7 +588,7 @@ impl COVAR {
             return Err(PyValueError::new_err("xs/ys length mismatch"));
         }
         let mut out = Vec::with_capacity(xs.len());
-        for (x, y) in xs.into_iter().zip(ys.into_iter()) {
+        for (x, y) in xs.into_iter().zip(ys) {
             out.push(self.update(x, y).unwrap_or(f64::NAN));
         }
         Ok(PyArray1::from_vec(py, out))

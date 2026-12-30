@@ -1,10 +1,10 @@
-"""SimExecution：回测执行后端，委托给 Rust ctx（经 strategy_trading_api 原语）."""
+"""SimExecution：回测执行后端，委托给 Rust ctx（经 strategy.trading_api 原语）."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from .. import strategy_trading_api as api
+from ..strategy import trading_api as api
 from .base import AccountSnapshot, PositionDetail
 from .receipt import OrderReceipt
 
@@ -84,3 +84,11 @@ class SimExecution:
     def capabilities(self) -> dict[str, Any]:
         """返回当前执行后端支持的能力标记."""
         return api._sim_capabilities(self._s)
+
+    def list_broker_extensions(self) -> tuple[str, ...]:
+        """回测/paper 无券商专有扩展."""
+        return ()
+
+    def get_broker_extension(self, name: str) -> Any:
+        """回测/paper 不提供券商扩展."""
+        raise RuntimeError(f"券商扩展 {name!r} 仅在 broker_live 下可用；当前为模拟执行")

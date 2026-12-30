@@ -14,11 +14,11 @@ import re
 import traceback
 from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
-#: strategy_loader._load_python_plain: 读取并执行策略模块
+#: strategy.loader._load_python_plain: 读取并执行策略模块
 LOAD_MARKERS = frozenset({"_load_python_plain"})
 #: engine._build_strategy_instance(实例化) / Strategy._on_start_internal
 INIT_MARKERS = frozenset({"_build_strategy_instance", "_on_start_internal"})
-#: strategy_framework_hooks.call_user_callback: on_bar 等用户回调都经过它
+#: strategy.framework_hooks.call_user_callback: on_bar 等用户回调都经过它
 RUN_MARKERS = frozenset({"call_user_callback"})
 MESSAGE_MAX = 2000
 _CHAIN_MAX = 5

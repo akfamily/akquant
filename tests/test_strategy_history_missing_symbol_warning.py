@@ -7,7 +7,7 @@
 - ``len(arr) < count``(有数据但不够长, 预热不足)-> 正常语义, 绝不告警,
   否则会在回测/实盘预热期每根 bar 刷屏。
 
-用最小 ctx/strategy 替身直接单测 ``strategy_history`` 里的两个函数, 不经
+用最小 ctx/strategy 替身直接单测 ``strategy.history`` 里的两个函数, 不经
 run_backtest/Rust 引擎, 与 ``gateway/broker_event_bridge.py`` 里对
 ``_log_foreign_symbol`` 的单测风格一致。
 """
@@ -17,7 +17,7 @@ from typing import Optional
 
 import numpy as np
 import pytest
-from akquant import strategy_history
+from akquant.strategy import history as strategy_history
 
 LOGGER_NAME = "akquant.strategy"
 
@@ -59,7 +59,7 @@ class _FakeCtx:
 
 
 class _FakeStrategy:
-    """最小策略替身: 只提供 strategy_history 依赖的三个属性."""
+    """最小策略替身: 只提供 strategy.history 依赖的三个属性."""
 
     def __init__(self, ctx: _FakeCtx, history_depth: int = 10) -> None:
         """绑定 ctx 并设好非零 history_depth(否则会先炸 RuntimeError)."""

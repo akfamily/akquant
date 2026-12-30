@@ -223,6 +223,7 @@ fn option_margin_without_option_type_matches_pinned_values() {
     };
     // (名称, 合约, 数量, 价格, 标的价格, 期望)
     #[rustfmt::skip]
+    #[allow(clippy::type_complexity)]
     let rows: [(&str, &Instrument, &str, &str, Option<&str>, &str); 9] = [
         ("futures_short_with_underlying", &futures, "-2", "3", Some("50"), "160.0"),
         ("futures_short_negative_underlying", &futures, "-2", "-3", Some("-50"), "160.0"),

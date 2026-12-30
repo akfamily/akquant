@@ -12,7 +12,7 @@ from akquant import Strategy, run_backtest
 from akquant.akquant import Tick
 from akquant.backtest.engine import FunctionalStrategy
 from akquant.backtest.fill_mode import CurrentClose
-from akquant.strategy_framework_hooks import wants_tick_callback
+from akquant.strategy.framework_hooks import wants_tick_callback
 
 SYMBOL = "TK_SKIP"
 _BASE_NS = 1_672_707_000_000_000_000
@@ -107,7 +107,7 @@ def test_functional_wrapper_with_tick_callback_dispatches() -> None:
 
 def test_plain_strategy_does_not_enter_user_callback_node(monkeypatch: Any) -> None:
     """未覆写 on_tick 时不再走用户回调节点(其余 per-tick 记账保持不变)."""
-    import akquant.strategy_events as events
+    import akquant.strategy.events as events
 
     tick_calls: List[Any] = []
     original = events.call_user_callback

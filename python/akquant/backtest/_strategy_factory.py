@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from ..akquant import Bar
 from ..params import unknown_param_message
 from ..strategy import Strategy, instantiate_strategy
-from ..strategy_run_info import (
+from ..strategy.run_info import (
     EMPTY_RUN_INFO,
     freeze_run_info,
     reject_context_keys_shadowing_internals,
@@ -123,7 +123,7 @@ class FunctionalStrategy(Strategy):
 
     # 本类在类体里无条件定义了全部回调转发方法，未提供对应函数时方法体是空转。
     # 该标记让 _strategy_overrides_callback 改按"用户是否真的提供了回调"判定，
-    # 否则"回调未重写就跳过"的快路径会整体失效（详见 strategy_framework_hooks）。
+    # 否则"回调未重写就跳过"的快路径会整体失效（详见 strategy.framework_hooks）。
     _is_functional_wrapper = True
 
     def __init__(

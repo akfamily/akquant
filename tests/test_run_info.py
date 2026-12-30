@@ -815,12 +815,13 @@ def test_paper_live_run_info_is_written_again_after_context_injection(
 ) -> None:
     """实盘入口同样在 context 注入之后重写."""
     import akquant.live._runner as runner_module
+    import akquant.live._strategy_setup as strategy_setup_module
 
     monkeypatch.setattr(
         runner_module, "reject_framework_context_keys", lambda context: None
     )
     monkeypatch.setattr(
-        runner_module,
+        strategy_setup_module,
         "reject_context_keys_shadowing_internals",
         lambda strategy, context: None,
     )

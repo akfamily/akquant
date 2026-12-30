@@ -45,7 +45,7 @@ class _HistoryProbe(Strategy):
         self.tick_count += 1
         if self.tick_count == 6:
             # 注意参数顺序: get_history(count, symbol=None, field="close")
-            # 见 python/akquant/strategy_history.py:31-33
+            # 见 python/akquant/strategy/history.py:31-33
             values = self.get_history(5, SYMBOL, "close")
             self.observed = None if values is None else [float(v) for v in values]
 

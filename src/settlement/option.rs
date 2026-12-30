@@ -139,7 +139,7 @@ mod tests {
             },
             kind: InstrumentKind::Option {
                 option_margin_model: crate::model::OptionMarginModel::ChinaSingleLeg,
-                option_type: option_type,
+                option_type,
                 strike_price: strike,
                 expiry_date: Some(expiry_date),
                 underlying_symbol: "UNDERLYING".to_string(),

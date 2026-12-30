@@ -47,7 +47,7 @@ def _is_indicator_class(obj: Any) -> bool:
 def _indicator_classes() -> Dict[str, type]:
     import akquant
 
-    from ...strategy import IndicatorBinding
+    from ...indicator_declaration import IndicatorBinding
 
     out: Dict[str, type] = {}
     for name in getattr(akquant, "__all__", []):

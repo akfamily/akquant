@@ -1,7 +1,7 @@
 """策略绘图对象的归一化：记录层与所有渲染后端共享的唯一事实来源（spec 第 3、4 节）.
 
 只做“输入 → 规范 dict”的纯函数变换；身份（owner/id/symbol）、去重、淘汰由
-``akquant.strategy_drawing.DrawingApi`` 负责。
+``akquant.strategy.drawing.DrawingApi`` 负责。
 """
 
 from __future__ import annotations

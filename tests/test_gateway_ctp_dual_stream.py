@@ -1,6 +1,6 @@
 """CTP 行情网关的双流语义(不连真实柜台, 只验分发决策).
 
-``openctp-ctp`` 在本机通常未安装, ``native.py`` 顶部已用 ``try/except`` 把
+``openctp-ctp`` 在本机通常未安装, ``_ctp_api.py`` 顶部已用 ``try/except`` 把
 ``mdapi``/``tdapi`` 替换成占位类(见 ``HAS_OPENCTP``), 模块本身可以正常导入。
 但 ``CTPMarketGateway.__init__`` 会在 ``not HAS_OPENCTP`` 时主动
 ``raise ImportError`` 拒绝构造, 这与 CTP SDK 是否真的装了无关, 纯粹是可用性
@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 from akquant import DataFeed
 from akquant.gateway.brokers.builtins import _build_ctp
-from akquant.gateway.brokers.ctp import native as ctp_native
+from akquant.gateway.brokers.ctp import _ctp_market as ctp_market
 from akquant.gateway.brokers.ctp.adapter import CTPMarketAdapter
 from akquant.gateway.brokers.ctp.native import CTPMarketGateway
 
@@ -42,7 +42,7 @@ class FakeFeed:
 @pytest.fixture(autouse=True)
 def _allow_ctp_construction(monkeypatch: pytest.MonkeyPatch) -> None:
     """本文件全程绕开"未装 openctp-ctp"这道与双流语义无关的可用性检查."""
-    monkeypatch.setattr(ctp_native, "HAS_OPENCTP", True)
+    monkeypatch.setattr(ctp_market, "HAS_OPENCTP", True)
 
 
 def _gateway(feed: Any = None, **kwargs: Any) -> CTPMarketGateway:
@@ -284,7 +284,7 @@ def test_ctp_tick_volume_state_is_isolated_per_symbol() -> None:
 def test_ctp_tick_volume_delta_does_not_affect_aggregator_cumulative_input() -> None:
     """add_tick 推的是单笔量, 但喂给 aggregator.on_tick 的仍是原始累计量.
 
-    aggregator 的 volume_is_cumulative=True(BarAggregator 默认值, native.py
+    aggregator 的 volume_is_cumulative=True(BarAggregator 默认值, _ctp_market.py
     构造时未覆盖)会自己差分, 这里如果误把换算后的单笔量喂给它会造成二次差分。
     """
     calls: list[float] = []
@@ -439,7 +439,7 @@ def test_ctp_configure_session_clamp_merges_grace_tick_into_close_bar(
 
     clock = iter([at("14:59:30"), at("15:00:20")])
     monkeypatch.setattr(
-        ctp_native, "time", SimpleNamespace(time_ns=lambda: next(clock))
+        ctp_market, "time", SimpleNamespace(time_ns=lambda: next(clock))
     )
     feed = DataFeed()
     bundle = _build_ctp(

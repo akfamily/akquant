@@ -13,6 +13,18 @@ from typing import Any, Literal, Optional, Union, cast
 from .. import akquant as _akquant_module
 from ._rule_dispatch import FillPolicy
 
+_LEGACY_FILL_POLICY_DICT_MSG = (
+    "fill_policy no longer accepts a dict. Use a FillMode object instead:\n"
+    '  {"price_basis": "open"}                                   -> NextOpen()\n'
+    '  {"price_basis": "close", "bar_offset": 0}                 -> CurrentClose()\n'
+    '  {"price_basis": "close", "bar_offset": 0,\n'
+    '   "temporal": "next_event"}                                -> '
+    'CurrentClose(timer_fill_timing="deferred")\n'
+    '  {"price_basis": "close", "bar_offset": 1}                 -> NextClose()\n'
+    '  {"price_basis": "ohlc4"}                                  -> NextAverage()\n'
+    '  {"price_basis": "hl2"}                                    -> NextHighLowMid()'
+)
+
 _RUNTIME_EXECUTION_MODE = getattr(cast(Any, _akquant_module), "ExecutionMode", None)
 _RUNTIME_MODE_NEXT_OPEN = getattr(_RUNTIME_EXECUTION_MODE, "NextOpen", "next_open")
 _RUNTIME_MODE_CURRENT_CLOSE = getattr(

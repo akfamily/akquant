@@ -16,7 +16,7 @@ from ..analyzer_plugin import AnalyzerPlugin
 from ..rules.models import UNSET, InstrumentSpec, RuleSource
 from ..rules.resolver import InstrumentRuleResolver
 from ..strategy import Strategy
-from ..strategy_framework_hooks import _strategy_overrides_callback
+from ..strategy.framework_hooks import _strategy_overrides_callback
 from ..utils.inspector import infer_warmup_period
 from ._date_rewrite import (
     _boundary_timestamp_to_utc_ns,

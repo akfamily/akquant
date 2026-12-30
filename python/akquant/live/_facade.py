@@ -17,6 +17,7 @@ from typing import (
     Mapping,
     Optional,
     Sequence,
+    Tuple,
     Type,
     Union,
 )
@@ -25,7 +26,7 @@ import pandas as pd
 
 from ..akquant import Bar, Instrument, StopFlag
 from ..backtest import BacktestStreamEvent
-from ..config import DEFAULT_INITIAL_CASH
+from ..config import DEFAULT_INITIAL_CASH, StrategyConfig
 from ..indicator_recording import IndicatorSink
 from ..indicator_script import Indicator, merge_indicators_into_slots
 from ..pre_trade import PreTradeCheck
@@ -108,12 +109,15 @@ def run_live(
     trading_calendar: Optional[Iterable[Any]] = None,
     timezone: Optional[str] = "Asia/Shanghai",
     day_close_delay: float = 60.0,
+    commission_policy: Optional[Dict[str, Any]] = None,
     commission_rate: Optional[float] = None,
     stamp_tax_rate: Optional[float] = None,
+    stamp_tax_schedule: Optional[Sequence[Tuple[Any, float]]] = None,
     transfer_fee_rate: Optional[float] = None,
     min_commission: Optional[float] = None,
     slippage: Optional[Dict[str, Any]] = None,
     volume_limit_pct: Optional[float] = None,
+    strategy_config: Optional[StrategyConfig] = None,
     run_info: Optional[Mapping[str, Any]] = None,
     history_refresh: Optional[str] = None,
     history_refresh_timeout: float = 20.0,
@@ -336,15 +340,23 @@ def run_live(
                             当日没有任何行情也会结算。取值 0～86400（0 即收盘后
                             立即结算），越界或非有限值抛 ``ValueError``，非数字抛
                             ``TypeError``。回测不受影响
+    :param commission_policy: paper 撮合的佣金策略，与 ``run_backtest`` 同格式：
+        ``{"type": "percent"|"fixed"|"per_unit", "value": ...}``；显式传入时
+        优先于 ``commission_rate``
     :param commission_rate: paper 撮合的佣金率，作用于股票与基金（ETF）。
-    :param stamp_tax_rate: paper 撮合的印花税率，只在股票卖出时收取。
+    :param stamp_tax_rate: paper 撮合的印花税率，只在股票卖出时收取；显式传入时
+        全程固定、不查印花税时间表。
+    :param stamp_tax_schedule: paper 撮合的印花税时间表
+        ``[(生效日, 税率), ...]``，按每笔成交的成交日查表（与 ``run_backtest``
+        同格式、同口径）；不能与 ``stamp_tax_rate`` 同时传。
     :param transfer_fee_rate: paper 撮合的过户费率，作用于股票与基金。
     :param min_commission: paper 撮合的最低佣金，作用于股票与基金。
 
-                           四个费率参数与 ``run_backtest`` 同名同义。默认零成本
-                           （与回测一致）；传了 ``broker_profile`` 时未显式传的项
-                           取模板值；期货/期权沿用默认费率，会话里只有期货/期权
-                           标的却传了费率参数时抛 ``ValueError``
+                           以上费率参数与 ``run_backtest`` 同名同义，由同一个
+                           ``resolve_execution_params`` 解析。默认零成本（与回测
+                           一致）；优先级：显式参数 > ``broker_profile`` 模板 >
+                           ``strategy_config`` > 默认；期货/期权沿用默认费率，会话
+                           里只有期货/期权标的却传了费率参数时抛 ``ValueError``
     :param slippage: paper 撮合的滑点，与 ``run_backtest`` 同格式：
                      ``{"type": "percent"|"fixed"|"ticks"|"zero", "value": ...}``；
                      ``ticks`` 按各标的自己的 ``tick_size`` 换算；不传时取
@@ -353,8 +365,18 @@ def run_live(
                              成交量的这一比例，截断量按手数取整，与
                              ``run_backtest`` 同义；不传时取 ``broker_profile``
                              模板的值，仍未设置或 0 表示不限制。
+    :param strategy_config: 可选 ``StrategyConfig``，作为 paper 撮合执行成本的默认
+                             来源（优先级低于 ``broker_profile`` 与显式参数）。
+                             只读取其中的执行成本字段：``commission_policy``、
+                             ``commission_rate``、``stamp_tax_rate``、
+                             ``stamp_tax_schedule``、``transfer_fee_rate``、
+                             ``min_commission``、``slippage``、``volume_limit_pct``；
+                             其余字段（如 ``initial_cash``、``risk``）不影响实盘
+                             会话。与 ``run_backtest(config=BacktestConfig(
+                             strategy_config=...))`` 同一份配置可直接复用，使回测与
+                             paper 会话的费用口径一致。
 
-                             以上六个参数只作用于 ``trading_mode="paper"``（由
+                             以上参数只作用于 ``trading_mode="paper"``（由
                              akquant 撮合）；``broker_live`` 由柜台撮合，传了任一
                              参数即抛 ``ValueError``
     :param run_info: 运行信息，与 ``run_backtest`` 同名同义：策略经只读的
@@ -500,12 +522,15 @@ def run_live(
         trading_calendar=trading_calendar,
         timezone=timezone,
         day_close_delay=day_close_delay,
+        commission_policy=commission_policy,
         commission_rate=commission_rate,
         stamp_tax_rate=stamp_tax_rate,
+        stamp_tax_schedule=stamp_tax_schedule,
         transfer_fee_rate=transfer_fee_rate,
         min_commission=min_commission,
         slippage=slippage,
         volume_limit_pct=volume_limit_pct,
+        strategy_config=strategy_config,
         run_info=run_info,
         history_refresh=history_refresh,
         history_refresh_timeout=history_refresh_timeout,

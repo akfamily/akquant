@@ -672,6 +672,12 @@ impl LN {
     }
 }
 
+impl Default for LN {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub fn register_classes(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<MIDPOINT>()?;
     m.add_class::<MAX>()?;

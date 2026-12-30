@@ -13,7 +13,7 @@ sizing 用例不做等价迁移——迁移目标 order_target_percent(1.0) 按 
 
 from typing import Any
 
-from akquant import strategy_trading_api as api
+from akquant.strategy import trading_api as api
 
 
 class _CapExecution:

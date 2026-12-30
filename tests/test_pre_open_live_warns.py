@@ -10,7 +10,7 @@ replay 锚定首个回放事件; 排程公式见 Rust ``Engine::schedule_lifecyc
 import logging
 from typing import Any, Dict, List
 
-import akquant.strategy_framework_hooks as hooks
+import akquant.strategy.framework_hooks as hooks
 import pandas as pd
 import pytest
 from akquant import Strategy

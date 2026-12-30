@@ -7,9 +7,9 @@ entry-point 自动发现, 本文件覆盖 strategy loader 的那一份。
 import logging
 from typing import Any, Callable
 
-import akquant.strategy_loader as loader_mod
+import akquant.strategy.loader as loader_mod
 import pytest
-from akquant.strategy_loader import (
+from akquant.strategy.loader import (
     get_strategy_loader,
     register_strategy_loader,
 )

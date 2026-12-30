@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Optional, cast
+from typing import Any, cast
 
 from ..rules import MarketRulesConfig
 from ._config_helpers import _apply_futures_rules_config
@@ -25,7 +25,6 @@ def _select_market_model(
     has_futures_instruments: bool,
     has_options_instruments: bool,
     has_non_futures_instruments: bool,
-    logger: logging.Logger,
 ) -> bool:
     """按资产类别选择市场模型，返回是否走中国市场模型.
 
@@ -36,17 +35,9 @@ def _select_market_model(
     """
     market_model_is_china = False
     if has_simple_only_instruments:
-        if hasattr(engine, "use_simple_market_policy"):
-            cast(Any, engine).use_simple_market_policy(
-                commission_policy["type"], float(commission_policy["value"])
-            )
-        else:
-            commission = (
-                float(commission_policy["value"])
-                if commission_policy["type"] == "percent"
-                else 0.0
-            )
-            engine.use_simple_market(commission)
+        cast(Any, engine).use_simple_market_policy(
+            commission_policy["type"], float(commission_policy["value"])
+        )
     elif futures_rules and has_futures_instruments:
         if not futures_rules.use_china_futures_market or has_non_futures_instruments:
             engine.use_china_market()
@@ -59,7 +50,6 @@ def _select_market_model(
             options_rules=options_rules,
             has_futures_instruments=has_futures_instruments,
             commission_policy=commission_policy,
-            logger=logger,
         )
     else:
         engine.use_china_market()
@@ -79,35 +69,19 @@ def _apply_stock_fee_policy(
     log_resume: bool = False,
 ) -> None:
     """下发股票费率策略与印花税时间表(须在选定市场之后)."""
-    if hasattr(engine, "set_stock_fee_policy"):
-        cast(Any, engine).set_stock_fee_policy(
-            commission_policy["type"],
-            float(commission_policy["value"]),
+    cast(Any, engine).set_stock_fee_policy(
+        commission_policy["type"],
+        float(commission_policy["value"]),
+        stamp_tax_rate,
+        transfer_fee_rate,
+        min_commission,
+    )
+    if log_resume:
+        logger.info(
+            "Re-configured market fees: commission_policy=%s, stamp=%s",
+            commission_policy,
             stamp_tax_rate,
-            transfer_fee_rate,
-            min_commission,
         )
-        if log_resume:
-            logger.info(
-                "Re-configured market fees: commission_policy=%s, stamp=%s",
-                commission_policy,
-                stamp_tax_rate,
-            )
-    elif hasattr(engine, "set_stock_fee_rules"):
-        commission = (
-            float(commission_policy["value"])
-            if commission_policy["type"] == "percent"
-            else 0.0
-        )
-        engine.set_stock_fee_rules(
-            commission, stamp_tax_rate, transfer_fee_rate, min_commission
-        )
-        if log_resume:
-            logger.info(
-                "Re-configured market fees: comm=%s, stamp=%s",
-                commission,
-                stamp_tax_rate,
-            )
     if stamp_tax_schedule:
         # 须在选定市场与下发固定费率之后: 切换市场会重置股票费率配置
         cast(Any, engine).set_stock_stamp_tax_schedule(stamp_tax_schedule)
@@ -116,39 +90,24 @@ def _apply_stock_fee_policy(
 def _apply_slippage_policy(
     engine: Any,
     normalized_global_slippage: Any,
-    logger: logging.Logger,
 ) -> None:
     """下发全局滑点策略; 零滑点不下发."""
     if (
         normalized_global_slippage["type"] != "zero"
         and normalized_global_slippage["value"] > 0
     ):
-        if hasattr(engine, "set_slippage"):
-            engine.set_slippage(
-                normalized_global_slippage["type"],
-                normalized_global_slippage["value"],
-            )
-        else:
-            logger.warning(
-                "Slippage policy %s set but not supported by Engine.",
-                normalized_global_slippage,
-            )
+        engine.set_slippage(
+            normalized_global_slippage["type"],
+            normalized_global_slippage["value"],
+        )
 
 
 def _apply_volume_limit(
     engine: Any,
     volume_limit_pct: float,
-    logger: logging.Logger,
-    *,
-    warn_if_unsupported: bool = True,
 ) -> None:
     """下发成交量限制; 0 表示不限制, 任何解析出来的值都下发 (#409)."""
-    if hasattr(engine, "set_volume_limit"):
-        engine.set_volume_limit(float(volume_limit_pct))
-    elif warn_if_unsupported:
-        logger.warning(
-            f"Volume limit {volume_limit_pct} set but not supported by Engine."
-        )
+    engine.set_volume_limit(float(volume_limit_pct))
 
 
 def _apply_global_fee_rules(
@@ -164,8 +123,6 @@ def _apply_global_fee_rules(
     transfer_fee_rate: float,
     min_commission: float,
     kwargs: Any,
-    logger: logging.Logger,
-    log_strategy_id: Optional[str] = None,
 ) -> None:
     """下发基金/期货/期权全局费率与期货品种规则(须在市场选择与股票费率之后)."""
     _apply_fund_fee_rules(
@@ -185,16 +142,10 @@ def _apply_global_fee_rules(
     if has_options_instruments:
         # 全局期权费率 + 前缀规则(前缀规则原在下方 sessions 块内, 其间只有期货
         # 校验/费率/时段设置, 不重置期权费率, 提前到此处等价)。
-        _apply_option_fee_rules(
-            engine,
-            options_rules,
-            logger,
-            log_strategy_id=log_strategy_id,
-        )
+        _apply_option_fee_rules(engine, options_rules)
     _apply_futures_rules_config(
         engine,
         futures_rules=futures_rules,
         market_rules=market_rules,
         has_futures_instruments=has_futures_instruments,
-        logger=logger,
     )

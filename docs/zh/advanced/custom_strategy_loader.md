@@ -41,7 +41,7 @@ result = aq.run_backtest(
 - `register_plugin_strategy_loaders()`
 - `resolve_strategy_input(...)`
 
-entry-point 组名常量 `ENTRY_POINT_GROUP` 定义在 `akquant.strategy_loader` 子模块里（与 broker、信号源两个插件机制一致，组名不提升到顶层）。插件作者照下文第 6 节把组名写进 `pyproject.toml` 即可，运行期无需读取它。
+entry-point 组名常量 `ENTRY_POINT_GROUP` 定义在 `akquant.strategy.loader` 子模块里（与 broker、信号源两个插件机制一致，组名不提升到顶层）。插件作者照下文第 6 节把组名写进 `pyproject.toml` 即可，运行期无需读取它。
 
 ## 4. 加载器签名
 

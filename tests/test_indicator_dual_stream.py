@@ -19,7 +19,7 @@ import pandas as pd
 import pytest
 from akquant import Bar, Strategy, run_backtest
 from akquant.akquant import Tick
-from akquant.strategy_framework_hooks import (
+from akquant.strategy.framework_hooks import (
     is_dual_stream_symbol,
     normalize_dual_stream_declaration,
 )

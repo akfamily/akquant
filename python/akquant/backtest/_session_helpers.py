@@ -96,12 +96,9 @@ def _attach_prestart_account_view(strategies: Sequence[Any], engine: Any) -> Non
     资金与持仓生成, 只用于读取; 第一个行情事件到来后读数改走引擎绑定的上下文。
 
     :param strategies: 主策略与各槽位策略
-    :param engine: 已设好资金(恢复时已还原持仓)的引擎; 没有该方法的替身引擎跳过
+    :param engine: 已设好资金(恢复时已还原持仓)的引擎
     """
-    build = getattr(engine, "prestart_context", None)
-    if not callable(build):
-        return
-    view = build()
+    view = engine.prestart_context()
     for strategy in strategies:
         strategy._framework_prestart_ctx = view
 

@@ -5,7 +5,7 @@ from typing import Any
 import pandas as pd
 import pytest
 from akquant import Bar, Strategy, run_backtest
-from akquant.strategy_stats import DEFAULT_ROW_FIELDS, StrategyStats
+from akquant.strategy.stats import DEFAULT_ROW_FIELDS, StrategyStats
 
 STATS_KEYS = {
     "total_return_pct",

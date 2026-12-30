@@ -1,333 +1,72 @@
-import json
+"""AKQuant 日志配置与格式化入口.
+
+负责根 logger 单例与 handler 管理（``Logger`` / ``LogConfig``）、公开配置函数
+（``get_logger`` / ``set_log_level`` / ``configure_logging`` / ``register_logger``）、
+日志等级归一化、结构化 extra 构造与 ``has_configured_handler``。
+
+实现按职责拆入四个私有模块：``_log_context``（上下文字段、Rust 上下文恢复与 record
+工厂）、``_log_masking``（敏感字段脱敏与 ``SensitiveFilter``）、``_log_audit``
+（订单审计 extra 与消息渲染）、``_log_formatters``（文本/JSON 格式化器）；本模块
+再导出原有全部模块级名字，导入路径保持不变。
+"""
+
+from __future__ import annotations
+
 import logging
-import re
 import sys
 from dataclasses import dataclass
 from logging.handlers import RotatingFileHandler
 from typing import Any, Optional, Union
 
+from ._log_audit import (
+    _AUDIT_MESSAGE_TEMPLATES,
+    _MARKET_PRICE_TEXT,
+    SUPPORTED_LANGUAGES,
+    _coerce_number,
+    _compact_number,
+    build_order_audit_extra,
+    render_audit_message,
+)
+from ._log_context import (
+    AUDIT_NAME_PREFIX,
+    CONTEXT_FIELDS,
+    DATE_FORMAT,
+    ROOT_LOGGER_NAME,
+    RUST_CONTEXT_MARKER,
+    _extract_rust_context,
+    _install_log_record_factory,
+    _normalize_context_value,
+    _parse_rust_context_message,
+)
+from ._log_formatters import (
+    AKQuantFormatter,
+    AKQuantJsonFormatter,
+    _ensure_context_fields,
+    _to_jsonable,
+)
+from ._log_masking import (
+    _FULL_MASK,
+    _INLINE_SENSITIVE_RE,
+    _MASK_TAIL_KEEP,
+    FULL_MASK_KEYS,
+    TAIL_MASK_KEYS,
+    SensitiveFilter,
+    _mask_tail,
+    mask_sensitive_text,
+    mask_sensitive_value,
+)
+
 # Default format: Time | Level | Logger | Message
 DEFAULT_FORMAT = "%(asctime)s | %(levelname)s | %(name)s | %(message)s"
+
+
 OPTIMIZE_FORMAT = (
     "%(asctime)s | %(levelname)s | %(processName)s | %(name)s | %(message)s"
 )
-DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
-ROOT_LOGGER_NAME = "akquant"
-RUST_CONTEXT_MARKER = " [akq_ctx="
-CONTEXT_FIELDS = (
-    "phase",
-    "event_time",
-    "event_time_iso",
-    "strategy_id",
-    "slot",
-    "symbol",
-    "order_id",
-    "client_order_id",
-    # Correlation id spanning signal→submit→update→fill for one logical order
-    # (RFC G5). In broker_live this is the group/root client_order_id.
-    "trace_id",
-    # Order-lifecycle audit dimensions (RFC G1). Present on every record but
-    # only populated by build_order_audit_extra; None elsewhere (JSON skips it).
-    "event",
-    "side",
-    "price",
-    "quantity",
-    "order_status",
-    "order_type",
-    "trade_id",
-    "reason",
-    # 拒单来源(RFC G1): "local"=本地校验/风控拒的, "broker"=柜台回绝的。
-    # 两者的处置完全不同(本地拒单意味着单没发出去, 柜台拒单意味着发出去被回绝),
-    # 对账时必须能分开筛。
-    "origin",
-)
+
+
 # The dedicated order-audit logger namespace (child of the root logger).
 ORDER_AUDIT_LOGGER_NAME = "audit.order"
-# Records under this namespace carry self-contained human-readable messages, so
-# the text console formatter omits the (redundant) structured context suffix.
-AUDIT_NAME_PREFIX = f"{ROOT_LOGGER_NAME}.audit."
-
-
-# Sensitive field masking (G2): keys whose values must never appear verbatim.
-# FULL_MASK keys (secrets/credentials) are replaced wholesale; TAIL_MASK keys
-# (account identifiers) keep only their last 4 chars for reconciliation.
-FULL_MASK_KEYS = frozenset(
-    {
-        "password",
-        "passwd",
-        "pwd",
-        "secret",
-        "token",
-        "access_token",
-        "refresh_token",
-        "api_key",
-        "apikey",
-        "app_key",
-        "appkey",
-        "app_secret",
-        "auth_code",
-        "authcode",
-        "private_key",
-    }
-)
-TAIL_MASK_KEYS = frozenset(
-    {
-        "user_id",
-        "userid",
-        "account",
-        "account_id",
-        "investor_id",
-        "broker_id",
-        "brokerid",
-    }
-)
-_FULL_MASK = "****"
-_MASK_TAIL_KEEP = 4
-# Match `key=value`, `key: value`, `key="value"` in rendered messages. Value runs
-# until whitespace, comma, or a closing quote — enough for id/secret tokens.
-_INLINE_SENSITIVE_RE = re.compile(
-    r"(?P<key>[A-Za-z_][A-Za-z0-9_]*)"
-    r"(?P<sep>\s*[=:]\s*)"
-    r"(?P<quote>[\"']?)"
-    r"(?P<value>[^\s,;\"']+)"
-    r"(?P=quote)"
-)
-
-
-def _mask_tail(value: str) -> str:
-    """Mask a value keeping only its last few characters."""
-    if len(value) <= _MASK_TAIL_KEEP:
-        return _FULL_MASK
-    return f"{_FULL_MASK}{value[-_MASK_TAIL_KEEP:]}"
-
-
-def mask_sensitive_value(key: str, value: Any) -> Any:
-    """Mask a single value when its key is sensitive; else return unchanged."""
-    lowered = key.strip().lower()
-    if lowered in FULL_MASK_KEYS:
-        return _FULL_MASK
-    if lowered in TAIL_MASK_KEYS:
-        text = str(value).strip()
-        return _mask_tail(text) if text else value
-    return value
-
-
-def mask_sensitive_text(message: str) -> str:
-    """Mask inline `key=value` sensitive pairs embedded in a rendered message."""
-    if not message:
-        return message
-
-    def _replace(match: "re.Match[str]") -> str:
-        key = match.group("key")
-        masked = mask_sensitive_value(key, match.group("value"))
-        if masked == match.group("value"):
-            return match.group(0)
-        quote = match.group("quote")
-        return f"{key}{match.group('sep')}{quote}{masked}{quote}"
-
-    return _INLINE_SENSITIVE_RE.sub(_replace, message)
-
-
-class SensitiveFilter(logging.Filter):
-    """Redact sensitive credentials/account ids from records before emission.
-
-    Masking runs at the handler layer so every log statement is covered by
-    default — callers cannot leak a secret by forgetting to mask it themselves.
-    """
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        """Mask sensitive structured extras and inline message pairs in place."""
-        for key, value in list(vars(record).items()):
-            if value is None:
-                continue
-            masked = mask_sensitive_value(key, value)
-            if masked is not value and masked != value:
-                setattr(record, key, masked)
-        message = record.getMessage()
-        redacted = mask_sensitive_text(message)
-        if redacted != message:
-            record.msg = redacted
-            record.args = ()
-        return True
-
-
-def _normalize_context_value(value: Any) -> Optional[str]:
-    """Normalize structured logging context values to trimmed strings."""
-    if value is None:
-        return None
-    normalized = str(value).strip()
-    return normalized or None
-
-
-def _parse_rust_context_message(message: str) -> tuple[str, dict[str, Any] | None]:
-    """Parse an AKQuant Rust log payload appended to the rendered message."""
-    marker_index = message.rfind(RUST_CONTEXT_MARKER)
-    if marker_index < 0 or not message.endswith("]"):
-        return message, None
-    payload_text = message[marker_index + len(RUST_CONTEXT_MARKER) : -1]
-    try:
-        payload = json.loads(payload_text)
-    except json.JSONDecodeError:
-        return message, None
-    if not isinstance(payload, dict):
-        return message, None
-    return message[:marker_index], payload
-
-
-def _extract_rust_context(record: logging.LogRecord) -> None:
-    """Lift AKQuant Rust log context payloads into structured LogRecord fields."""
-    if getattr(record, "_akquant_rust_context_parsed", False):
-        return
-    record._akquant_rust_context_parsed = True
-    if not str(getattr(record, "name", "") or "").startswith(ROOT_LOGGER_NAME):
-        return
-    rendered_message = record.getMessage()
-    stripped_message, payload = _parse_rust_context_message(rendered_message)
-    if payload is None:
-        return
-    record.msg = stripped_message
-    record.args = ()
-    for field_name in CONTEXT_FIELDS:
-        if field_name in payload:
-            value = payload[field_name]
-            if field_name == "event_time":
-                setattr(record, field_name, value)
-            else:
-                setattr(record, field_name, _normalize_context_value(value))
-        elif not hasattr(record, field_name):
-            setattr(record, field_name, None)
-
-
-def _install_log_record_factory() -> None:
-    """Install a LogRecord factory that restores Rust logging context early."""
-    current_factory = logging.getLogRecordFactory()
-    if getattr(current_factory, "_akquant_rust_context_factory", False):
-        return
-
-    def akquant_record_factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
-        record = current_factory(*args, **kwargs)
-        _extract_rust_context(record)
-        return record
-
-    akquant_record_factory._akquant_rust_context_factory = True  # type: ignore[attr-defined]
-    logging.setLogRecordFactory(akquant_record_factory)
-
-
-class AKQuantFormatter(logging.Formatter):
-    """Formatter that can safely render AKQuant logging context."""
-
-    def __init__(
-        self,
-        fmt: str,
-        *,
-        datefmt: str = DATE_FORMAT,
-        include_context: bool = False,
-        language: str = "en",
-    ) -> None:
-        """Initialize a formatter with optional AKQuant context rendering."""
-        super().__init__(fmt, datefmt=datefmt)
-        self.include_context = include_context
-        self.language = language
-
-    def format(self, record: logging.LogRecord) -> str:
-        """Format a log record and optionally append structured context text."""
-        for field_name in CONTEXT_FIELDS:
-            if not hasattr(record, field_name):
-                setattr(record, field_name, None)
-
-        is_audit = str(record.name).startswith(AUDIT_NAME_PREFIX)
-        # Localized console rendering (RFC G6): rebuild the audit line from the
-        # structured fields in the target language, then RESTORE the canonical
-        # english msg so other handlers (file/JSON) still emit english.
-        event = getattr(record, "event", None)
-        if is_audit and self.language != "en" and event:
-            original_msg, original_args = record.msg, record.args
-            record.msg = render_audit_message(event, record.__dict__, self.language)
-            record.args = ()
-            try:
-                return super().format(record)
-            finally:
-                record.msg, record.args = original_msg, original_args
-
-        rendered = super().format(record)
-        if not self.include_context:
-            return rendered
-        # Audit records are self-contained (message already carries the key
-        # fields), so skip the redundant structured suffix in the console text.
-        if is_audit:
-            return rendered
-
-        context_parts: list[str] = []
-        for field_name in (
-            "phase",
-            "strategy_id",
-            "slot",
-            "symbol",
-            "order_id",
-            "client_order_id",
-            "trace_id",
-            "event_time_iso",
-        ):
-            value = getattr(record, field_name, None)
-            if value is None or value == "":
-                continue
-            context_parts.append(f"{field_name}={value}")
-        if not context_parts:
-            return rendered
-        return f"{rendered} | {' '.join(context_parts)}"
-
-
-def _ensure_context_fields(record: logging.LogRecord) -> None:
-    """Populate missing AKQuant context fields on a log record."""
-    _extract_rust_context(record)
-    for field_name in CONTEXT_FIELDS:
-        if not hasattr(record, field_name):
-            setattr(record, field_name, None)
-
-
-def _to_jsonable(value: Any) -> Any:
-    """Convert log values into JSON-safe payloads."""
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return value
-    if isinstance(value, dict):
-        return {str(key): _to_jsonable(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple, set)):
-        return [_to_jsonable(item) for item in value]
-    isoformat = getattr(value, "isoformat", None)
-    if callable(isoformat):
-        try:
-            return isoformat()
-        except Exception:
-            return str(value)
-    return str(value)
-
-
-class AKQuantJsonFormatter(logging.Formatter):
-    """Formatter that renders AKQuant log records as JSON lines."""
-
-    def __init__(self, *, datefmt: str = DATE_FORMAT) -> None:
-        """Initialize a JSON formatter with the configured timestamp format."""
-        super().__init__(datefmt=datefmt)
-
-    def format(self, record: logging.LogRecord) -> str:
-        """Format a log record as one JSON object per line."""
-        _ensure_context_fields(record)
-        payload: dict[str, Any] = {
-            "timestamp": self.formatTime(record, self.datefmt),
-            "level": record.levelname,
-            "logger": record.name,
-            "message": record.getMessage(),
-            "pid": record.process,
-            "process_name": record.processName,
-        }
-        for field_name in CONTEXT_FIELDS:
-            value = getattr(record, field_name, None)
-            if value is None or value == "":
-                continue
-            payload[field_name] = _to_jsonable(value)
-        if record.exc_info:
-            payload["exc_info"] = self.formatException(record.exc_info)
-        return json.dumps(payload, ensure_ascii=False, sort_keys=True)
 
 
 PROFILE_DEFAULTS: dict[str, dict[str, Any]] = {
@@ -389,168 +128,6 @@ def build_log_extra(
         "client_order_id": _normalize_context_value(client_order_id),
         "trace_id": _normalize_context_value(trace_id),
     }
-
-
-def _coerce_number(value: Any) -> Any:
-    """Keep numeric audit values numeric; drop empty/None; else stringify."""
-    if value is None:
-        return None
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)):
-        return value
-    text = str(value).strip()
-    if not text:
-        return None
-    try:
-        return float(text)
-    except ValueError:
-        return text
-
-
-def build_order_audit_extra(
-    *,
-    event: str,
-    strategy_id: Optional[str] = None,
-    slot: Optional[str] = None,
-    symbol: Optional[str] = None,
-    side: Optional[str] = None,
-    price: Any = None,
-    quantity: Any = None,
-    client_order_id: Optional[str] = None,
-    order_id: Optional[str] = None,
-    trace_id: Optional[str] = None,
-    order_status: Optional[str] = None,
-    order_type: Optional[str] = None,
-    trade_id: Optional[str] = None,
-    reason: Optional[str] = None,
-    origin: Optional[str] = None,
-) -> dict[str, Any]:
-    """Build a structured order-lifecycle audit payload (RFC G1).
-
-    `order_id` carries the broker order id, matching the existing convention in
-    the gateway event bridge. `trace_id` is the logical-order correlation id
-    (group/root client_order_id) shared across a leg's submit→update→fill.
-    Numeric fields (price/quantity) stay numeric so the JSON audit line is
-    machine-parseable for reconciliation.
-    """
-    return {
-        "phase": "gateway",
-        "event": _normalize_context_value(event),
-        "strategy_id": _normalize_context_value(strategy_id),
-        "slot": _normalize_context_value(slot),
-        "symbol": _normalize_context_value(symbol),
-        "side": _normalize_context_value(side),
-        "price": _coerce_number(price),
-        "quantity": _coerce_number(quantity),
-        "client_order_id": _normalize_context_value(client_order_id),
-        "order_id": _normalize_context_value(order_id),
-        "trace_id": _normalize_context_value(trace_id),
-        "order_status": _normalize_context_value(order_status),
-        "order_type": _normalize_context_value(order_type),
-        "trade_id": _normalize_context_value(trade_id),
-        "reason": _normalize_context_value(reason),
-        "origin": _normalize_context_value(origin),
-    }
-
-
-# --- Order-audit message rendering (RFC G6) -------------------------------
-# The audit *record* is language-neutral (english `event` code + structured
-# fields). The human-readable message is a *rendering* concern: english is the
-# canonical (files/JSON/grep), and a localized console renderer can rebuild the
-# line from the same structured fields. This mirrors structlog's "swap the
-# final renderer" and nautilus_trader's english-only structured logs — we never
-# fork message prose across the business code.
-SUPPORTED_LANGUAGES = ("en", "zh")
-_AUDIT_MESSAGE_TEMPLATES: dict[str, dict[str, str]] = {
-    "en": {
-        "order_submit": "submit {side} {quantity} {symbol} {price} "
-        "[{client_order_id}->{order_id}]",
-        "order_fill": "fill {side} {quantity} {symbol} {price} "
-        "[{client_order_id}->{order_id} {trade_id}]",
-        "order_reject": "reject {symbol} [{client_order_id}] reason: {reason}",
-        "order_cancel": "cancel {symbol} [{order_id}]",
-        "order_update": "update {symbol} status={order_status} "
-        "filled={quantity} [{client_order_id}->{order_id}]",
-        "order_submit_unknown": "submit-unknown {side} {quantity} {symbol} "
-        "{price} [{client_order_id}] reason: {reason}",
-        "order_cancel_failed": "cancel-failed {symbol} [{order_id}] reason: {reason}",
-    },
-    "zh": {
-        "order_submit": "下单 {side} {quantity} {symbol} {price} "
-        "[{client_order_id}→{order_id}]",
-        "order_fill": "成交 {side} {quantity} {symbol} {price} "
-        "[{client_order_id}→{order_id} {trade_id}]",
-        "order_reject": "拒单 {symbol} [{client_order_id}] 原因: {reason}",
-        "order_cancel": "撤单请求 {symbol} [{order_id}]",
-        "order_update": "订单更新 {symbol} 状态={order_status} "
-        "已成={quantity} [{client_order_id}→{order_id}]",
-        "order_submit_unknown": "报单状态未知 {side} {quantity} {symbol} "
-        "{price} [{client_order_id}] 原因: {reason}",
-        "order_cancel_failed": "撤单失败 {symbol} [{order_id}] 原因: {reason}",
-    },
-}
-_MARKET_PRICE_TEXT = {"en": "market", "zh": "市价"}
-
-
-def _compact_number(value: Any) -> str:
-    """Render a numeric audit value compactly (drop trailing .0)."""
-    if value is None:
-        return ""
-    if isinstance(value, float) and value.is_integer():
-        return str(int(value))
-    return str(value)
-
-
-def render_audit_message(
-    event: Optional[str],
-    fields: Any,
-    language: str = "en",
-) -> str:
-    """Render one order-audit line from structured fields in the given language.
-
-    `fields` is any mapping/record-dict carrying the audit fields (side, price,
-    symbol, ids, …) — typically the `build_order_audit_extra` payload or a
-    LogRecord's ``__dict__``. English is the canonical; other languages are a
-    pure presentation over the same fields.
-    """
-    lang = language if language in _AUDIT_MESSAGE_TEMPLATES else "en"
-    template = _AUDIT_MESSAGE_TEMPLATES[lang].get(str(event or ""))
-    if template is None:
-        return str(event or "")
-
-    def _get(name: str) -> Any:
-        if isinstance(fields, dict):
-            return fields.get(name)
-        return getattr(fields, name, None)
-
-    price = _get("price")
-    if str(event) in ("order_submit", "order_submit_unknown") and price in (None, ""):
-        price_display = _MARKET_PRICE_TEXT[lang]
-    elif price in (None, ""):
-        price_display = ""
-    else:
-        price_display = f"@{_compact_number(price)}"
-
-    display = {
-        "side": _get("side") or "",
-        "quantity": _compact_number(_get("quantity")),
-        "symbol": _get("symbol") or "",
-        "price": price_display,
-        "client_order_id": _get("client_order_id") or "?",
-        "order_id": _get("order_id") or "?",
-        "trade_id": _get("trade_id") or "",
-        "order_status": _get("order_status") or "?",
-        "reason": _get("reason") or "",
-    }
-    text = template.format_map(display)
-    # An "update" carrying a reject reason appends it (kept out of the template
-    # so the common no-reason path stays clean).
-    if str(event) == "order_update" and display["reason"]:
-        suffix = "原因" if lang == "zh" else "reason"
-        text = f"{text} {suffix}: {display['reason']}"
-    # Collapse the double spaces left by empty optional fields.
-    return " ".join(text.split())
 
 
 _install_log_record_factory()
@@ -954,7 +531,6 @@ class Logger:
         return self._logger
 
 
-# Global helper functions
 def get_logger(name: Optional[str] = None) -> logging.Logger:
     r"""
     获取 AKQuant logger 实例.
@@ -1014,3 +590,49 @@ def register_logger(
             reset_handlers=True,
         )
     )
+
+
+__all__ = [
+    "AKQuantFormatter",
+    "AKQuantJsonFormatter",
+    "AUDIT_NAME_PREFIX",
+    "CONTEXT_FIELDS",
+    "DATE_FORMAT",
+    "DEFAULT_FORMAT",
+    "FULL_MASK_KEYS",
+    "LogConfig",
+    "Logger",
+    "OPTIMIZE_FORMAT",
+    "ORDER_AUDIT_LOGGER_NAME",
+    "PROFILE_DEFAULTS",
+    "ROOT_LOGGER_NAME",
+    "RUST_CONTEXT_MARKER",
+    "SUPPORTED_LANGUAGES",
+    "SensitiveFilter",
+    "TAIL_MASK_KEYS",
+    "_AUDIT_MESSAGE_TEMPLATES",
+    "_FULL_MASK",
+    "_INLINE_SENSITIVE_RE",
+    "_MARKET_PRICE_TEXT",
+    "_MASK_TAIL_KEEP",
+    "_coerce_number",
+    "_compact_number",
+    "_ensure_context_fields",
+    "_extract_rust_context",
+    "_install_log_record_factory",
+    "_mask_tail",
+    "_normalize_context_value",
+    "_normalize_level",
+    "_parse_rust_context_message",
+    "_to_jsonable",
+    "build_log_extra",
+    "build_order_audit_extra",
+    "configure_logging",
+    "get_logger",
+    "has_configured_handler",
+    "mask_sensitive_text",
+    "mask_sensitive_value",
+    "register_logger",
+    "render_audit_message",
+    "set_log_level",
+]

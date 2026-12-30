@@ -24,7 +24,7 @@ import pandas as pd
 
 from .akquant import Bar
 from .normalize import resolve_columns
-from .strategy_window import window_freqs
+from .strategy.window import window_freqs
 
 #: 可作预热来源的周期。只有日线: 日线能推出周线、月线, 周线推不出月线(一周可能
 #: 跨月), 日内窗口需要的历史很短, 用基础数据预热即可。
@@ -120,7 +120,7 @@ def _bars_until_ready(strategy: Any, item: Any) -> int:
     周期, 靠这里数出来。
     """
     from .indicator_declaration import clone_indicator_state  # 局部导入避免环
-    from .strategy_replace_history import _READY_PROBE_LIMIT, _is_ready
+    from .strategy.replace_history import _READY_PROBE_LIMIT, _is_ready
 
     if getattr(item, "precomputed", False):
         return 0
@@ -270,7 +270,7 @@ def apply_window_preload(
     for strategy in strategies:
         replay_window_preload(strategy, events)
         # start_time 之前由基础数据聚合出的窗口接着推进 freq 指标
-        # (见 strategy_window.on_window_bar_event)。
+        # (见 strategy.window.on_window_bar_event)。
         strategy._window_preload_applied = True
     counts: dict[str, int] = {}
     for event in events:

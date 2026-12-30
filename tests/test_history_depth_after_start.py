@@ -25,7 +25,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from akquant import AssetType, Bar, Instrument, Strategy, run_live
-from akquant.strategy_history import _ensure_history_depth
+from akquant.strategy.history import _ensure_history_depth
 
 SYMBOL = "600000"
 N_BARS = 12

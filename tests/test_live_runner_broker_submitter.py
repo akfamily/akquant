@@ -2,7 +2,7 @@ from typing import Any, cast
 
 import pytest
 from akquant.gateway.broker_execution import BrokerExecution
-from akquant.gateway.models import BrokerCapability, UnifiedPosition
+from akquant.gateway.broker_models import BrokerCapability, UnifiedPosition
 from akquant.live._runner import LiveRunner
 
 

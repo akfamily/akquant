@@ -11,6 +11,7 @@ from akquant.gateway.order_submitter import _validate_price_tick
 _STOCK = "STOCK"
 _FUND = "FUND"
 _OPTION = "OPTION"
+_FUTURES = "FUTURES"
 
 
 class _Snap:
@@ -86,6 +87,14 @@ def test_float_noise_price_passes_like_rust_is_multiple(price: float) -> None:
     完全一致, 否则同一笔算术生成的价格会出现回测成交、实盘拒单的分裂。
     """
     _validate_price_tick(_Strategy(0.001, _FUND), "511990.SH", price)
+
+
+def test_futures_misaligned_price_rejected_like_backtest() -> None:
+    """期货非 tick 倍数的委托价本地拒单, 与 Rust `execution/futures.rs` 一致."""
+    with pytest.raises(ValueError, match="最小变动价位"):
+        _validate_price_tick(_Strategy(5.0, _FUTURES), "rb2401", 3502.5)
+    # 对齐价格(如螺纹钢 tick=1 或自定义 tick=5)放行
+    assert _validate_price_tick(_Strategy(5.0, _FUTURES), "rb2401", 3505.0) == 3505.0
 
 
 def test_option_asset_type_skips_validation() -> None:

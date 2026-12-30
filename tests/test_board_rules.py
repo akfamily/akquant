@@ -836,7 +836,7 @@ def test_live_trade_state_resolution_failure_logs_and_rejects(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """实盘状态解析抛异常时转拒单, 并记录 warning 而不是静默吞掉."""
-    import akquant.strategy_trading_api as sta
+    import akquant.strategy.trading_api as sta
 
     warnings: List[Any] = []
 
@@ -1087,7 +1087,7 @@ def test_resolve_legal_quantity_invariant_over_grid() -> None:
 
 def test_quantity_rule_reject_reason_uses_snapshot_exempt_flag() -> None:
     """预检按快照里的 sell_odd_lot_exempt 决定是否放宽, 不依赖规则对象类型."""
-    from akquant.strategy_trading_api import quantity_rule_reject_reason
+    from akquant.strategy.trading_api import quantity_rule_reject_reason
 
     symbol = "600519.SH"
     snapshot = SimpleNamespace(
@@ -1107,7 +1107,7 @@ def test_quantity_rule_reject_reason_uses_snapshot_exempt_flag() -> None:
 
 def test_quantity_rule_reject_reason_unknown_closable_defers_to_venue() -> None:
     """取不到可平持仓时不拦零股卖单; 已知无持仓仍拒."""
-    from akquant.strategy_trading_api import quantity_rule_reject_reason
+    from akquant.strategy.trading_api import quantity_rule_reject_reason
 
     symbol = "600519.SH"
     snapshot = SimpleNamespace(min_quantity=100, quantity_step=100, lot_size=100)
@@ -1126,7 +1126,7 @@ def test_quantity_rule_reject_reason_unknown_closable_defers_to_venue() -> None:
 
 def test_quantity_rule_reject_reason_falls_back_to_get_position() -> None:
     """缺 get_closable_position 的后端退回 get_position, 不用未知持仓放行非法零股."""
-    from akquant.strategy_trading_api import quantity_rule_reject_reason
+    from akquant.strategy.trading_api import quantity_rule_reject_reason
 
     symbol = "600519.SH"
     snapshot = SimpleNamespace(min_quantity=100, quantity_step=100, lot_size=100)
@@ -1140,7 +1140,7 @@ def test_quantity_rule_reject_reason_falls_back_to_get_position() -> None:
 
 def test_round_target_delta_uses_position_fallback() -> None:
     """order_target 取整经回退持仓拿到 179 时, 卖 129 只取整到 100."""
-    from akquant.strategy_trading_api import (
+    from akquant.strategy.trading_api import (
         _closable_position_for_rule,
         _round_target_delta,
     )
@@ -1168,7 +1168,7 @@ def test_round_target_delta_uses_position_fallback() -> None:
 
 def test_sim_pre_trade_reject_reason_passes_position_effect() -> None:
     """回测预检把仓位效应传给规则: 减仓零股放行, 显式开仓卖单严格校验."""
-    from akquant.strategy_trading_api import _sim_pre_trade_reject_reason
+    from akquant.strategy.trading_api import _sim_pre_trade_reject_reason
 
     symbol = "600519.SH"
     snapshot = SimpleNamespace(min_quantity=100, quantity_step=100, lot_size=100)

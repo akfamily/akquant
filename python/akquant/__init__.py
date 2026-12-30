@@ -114,14 +114,14 @@ from .rules import (
 from .sizer import AllInSizer, FixedSize, PercentSizer, Sizer
 from .state_store import JsonFileStateStore, StateStore
 from .strategy import InstrumentSnapshot, Strategy, StrategyRuntimeConfig
-from .strategy_inspect import InspectResult, inspect_strategy
-from .strategy_loader import (
+from .strategy.inspection import InspectResult, inspect_strategy
+from .strategy.loader import (
     get_strategy_loader,
     register_plugin_strategy_loaders,
     register_strategy_loader,
     resolve_strategy_input,
 )
-from .strategy_stats import StrategyStats
+from .strategy.stats import StrategyStats
 from .stream_schema import STREAM_SCHEMA_VERSION
 from .trade_stream import (
     is_trade_stream_event,
