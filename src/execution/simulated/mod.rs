@@ -123,6 +123,17 @@ pub struct SimulatedExecutionClient {
     stock_price_limit: StockPriceLimitConfig,
     /// 股票/基金 bar 撮合时把含滑点的成交价钳在当根 `[最低价, 最高价]` 内。
     stock_clamp_slippage_to_bar: bool,
+    /// 集合竞价行情成交量为 0 时严格不成交(bar 来源且明确零量时不统一撮合)。
+    strict_zero_volume_auction: bool,
+    /// 滑点后的成交价按标的 tick_size 向不利方向取整。
+    round_fill_price: bool,
+    /// 按品种覆盖: 滑点后成交价是否按 tick_size 向不利方向取整。
+    round_fill_price_overrides: HashMap<String, bool>,
+    /// 按品种覆盖: 成交量限制比例(0 = 不限制)。
+    volume_limit_overrides: HashMap<String, Decimal>,
+    /// 执行时不可交易的 `标的 → bar 时间戳(ns)` 集合(仅 bar 事件): 命中时
+    /// 该根 bar 不撮合该标的的在途订单。
+    execution_trade_state_blocks: HashMap<String, HashSet<i64>>,
     slice_tracking_timestamp: Option<i64>,
     attempted_same_cycle_order_ids: HashSet<String>,
     deferred_same_cycle_order_ids: HashSet<String>,
@@ -284,6 +295,11 @@ impl SimulatedExecutionClient {
             matchers,
             stock_price_limit: StockPriceLimitConfig::default(),
             stock_clamp_slippage_to_bar: false,
+            strict_zero_volume_auction: false,
+            round_fill_price: false,
+            round_fill_price_overrides: HashMap::new(),
+            volume_limit_overrides: HashMap::new(),
+            execution_trade_state_blocks: HashMap::new(),
             slice_tracking_timestamp: None,
             attempted_same_cycle_order_ids: HashSet::new(),
             created_off_bar_ids: HashSet::new(),

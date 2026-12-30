@@ -22,6 +22,8 @@ _CHECKPOINT_DISPATCH_FIELDS = frozenset(
         "transfer_fee_rate",
         "stamp_tax_schedule",
         "slippage",
+        "volume_limit_pct",
+        "round_fill_price",
     }
 )
 
@@ -36,7 +38,7 @@ _CHECKPOINT_EXPLICIT_SOURCES = frozenset(
 
 
 def _restored_checkpoint_source(field_name: str, cp_source: Optional[str]) -> str:
-    """存档字段的来源标签：品种级显式成本/滑点仍标 checkpoint 以便续跑下发."""
+    """存档字段的来源标签：品种级显式成本/滑点/执行开关仍标 checkpoint 以便续跑下发."""
     if field_name in _CHECKPOINT_DISPATCH_FIELDS:
         if cp_source in _CHECKPOINT_EXPLICIT_SOURCES:
             return RuleSource.CHECKPOINT.value

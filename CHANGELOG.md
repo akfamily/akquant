@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **滑点后按 tick 取整（#558）**：`StrategyConfig.round_fill_price`（缺省 `False`）开启后，百分比滑点算出的成交价按标的 `tick_size` 向不利方向取整（买向上、卖向下），取整后再校验委托限价、严格涨跌停与启用的 `bar_hl` 边界，无法满足时本根不成交；`raw_price` 仍保留滑点前基准价。此前该配置存在于 `StrategyConfig` / `ExecutionPolicy` 但引擎从未消费，本次默认改为关闭并真正生效。
+- **竞价零量严格模式（#559）**：`MarketRulesConfig.auction_zero_volume`（`"ignore_volume"` / `"no_fill"`，缺省 `"ignore_volume"` 行为不变）；`"no_fill"` 时 bar 来源的零量竞价不统一撮合，在途订单保留并按原 TIF 处理。
+- **执行时交易状态复核（#556）**：`MarketRulesConfig.state_provider_execution_check`（缺省 `False`）开启后，回测启动按每个标的每根 bar 的执行事件时间戳预解析 `state_provider` 的可交易标记并下发引擎；在途委托遇到不可交易的 bar 不成交、订单保留，IOC/FOK 仍按原 TIF 撤销。当前覆盖 bar 数据（DataFrame / dict / `List[Bar]` / catalog），DataFeed 与 tick 输入暂无标记。
+- **逐品种执行开关**：`InstrumentConfig` 新增 `round_fill_price`（bool）与 `volume_limit_pct`（≥0）字段，混合品种回测可按品种覆盖 `StrategyConfig.round_fill_price` / 运行级 `volume_limit_pct` 的全局值；未设置的品种沿用全局开关，显式字段优先（续跑从存档继承的品种级覆盖同样生效）。
+
 ## [0.4.40] - 2026-12-30
 
 ### Added

@@ -184,8 +184,10 @@ class MarketRulesConfig:
     limit_up_key: str = "limit_up"
     limit_down_key: str = "limit_down"
     slippage_price_bounds: str = "limit_only"
+    auction_zero_volume: str = "ignore_volume"
     state_provider: Any = None
     state_provider_strict: bool = False
+    state_provider_execution_check: bool = False
     rule_tables: Tuple[Any, ...] = ()
     price_limit_table: Any = field(default_factory=CNStockPriceLimitTable)
 
@@ -206,6 +208,11 @@ class MarketRulesConfig:
                 "slippage_price_bounds must be 'limit_only' or 'bar_hl', "
                 f"got {self.slippage_price_bounds!r}"
             )
+        if self.auction_zero_volume not in ("ignore_volume", "no_fill"):
+            raise ValueError(
+                "auction_zero_volume must be 'ignore_volume' or 'no_fill', "
+                f"got {self.auction_zero_volume!r}"
+            )
         for field_name in ("limit_up_key", "limit_down_key"):
             value = getattr(self, field_name)
             if not isinstance(value, str) or not value.strip():
@@ -219,6 +226,7 @@ class MarketRulesConfig:
             "enforce_lot_size",
             "enforce_price_limit",
             "state_provider_strict",
+            "state_provider_execution_check",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be bool")
@@ -234,7 +242,9 @@ class MarketRulesConfig:
             "limit_up_key": self.limit_up_key,
             "limit_down_key": self.limit_down_key,
             "slippage_price_bounds": self.slippage_price_bounds,
+            "auction_zero_volume": self.auction_zero_volume,
             "state_provider_strict": bool(self.state_provider_strict),
+            "state_provider_execution_check": bool(self.state_provider_execution_check),
             "price_limit_table_version": getattr(
                 self.price_limit_table, "version", None
             ),
@@ -278,8 +288,14 @@ class MarketRulesConfig:
             slippage_price_bounds=str(
                 payload.get("slippage_price_bounds", "limit_only")
             ),
+            auction_zero_volume=str(
+                payload.get("auction_zero_volume", "ignore_volume")
+            ),
             state_provider=state_provider,
             state_provider_strict=bool(payload.get("state_provider_strict", False)),
+            state_provider_execution_check=bool(
+                payload.get("state_provider_execution_check", False)
+            ),
             rule_tables=tuple(rule_tables),
             price_limit_table=CNStockPriceLimitTable(),
         )

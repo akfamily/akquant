@@ -121,7 +121,7 @@ def _apply_instrument_overrides(
     instrument_specs: Mapping[str, InstrumentSpec],
     logger: logging.Logger,
 ) -> None:
-    """按解析后的 InstrumentSpec 下发品种级费用覆盖与滑点映射."""
+    """按解析后的 InstrumentSpec 下发品种级费用覆盖、滑点映射与执行开关."""
     # InstrumentConfig 上的四个费用字段按品种覆盖市场费率。必须在市场选择与全局费率
     # 设置之后调用(Rust 侧整体替换市场配置时会带上已有覆盖, 但先设全局再设覆盖更直观)。
     # 品种级费用/滑点下发的来源: 显式配置与从存档继承的规格(续跑不重传配置
@@ -180,6 +180,22 @@ def _apply_instrument_overrides(
             "_instrument_slippage_map",
             dict(instrument_slippage_map) if instrument_slippage_map else None,
         )
+
+    # InstrumentConfig.volume_limit_pct / round_fill_price 按品种生效: 显式覆盖
+    # 整表下发, 未覆盖的品种在引擎里回落到全局开关(StrategyConfig / 运行级入参)。
+    instrument_round_fill_overrides: Dict[str, bool] = {}
+    instrument_volume_limit_overrides: Dict[str, float] = {}
+    for conf_symbol, spec in instrument_specs.items():
+        if spec.sources.get("round_fill_price") in dispatch_sources:
+            instrument_round_fill_overrides[str(conf_symbol)] = bool(
+                spec.execution.round_fill_price
+            )
+        if spec.sources.get("volume_limit_pct") in dispatch_sources:
+            instrument_volume_limit_overrides[str(conf_symbol)] = float(
+                spec.execution.volume_limit_pct
+            )
+    cast(Any, engine).set_round_fill_price_overrides(instrument_round_fill_overrides)
+    cast(Any, engine).set_volume_limit_overrides(instrument_volume_limit_overrides)
 
 
 def _apply_strategy_risk_limits_to_engine(

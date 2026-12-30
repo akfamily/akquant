@@ -1373,6 +1373,51 @@ class Engine:
         """
         ...
 
+    def set_stock_auction_options(self, strict_zero_volume: bool) -> None:
+        r"""
+        设置集合竞价零量处理.
+
+        :param strict_zero_volume: 为真时 bar 来源的零量竞价不统一撮合(在途订单保留,
+            按原 TIF 处理); 缺省为假, 沿用不受成交量限制的兼容行为
+        """
+        ...
+
+    def set_round_fill_price(self, round: bool) -> None:
+        r"""
+        设置滑点后成交价是否按 tick_size 向不利方向取整.
+
+        :param round: 为真时滑点后的成交价按标的 tick_size 向不利方向取整
+            (买向上、卖向下), 取整后再校验委托限价、涨跌停与 bar 高低边界
+        """
+        ...
+
+    def set_round_fill_price_overrides(self, overrides: dict[str, bool]) -> None:
+        r"""
+        按品种覆盖滑点后成交价是否按 tick_size 向不利方向取整.
+
+        :param overrides: 字典, 键为标的代码, 值为是否取整; 未列出的标的沿用
+            ``set_round_fill_price`` 的全局开关
+        """
+        ...
+
+    def set_volume_limit_overrides(self, overrides: dict[str, float]) -> None:
+        r"""
+        按品种覆盖成交量限制比例.
+
+        :param overrides: 字典, 键为标的代码, 值为比例(0 表示不限制); 未列出的
+            标的沿用 ``set_volume_limit`` 的全局值
+        """
+        ...
+
+    def set_execution_trade_state_blocks(self, blocks: dict[str, list[int]]) -> None:
+        r"""
+        设置执行时不可交易的 标的 → bar 时间戳(ns) 表.
+
+        :param blocks: 字典, 键为标的代码, 值为不可交易的 bar 时间戳(UTC 纳秒)列表;
+            命中时该根 bar 不撮合该标的的在途订单(不成交、不释放资金, 余单按原 TIF 处理)
+        """
+        ...
+
     def set_fund_fee_rules(
         self, commission_rate: float, transfer_fee: float, min_commission: float
     ) -> None:

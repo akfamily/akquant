@@ -50,6 +50,7 @@ from ..trading_rules import (
 from ..window_preload import apply_window_preload
 from . import _run_helpers
 from ._config_helpers import (
+    _apply_execution_trade_state_blocks,
     _apply_market_rules_config,
     _resolve_broker_profile,
     _resolve_zero_volume_orders,
@@ -926,7 +927,7 @@ def _build_run_rule_resolver(
             stamp_tax_schedule=resolved_stamp_tax_schedule,
             normalized_global_slippage=normalized_global_slippage,
             volume_limit_pct=volume_limit_pct,
-            round_fill_price=bool(getattr(strategy_config, "round_fill_price", True)),
+            round_fill_price=bool(getattr(strategy_config, "round_fill_price", False)),
             explicit_defaults=explicit_defaults,
         ),
     )
@@ -1711,6 +1712,12 @@ def _apply_run_market_model_and_risk(
     # 0 表示不限制; 任何解析出来的值都下发, 不能拿默认值当哨兵跳过 (#409)
     _apply_volume_limit(engine, volume_limit_pct)
 
+    # 滑点后按 tick 向不利方向取整(StrategyConfig.round_fill_price, 默认关)
+    _run_strategy_config = config.strategy_config if config is not None else None
+    engine.set_round_fill_price(
+        bool(getattr(_run_strategy_config, "round_fill_price", False))
+    )
+
     _apply_global_fee_rules(
         engine,
         commission_policy=commission_policy,
@@ -1962,6 +1969,7 @@ def _execute_run_and_build_result(
     volume_limit_pct: Any,
     window_preload: Any,
     zero_volume_orders: Any,
+    round_fill_price: Any = False,
 ) -> BacktestResult:
     # 7. 运行回测
     logger.info("Running backtest via run_backtest()...")
@@ -2003,6 +2011,14 @@ def _execute_run_and_build_result(
                 current_strategy._bootstrap_incremental_indicators(
                     data_map_for_indicators
                 )
+
+    # 执行时交易状态复核(#556): 按 bar 执行事件时间戳预解析不可交易标记下发引擎。
+    _apply_execution_trade_state_blocks(
+        engine=engine,
+        market_rules=resolved_market_rules,
+        data_map=data_map_for_indicators,
+        timezone=timezone,
+    )
 
     # 下单前检查: 紧贴开跑才写到各策略实例上(不传为空元组; 在 context 注入之后,
     # context 里的键换不掉它), 运行结束(含异常退出)即复位, 不留在实例上。
@@ -2061,6 +2077,7 @@ def _execute_run_and_build_result(
         market_rules=resolved_market_rules,
         broker_profile=profile,
         zero_volume_orders=zero_volume_orders,
+        round_fill_price=round_fill_price,
         transfer_fee_rate=transfer_fee_rate,
         min_commission=min_commission,
         default_sellable_after_days=default_override,

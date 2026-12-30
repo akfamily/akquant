@@ -95,6 +95,7 @@ def _build_resolved_backtest_config(
     market_rules: Optional[MarketRulesConfig] = None,
     broker_profile: Optional[BrokerProfile] = None,
     zero_volume_orders: str = "reject",
+    round_fill_price: bool = False,
     instrument_rules: Optional[Mapping[str, Any]] = None,
     execution_param_sources: Optional[Mapping[str, str]] = None,
 ) -> Dict[str, Any]:
@@ -129,6 +130,7 @@ def _build_resolved_backtest_config(
             broker_profile.to_dict() if broker_profile is not None else None
         ),
         "zero_volume_orders": str(zero_volume_orders),
+        "round_fill_price": bool(round_fill_price),
     }
     if instrument_rules is not None:
         resolved["instrument_rules"] = dict(instrument_rules)
@@ -203,6 +205,7 @@ def _assemble_backtest_result(
     market_rules: MarketRulesConfig,
     broker_profile: Optional[BrokerProfile],
     zero_volume_orders: str,
+    round_fill_price: bool = False,
     transfer_fee_rate: float,
     min_commission: float,
     default_sellable_after_days: Optional[int],
@@ -242,6 +245,7 @@ def _assemble_backtest_result(
         market_rules=market_rules,
         broker_profile=broker_profile,
         zero_volume_orders=zero_volume_orders,
+        round_fill_price=round_fill_price,
         transfer_fee_rate=transfer_fee_rate,
         min_commission=min_commission,
         default_sellable_after_days=default_sellable_after_days,

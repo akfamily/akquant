@@ -32,13 +32,22 @@ impl SimulatedExecutionClient {
         if !has_candidates {
             return None;
         }
-        if !quote.from_tick
-            && quote.volume <= Decimal::ZERO
-            && self.zero_volume_auction_warned.insert(symbol.to_string())
-        {
-            log::warn!(target: "akquant.execution.simulated",
-                "标的 {symbol} 竞价期行情成交量为 0，按竞价价统一撮合且不受成交量限制（同一标的不再提示）"
-            );
+        if !quote.from_tick && quote.volume <= Decimal::ZERO {
+            if self.strict_zero_volume_auction {
+                // 严格模式: bar 来源的竞价期行情明确零量, 不统一撮合。在途订单
+                // 保留, 由原 TIF 与收盘撤单规则处理, 不释放资金。
+                if self.zero_volume_auction_warned.insert(symbol.to_string()) {
+                    log::warn!(target: "akquant.execution.simulated",
+                        "标的 {symbol} 竞价期行情成交量为 0，严格模式跳过统一撮合（同一标的不再提示）"
+                    );
+                }
+                return None;
+            }
+            if self.zero_volume_auction_warned.insert(symbol.to_string()) {
+                log::warn!(target: "akquant.execution.simulated",
+                    "标的 {symbol} 竞价期行情成交量为 0，按竞价价统一撮合且不受成交量限制（同一标的不再提示）"
+                );
+            }
         }
         Some(Uncross {
             event: Self::auction_event(symbol, ts, quote),

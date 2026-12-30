@@ -87,6 +87,8 @@ mod tests {
             simulated_ticks: false,
             price_limit: None,
             clamp_slippage_to_bar: false,
+            round_fill_price: false,
+            trade_state_blocked: false,
         }
     }
 
@@ -250,6 +252,8 @@ mod tests {
             simulated_ticks: false,
             price_limit: None,
             clamp_slippage_to_bar: false,
+            round_fill_price: false,
+            trade_state_blocked: false,
         };
         let res = matcher.match_order(&mut order, &ctx);
 
@@ -296,6 +300,8 @@ mod tests {
             simulated_ticks: false,
             price_limit: None,
             clamp_slippage_to_bar: false,
+            round_fill_price: false,
+            trade_state_blocked: false,
         };
         let res = matcher.match_order(&mut order, &ctx);
 
@@ -335,6 +341,8 @@ mod tests {
             simulated_ticks: false,
             price_limit: None,
             clamp_slippage_to_bar: false,
+            round_fill_price: false,
+            trade_state_blocked: false,
         };
         let res = matcher.match_order(&mut order, &ctx);
 
@@ -383,6 +391,8 @@ mod tests {
             simulated_ticks: false,
             price_limit: None,
             clamp_slippage_to_bar: false,
+            round_fill_price: false,
+            trade_state_blocked: false,
         };
         let res = matcher.match_order(&mut order, &ctx);
 
@@ -427,6 +437,8 @@ mod tests {
             simulated_ticks: false,
             price_limit: None,
             clamp_slippage_to_bar: false,
+            round_fill_price: false,
+            trade_state_blocked: false,
         };
         let first_res = matcher.match_order(&mut order, &first_ctx);
         assert!(first_res.is_none());
@@ -459,6 +471,8 @@ mod tests {
             simulated_ticks: false,
             price_limit: None,
             clamp_slippage_to_bar: false,
+            round_fill_price: false,
+            trade_state_blocked: false,
         };
         let second_res = matcher.match_order(&mut order, &second_ctx);
         assert!(second_res.is_some());
@@ -496,6 +510,8 @@ mod tests {
             simulated_ticks: false,
             price_limit: None,
             clamp_slippage_to_bar: false,
+            round_fill_price: false,
+            trade_state_blocked: false,
         };
         let first_res = matcher.match_order(&mut order, &first_ctx);
         assert!(first_res.is_none());
@@ -516,6 +532,8 @@ mod tests {
             simulated_ticks: false,
             price_limit: None,
             clamp_slippage_to_bar: false,
+            round_fill_price: false,
+            trade_state_blocked: false,
         };
         let second_res = matcher.match_order(&mut order, &second_ctx);
         assert!(second_res.is_none());
@@ -536,6 +554,8 @@ mod tests {
             simulated_ticks: false,
             price_limit: None,
             clamp_slippage_to_bar: false,
+            round_fill_price: false,
+            trade_state_blocked: false,
         };
         let third_res = matcher.match_order(&mut order, &third_ctx);
         assert!(third_res.is_some());

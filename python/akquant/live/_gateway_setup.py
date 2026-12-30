@@ -127,6 +127,9 @@ class _GatewaySetupMixin:
         )
         if market_rules.slippage_price_bounds == "bar_hl":
             self.engine.set_stock_slippage_price_bounds(True)
+        self.engine.set_stock_auction_options(
+            market_rules.auction_zero_volume == "no_fill"
+        )
         # paper 撮合参数(费率/滑点/量限)须在市场配置之后: use_china_market() 会
         # 重建市场配置, 先下发会被冲掉。broker_live 由柜台撮合, 不下发。
         if self.trading_mode != "broker_live":

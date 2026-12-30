@@ -113,7 +113,7 @@ class ExecutionPolicy:
 
     slippage: Optional[Mapping[str, Any]] = None
     volume_limit_pct: float = 0.0
-    round_fill_price: bool = True
+    round_fill_price: bool = False
 
 
 @dataclass(frozen=True)
@@ -291,7 +291,7 @@ class InstrumentSpec:
                     else None
                 ),
                 volume_limit_pct=float(execution.get("volume_limit_pct", 0.0)),
-                round_fill_price=bool(execution.get("round_fill_price", True)),
+                round_fill_price=bool(execution.get("round_fill_price", False)),
             ),
             sources={str(k): str(v) for k, v in (payload.get("sources") or {}).items()},
             rule_ids={
