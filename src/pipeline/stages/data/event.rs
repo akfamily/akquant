@@ -98,7 +98,7 @@ impl DataProcessor {
                 let mut progress_payload = HashMap::new();
                 progress_payload.insert("processed", engine.bar_count.to_string());
                 progress_payload.insert("total", engine.progress_total_steps.to_string());
-                engine.emit_stream_event(py, "progress", None, "info", progress_payload);
+                engine.emit_stream_event("progress", None, "info", progress_payload);
             }
         }
         if timestamp > self.last_timestamp {
@@ -380,7 +380,7 @@ impl DataProcessor {
                     payload.insert("timestamp", b.timestamp.to_string());
                     payload.insert("close", b.close.to_string());
                     payload.insert("volume", b.volume.to_string());
-                    engine.emit_stream_event(py, "bar", Some(b.symbol.as_str()), "info", payload);
+                    engine.emit_stream_event("bar", Some(b.symbol.as_str()), "info", payload);
                 }
                 // 模拟 tick 不发 tick 流事件。
                 Event::Tick(t) if !is_sim_tick => {
@@ -388,7 +388,7 @@ impl DataProcessor {
                     payload.insert("timestamp", t.timestamp.to_string());
                     payload.insert("price", t.price.to_string());
                     payload.insert("volume", t.volume.to_string());
-                    engine.emit_stream_event(py, "tick", Some(t.symbol.as_str()), "info", payload);
+                    engine.emit_stream_event("tick", Some(t.symbol.as_str()), "info", payload);
                 }
                 _ => {}
             }

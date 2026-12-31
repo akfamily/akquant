@@ -11,7 +11,7 @@ use pyo3::prelude::*;
 use std::collections::{HashMap, HashSet};
 
 pub struct ChannelProcessor;
-fn process_order_request(engine: &mut Engine, py: Python<'_>, mut order: Order) {
+fn process_order_request(engine: &mut Engine, _py: Python<'_>, mut order: Order) {
     let current_time = engine.context_timestamp();
     engine.maybe_reset_risk_budget_usage(current_time);
     let mut strategy_limit_err = engine.check_strategy_risk_cooldown_mode(&order);
@@ -86,7 +86,7 @@ fn process_order_request(engine: &mut Engine, py: Python<'_>, mut order: Order) 
             )
     };
     if let Err(err) = check_result {
-        reject_order_request(engine, py, order, err.to_string(), current_time);
+        reject_order_request(engine, _py, order, err.to_string(), current_time);
     } else {
         let mut order_payload = HashMap::new();
         order_payload.insert("order_id", order.id.clone());
@@ -97,7 +97,6 @@ fn process_order_request(engine: &mut Engine, py: Python<'_>, mut order: Order) 
             order.owner_strategy_id.clone().unwrap_or_default(),
         );
         engine.emit_stream_event(
-            py,
             "order",
             Some(order.symbol.as_str()),
             "info",
@@ -113,7 +112,7 @@ fn process_order_request(engine: &mut Engine, py: Python<'_>, mut order: Order) 
 /// 产出 `on_order` + `on_reject`)。内置风控拒单与下单前检查拒单共用。
 fn reject_order_request(
     engine: &mut Engine,
-    py: Python<'_>,
+    _py: Python<'_>,
     mut order: Order,
     reason: String,
     current_time: i64,
@@ -131,7 +130,6 @@ fn reject_order_request(
         order.owner_strategy_id.clone().unwrap_or_default(),
     );
     engine.emit_stream_event(
-        py,
         "risk",
         Some(order.symbol.as_str()),
         "warn",
@@ -545,7 +543,7 @@ mod tests {
             cancels: cancels.clone(),
         });
         let events = PyList::empty(py);
-        engine.stream_callback = Some(events.getattr("append").unwrap().unbind());
+        engine.set_stream_callback_internal(Some(events.getattr("append").unwrap().unbind()));
         engine.stream_run_id = Some("test".to_string());
         (engine, cancels, events.unbind())
     }

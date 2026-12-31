@@ -221,7 +221,7 @@ pub(super) fn run_day_close_settlement(
     // 流事件信封的 ts 取 flush 时的 clock: 先把结算前已缓冲的事件按原时钟发出,
     // 结算期间把 clock 置为收盘时刻, 结算结束再 flush 一次, 结算产生的
     // settlement/risk/expiry 事件就都带收盘时刻。
-    engine.flush_stream_events(py);
+    engine.flush_stream_events();
     let previous_clock = (engine.clock.timestamp(), engine.clock.session);
     let session = engine.clock.session;
     engine.clock.update(close_ts, session);
@@ -260,7 +260,7 @@ pub(super) fn run_day_close_settlement(
         engine.prices_revision.bump();
     }
 
-    engine.flush_stream_events(py);
+    engine.flush_stream_events();
     // 结算结束后还原 clock(而不是停在收盘时刻): clock 是"最后处理到的事件时刻",
     // save_checkpoint 把它存为 current_time, 续跑时丢弃不晚于它的行情; 停在收盘会
     // 让同一交易日内续跑的行情被整段丢弃(test_window_checkpoint 等)。补结算路径
@@ -398,7 +398,7 @@ fn settle_day_close(engine: &mut Engine, py: Python<'_>, day: NaiveDate, close_t
             "accrued_interest",
             engine.margin_accrued_interest.to_string(),
         );
-        engine.emit_stream_event(py, "settlement", None, "info", settlement_payload);
+        engine.emit_stream_event("settlement", None, "info", settlement_payload);
     }
     if settlement_outcome.forced_liquidation {
         let liquidated_symbols = settlement_outcome.liquidated_symbols.clone();
@@ -428,7 +428,7 @@ fn settle_day_close(engine: &mut Engine, py: Python<'_>, day: NaiveDate, close_t
         {
             risk_payload.insert("owner_strategy_id", owner_strategy_id);
         }
-        engine.emit_stream_event(py, "risk", None, "warn", risk_payload);
+        engine.emit_stream_event("risk", None, "warn", risk_payload);
     }
     // 强平成交就地落地(与 finalize_current_timestamp 落地撮合回报的方式相同),
     // 而不是投进事件通道等下一轮 ChannelProcessor: 收盘快照要反映强平后的组合。
@@ -448,7 +448,7 @@ fn settle_day_close(engine: &mut Engine, py: Python<'_>, day: NaiveDate, close_t
         }
     }
     flush_accumulated_trades(engine, py, &mut liquidation_trades);
-    engine.emit_expiry_stream_events(py);
+    engine.emit_expiry_stream_events();
 
     for o in expired_orders {
         // Tell the execution client to drop the order too. Daily
@@ -474,7 +474,7 @@ fn settle_day_close(engine: &mut Engine, py: Python<'_>, day: NaiveDate, close_t
             "owner_strategy_id",
             o.owner_strategy_id.clone().unwrap_or_default(),
         );
-        engine.emit_stream_event(py, "order", Some(o.symbol.as_str()), "info", order_payload);
+        engine.emit_stream_event("order", Some(o.symbol.as_str()), "info", order_payload);
         engine.state.order_manager.orders.push(o);
     }
 

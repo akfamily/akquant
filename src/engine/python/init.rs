@@ -120,7 +120,7 @@ impl Engine {
             margin_daily_interest: Decimal::ZERO,
             recent_expiry_events: Vec::new(),
             snapshot_time: 0,
-            stream_callback: None,
+            stream_sink: None,
             calendar_override_callback: None,
             stream_run_id: None,
             stream_seq: 0,

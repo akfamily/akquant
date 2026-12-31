@@ -41,4 +41,5 @@ mod risk;
 mod runtime;
 mod slots;
 pub(crate) mod strategy;
+pub(crate) mod stream;
 mod stream_bridge;

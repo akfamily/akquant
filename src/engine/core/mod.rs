@@ -7,7 +7,6 @@ use indicatif::ProgressBar;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
 use pyo3_stub_gen::derive::*;
 use rust_decimal::prelude::*;
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -448,7 +447,8 @@ pub struct Engine {
     pub(crate) margin_daily_interest: Decimal,
     pub(crate) recent_expiry_events: Vec<ExpiryEvent>,
     pub(crate) snapshot_time: i64,
-    pub(crate) stream_callback: Option<Py<PyAny>>,
+    /// 流事件的接收端; `None` 表示未安装流回调, 所有流事件早退。
+    pub(crate) stream_sink: Option<Arc<dyn stream::StreamSink>>,
     /// 缺省日历被行情源交易日提示修正后的回调 `callback(added, removed)`。
     pub(crate) calendar_override_callback: Option<Py<PyAny>>,
     pub(crate) stream_run_id: Option<String>,
@@ -1090,7 +1090,7 @@ mod dispatch;
 mod risk;
 mod run;
 mod session;
-mod stream;
+pub(crate) mod stream;
 
 #[cfg(test)]
 mod futures_product_key_tests;

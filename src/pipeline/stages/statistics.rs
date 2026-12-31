@@ -11,7 +11,7 @@ impl Processor for StatisticsProcessor {
     fn process(
         &mut self,
         engine: &mut Engine,
-        py: Python<'_>,
+        _py: Python<'_>,
         _strategy: &crate::engine::strategy_handler::StrategyHandle,
     ) -> PyResult<ProcessorResult> {
         if let Some(Event::Bar(_) | Event::Tick(_)) = engine.current_event.clone()
@@ -82,7 +82,7 @@ impl Processor for StatisticsProcessor {
             payload.insert("equity", equity.to_string());
             payload.insert("cash", engine.state.portfolio.cash.to_string());
             payload.insert("margin", margin.to_string());
-            engine.emit_stream_event(py, "equity", None, "info", payload);
+            engine.emit_stream_event("equity", None, "info", payload);
         }
         Ok(ProcessorResult::Next)
     }

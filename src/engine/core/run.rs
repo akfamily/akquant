@@ -139,7 +139,7 @@ impl Engine {
         };
         self.progress_bar = pb;
         self.progress_total_steps = total_progress_steps;
-        self.start_stream_run_bridged(Some(total_progress_steps));
+        self.start_stream_run(Some(total_progress_steps));
 
         // Record initial equity
         if self.state.feed.peek_timestamp().is_some() {
@@ -189,8 +189,8 @@ impl Engine {
             let message = Self::error_message_bridged(&e);
             let mut payload: HashMap<String, String> = HashMap::new();
             payload.insert("message".to_string(), message.clone());
-            self.emit_stream_event_owned_bridged("error", None, "error", payload);
-            self.finish_stream_run_bridged("failed", Some(&message));
+            self.emit_stream_event_owned("error", None, "error", payload);
+            self.finish_stream_run("failed", Some(&message));
             // Clean up pb if error
             self.progress_bar = None;
             return Err(e);
@@ -266,7 +266,7 @@ impl Engine {
                 .iter()
                 .map(crate::context::ExpiryEvent::from_executed)
                 .collect();
-            self.emit_expiry_stream_events_bridged();
+            self.emit_expiry_stream_events();
             self.flush_terminal_expiry_events(strategy)?;
         } else {
             self.flush_terminal_expiry_events(strategy)?;
@@ -318,7 +318,7 @@ impl Engine {
         }
 
         let count = self.bar_count;
-        self.finish_stream_run_bridged("completed", None);
+        self.finish_stream_run("completed", None);
         self.progress_bar = None;
 
         Ok(format!(
@@ -330,29 +330,10 @@ impl Engine {
 }
 
 /// 无 Python 构建下 [`run_with_strategy`](Engine::run_with_strategy) 所调桥接方法的
-/// 占位实现: 没有流事件与 Python 策略, 流相关调用都是空操作; 管线阶段在 Task 10
-/// 之前仍带 `Python<'_>` 形参, 无 Python 构建下暂时无法运行会话。
+/// 占位实现: 没有 Python 策略, 管线阶段在 Task 10 之前仍带 `Python<'_>` 形参,
+/// 无 Python 构建下暂时无法运行会话。
 #[cfg(not(feature = "python"))]
 impl Engine {
-    pub(crate) fn start_stream_run_bridged(&mut self, _total_events: Option<usize>) {
-        self.reset_stream_run_state();
-    }
-
-    pub(crate) fn emit_stream_event_owned_bridged(
-        &mut self,
-        _event_type: &str,
-        _symbol: Option<String>,
-        _level: &str,
-        _payload: HashMap<String, String>,
-    ) {
-    }
-
-    pub(crate) fn finish_stream_run_bridged(&mut self, _status: &str, _reason: Option<&str>) {
-        self.reset_stream_run_state();
-    }
-
-    pub(crate) fn emit_expiry_stream_events_bridged(&mut self) {}
-
     pub(crate) fn run_pipeline_bridged(
         &mut self,
         _strategy: &StrategyHandle,

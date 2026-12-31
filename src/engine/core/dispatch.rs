@@ -304,7 +304,7 @@ impl Engine {
     }
 
     /// 把 recent_expiry_events 逐条发成 `expiry` 流事件(日常路径与收尾补结算共用)。
-    pub(crate) fn emit_expiry_stream_events(&mut self, py: Python<'_>) {
+    pub(crate) fn emit_expiry_stream_events(&mut self) {
         let recent_expiry_events = self.recent_expiry_events.clone();
         for expiry_event in recent_expiry_events {
             let expiry_symbol = expiry_event.symbol.clone();
@@ -346,7 +346,6 @@ impl Engine {
                 expiry_payload.insert("owner_strategy_id", owner_strategy_id);
             }
             self.emit_stream_event(
-                py,
                 "expiry",
                 Some(expiry_symbol.as_str()),
                 "info",
