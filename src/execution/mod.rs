@@ -4,6 +4,7 @@ pub mod forex;
 pub mod futures;
 pub mod matcher;
 pub mod option;
+#[cfg(feature = "python")]
 pub mod python;
 pub mod realtime;
 pub mod simulated;

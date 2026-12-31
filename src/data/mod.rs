@@ -5,6 +5,7 @@ pub mod columns;
 pub mod compute;
 pub mod feed;
 pub mod parquet_stream;
+#[cfg(feature = "python")]
 pub(crate) mod python_window;
 pub mod window;
 

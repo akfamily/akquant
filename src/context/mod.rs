@@ -565,6 +565,7 @@ pub struct StrategyContext {
 
 mod core;
 mod history;
+#[cfg(feature = "python")]
 mod py;
 mod state;
 

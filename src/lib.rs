@@ -13,6 +13,7 @@ mod event;
 pub mod event_manager;
 pub mod execution;
 pub mod history;
+#[cfg(feature = "python")]
 pub mod indicators;
 pub mod instrument_port;
 mod log_context;

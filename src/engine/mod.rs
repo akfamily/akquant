@@ -1,4 +1,5 @@
 pub mod core;
+#[cfg(feature = "python")]
 pub mod python;
 pub mod state;
 pub mod stop_flag;
