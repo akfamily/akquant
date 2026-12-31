@@ -192,6 +192,7 @@ fn live_chain_at_calendar_end_warns_instead_of_failing() {
     );
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn prestart_context_reads_account_without_touching_engine_state() {
     let mut engine = Engine::new();
@@ -215,6 +216,7 @@ fn prestart_context_reads_account_without_touching_engine_state() {
     );
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn prestart_context_reflects_restored_positions() {
     let mut engine = Engine::new();
@@ -368,6 +370,7 @@ fn live_anchor_registers_whole_anchor_day_lifecycle() {
     assert_eq!(closes, vec!["__akq_day_close__|2024-01-02".to_string()]);
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn live_replay_end_awaits_close_only_when_last_event_reaches_close() {
     let mut engine = Engine::new();
@@ -496,6 +499,7 @@ fn builtin_calendar_expiry_warning_fires_inside_window_only() {
     assert!(expired.contains("已过期"), "{expired}");
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn calendar_adjustments_merge_into_overrides_and_rebuild_resolver() {
     let mut engine = Engine::new();

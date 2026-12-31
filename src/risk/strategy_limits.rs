@@ -282,6 +282,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn pyfunction_maps_sell_to_negative_delta() {
         let mut positions = HashMap::new();

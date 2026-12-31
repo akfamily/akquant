@@ -387,17 +387,27 @@ mod tests {
 
         // Buy 100
         portfolio.adjust_position("AAPL", Decimal::from(100));
-        assert_eq!(portfolio.get_position("AAPL"), 100.0);
+        assert_eq!(
+            portfolio.positions.get("AAPL").copied(),
+            Some(Decimal::from(100))
+        );
 
         // Buy 50 more
         portfolio.adjust_position("AAPL", Decimal::from(50));
-        assert_eq!(portfolio.get_position("AAPL"), 150.0);
+        assert_eq!(
+            portfolio.positions.get("AAPL").copied(),
+            Some(Decimal::from(150))
+        );
 
         // Sell 200 (Short 50)
         portfolio.adjust_position("AAPL", Decimal::from(-200));
-        assert_eq!(portfolio.get_position("AAPL"), -50.0);
+        assert_eq!(
+            portfolio.positions.get("AAPL").copied(),
+            Some(Decimal::from(-50))
+        );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn test_portfolio_getters() {
         use std::sync::Arc;

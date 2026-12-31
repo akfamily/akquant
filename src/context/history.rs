@@ -155,7 +155,7 @@ pub(super) fn resolve_history_slice<'a>(
     count: usize,
     end_before_ns: Option<i64>,
     freq: Option<&str>,
-) -> PyResult<Option<HistorySlice<'a>>> {
+) -> crate::error::Result<Option<HistorySlice<'a>>> {
     match resolve_history(buffer, symbol, count, end_before_ns, freq)? {
         HistoryResolution::Slice(slice) => Ok(Some(slice)),
         HistoryResolution::MissingSymbol

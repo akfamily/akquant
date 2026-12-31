@@ -164,7 +164,7 @@ mod tests {
     #[test]
     fn native_strategy_runs_full_session_without_python_strategy() {
         let mut engine = Engine::new();
-        engine.add_instrument(stock("A"));
+        engine.register_instrument(stock("A"));
         // 2024-01-02 ~ 04 每天 10:00 (+08:00) 一根 bar, 均在连续竞价时段内。
         let day0 = 1_704_160_800_000_000_000_i64;
         let day_ns = 86_400_000_000_000_i64;
@@ -272,7 +272,7 @@ mod tests {
     #[test]
     fn native_strategy_error_returns_err_without_python_interpreter() {
         let mut engine = Engine::new();
-        engine.add_instrument(stock("A"));
+        engine.register_instrument(stock("A"));
         engine.state.feed.add_bar(single_bar(dec!(10))).unwrap();
         let handle: StrategyHandle = Arc::new(FailingOnInvoke);
         let err = engine
@@ -290,7 +290,7 @@ mod tests {
     #[test]
     fn invalid_session_config_returns_err_without_python_interpreter() {
         let mut engine = Engine::new();
-        engine.add_instrument(stock("A"));
+        engine.register_instrument(stock("A"));
         engine.session_config.sessions = Some(vec![(
             "default".to_string(),
             "no-such-template".to_string(),
