@@ -1,7 +1,6 @@
 use crate::engine::Engine;
 use crate::event::Event;
 use crate::pipeline::processor::{Processor, ProcessorResult};
-use pyo3::prelude::*;
 use rust_decimal::prelude::*;
 use std::sync::Arc;
 
@@ -81,9 +80,8 @@ impl Processor for StrategyProcessor {
     fn process(
         &mut self,
         engine: &mut Engine,
-        _py: Python<'_>,
         strategy: &crate::engine::strategy_handler::StrategyHandle,
-    ) -> PyResult<ProcessorResult> {
+    ) -> crate::error::Result<ProcessorResult> {
         // 上一次策略回调留下的延迟撤单已由紧随其后的 ChannelProcessor 处理完。
         debug_assert!(
             engine.deferred_cancels.is_empty(),

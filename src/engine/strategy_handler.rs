@@ -251,9 +251,9 @@ mod tests {
         }
     }
 
-    /// 解释器未初始化时, 返回的错误必须是非 Python 的固定文案; 已初始化(例如同一
-    /// 进程里别的测试调过 `Python::initialize`)时保留 `PythonError` 也能安全格式化,
-    /// 只要求能格式化为非空文本。
+    /// 解释器未初始化时, 返回的错误不能是惰性 `PyErr`(其 `Display`/`Debug` 会调用
+    /// `Python::attach`); 已初始化(例如同一进程里别的测试调过 `Python::initialize`)
+    /// 时保留 `PythonError` 也能安全格式化, 只要求能格式化为非空文本。
     fn assert_no_lazy_python_error(err: &crate::error::AkQuantError, msg: &str) {
         #[cfg(feature = "python")]
         if pyo3::Python::try_attach(|_| ()).is_none() {
@@ -261,7 +261,6 @@ mod tests {
                 !matches!(err, crate::error::AkQuantError::PythonError(_)),
                 "解释器未初始化时不应返回惰性 PyErr: {msg}"
             );
-            assert!(msg.contains("解释器未初始化"), "{msg}");
         }
         #[cfg(not(feature = "python"))]
         let _ = (err, msg);
@@ -281,7 +280,8 @@ mod tests {
             .expect_err("策略回调报错应返回 Err");
         // 格式化错误本身不能 panic。
         let msg = err.to_string();
-        assert!(!msg.is_empty());
+        // 管线直接返回核心错误, 不再被压成"解释器未初始化"的固定文案。
+        assert!(msg.contains("native strategy boom"), "{msg}");
         assert_no_lazy_python_error(&err, &msg);
     }
 
@@ -302,5 +302,9 @@ mod tests {
         let msg = err.to_string();
         assert!(!msg.is_empty());
         assert_no_lazy_python_error(&err, &msg);
+        #[cfg(feature = "python")]
+        if pyo3::Python::try_attach(|_| ()).is_none() {
+            assert!(msg.contains("解释器未初始化"), "{msg}");
+        }
     }
 }

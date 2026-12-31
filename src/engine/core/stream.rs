@@ -279,10 +279,9 @@ impl Engine {
             .join(",")
     }
 
-    #[cfg(feature = "python")]
-    pub(crate) fn raise_stream_fatal_error_if_any(&mut self) -> PyResult<()> {
+    pub(crate) fn raise_stream_fatal_error_if_any(&mut self) -> crate::error::Result<()> {
         if let Some(message) = self.stream_fatal_error.take() {
-            return Err(PyRuntimeError::new_err(message));
+            return Err(crate::error::AkQuantError::ExecutionError(message));
         }
         Ok(())
     }

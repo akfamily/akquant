@@ -28,9 +28,8 @@ impl Engine {
     ///   前缀/默认时段表分桶。
     pub(crate) fn register_running_instruments(
         &mut self,
-        _py: Python<'_>,
         instruments: Vec<Instrument>,
-    ) -> PyResult<()> {
+    ) -> crate::error::Result<()> {
         if instruments.is_empty() {
             return Ok(());
         }
@@ -48,7 +47,7 @@ impl Engine {
         }
         self.account_metrics_memo = None;
         self.invalidate_session_resolver();
-        self.ensure_session_resolver()
+        self.ensure_session_resolver().map_err(Into::into)
     }
 
     /// 首次调用时按 `session_config`、引擎时区与规则 B 构造会话解析器，并把全部

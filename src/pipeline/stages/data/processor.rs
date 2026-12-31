@@ -4,15 +4,14 @@ impl Processor for DataProcessor {
     fn process(
         &mut self,
         engine: &mut Engine,
-        py: Python<'_>,
         strategy: &crate::engine::strategy_handler::StrategyHandle,
-    ) -> PyResult<ProcessorResult> {
+    ) -> crate::error::Result<ProcessorResult> {
         // 可编程停止(StopFlag): 与下面的墙钟兜底同理, 必须放在 feed 等待**之前**,
         // 否则行情停摆时会一直阻塞在 `wait_peek` 上, `set()` 永远等不到下一轮。
         // 按正常收尾路径结束: 先 finalize 当前时刻, 再 Break(尾部窗口由
         // `Engine::run_with_strategy` 在管线返回后 flush)。
         if engine.stop_requested() {
-            self.finalize_current_timestamp(engine, py);
+            self.finalize_current_timestamp(engine);
             return Ok(ProcessorResult::Break);
         }
 
@@ -21,7 +20,7 @@ impl Processor for DataProcessor {
         if let Some(deadline) = engine.session_deadline_ns
             && chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0) >= deadline
         {
-            self.finalize_current_timestamp(engine, py);
+            self.finalize_current_timestamp(engine);
             return Ok(ProcessorResult::Break);
         }
 
@@ -31,7 +30,7 @@ impl Processor for DataProcessor {
         if let Some(close) = engine.live_replay_close {
             if close.settled {
                 engine.live_replay_close = None;
-                self.finalize_current_timestamp(engine, py);
+                self.finalize_current_timestamp(engine);
                 return Ok(ProcessorResult::Break);
             }
             if close.last_event_seen {
@@ -47,7 +46,7 @@ impl Processor for DataProcessor {
                                 close.day
                             );
                             engine.live_replay_close = None;
-                            self.finalize_current_timestamp(engine, py);
+                            self.finalize_current_timestamp(engine);
                             return Ok(ProcessorResult::Break);
                         }
                         if let Some(state) = engine.live_replay_close.as_mut() {
@@ -64,7 +63,7 @@ impl Processor for DataProcessor {
                             close.day
                         );
                         engine.live_replay_close = None;
-                        self.finalize_current_timestamp(engine, py);
+                        self.finalize_current_timestamp(engine);
                         return Ok(ProcessorResult::Break);
                     }
                     _ => {}
@@ -104,12 +103,12 @@ impl Processor for DataProcessor {
         match action {
             FeedAction::Wait => Ok(ProcessorResult::Loop),
             FeedAction::End => {
-                self.finalize_current_timestamp(engine, py);
+                self.finalize_current_timestamp(engine);
                 Ok(ProcessorResult::Break)
             }
-            FeedAction::Timer => self.handle_timer(engine, py, strategy),
+            FeedAction::Timer => self.handle_timer(engine, strategy),
             FeedAction::Event(event) => {
-                self.handle_event(engine, py, strategy, *event, sim_session)
+                self.handle_event(engine, strategy, *event, sim_session)
             }
         }
     }

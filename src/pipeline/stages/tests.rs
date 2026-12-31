@@ -415,10 +415,10 @@ fn test_data_alignment_late_fill() {
         let strategy = none_strategy(py);
 
         // Step 1: Process T1 A
-        processor.process(&mut engine, py, &strategy).unwrap();
+        processor.process(&mut engine, &strategy).unwrap();
 
         // Step 2: Process T2 B (Fill T1)
-        processor.process(&mut engine, py, &strategy).unwrap();
+        processor.process(&mut engine, &strategy).unwrap();
 
         // Verify T1 Fill
         {
@@ -436,7 +436,7 @@ fn test_data_alignment_late_fill() {
             .insert("B".to_string(), dec!(205));
 
         // Step 3: Process T3 A (Fill T2)
-        processor.process(&mut engine, py, &strategy).unwrap();
+        processor.process(&mut engine, &strategy).unwrap();
 
         // Verify T2 Fill
         {
@@ -517,16 +517,16 @@ fn test_missing_symbol_next_open_order_is_rejected_and_removed_from_active_order
     pyo3::Python::attach(|py| {
         let strategy = none_strategy(py);
 
-        data_processor.process(&mut engine, py, &strategy).unwrap();
+        data_processor.process(&mut engine, &strategy).unwrap();
         channel_processor
-            .process(&mut engine, py, &strategy)
+            .process(&mut engine, &strategy)
             .unwrap();
-        data_processor.process(&mut engine, py, &strategy).unwrap();
+        data_processor.process(&mut engine, &strategy).unwrap();
         channel_processor
-            .process(&mut engine, py, &strategy)
+            .process(&mut engine, &strategy)
             .unwrap();
         cleanup_processor
-            .process(&mut engine, py, &strategy)
+            .process(&mut engine, &strategy)
             .unwrap();
 
         let rejected_order = engine
@@ -562,12 +562,11 @@ fn test_missing_symbol_next_open_order_is_rejected_and_removed_from_active_order
 fn process_until_bar(
     processor: &mut DataProcessor,
     engine: &mut Engine,
-    py: Python<'_>,
     strategy: &StrategyHandle,
 ) {
     use crate::pipeline::processor::ProcessorResult;
     loop {
-        let result = processor.process(engine, py, strategy).unwrap();
+        let result = processor.process(engine, strategy).unwrap();
         assert_ne!(result, ProcessorResult::Break, "数据在下一根 bar 之前耗尽");
         if result == ProcessorResult::Next
             && matches!(engine.current_event, Some(crate::event::Event::Bar(_)))
@@ -638,7 +637,7 @@ fn weekend_corporate_actions_apply_at_next_trading_day_open() {
     pyo3::Python::attach(|py| {
         let strategy = none_strategy(py);
 
-        processor.process(&mut engine, py, &strategy).unwrap();
+        processor.process(&mut engine, &strategy).unwrap();
         assert_eq!(
             engine.state.portfolio.positions.get(&symbol).unwrap(),
             &dec!(100)
@@ -646,7 +645,7 @@ fn weekend_corporate_actions_apply_at_next_trading_day_open() {
         assert_eq!(engine.state.portfolio.cash, dec!(0));
 
         // 跳过周五的日终结算与生命周期定时器, 直到处理周一的 bar
-        process_until_bar(&mut processor, &mut engine, py, &strategy);
+        process_until_bar(&mut processor, &mut engine, &strategy);
         assert_eq!(
             engine.current_trading_day,
             Some(NaiveDate::from_ymd_opt(2024, 1, 8).unwrap())
@@ -767,7 +766,7 @@ fn test_corporate_action_processing() {
         let strategy = none_strategy(py);
 
         // Process T1
-        processor.process(&mut engine, py, &strategy).unwrap();
+        processor.process(&mut engine, &strategy).unwrap();
         // Verify T1 state: 100 shares
         assert_eq!(
             engine.state.portfolio.positions.get(&symbol).unwrap(),
@@ -792,7 +791,7 @@ fn test_corporate_action_processing() {
         // process_date(2023-01-02) is called. Split happens.
 
         // 跳过前一交易日的日终结算与生命周期定时器, 直到处理下一根 bar。
-        process_until_bar(&mut processor, &mut engine, py, &strategy);
+        process_until_bar(&mut processor, &mut engine, &strategy);
 
         // Verify T2 Split: 100 shares * 2 = 200 shares
         assert_eq!(
@@ -802,7 +801,7 @@ fn test_corporate_action_processing() {
 
         // Process T3 (Dividend)
         // 跳过前一交易日的日终结算与生命周期定时器, 直到处理下一根 bar。
-        process_until_bar(&mut processor, &mut engine, py, &strategy);
+        process_until_bar(&mut processor, &mut engine, &strategy);
 
         // Verify T3 Dividend: 200 shares * 0.5 = 100 Cash
         assert_eq!(engine.state.portfolio.cash, dec!(100));
@@ -867,7 +866,7 @@ fn friday_checkpoint_then_resume(py: Python<'_>) -> Engine {
         available.insert(symbol.clone(), dec!(100));
     }
     let mut processor = DataProcessor::new();
-    processor.process(&mut first, py, &strategy).unwrap();
+    processor.process(&mut first, &strategy).unwrap();
     assert_eq!(
         first.current_trading_day,
         chrono::NaiveDate::from_ymd_opt(2024, 1, 5)
@@ -879,7 +878,7 @@ fn friday_checkpoint_then_resume(py: Python<'_>) -> Engine {
     second.load_state_bytes(&bytes).unwrap();
     let mut processor = DataProcessor::new();
     // 周一
-    while processor.process(&mut second, py, &strategy).unwrap()
+    while processor.process(&mut second, &strategy).unwrap()
         == crate::pipeline::processor::ProcessorResult::Loop
     {}
     second
@@ -899,8 +898,8 @@ fn test_resume_applies_saturday_split_exactly_once() {
         );
         // 周二不得再次拆股
         let mut processor = DataProcessor::new();
-        processor.process(&mut engine, py, &strategy).unwrap();
-        while processor.process(&mut engine, py, &strategy).unwrap()
+        processor.process(&mut engine, &strategy).unwrap();
+        while processor.process(&mut engine, &strategy).unwrap()
             == crate::pipeline::processor::ProcessorResult::Loop
         {}
         assert_eq!(
@@ -935,7 +934,7 @@ fn test_stale_day_close_timer_does_not_resettle_older_day() {
         });
         let mut processor = DataProcessor::new();
         assert_eq!(
-            processor.process(&mut engine, py, &strategy).unwrap(),
+            processor.process(&mut engine, &strategy).unwrap(),
             crate::pipeline::processor::ProcessorResult::Loop
         );
         // 不回头结算更早的交易日, 已结算进度不回退
@@ -1052,7 +1051,7 @@ fn test_live_replay_close_ends_session_right_after_last_day_settles() {
         let mut processor = DataProcessor::new();
         let mut results = Vec::new();
         for _ in 0..10 {
-            let result = processor.process(&mut engine, py, &strategy).unwrap();
+            let result = processor.process(&mut engine, &strategy).unwrap();
             let stop = result == crate::pipeline::ProcessorResult::Break;
             results.push(result);
             if stop {
@@ -1095,7 +1094,7 @@ fn test_live_replay_close_without_day_close_timer_ends_without_waiting() {
         engine.live_replay_close = Some(state);
         // 末日没有收盘定时器: 等不到结算, 本轮直接结束, 不开始计时
         let mut processor = DataProcessor::new();
-        let result = processor.process(&mut engine, py, &strategy).unwrap();
+        let result = processor.process(&mut engine, &strategy).unwrap();
         assert_eq!(result, crate::pipeline::ProcessorResult::Break);
         assert!(engine.live_replay_close.is_none());
         assert_eq!(engine.last_settled_trading_day, None);
@@ -1117,7 +1116,7 @@ fn test_live_replay_close_wait_times_out_and_ends_session() {
         // 最后事件已处理、行情已取空: 开始计时(5 秒), 本轮不结束
         let mut processor = DataProcessor::new();
         let before = chrono::Utc::now().timestamp_nanos_opt().unwrap();
-        let result = processor.process(&mut engine, py, &strategy).unwrap();
+        let result = processor.process(&mut engine, &strategy).unwrap();
         assert_ne!(result, crate::pipeline::ProcessorResult::Break);
         let deadline = engine
             .live_replay_close
@@ -1128,7 +1127,7 @@ fn test_live_replay_close_wait_times_out_and_ends_session() {
         if let Some(close) = engine.live_replay_close.as_mut() {
             close.deadline_ns = Some(before);
         }
-        let result = processor.process(&mut engine, py, &strategy).unwrap();
+        let result = processor.process(&mut engine, &strategy).unwrap();
         assert_eq!(result, crate::pipeline::ProcessorResult::Break);
         assert!(engine.live_replay_close.is_none());
         assert_eq!(engine.last_settled_trading_day, None);
@@ -1160,7 +1159,7 @@ fn test_live_no_event_day_settles_by_calendar_close_timer() {
                 .peek()
                 .is_some_and(|t| t.timestamp <= close + grace)
         {
-            processor.process(&mut engine, py, &strategy).unwrap();
+            processor.process(&mut engine, &strategy).unwrap();
         }
         assert_eq!(day_close_timer_count(&engine, "2024-01-02"), 0);
         assert_eq!(
@@ -1214,7 +1213,7 @@ fn test_live_open_day_does_not_duplicate_calendar_close_timer() {
             .unwrap();
         let mut processor = DataProcessor::new();
         while engine.current_trading_day.is_none() {
-            processor.process(&mut engine, py, &strategy).unwrap();
+            processor.process(&mut engine, &strategy).unwrap();
         }
         // 开日路径按键去重: 01-02 收盘定时器仍只有一个
         assert_eq!(day_close_timer_count(&engine, "2024-01-02"), 1);
@@ -1241,7 +1240,7 @@ fn test_live_no_event_day_between_event_days_settles_each_day_once() {
         let day4 = chrono::NaiveDate::from_ymd_opt(2024, 1, 4);
         let mut processor = DataProcessor::new();
         while engine.current_trading_day != day4 {
-            processor.process(&mut engine, py, &strategy).unwrap();
+            processor.process(&mut engine, &strategy).unwrap();
         }
         // 01-03 无行情也按日历结算; 01-04 开日不回头重复结算 01-02
         assert_eq!(
@@ -1300,12 +1299,12 @@ fn test_live_no_event_day_expires_next_open_day_order_at_its_close() {
         let day = |d| chrono::NaiveDate::from_ymd_opt(2024, 1, d);
         let mut processor = DataProcessor::new();
         while engine.last_settled_trading_day != day(2) {
-            processor.process(&mut engine, py, &strategy).unwrap();
+            processor.process(&mut engine, &strategy).unwrap();
         }
         // 01-02 结算: 建于当日最后一个事件之后, 豁免
         assert_eq!(engine.state.order_manager.active_orders.len(), 1);
         while engine.last_settled_trading_day != day(3) {
-            processor.process(&mut engine, py, &strategy).unwrap();
+            processor.process(&mut engine, &strategy).unwrap();
         }
         // 01-03 无行情: 与有行情日一样在所属交易日收盘过期, 不活到 01-04
         assert!(engine.state.order_manager.active_orders.is_empty());
@@ -1346,7 +1345,7 @@ fn grace_step(engine: &mut Engine) -> Option<GraceStep> {
 }
 
 /// 数据阶段返回 Next 之后模拟策略阶段写最新价, 再跑统计阶段(记权益点)。
-fn after_data_step(engine: &mut Engine, py: Python<'_>, strategy: &StrategyHandle) {
+fn after_data_step(engine: &mut Engine, strategy: &StrategyHandle) {
     let priced = match engine.current_event.as_ref() {
         Some(crate::event::Event::Bar(b)) => Some((b.symbol.clone(), b.close)),
         Some(crate::event::Event::Tick(t)) => Some((t.symbol.clone(), t.price)),
@@ -1355,22 +1354,21 @@ fn after_data_step(engine: &mut Engine, py: Python<'_>, strategy: &StrategyHandl
     if let Some((symbol, p)) = priced {
         engine.last_prices.write().unwrap().insert(symbol, p);
     }
-    StatisticsProcessor.process(engine, py, strategy).unwrap();
+    StatisticsProcessor.process(engine, strategy).unwrap();
 }
 
 /// 驱动数据阶段(每个 Next 之后跑 [`after_data_step`]) 直到 `stop` 为真。
 fn drive_live_until(
     processor: &mut DataProcessor,
     engine: &mut Engine,
-    py: Python<'_>,
     strategy: &StrategyHandle,
     mut stop: impl FnMut(&Engine) -> bool,
 ) {
     for _ in 0..1000 {
-        let result = processor.process(engine, py, strategy).unwrap();
+        let result = processor.process(engine, strategy).unwrap();
         assert_ne!(result, crate::pipeline::ProcessorResult::Break);
         if result == crate::pipeline::ProcessorResult::Next {
-            after_data_step(engine, py, strategy);
+            after_data_step(engine, strategy);
         }
         if stop(engine) {
             return;
@@ -1427,13 +1425,13 @@ fn test_live_post_close_tick_inside_grace_belongs_to_same_day() {
         let mut corp_before_next_bar = None;
         loop {
             let before = engine.last_corp_action_date;
-            let result = processor.process(&mut engine, py, &strategy).unwrap();
+            let result = processor.process(&mut engine, &strategy).unwrap();
             assert_ne!(result, crate::pipeline::ProcessorResult::Break);
             if result != crate::pipeline::ProcessorResult::Next {
                 continue;
             }
             let step = grace_step(&mut engine).expect("应有当前事件");
-            after_data_step(&mut engine, py, &strategy);
+            after_data_step(&mut engine, &strategy);
             if snapshot_seen_at.is_none() && !snapshot_stamps(&engine).is_empty() {
                 snapshot_seen_at = Some(step.clone());
             }
@@ -1521,7 +1519,7 @@ fn test_live_close_price_arriving_after_grace_tick_sets_settlement_price() {
             .unwrap();
         let d2 = chrono::NaiveDate::from_ymd_opt(2024, 1, 2);
         let mut processor = DataProcessor::new();
-        drive_live_until(&mut processor, &mut engine, py, &strategy, |e| {
+        drive_live_until(&mut processor, &mut engine, &strategy, |e| {
             matches!(e.current_event, Some(crate::event::Event::Tick(_)))
         });
         engine.state.feed.add_bar(late_close_bar).unwrap();
@@ -1530,7 +1528,7 @@ fn test_live_close_price_arriving_after_grace_tick_sets_settlement_price() {
             .feed
             .add_tick(live_tick(close + 30 * sec, dec!(12)))
             .unwrap();
-        drive_live_until(&mut processor, &mut engine, py, &strategy, |e| {
+        drive_live_until(&mut processor, &mut engine, &strategy, |e| {
             e.last_settled_trading_day == d2
         });
         // 结算价取不晚于收盘的最后价格(13), 不是快照建立时的 10, 也不是宽限价 12
@@ -1587,7 +1585,7 @@ fn test_live_session_ending_inside_grace_prices_terminal_point_at_close() {
             .add_tick(live_tick(close + 30_000_000_000, dec!(12)))
             .unwrap();
         let mut processor = DataProcessor::new();
-        drive_live_until(&mut processor, &mut engine, py, &strategy, |e| {
+        drive_live_until(&mut processor, &mut engine, &strategy, |e| {
             matches!(e.current_event, Some(crate::event::Event::Tick(_)))
         });
         // 会话在宽限 tick 之后、收盘定时器之前结束(D 未结算)
@@ -1674,7 +1672,7 @@ fn test_live_clamped_close_bar_after_settlement_is_ignored() {
             .unwrap();
         let d2 = chrono::NaiveDate::from_ymd_opt(2024, 1, 2);
         let mut processor = DataProcessor::new();
-        drive_live_until(&mut processor, &mut engine, py, &strategy, |e| {
+        drive_live_until(&mut processor, &mut engine, &strategy, |e| {
             e.last_settled_trading_day == d2
         });
         let before = equity_and_snapshots(&engine);
@@ -1684,7 +1682,7 @@ fn test_live_clamped_close_bar_after_settlement_is_ignored() {
             .feed
             .add_bar(clamped_close_bar(close, dec!(12), 10.5))
             .unwrap();
-        drive_live_until(&mut processor, &mut engine, py, &strategy, |e| {
+        drive_live_until(&mut processor, &mut engine, &strategy, |e| {
             matches!(
                 e.current_event,
                 Some(crate::event::Event::Bar(ref b)) if b.close == dec!(12)
@@ -1738,7 +1736,7 @@ fn test_live_marker_on_non_close_bar_is_ignored() {
             .unwrap();
         let d2 = chrono::NaiveDate::from_ymd_opt(2024, 1, 2);
         let mut processor = DataProcessor::new();
-        drive_live_until(&mut processor, &mut engine, py, &strategy, |e| {
+        drive_live_until(&mut processor, &mut engine, &strategy, |e| {
             e.last_settled_trading_day == d2
         });
         assert!(
@@ -1779,7 +1777,7 @@ fn test_live_clamped_close_bar_sets_settlement_price_to_marker() {
             .unwrap();
         let d2 = chrono::NaiveDate::from_ymd_opt(2024, 1, 2);
         let mut processor = DataProcessor::new();
-        drive_live_until(&mut processor, &mut engine, py, &strategy, |e| {
+        drive_live_until(&mut processor, &mut engine, &strategy, |e| {
             e.last_settled_trading_day == d2
         });
         let result = live_results(&engine);
@@ -1836,7 +1834,7 @@ fn test_live_grace_event_keeps_next_open_day_order_exempt_at_close() {
             .unwrap();
         let d2 = chrono::NaiveDate::from_ymd_opt(2024, 1, 2);
         let mut processor = DataProcessor::new();
-        drive_live_until(&mut processor, &mut engine, py, &strategy, |e| {
+        drive_live_until(&mut processor, &mut engine, &strategy, |e| {
             e.last_settled_trading_day == d2
         });
         // 宽限 tick 不算当日最后一个行情事件: 订单仍豁免, 不在 D 收盘过期
@@ -1878,7 +1876,7 @@ fn test_live_grace_bar_joins_same_day_daily_window() {
             .unwrap();
         engine.state.feed.add_bar(grace_bar).unwrap();
         let mut processor = DataProcessor::new();
-        drive_live_until(&mut processor, &mut engine, py, &strategy, |e| {
+        drive_live_until(&mut processor, &mut engine, &strategy, |e| {
             matches!(
                 e.current_event,
                 Some(crate::event::Event::Bar(ref b)) if b.timestamp > close
@@ -1939,7 +1937,7 @@ fn test_bar_covered_by_replaced_history_is_not_written_again() {
             .unwrap();
         let mut processor = DataProcessor::new();
         let mut dispatched = Vec::new();
-        drive_live_until(&mut processor, &mut engine, py, &strategy, |e| {
+        drive_live_until(&mut processor, &mut engine, &strategy, |e| {
             if let Some(crate::event::Event::Bar(ref b)) = e.current_event
                 && dispatched.last() != Some(&b.timestamp)
             {
@@ -1991,7 +1989,7 @@ fn test_live_always_open_next_midnight_event_inside_grace_opens_next_day() {
         let d3 = chrono::NaiveDate::from_ymd_opt(2024, 1, 3).unwrap();
         let mut processor = DataProcessor::new();
         loop {
-            let result = processor.process(&mut engine, py, &strategy).unwrap();
+            let result = processor.process(&mut engine, &strategy).unwrap();
             assert_ne!(result, crate::pipeline::ProcessorResult::Break);
             if result == crate::pipeline::ProcessorResult::Next
                 && matches!(
@@ -2028,7 +2026,7 @@ fn test_live_grace_stamped_event_after_settlement_belongs_to_next_day() {
         let mut processor = DataProcessor::new();
         // 行情取空后墙钟已过收盘 + 宽限: 收盘定时器结算 D
         while engine.last_settled_trading_day != Some(d2) {
-            processor.process(&mut engine, py, &strategy).unwrap();
+            processor.process(&mut engine, &strategy).unwrap();
         }
         let close = sh_ns(1, 2, 15, 0);
         assert_eq!(snapshot_stamps(&engine), vec![close]);
@@ -2040,7 +2038,7 @@ fn test_live_grace_stamped_event_after_settlement_belongs_to_next_day() {
             .add_tick(live_tick(late, dec!(10)))
             .unwrap();
         loop {
-            let result = processor.process(&mut engine, py, &strategy).unwrap();
+            let result = processor.process(&mut engine, &strategy).unwrap();
             if result == crate::pipeline::ProcessorResult::Next
                 && matches!(engine.current_event, Some(crate::event::Event::Tick(_)))
             {
@@ -2083,7 +2081,7 @@ fn test_backtest_post_close_tick_still_belongs_to_next_day() {
         let d3 = chrono::NaiveDate::from_ymd_opt(2024, 1, 3).unwrap();
         let mut processor = DataProcessor::new();
         loop {
-            let result = processor.process(&mut engine, py, &strategy).unwrap();
+            let result = processor.process(&mut engine, &strategy).unwrap();
             assert_ne!(result, crate::pipeline::ProcessorResult::Break);
             if result == crate::pipeline::ProcessorResult::Next
                 && matches!(engine.current_event, Some(crate::event::Event::Tick(_)))

@@ -164,7 +164,8 @@ impl Engine {
             ctx.risk_config = self.risk_manager.config.clone();
         }
         self.run_instruments = Some(run_instruments);
-        let pipeline_result = self.run_pipeline_bridged(strategy);
+        let mut pipeline = self.build_pipeline();
+        let pipeline_result = pipeline.run(self, strategy);
         self.execution_model.flush_run_summary();
         self.run_instruments = None;
         self.account_metrics_memo_enabled = false;
@@ -329,22 +330,10 @@ impl Engine {
     }
 }
 
-/// 无 Python 构建下 [`run_with_strategy`](Engine::run_with_strategy) 所调桥接方法的
-/// 占位实现: 没有 Python 策略, 管线阶段在 Task 10 之前仍带 `Python<'_>` 形参,
-/// 无 Python 构建下暂时无法运行会话。
+/// 无 Python 构建下的占位实现: 解释器不存在, 不可能是 `KeyboardInterrupt`;
+/// `map_py_result_bridged` 的入参已是核心错误, 直接透传。
 #[cfg(not(feature = "python"))]
 impl Engine {
-    pub(crate) fn run_pipeline_bridged(
-        &mut self,
-        _strategy: &StrategyHandle,
-    ) -> crate::error::Result<()> {
-        // Task 10 去掉 `Processor::process` 的 `py` 之后, 这里改为 `pipeline.run(self, strategy)`。
-        let _ = self.build_pipeline();
-        Err(crate::error::AkQuantError::ConfigError(
-            "无 Python 构建下管线阶段仍依赖 Python 令牌(Task 10 之后可用)".to_string(),
-        ))
-    }
-
     pub(crate) fn is_keyboard_interrupt_bridged(_err: &crate::error::AkQuantError) -> bool {
         false
     }
@@ -357,5 +346,56 @@ impl Engine {
 
     pub(crate) fn error_message_bridged(err: &crate::error::AkQuantError) -> String {
         err.to_string()
+    }
+}
+
+/// Python 构建下的桥接辅助: 部分引擎方法(会话解析、生命周期排程)仍返回 `PyResult`。
+///
+/// 把可能携带惰性 `PyErr` 的结果转成核心错误。解释器已初始化时保留 `PyErr`
+/// (`PythonError`); 未初始化时(纯 Rust 调用方)换成固定的非 Python 错误文案 ——
+/// `PyErr::new`/`PyValueError::new_err` 不需要 GIL, 惰性 `PyErr` 的 `Display`/
+/// `Debug` 却会调用 `Python::attach`(未初始化时 panic), 而未初始化时也拿不到
+/// GIL-free 的异常消息。
+#[cfg(feature = "python")]
+impl Engine {
+    pub(crate) fn map_py_result_bridged<T>(result: PyResult<T>) -> crate::error::Result<T> {
+        match result {
+            Ok(value) => Ok(value),
+            Err(py_err) => {
+                if Python::try_attach(|_| ()).is_some() {
+                    Err(crate::error::AkQuantError::PythonError(py_err))
+                } else {
+                    Err(crate::error::AkQuantError::ExecutionError(
+                        "运行失败: Python 解释器未初始化, 无法读取异常详情".to_string(),
+                    ))
+                }
+            }
+        }
+    }
+
+    /// 错误的可格式化文本。`PythonError` 只在解释器可用时走 `Display`(内部调用
+    /// `Python::attach`), 未初始化时给固定文案, 保证 `to_string()` 不 panic。
+    pub(crate) fn error_message_bridged(err: &crate::error::AkQuantError) -> String {
+        match err {
+            crate::error::AkQuantError::PythonError(py_err) => {
+                Python::try_attach(|_| py_err.to_string())
+                    .unwrap_or_else(|| "Python 异常(解释器未初始化, 无法读取异常详情)".to_string())
+            }
+            other => other.to_string(),
+        }
+    }
+
+    /// 管线返回的错误是不是 `KeyboardInterrupt`(实盘会话的优雅停止信号)。
+    ///
+    /// 解释器未初始化时(纯 Rust 调用方)不可能是 `KeyboardInterrupt`, 且
+    /// `Python::attach` 会 panic, 所以用 `try_attach` 并在未初始化时返回 false。
+    pub(crate) fn is_keyboard_interrupt_bridged(err: &crate::error::AkQuantError) -> bool {
+        match err {
+            crate::error::AkQuantError::PythonError(py_err) => Python::try_attach(|py| {
+                py_err.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py)
+            })
+            .unwrap_or(false),
+            _ => false,
+        }
     }
 }

@@ -6,11 +6,10 @@ impl DataProcessor {
     pub(super) fn handle_event(
         &mut self,
         engine: &mut Engine,
-        py: Python<'_>,
         strategy: &crate::engine::strategy_handler::StrategyHandle,
         event: Event,
         sim_session: Option<TradingSession>,
-    ) -> PyResult<ProcessorResult> {
+    ) -> crate::error::Result<ProcessorResult> {
         let is_sim_tick = engine.simulate_ticks && matches!(event, Event::Tick(_));
 
         // 未收盘 K 线: 不是行情, 就地交给策略做指标试算后丢弃。必须在下面
@@ -79,7 +78,7 @@ impl DataProcessor {
         }
 
         if self.last_timestamp != 0 && timestamp > self.last_timestamp {
-            self.finalize_current_timestamp(engine, py);
+            self.finalize_current_timestamp(engine);
             self.seen_symbols.clear();
             self.tradable_symbols.clear();
             self.slice_has_bar = false;
@@ -169,7 +168,7 @@ impl DataProcessor {
             let resolved_day = engine.trading_day_for(timestamp)?;
             let day = event_trading_day(engine.current_trading_day, resolved_day);
             if engine.current_trading_day != Some(day) {
-                open_trading_day(engine, py, strategy, day, timestamp)?;
+                open_trading_day(engine, strategy, day, timestamp)?;
             }
             if engine.current_day_span.is_none() {
                 // 从存档恢复后同一交易日内续跑：重建当日跨度以登记收盘定时器

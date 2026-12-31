@@ -5,7 +5,6 @@ use crate::context::{EngineContext, SessionView};
 use crate::engine::Engine;
 use crate::event::Event;
 use crate::pipeline::processor::{Processor, ProcessorResult};
-use pyo3::prelude::*;
 
 pub struct ExecutionProcessor {
     phase: ExecutionPhase,
@@ -21,9 +20,8 @@ impl Processor for ExecutionProcessor {
     fn process(
         &mut self,
         engine: &mut Engine,
-        _py: Python<'_>,
         _strategy: &crate::engine::strategy_handler::StrategyHandle,
-    ) -> PyResult<ProcessorResult> {
+    ) -> crate::error::Result<ProcessorResult> {
         // 交易日生命周期事件(盘前/开始交易/收盘后)不是行情, 不撮合任何订单。
         if let Some(Event::Timer(timer)) = engine.current_event.as_ref()
             && timer.is_lifecycle()

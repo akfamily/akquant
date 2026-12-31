@@ -10,8 +10,6 @@ use crate::event::Event;
 use crate::model::{Bar, BarExtra, Order, OrderStatus, Tick, TradingSession};
 use crate::pipeline::processor::{Processor, ProcessorResult};
 use chrono::NaiveDate;
-use pyo3::exceptions::PyValueError;
-use pyo3::prelude::*;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::*;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -223,7 +221,7 @@ impl DataProcessor {
         }
     }
 
-    fn finalize_current_timestamp(&mut self, engine: &mut Engine, py: Python<'_>) {
+    fn finalize_current_timestamp(&mut self, engine: &mut Engine) {
         if self.last_timestamp == 0 || self.finalized_timestamp == self.last_timestamp {
             return;
         }
@@ -268,7 +266,6 @@ impl DataProcessor {
                 if let Event::ExecutionReport(order, trade) = report {
                     apply_execution_report(
                         engine,
-                        py,
                         order,
                         trade,
                         &mut oco_suppressed_fill_order_ids,
@@ -276,7 +273,7 @@ impl DataProcessor {
                     );
                 }
             }
-            flush_accumulated_trades(engine, py, &mut trades_to_process);
+            flush_accumulated_trades(engine, &mut trades_to_process);
         }
         // 模拟 tick 的时间片里没有 K 线: 不据此给其余品种补合成 bar。
         if !(engine.simulate_ticks && !self.slice_has_bar) {

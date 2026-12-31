@@ -1,7 +1,6 @@
 use crate::engine::Engine;
 use crate::event::Event;
 use crate::model::{ExecutionPolicyCore, Order, OrderStatus, PriceBasis, TemporalPolicy, Trade};
-use pyo3::prelude::*;
 use std::collections::{HashMap, HashSet};
 
 pub(crate) fn effective_execution_policy_for_order(engine: &Engine, order: &Order) -> ExecutionPolicyCore {
@@ -58,7 +57,6 @@ pub(crate) fn has_orders_matching_phase(engine: &Engine, phase: &ExecutionPhase,
 }
 pub(crate) fn flush_accumulated_trades(
     engine: &mut Engine,
-    _py: Python<'_>,
     trades_to_process: &mut Vec<Trade>,
 ) {
     if trades_to_process.is_empty() {
@@ -109,7 +107,7 @@ pub(crate) fn flush_accumulated_trades(
         );
     }
     for (symbol, ts) in traded {
-        cancel_bracket_exits_without_position(engine, _py, &symbol, ts);
+        cancel_bracket_exits_without_position(engine, &symbol, ts);
     }
 }
 
@@ -121,7 +119,6 @@ pub(crate) fn flush_accumulated_trades(
 /// 之前。
 pub(crate) fn cancel_bracket_exits_without_position(
     engine: &mut Engine,
-    _py: Python<'_>,
     symbol: &str,
     updated_at: i64,
 ) {
@@ -142,11 +139,11 @@ pub(crate) fn cancel_bracket_exits_without_position(
         .cancel_bracket_exits_without_position(symbol, position, updated_at);
     for order in cancelled {
         engine.execution_model.on_cancel(&order.id);
-        emit_cancelled_order_event(engine, _py, &order);
+        emit_cancelled_order_event(engine, &order);
     }
 }
 
-fn emit_cancelled_order_event(engine: &mut Engine, _py: Python<'_>, order: &Order) {
+fn emit_cancelled_order_event(engine: &mut Engine, order: &Order) {
     let mut cancel_payload = HashMap::new();
     cancel_payload.insert("order_id", order.id.clone());
     cancel_payload.insert("status", format!("{:?}", order.status));
@@ -161,7 +158,6 @@ fn emit_cancelled_order_event(engine: &mut Engine, _py: Python<'_>, order: &Orde
 
 pub(crate) fn apply_execution_report(
     engine: &mut Engine,
-    _py: Python<'_>,
     order: Order,
     trade: Option<Trade>,
     oco_suppressed_fill_order_ids: &mut HashSet<String>,
@@ -225,7 +221,7 @@ pub(crate) fn apply_execution_report(
                 .order_manager
                 .cancel_active_order(&peer_id, report_updated_at);
             if let Some(cancelled_order_snapshot) = cancelled_order_snapshot {
-                emit_cancelled_order_event(engine, _py, &cancelled_order_snapshot);
+                emit_cancelled_order_event(engine, &cancelled_order_snapshot);
             }
         }
 

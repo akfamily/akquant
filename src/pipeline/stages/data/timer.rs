@@ -6,7 +6,11 @@ use super::*;
 ///
 /// 普通定时器按时刻前 1ns 求(与行情同口径); 生命周期事件(`at_instant`)按事件时刻
 /// 本身求——收盘后事件在收盘 + 1ns, 应为闭市而不是收盘竞价/连续竞价。
-fn timer_session(engine: &mut Engine, ts: i64, at_instant: bool) -> PyResult<TradingSession> {
+fn timer_session(
+    engine: &mut Engine,
+    ts: i64,
+    at_instant: bool,
+) -> crate::error::Result<TradingSession> {
     if let Some(best) = engine
         .slice_sessions
         .values()
@@ -27,7 +31,7 @@ fn timer_session(engine: &mut Engine, ts: i64, at_instant: bool) -> PyResult<Tra
 
 /// 日终结算完成后发出交易日 `day` 的收盘后生命周期事件(策略可见的定时器事件),
 /// 时刻为收盘定时器时刻 `ts`。它晚于本时间片, 清空本片时段后按时刻求。
-fn emit_after_trading(engine: &mut Engine, day: NaiveDate, ts: i64) -> PyResult<()> {
+fn emit_after_trading(engine: &mut Engine, day: NaiveDate, ts: i64) -> crate::error::Result<()> {
     std::sync::Arc::make_mut(&mut engine.slice_sessions).clear();
     let session = timer_session(engine, ts, true)?;
     engine.clock.update(ts, session);
@@ -61,15 +65,14 @@ impl DataProcessor {
     pub(super) fn handle_timer(
         &mut self,
         engine: &mut Engine,
-        py: Python<'_>,
         strategy: &crate::engine::strategy_handler::StrategyHandle,
-    ) -> PyResult<ProcessorResult> {
+    ) -> crate::error::Result<ProcessorResult> {
         if let Some(timer) = engine.timers.pop() {
             // 引擎内部的日终结算定时器: 本身不转给策略; 真的结算了当日时, 发出
             // 收盘后生命周期事件(after_trading)交给策略。
             if timer.is_day_close() {
                 if timer.timestamp > self.last_timestamp {
-                    self.finalize_current_timestamp(engine, py);
+                    self.finalize_current_timestamp(engine);
                 }
                 // payload 格式由引擎自己写入; 用户定时器不能使用该前缀
                 // (add_timer/schedule 会拒绝), 解析失败就忽略。
@@ -87,7 +90,7 @@ impl DataProcessor {
                     if engine.state.feed.is_live()
                         && engine.current_trading_day.is_none_or(|cur| cur < day)
                     {
-                        open_trading_day(engine, py, strategy, day, timer.timestamp)?;
+                        open_trading_day(engine, strategy, day, timer.timestamp)?;
                         if let Some((_, end)) = engine.current_day_span
                             && engine.trading_day_ends.last().map(|(d, _)| *d) != Some(day)
                         {
@@ -117,8 +120,8 @@ impl DataProcessor {
                     ) {
                         // 收盘时刻的 bar 缺失时, 当日已结束的窗口在结算前闭合派发
                         // (窗口 → 结算 → on_after_trading)。
-                        dispatch_day_close_windows(engine, py, strategy, day, close_ts)?;
-                        run_day_close_settlement(engine, py, day, close_ts);
+                        dispatch_day_close_windows(engine, strategy, day, close_ts)?;
+                        run_day_close_settlement(engine, day, close_ts);
                         engine.last_settled_trading_day = Some(day);
                         // replay 收尾: 末日已结算, on_after_trading 派发后结束会话。
                         if let Some(close) = engine.live_replay_close.as_mut()
@@ -171,7 +174,7 @@ impl DataProcessor {
             // cross-section timers are scheduled at source_ts + 1, so they
             // always satisfy this condition and keep their prior behavior.
             if timer.timestamp > self.last_timestamp {
-                self.finalize_current_timestamp(engine, py);
+                self.finalize_current_timestamp(engine);
             }
             // 属于当前时间片的定时器(不晚于本片时间戳, 或框架截面定时器
             // source_ts + 1 且 source_ts 即本片)沿用本片各品种按 bar 区间求得的

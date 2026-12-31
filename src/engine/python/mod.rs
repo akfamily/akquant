@@ -29,7 +29,7 @@ use crate::statistics::StatisticsManager;
 use super::core::{Engine, StrategySlot};
 use super::state::SharedState;
 use super::stop_flag::StopFlag;
-use super::strategy_handler::{PyStrategy, StrategyHandle};
+use super::strategy_handler::PyStrategy;
 
 mod calendar;
 mod execution;
@@ -42,4 +42,3 @@ mod runtime;
 mod slots;
 pub(crate) mod strategy;
 pub(crate) mod stream;
-mod stream_bridge;

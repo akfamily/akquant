@@ -15,5 +15,5 @@ pub use shared::ExecutionPhase;
 pub use statistics::StatisticsProcessor;
 pub use strategy::StrategyProcessor;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests;

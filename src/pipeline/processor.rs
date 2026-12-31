@@ -1,6 +1,5 @@
 use crate::engine::Engine;
 use crate::engine::strategy_handler::StrategyHandle;
-use pyo3::prelude::*;
 
 #[derive(Debug, PartialEq)]
 pub enum ProcessorResult {
@@ -16,7 +15,6 @@ pub trait Processor {
     fn process(
         &mut self,
         engine: &mut Engine,
-        py: Python<'_>,
         strategy: &StrategyHandle,
-    ) -> PyResult<ProcessorResult>;
+    ) -> crate::error::Result<ProcessorResult>;
 }
