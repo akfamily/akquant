@@ -21,6 +21,7 @@ pub use slippage::{FixedSlippage, PercentSlippage, SlippageModel, TickSlippage, 
 use crate::context::EngineContext;
 use crate::event::Event;
 use crate::model::Order;
+use pyo3::prelude::*;
 use std::collections::{HashMap, HashSet};
 
 /// 交易执行接口 (Execution Client Trait)
@@ -120,6 +121,12 @@ pub trait ExecutionClient: Send + Sync {
     /// 命中时该根 bar 不撮合该标的的在途订单: 不成交、不释放资金,
     /// 余单按原 TIF 处理。
     fn set_execution_trade_state_blocks(&mut self, _blocks: HashMap<String, HashSet<i64>>) {}
+
+    /// 注册执行时交易状态复核回调(仅实盘 paper 有效): ``callback(symbol, timestamp_ns)``
+    /// 返回真表示该根 bar 不可交易, 与静态 blocks 同口径(仅 bar 事件, 回调异常按可交易处理)。
+    ///
+    /// 实盘行情实时到达、无法像回测那样预解析, 改为撮合时按 bar 现查。
+    fn set_execution_trade_state_check_callback(&mut self, _callback: Option<Py<PyAny>>) {}
 
     /// 是否为实盘模式
     fn is_live(&self) -> bool {

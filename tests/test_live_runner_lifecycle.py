@@ -80,6 +80,18 @@ class _FakeEngine:
     def set_volume_limit(self, *a: Any) -> None:
         pass
 
+    def set_round_fill_price(self, *a: Any) -> None:
+        pass
+
+    def set_round_fill_price_overrides(self, *a: Any) -> None:
+        pass
+
+    def set_volume_limit_overrides(self, *a: Any) -> None:
+        pass
+
+    def set_execution_trade_state_check_callback(self, *a: Any) -> None:
+        pass
+
     def set_lifecycle_hooks_dispatch(self, *a: Any) -> None:
         pass
 

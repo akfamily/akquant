@@ -1418,6 +1418,17 @@ class Engine:
         """
         ...
 
+    def set_execution_trade_state_check_callback(
+        self, callback: typing.Optional[typing.Callable[[str, int], bool]]
+    ) -> None:
+        r"""
+        注册执行时交易状态复核回调(仅实盘 paper 用, 回测用静态表).
+
+        :param callback: ``callback(symbol, timestamp_ns) -> bool``, 返回真表示该根
+            bar 不可交易(不撮合该标的在途订单); 传 ``None`` 清除回调
+        """
+        ...
+
     def set_fund_fee_rules(
         self, commission_rate: float, transfer_fee: float, min_commission: float
     ) -> None:
@@ -1715,6 +1726,8 @@ class Instrument:
     enforce_tick_size: bool
     enforce_lot_size: bool
     enforce_price_limit: bool
+    round_fill_price: typing.Optional[bool]
+    volume_limit_pct: typing.Optional[float]
     underlying_symbol: typing.Optional[str]
     option_type: typing.Optional[OptionType]
     strike_price: typing.Optional[float]
@@ -1744,6 +1757,8 @@ class Instrument:
         enforce_tick_size: typing.Optional[bool] = ...,
         enforce_lot_size: typing.Optional[bool] = ...,
         enforce_price_limit: typing.Optional[bool] = ...,
+        round_fill_price: typing.Optional[bool] = ...,
+        volume_limit_pct: typing.Optional[float] = ...,
     ) -> "Instrument": ...
     def with_sellable_after_days(self, sellable_after_days: int) -> "Instrument": ...
     def with_validation_flags(

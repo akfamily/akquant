@@ -164,6 +164,8 @@ mod tests {
                 quantity_step: None,
                 sellable_after_days: Some(0),
                 validation: ValidationFlags::default(),
+                round_fill_price: None,
+                volume_limit_pct: None,
             },
             kind: InstrumentKind::Option {
                 option_margin_model: OptionMarginModel::ChinaSingleLeg,
@@ -194,6 +196,8 @@ mod tests {
                 quantity_step: None,
                 sellable_after_days: Some(0),
                 validation: ValidationFlags::default(),
+                round_fill_price: None,
+                volume_limit_pct: None,
             },
             kind: InstrumentKind::Futures {
                 expiry_date: None,

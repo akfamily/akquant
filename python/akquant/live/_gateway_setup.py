@@ -11,6 +11,11 @@ from __future__ import annotations
 import threading
 from typing import TYPE_CHECKING, Any, Dict, Optional, cast
 
+from ..execution_switches import (
+    LIVE_DISPATCH_SOURCES,
+    apply_execution_trade_state_check,
+    apply_instrument_execution_overrides,
+)
 from ..gateway.registry import list_registered_brokers
 from ..log import get_logger
 from ..rules import CHINA_MARKET_TIMEZONES, MarketRulesConfig
@@ -130,10 +135,21 @@ class _GatewaySetupMixin:
         self.engine.set_stock_auction_options(
             market_rules.auction_zero_volume == "no_fill"
         )
-        # paper 撮合参数(费率/滑点/量限)须在市场配置之后: use_china_market() 会
-        # 重建市场配置, 先下发会被冲掉。broker_live 由柜台撮合, 不下发。
+        # paper 撮合参数(费率/滑点/量限/取整)与品种级执行覆盖须在市场配置之后:
+        # use_china_market() 会重建市场配置, 先下发会被冲掉。broker_live 由柜台
+        # 撮合, 不下发。
         if self.trading_mode != "broker_live":
             apply_paper_execution_params(self.engine, self._paper_execution)
+            apply_instrument_execution_overrides(
+                self.engine,
+                live_specs,
+                dispatch_sources=LIVE_DISPATCH_SOURCES,
+            )
+            # 执行时交易状态复核(state_provider_execution_check): 实盘行情实时到达,
+            # 由撮合层逐 bar 回调 Python 侧现查, 与回测的静态预解析表同口径。
+            apply_execution_trade_state_check(
+                self.engine, market_rules, timezone=self._session_timezone()
+            )
         # 交易日划分与日终结算时刻(按上面下发的引擎时区)
         self.engine.configure_sessions(self.sessions, self.trading_calendar)
         # 实盘日终结算宽限(收盘 + day_close_delay 秒), 运行参数不入存档, 每次下发

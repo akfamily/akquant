@@ -1,10 +1,11 @@
-"""引擎市场模型与费率/滑点/量限下发辅助：回测与续跑共用."""
+"""引擎市场模型与费率/滑点下发辅助：回测与续跑共用."""
 
 from __future__ import annotations
 
 import logging
-from typing import Any, cast
+from typing import Any, Iterable, NamedTuple, Optional, Sequence, cast
 
+from ..execution_switches import apply_execution_switches
 from ..rules import MarketRulesConfig
 from ._config_helpers import _apply_futures_rules_config
 from ._rule_dispatch import (
@@ -13,6 +14,127 @@ from ._rule_dispatch import (
     _apply_option_fee_rules,
     _apply_option_market_rules,
 )
+
+
+class _MarketModelFlags(NamedTuple):
+    """市场模型选择所需的资产类别标志."""
+
+    has_simple_only_instruments: bool
+    has_futures_instruments: bool
+    has_options_instruments: bool
+    has_non_futures_instruments: bool
+
+
+def _derive_market_model_flags(
+    *,
+    configured_asset_names: Sequence[str],
+    snapshot_asset_types: Iterable[str] = (),
+    default_asset_name: Optional[str] = None,
+    has_futures_templates: bool = False,
+    simple_only_asset_names: Iterable[str] = (),
+) -> _MarketModelFlags:
+    """从配置的资产类型名与合约快照推导市场模型选择标志(回测与续跑共用).
+
+    ``configured_asset_names`` 为小写资产类型名(``"futures"`` / ``"option"`` /
+    ``"stock"`` 等), 未设置资产类型的配置传空串; ``snapshot_asset_types`` 为大写
+    字符串(``"FUTURES"`` / ``"OPTION"`` / ``"CRYPTO"`` 等)。``default_asset_name``
+    只在配置未显式给出期货/期权时补齐(与 ``asset_type=`` 缺省口径一致);
+    ``simple_only_asset_names`` 是预构建合约上的资产类型(大小写不敏感), 含
+    Crypto/Forex 时走 SimpleMarket。
+    """
+    names = [str(name) for name in configured_asset_names]
+    snapshots = {str(asset).strip().upper() for asset in snapshot_asset_types if asset}
+    simple_only = {
+        str(asset).strip().upper() for asset in simple_only_asset_names if asset
+    }
+    has_futures = "futures" in names or "FUTURES" in snapshots
+    has_options = "option" in names or "OPTION" in snapshots
+    if default_asset_name is not None:
+        if not has_futures:
+            has_futures = default_asset_name == "futures"
+        if not has_options:
+            has_options = default_asset_name == "option"
+    if has_futures_templates:
+        has_futures = True
+    has_non_futures = any(name != "futures" for name in names) or any(
+        asset != "FUTURES" for asset in snapshots
+    )
+    has_simple_only = bool(simple_only & {"CRYPTO", "FOREX"}) or any(
+        asset in {"CRYPTO", "FOREX"} for asset in snapshots
+    )
+    return _MarketModelFlags(
+        has_simple_only_instruments=has_simple_only,
+        has_futures_instruments=has_futures,
+        has_options_instruments=has_options,
+        has_non_futures_instruments=has_non_futures,
+    )
+
+
+def _apply_runtime_fee_config(
+    engine: Any,
+    *,
+    commission_policy: Any,
+    futures_rules: Any,
+    options_rules: Any,
+    market_rules: MarketRulesConfig,
+    flags: _MarketModelFlags,
+    stamp_tax_rate: float,
+    transfer_fee_rate: float,
+    min_commission: float,
+    stamp_tax_schedule: Any,
+    normalized_global_slippage: Any,
+    round_fill_price: bool,
+    volume_limit_pct: float,
+    kwargs: Any,
+    logger: logging.Logger,
+    log_resume: bool = False,
+) -> bool:
+    """选市场模型并下发股票/基金/期货/期权费率、滑点与全局执行开关.
+
+    回测与续跑共用: 顺序为 选市场 → 股票费率 → 全局费率 → 滑点 → 执行开关;
+    返回是否走中国市场模型。品种级覆盖由调用方在之后用 ``_apply_instrument_overrides``
+    下发(与全局开关互不覆盖)。
+    """
+    market_model_is_china = _select_market_model(
+        engine,
+        commission_policy=commission_policy,
+        futures_rules=futures_rules,
+        options_rules=options_rules,
+        has_simple_only_instruments=flags.has_simple_only_instruments,
+        has_futures_instruments=flags.has_futures_instruments,
+        has_options_instruments=flags.has_options_instruments,
+        has_non_futures_instruments=flags.has_non_futures_instruments,
+    )
+    _apply_stock_fee_policy(
+        engine,
+        commission_policy=commission_policy,
+        stamp_tax_rate=stamp_tax_rate,
+        transfer_fee_rate=transfer_fee_rate,
+        min_commission=min_commission,
+        stamp_tax_schedule=stamp_tax_schedule,
+        logger=logger,
+        log_resume=log_resume,
+    )
+    _apply_global_fee_rules(
+        engine,
+        commission_policy=commission_policy,
+        futures_rules=futures_rules,
+        options_rules=options_rules,
+        market_rules=market_rules,
+        has_futures_instruments=flags.has_futures_instruments,
+        has_options_instruments=flags.has_options_instruments,
+        market_model_is_china=market_model_is_china,
+        transfer_fee_rate=transfer_fee_rate,
+        min_commission=min_commission,
+        kwargs=kwargs,
+    )
+    _apply_slippage_policy(engine, normalized_global_slippage)
+    apply_execution_switches(
+        engine,
+        round_fill_price=round_fill_price,
+        volume_limit_pct=volume_limit_pct,
+    )
+    return market_model_is_china
 
 
 def _select_market_model(
@@ -100,14 +222,6 @@ def _apply_slippage_policy(
             normalized_global_slippage["type"],
             normalized_global_slippage["value"],
         )
-
-
-def _apply_volume_limit(
-    engine: Any,
-    volume_limit_pct: float,
-) -> None:
-    """下发成交量限制; 0 表示不限制, 任何解析出来的值都下发 (#409)."""
-    engine.set_volume_limit(float(volume_limit_pct))
 
 
 def _apply_global_fee_rules(

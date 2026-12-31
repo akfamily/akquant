@@ -91,6 +91,8 @@ mod tests {
                 quantity_step: None,
                 sellable_after_days: Some(1),
                 validation: ValidationFlags::default(),
+                round_fill_price: None,
+                volume_limit_pct: None,
             },
             kind: InstrumentKind::Fund,
         }

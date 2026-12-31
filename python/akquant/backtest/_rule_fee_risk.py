@@ -13,6 +13,7 @@ from typing import Any, Dict, Mapping, Optional, Sequence, cast
 import pandas as pd
 
 from ..execution_params import CommissionPolicy, _normalize_slippage_policy
+from ..execution_switches import apply_instrument_execution_overrides
 from ..rules import CNFuturesRules, CNOptionsRules
 from ..rules.models import InstrumentSpec, RuleSource
 
@@ -183,19 +184,10 @@ def _apply_instrument_overrides(
 
     # InstrumentConfig.volume_limit_pct / round_fill_price 按品种生效: 显式覆盖
     # 整表下发, 未覆盖的品种在引擎里回落到全局开关(StrategyConfig / 运行级入参)。
-    instrument_round_fill_overrides: Dict[str, bool] = {}
-    instrument_volume_limit_overrides: Dict[str, float] = {}
-    for conf_symbol, spec in instrument_specs.items():
-        if spec.sources.get("round_fill_price") in dispatch_sources:
-            instrument_round_fill_overrides[str(conf_symbol)] = bool(
-                spec.execution.round_fill_price
-            )
-        if spec.sources.get("volume_limit_pct") in dispatch_sources:
-            instrument_volume_limit_overrides[str(conf_symbol)] = float(
-                spec.execution.volume_limit_pct
-            )
-    cast(Any, engine).set_round_fill_price_overrides(instrument_round_fill_overrides)
-    cast(Any, engine).set_volume_limit_overrides(instrument_volume_limit_overrides)
+    # 与实盘 paper 共用同一套下发函数(见 execution_switches)。
+    apply_instrument_execution_overrides(
+        engine, instrument_specs, dispatch_sources=dispatch_sources
+    )
 
 
 def _apply_strategy_risk_limits_to_engine(

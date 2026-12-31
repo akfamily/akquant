@@ -19,6 +19,7 @@ from datetime import date
 from typing import Any, Dict, Iterable, Optional, Tuple
 
 from ..execution_params import resolve_execution_params
+from ..execution_switches import apply_execution_switches
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +57,7 @@ class PaperExecutionParams:
     stamp_tax_schedule: Tuple[Tuple[date, float], ...] = ()
     slippage: Optional[Dict[str, Any]] = None
     volume_limit_pct: float = 0.0
+    round_fill_price: bool = False
     commission_policy: Dict[str, Any] = field(
         default_factory=lambda: {"type": "percent", "value": 0.0}
     )
@@ -152,6 +154,7 @@ def resolve_paper_execution_params(
         stamp_tax_schedule=tuple(resolved.stamp_tax_schedule),
         slippage=slippage_policy,
         volume_limit_pct=resolved.volume_limit_pct,
+        round_fill_price=bool(getattr(strategy_config, "round_fill_price", False)),
         commission_policy=dict(resolved.commission_policy),
     )
 
@@ -189,4 +192,8 @@ def apply_paper_execution_params(engine: Any, params: PaperExecutionParams) -> N
         )
     if params.slippage is not None and params.slippage["type"] != "zero":
         engine.set_slippage(params.slippage["type"], float(params.slippage["value"]))
-    engine.set_volume_limit(params.volume_limit_pct)
+    apply_execution_switches(
+        engine,
+        round_fill_price=params.round_fill_price,
+        volume_limit_pct=params.volume_limit_pct,
+    )

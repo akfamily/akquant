@@ -73,6 +73,8 @@ mod tests {
             min_quantity: None,
             quantity_step: None,
             sellable_after_days,
+            round_fill_price: None,
+            volume_limit_pct: None,
             validation: ValidationFlags::default(),
         };
         let kind = match asset_type {
