@@ -34,7 +34,7 @@ pub mod statistics;
 use analysis::{
     BacktestResult, ClosedTrade, LiquidationAudit, LiveTradeStats, PerformanceMetrics, TradePnL,
 };
-use context::{ExpiryEvent, StrategyContext};
+use context::{ExpiryEvent, PyStrategyContext};
 use data::{
     BarAggregator, DataFeed, from_arrays, vec_cumsum, vec_ema, vec_log_returns, vec_returns,
     vec_rolling_max, vec_rolling_min, vec_rolling_std, vec_rolling_sum, vec_sma, vec_wma,
@@ -91,7 +91,7 @@ fn akquant(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<engine::stop_flag::StopFlag>()?;
     m.add_class::<BarAggregator>()?;
     m.add_class::<Engine>()?;
-    m.add_class::<StrategyContext>()?;
+    m.add_class::<PyStrategyContext>()?;
     m.add_class::<ExpiryEvent>()?;
     m.add_class::<Order>()?;
     m.add_class::<Trade>()?;

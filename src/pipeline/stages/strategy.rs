@@ -147,7 +147,7 @@ impl Processor for StrategyProcessor {
                 // 走哪条路都会先 push 进 `orders`(每周期由 update_state 清空)。
                 if slot_count > 1 {
                     if let Some(Some(slot_ctx)) = engine.strategy_contexts.get(slot_index) {
-                        let ctx_ref = slot_ctx.borrow(py);
+                        let ctx_ref = slot_ctx.lock().expect("strategy context 锁被污染");
                         cycle_orders.extend(ctx_ref.orders.iter().cloned());
                     }
                     active_orders = Arc::new(cycle_orders.clone());
@@ -172,7 +172,12 @@ impl Processor for StrategyProcessor {
                     .strategy_contexts
                     .iter()
                     .flatten()
-                    .any(|ctx| ctx.borrow(py).orders.is_empty());
+                    .any(|ctx| {
+                        ctx.lock()
+                            .expect("strategy context 锁被污染")
+                            .orders
+                            .is_empty()
+                    });
             if !held {
                 engine.state.order_manager.current_step_trades.clear();
                 engine

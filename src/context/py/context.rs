@@ -139,145 +139,146 @@ impl ExpiryEvent {
 
 #[gen_stub_pymethods]
 #[pymethods]
-impl StrategyContext {
+impl PyStrategyContext {
     // 原先字段上的 `#[pyo3(get)]` 改为 getter (原因同上, 见 `ExpiryEvent`)。
+    // 方法体一律经 `self.with(..)` 在上下文锁内读取核心 `StrategyContext`。
     #[getter]
     fn get_orders(&self) -> Vec<Order> {
-        self.orders.clone()
+        self.with(|ctx| ctx.orders.clone())
     }
 
     #[getter]
     fn get_canceled_order_ids(&self) -> Vec<String> {
-        self.canceled_order_ids.clone()
+        self.with(|ctx| ctx.canceled_order_ids.clone())
     }
 
     #[getter]
     fn get_timers(&self) -> Vec<Timer> {
-        self.timers.clone()
+        self.with(|ctx| ctx.timers.clone())
     }
 
     #[getter]
     fn get_session(&self) -> TradingSession {
-        self.session
+        self.with(|ctx| ctx.session)
     }
 
     #[getter]
     fn get_current_time(&self) -> i64 {
-        self.current_time
+        self.with(|ctx| ctx.current_time)
     }
 
     #[getter]
     fn get_recent_trades(&self) -> Vec<Trade> {
-        self.recent_trades.clone()
+        self.with(|ctx| ctx.recent_trades.clone())
     }
 
     #[getter]
     fn get_recent_rejected_orders(&self) -> Vec<Order> {
-        self.recent_rejected_orders.clone()
+        self.with(|ctx| ctx.recent_rejected_orders.clone())
     }
 
     #[getter]
     fn get_recent_expired_orders(&self) -> Vec<Order> {
-        self.recent_expired_orders.clone()
+        self.with(|ctx| ctx.recent_expired_orders.clone())
     }
 
     #[getter]
     fn get_recent_finalized_orders(&self) -> Vec<Order> {
-        self.recent_finalized_orders.clone()
+        self.with(|ctx| ctx.recent_finalized_orders.clone())
     }
 
     #[getter]
     fn get_recent_expiry_events(&self) -> Vec<ExpiryEvent> {
-        self.recent_expiry_events.clone()
+        self.with(|ctx| ctx.recent_expiry_events.clone())
     }
 
     #[getter]
     fn get_risk_config(&self) -> RiskConfig {
-        self.risk_config.clone()
+        self.with(|ctx| ctx.risk_config.clone())
     }
 
     #[getter]
     fn get_strategy_id(&self) -> Option<String> {
-        self.strategy_id.clone()
+        self.with(|ctx| ctx.strategy_id.clone())
     }
 
     #[getter]
     fn get_account_equity(&self) -> f64 {
-        self.account_equity
+        self.with(|ctx| ctx.account_equity)
     }
 
     #[getter]
     fn get_account_market_value(&self) -> f64 {
-        self.account_market_value
+        self.with(|ctx| ctx.account_market_value)
     }
 
     #[getter]
     fn get_account_notional_value(&self) -> f64 {
-        self.account_notional_value
+        self.with(|ctx| ctx.account_notional_value)
     }
 
     #[getter]
     fn get_account_used_margin(&self) -> f64 {
-        self.account_used_margin
+        self.with(|ctx| ctx.account_used_margin)
     }
 
     #[getter]
     fn get_account_unrealized_pnl(&self) -> f64 {
-        self.account_unrealized_pnl
+        self.with(|ctx| ctx.account_unrealized_pnl)
     }
 
     #[getter]
     fn get_account_maintenance_ratio(&self) -> f64 {
-        self.account_maintenance_ratio
+        self.with(|ctx| ctx.account_maintenance_ratio)
     }
 
     #[getter]
     fn get_account_short_market_value(&self) -> f64 {
-        self.account_short_market_value
+        self.with(|ctx| ctx.account_short_market_value)
     }
 
     #[getter]
     fn get_previous_account_equity(&self) -> f64 {
-        self.previous_account_equity
+        self.with(|ctx| ctx.previous_account_equity)
     }
 
     #[getter]
     fn get_previous_account_market_value(&self) -> f64 {
-        self.previous_account_market_value
+        self.with(|ctx| ctx.previous_account_market_value)
     }
 
     #[getter]
     fn get_previous_account_notional_value(&self) -> f64 {
-        self.previous_account_notional_value
+        self.with(|ctx| ctx.previous_account_notional_value)
     }
 
     #[getter]
     fn get_previous_account_used_margin(&self) -> f64 {
-        self.previous_account_used_margin
+        self.with(|ctx| ctx.previous_account_used_margin)
     }
 
     #[getter]
     fn get_previous_account_unrealized_pnl(&self) -> f64 {
-        self.previous_account_unrealized_pnl
+        self.with(|ctx| ctx.previous_account_unrealized_pnl)
     }
 
     #[getter]
     fn get_previous_account_maintenance_ratio(&self) -> f64 {
-        self.previous_account_maintenance_ratio
+        self.with(|ctx| ctx.previous_account_maintenance_ratio)
     }
 
     #[getter]
     fn get_margin_accrued_interest(&self) -> f64 {
-        self.margin_accrued_interest
+        self.with(|ctx| ctx.margin_accrued_interest)
     }
 
     #[getter]
     fn get_margin_daily_interest(&self) -> f64 {
-        self.margin_daily_interest
+        self.with(|ctx| ctx.margin_daily_interest)
     }
 
     #[getter]
     fn get_trading_day(&self) -> Option<chrono::NaiveDate> {
-        self.trading_day
+        self.with(|ctx| ctx.trading_day)
     }
 }

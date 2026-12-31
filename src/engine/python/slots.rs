@@ -83,6 +83,7 @@ impl Engine {
             .first()
             .map(|slot| slot.strategy_id.clone());
         self.strategy_contexts = (0..self.strategy_slots.len()).map(|_| None).collect();
+        self.strategy_context_py = (0..self.strategy_slots.len()).map(|_| None).collect();
         self.strategy_slot_strategies = (0..self.strategy_slots.len()).map(|_| None).collect();
         Ok(())
     }
@@ -97,6 +98,7 @@ impl Engine {
         }
         self.strategy_slot_strategies[slot_index] = Some(PyStrategy::handle(strategy));
         self.strategy_contexts[slot_index] = None;
+        self.strategy_context_py[slot_index] = None;
         Ok(())
     }
 
@@ -110,6 +112,7 @@ impl Engine {
         }
         self.strategy_slot_strategies[slot_index] = None;
         self.strategy_contexts[slot_index] = None;
+        self.strategy_context_py[slot_index] = None;
         Ok(())
     }
 }

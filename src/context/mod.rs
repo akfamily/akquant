@@ -17,7 +17,7 @@ use crossbeam_channel::Sender;
 #[cfg(feature = "python")]
 use numpy::PyArray1;
 #[cfg(feature = "python")]
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::PyValueError;
 #[cfg(feature = "python")]
 use pyo3::prelude::*;
 #[cfg(feature = "python")]
@@ -382,10 +382,16 @@ fn parse_order_commission_override(
     Ok((Some(raw_type), Some(value)))
 }
 
-#[cfg_attr(feature = "python", gen_stub_pyclass)]
-#[cfg_attr(feature = "python", pyclass)]
+/// 引擎持有的策略上下文共享句柄。
+///
+/// 引擎各槽位持有一份 `Arc<Mutex<StrategyContext>>`; Python 侧经
+/// [`PyStrategyContext`](crate::context::PyStrategyContext) 包装同一个 `Arc`,
+/// 跨回调拿到的 Python 对象是同一个(见 `Engine::py_strategy_context`)。
+pub type ContextHandle = Arc<Mutex<StrategyContext>>;
+
 /// 策略上下文.
 ///
+/// Python 侧类名与属性见 `PyStrategyContext`(原 `#[pyclass]` 的薄包装)。
 /// :ivar orders: 订单列表 (内部使用)
 /// :ivar cash: 当前现金
 /// :ivar positions: 当前持仓
@@ -474,10 +480,13 @@ pub struct StrategyContext {
     pub(crate) hold_order_events: bool,
 }
 
+mod api;
 mod core;
 mod history;
 #[cfg(feature = "python")]
 mod py;
+#[cfg(feature = "python")]
+pub(crate) use py::PyStrategyContext;
 mod state;
 
 #[cfg(test)]

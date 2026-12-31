@@ -4,16 +4,17 @@
 //! Python 策略([`PyStrategy`])只是它的一种实现。这是核心与 Python 解耦的
 //! 第一步: 派发点从散落在引擎各处的 `call_method1("...")` 收敛到本文件。
 //!
-//! 现阶段 trait 仍带 `Python<'_>` 令牌, 上下文仍是 `Py<StrategyContext>`:
-//! `StrategyContext` 是 pyclass, Python 策略要跨回调持有它(`self.ctx`)。
-//! 去掉这两者要等上下文拆成「纯 Rust 核心 + Python 薄包装」之后再做。
+//! 现阶段 trait 仍带 `Python<'_>` 令牌; 上下文是 `Py<PyStrategyContext>`:
+//! `PyStrategyContext` 是 `Arc<Mutex<StrategyContext>>` 的 Python 薄包装, 引擎按槽位
+//! 缓存同一个对象, Python 策略跨回调持有它(`self.ctx`)。去掉 `Python<'_>` 令牌与
+//! Python 侧包装留待后续任务(改为传 `&ContextHandle`)。
 
 use std::sync::Arc;
 
 use pyo3::prelude::*;
 
 use super::core::PendingEnginePlans;
-use crate::context::StrategyContext;
+use crate::context::PyStrategyContext;
 use crate::model::{Bar, Tick};
 
 /// 引擎派发给策略的一次回调。
@@ -59,7 +60,7 @@ pub trait StrategyHandler: Send + Sync {
         &self,
         py: Python<'_>,
         callback: StrategyCallback<'_>,
-        ctx: &Py<StrategyContext>,
+        ctx: &Py<PyStrategyContext>,
     ) -> PyResult<Option<PendingEnginePlans>>;
 
     /// 行情源推来的未收盘 K 线: 只供指标试算。不产生订单、定时器或待注册计划,
@@ -120,7 +121,7 @@ impl StrategyHandler for PyStrategy {
         &self,
         py: Python<'_>,
         callback: StrategyCallback<'_>,
-        ctx: &Py<StrategyContext>,
+        ctx: &Py<PyStrategyContext>,
     ) -> PyResult<Option<PendingEnginePlans>> {
         let strategy = self.obj.bind(py);
         let ctx = ctx.clone_ref(py);
@@ -205,7 +206,7 @@ mod tests {
             &self,
             py: Python<'_>,
             callback: StrategyCallback<'_>,
-            ctx: &Py<StrategyContext>,
+            ctx: &Py<PyStrategyContext>,
         ) -> PyResult<Option<PendingEnginePlans>> {
             let mut log = self.log.lock().unwrap();
             match callback {
@@ -213,7 +214,6 @@ mod tests {
                     let first = !log.iter().any(|entry| entry.starts_with("bar"));
                     log.push(format!("bar {}", bar.close));
                     if first {
-                        let mut ctx = ctx.borrow_mut(py);
                         let mut order = Order::test_new(
                             "native-1",
                             &bar.symbol,
@@ -223,8 +223,10 @@ mod tests {
                         );
                         order.created_at = bar.timestamp;
                         order.updated_at = bar.timestamp;
-                        order.owner_strategy_id = ctx.strategy_id.clone();
-                        ctx.submit_order(order);
+                        ctx.borrow(py).with_mut(|ctx| {
+                            order.owner_strategy_id = ctx.strategy_id.clone();
+                            ctx.submit_order(order);
+                        });
                     }
                 }
                 StrategyCallback::TerminalOrderEvents => log.push("terminal".to_string()),

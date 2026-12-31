@@ -153,7 +153,7 @@ impl Engine {
         // 的快照; 两次 run() 之间它们可能被改过(add_instrument / set_risk_config),
         // 这里给已有的上下文换成当前的。
         for ctx in self.strategy_contexts.iter().flatten() {
-            let mut ctx = ctx.borrow_mut(py);
+            let mut ctx = ctx.lock().expect("strategy context 锁被污染");
             ctx.instruments = Arc::clone(&run_instruments);
             ctx.risk_config = self.risk_manager.config.clone();
         }

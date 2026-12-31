@@ -78,6 +78,9 @@ impl Engine {
         if let Some(slot_ctx) = self.strategy_contexts.get_mut(0) {
             *slot_ctx = None;
         }
+        if let Some(slot_py) = self.strategy_context_py.get_mut(0) {
+            *slot_py = None;
+        }
     }
 
     /// 设置实时会话的墙钟截止时刻(纳秒 UTC epoch); None 表示不限

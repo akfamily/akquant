@@ -28,7 +28,7 @@ impl Engine {
     ///   前缀/默认时段表分桶。
     pub(crate) fn register_running_instruments(
         &mut self,
-        py: Python<'_>,
+        _py: Python<'_>,
         instruments: Vec<Instrument>,
     ) -> PyResult<()> {
         if instruments.is_empty() {
@@ -41,7 +41,8 @@ impl Engine {
         if self.run_instruments.is_some() {
             let run_instruments = Arc::new(self.instruments.clone());
             for ctx in self.strategy_contexts.iter().flatten() {
-                ctx.borrow_mut(py).instruments = Arc::clone(&run_instruments);
+                ctx.lock().expect("strategy context 锁被污染").instruments =
+                    Arc::clone(&run_instruments);
             }
             self.run_instruments = Some(run_instruments);
         }

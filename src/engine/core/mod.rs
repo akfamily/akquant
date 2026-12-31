@@ -17,8 +17,10 @@ use uuid::Uuid;
 
 // use crate::analysis::{BacktestResult, PositionSnapshot};
 use crate::clock::Clock;
+use crate::context::ContextHandle;
 use crate::context::ExpiryEvent;
-use crate::context::StrategyContext;
+#[cfg(feature = "python")]
+use crate::context::PyStrategyContext;
 use crate::event::Event;
 use crate::event_manager::EventManager;
 use crate::execution::ExecutionClient;
@@ -396,7 +398,13 @@ pub struct Engine {
     pub(crate) whitelist_filtered_event_count: u64,
     pub(crate) progress_total_steps: usize,
     pub(crate) progress_bar: Option<ProgressBar>,
-    pub(crate) strategy_contexts: Vec<Option<Py<StrategyContext>>>,
+    /// 各槽位持有的策略上下文句柄（与 Python 侧 `PyStrategyContext` 同一个 Arc）。
+    pub(crate) strategy_contexts: Vec<Option<ContextHandle>>,
+    /// 各槽位缓存的 Python 侧上下文对象：保证同一槽位跨回调拿到的是同一个
+    /// `PyStrategyContext`（Python 策略把它存进 `self.ctx`，身份需稳定）。
+    /// 与 `strategy_contexts` 同源 Arc，由 `Engine::py_strategy_context` 维护。
+    #[cfg(feature = "python")]
+    pub(crate) strategy_context_py: Vec<Option<Py<PyStrategyContext>>>,
     /// 各槽位绑定的策略; `None` 表示该槽位用 `run()` 传入的主策略。
     pub(crate) strategy_slot_strategies: Vec<Option<StrategyHandle>>,
     pub(crate) strategy_slots: Vec<StrategySlot>,

@@ -62,24 +62,25 @@ impl Engine {
                 }
             }
         }
-        let py_ctx = self.get_or_create_strategy_context(
-            py,
+        let handle = self.get_or_create_strategy_context(
             slot_index,
             active_orders,
             step_trades,
             step_rejected_orders,
             previous_cash,
             previous_account_metrics,
-        )?;
+        );
         if self.hold_order_events_on_step() {
             // 订单回调与到期回调都留到下一步(每步列表由 StrategyProcessor 保留);
             // 到期事件在引擎侧保留到下次日终结算, 下一步照常送达(Python 侧按键去重)。
-            let mut ctx_mut = py_ctx.borrow_mut(py);
+            // 锁在本块末尾释放, 调用策略之前不持上下文锁。
+            let mut ctx_mut = handle.lock().expect("strategy context 锁被污染");
             ctx_mut.hold_order_events = true;
             ctx_mut.recent_expiry_events.clear();
         }
+        let py_ctx = self.py_strategy_context(py, slot_index, &handle)?;
         let pending_plans = strategy.invoke(py, callback, &py_ctx)?;
-        let (new_orders, new_timers, canceled_ids) = Self::take_context_outputs(py, &py_ctx);
+        let (new_orders, new_timers, canceled_ids) = Self::take_context_outputs(&handle);
         Ok((new_orders, new_timers, canceled_ids, pending_plans))
     }
 
@@ -98,20 +99,19 @@ impl Engine {
 
     /// 读出策略回调在上下文里留下的订单 / 定时器 / 撤单(引擎随后投递)。
     fn take_context_outputs(
-        py: Python<'_>,
-        py_ctx: &Py<StrategyContext>,
+        handle: &crate::context::ContextHandle,
     ) -> (Vec<Order>, Vec<Timer>, Vec<String>) {
-        let ctx_ref = py_ctx.borrow(py);
+        let ctx = handle.lock().expect("strategy context 锁被污染");
         let mut orders = Vec::new();
         let mut timers = Vec::new();
         let mut canceled = Vec::new();
-        if let Ok(o) = ctx_ref.orders_arc.read() {
+        if let Ok(o) = ctx.orders_arc.read() {
             orders.extend(o.clone());
         }
-        if let Ok(t) = ctx_ref.timers_arc.read() {
+        if let Ok(t) = ctx.timers_arc.read() {
             timers.extend(t.clone());
         }
-        if let Ok(c) = ctx_ref.canceled_order_ids_arc.read() {
+        if let Ok(c) = ctx.canceled_order_ids_arc.read() {
             canceled.extend(c.clone());
         }
         (orders, timers, canceled)
@@ -168,23 +168,22 @@ impl Engine {
                 self.active_strategy_slot = slot_index;
                 let previous_cash = self.state.portfolio.cash;
                 let previous_account_metrics = self.current_account_metrics();
-                let py_ctx = self.get_or_create_strategy_context(
-                    py,
+                let handle = self.get_or_create_strategy_context(
                     slot_index,
                     active_orders.clone(),
                     step_trades.clone(),
                     step_rejected_orders.clone(),
                     previous_cash,
                     previous_account_metrics,
-                )?;
+                );
                 let target = self.strategy_for_slot(slot_index, strategy);
                 if !target.handles_window_bars(py)? {
                     continue;
                 }
+                let py_ctx = self.py_strategy_context(py, slot_index, &handle)?;
                 let pending_plans =
                     target.invoke(py, StrategyCallback::WindowBar(&bar), &py_ctx)?;
-                let (new_orders, new_timers, canceled_ids) =
-                    Self::take_context_outputs(py, &py_ctx);
+                let (new_orders, new_timers, canceled_ids) = Self::take_context_outputs(&handle);
                 crate::pipeline::stages::strategy::apply_pending_engine_plans(self, pending_plans);
                 for id in canceled_ids {
                     self.request_strategy_cancel(id);
@@ -195,7 +194,7 @@ impl Engine {
                 // 恒空, 而 `StrategyContext::buy/sell` 总会先 push 进 `orders`。
                 if slot_count > 1 {
                     if let Some(Some(slot_ctx)) = self.strategy_contexts.get(slot_index) {
-                        let ctx_ref = slot_ctx.borrow(py);
+                        let ctx_ref = slot_ctx.lock().expect("strategy context 锁被污染");
                         cycle_orders.extend(ctx_ref.orders.iter().cloned());
                     }
                     active_orders = Arc::new(cycle_orders.clone());
@@ -389,15 +388,15 @@ impl Engine {
 
         for slot_index in 0..slot_count {
             self.active_strategy_slot = slot_index;
-            let py_ctx = self.get_or_create_strategy_context(
-                py,
+            let handle = self.get_or_create_strategy_context(
                 slot_index,
                 active_orders.clone(),
                 step_trades.clone(),
                 step_rejected_orders.clone(),
                 previous_cash,
                 previous_account_metrics,
-            )?;
+            );
+            let py_ctx = self.py_strategy_context(py, slot_index, &handle)?;
             self.strategy_for_slot(slot_index, strategy).invoke(
                 py,
                 StrategyCallback::TerminalExpiry,
@@ -449,15 +448,15 @@ impl Engine {
 
         for slot_index in 0..slot_count {
             self.active_strategy_slot = slot_index;
-            let py_ctx = self.get_or_create_strategy_context(
-                py,
+            let handle = self.get_or_create_strategy_context(
                 slot_index,
                 active_orders.clone(),
                 step_trades.clone(),
                 step_rejected_orders.clone(),
                 previous_cash,
                 previous_account_metrics,
-            )?;
+            );
+            let py_ctx = self.py_strategy_context(py, slot_index, &handle)?;
             self.strategy_for_slot(slot_index, strategy).invoke(
                 py,
                 StrategyCallback::TerminalOrderEvents,
