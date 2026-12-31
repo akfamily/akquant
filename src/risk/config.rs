@@ -1,11 +1,14 @@
+#[cfg(feature = "python")]
 use crate::model::market_data::extract_decimal;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::*;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::*;
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 // NOTE: `Default` is hand-written (see `impl Default` below) to delegate to
 // `new()`, NOT derived. A derived `Default` would zero-value `check_cash` to
@@ -17,32 +20,19 @@ pub struct RiskConfig {
     pub max_order_size: Option<Decimal>,
     pub max_order_value: Option<Decimal>,
     pub max_position_size: Option<Decimal>,
-    #[pyo3(get, set)]
     pub restricted_list: Vec<String>,
-    #[pyo3(get, set)]
     pub active: bool,
-    #[pyo3(get, set)]
     pub check_cash: bool,
-    #[pyo3(get, set)]
     pub safety_margin: f64,
-    #[pyo3(get, set)]
     pub account_mode: String,
-    #[pyo3(get, set)]
     pub enable_short_sell: bool,
-    #[pyo3(get, set)]
     pub initial_margin_ratio: f64,
-    #[pyo3(get, set)]
     pub maintenance_margin_ratio: f64,
-    #[pyo3(get, set)]
     pub financing_rate_annual: f64,
-    #[pyo3(get, set)]
     pub borrow_rate_annual: f64,
-    #[pyo3(get, set)]
     pub allow_force_liquidation: bool,
-    #[pyo3(get, set)]
     pub liquidation_priority: String,
     /// 期权组合保证金开关(缺省关闭): 开启后同标的同到期日的期权按组合策略合并计保证金
-    #[pyo3(get, set)]
     pub option_portfolio_margin: bool,
 }
 
@@ -55,9 +45,7 @@ impl Default for RiskConfig {
     }
 }
 
-#[pymethods]
 impl RiskConfig {
-    #[new]
     pub fn new() -> Self {
         Self {
             max_order_size: None,
@@ -77,6 +65,16 @@ impl RiskConfig {
             liquidation_priority: "short_first".to_string(),
             option_portfolio_margin: false,
         }
+    }
+}
+
+#[cfg(feature = "python")]
+#[gen_stub_pymethods]
+#[pymethods]
+impl RiskConfig {
+    #[new]
+    pub fn py_new() -> Self {
+        Self::new()
     }
 
     #[getter]
@@ -120,6 +118,136 @@ impl RiskConfig {
             None => None,
         };
         Ok(())
+    }
+
+    #[getter]
+    pub fn get_restricted_list(&self) -> Vec<String> {
+        self.restricted_list.clone()
+    }
+
+    #[setter]
+    pub fn set_restricted_list(&mut self, value: Vec<String>) {
+        self.restricted_list = value;
+    }
+
+    #[getter]
+    pub fn get_active(&self) -> bool {
+        self.active
+    }
+
+    #[setter]
+    pub fn set_active(&mut self, value: bool) {
+        self.active = value;
+    }
+
+    #[getter]
+    pub fn get_check_cash(&self) -> bool {
+        self.check_cash
+    }
+
+    #[setter]
+    pub fn set_check_cash(&mut self, value: bool) {
+        self.check_cash = value;
+    }
+
+    #[getter]
+    pub fn get_safety_margin(&self) -> f64 {
+        self.safety_margin
+    }
+
+    #[setter]
+    pub fn set_safety_margin(&mut self, value: f64) {
+        self.safety_margin = value;
+    }
+
+    #[getter]
+    pub fn get_account_mode(&self) -> String {
+        self.account_mode.clone()
+    }
+
+    #[setter]
+    pub fn set_account_mode(&mut self, value: String) {
+        self.account_mode = value;
+    }
+
+    #[getter]
+    pub fn get_enable_short_sell(&self) -> bool {
+        self.enable_short_sell
+    }
+
+    #[setter]
+    pub fn set_enable_short_sell(&mut self, value: bool) {
+        self.enable_short_sell = value;
+    }
+
+    #[getter]
+    pub fn get_initial_margin_ratio(&self) -> f64 {
+        self.initial_margin_ratio
+    }
+
+    #[setter]
+    pub fn set_initial_margin_ratio(&mut self, value: f64) {
+        self.initial_margin_ratio = value;
+    }
+
+    #[getter]
+    pub fn get_maintenance_margin_ratio(&self) -> f64 {
+        self.maintenance_margin_ratio
+    }
+
+    #[setter]
+    pub fn set_maintenance_margin_ratio(&mut self, value: f64) {
+        self.maintenance_margin_ratio = value;
+    }
+
+    #[getter]
+    pub fn get_financing_rate_annual(&self) -> f64 {
+        self.financing_rate_annual
+    }
+
+    #[setter]
+    pub fn set_financing_rate_annual(&mut self, value: f64) {
+        self.financing_rate_annual = value;
+    }
+
+    #[getter]
+    pub fn get_borrow_rate_annual(&self) -> f64 {
+        self.borrow_rate_annual
+    }
+
+    #[setter]
+    pub fn set_borrow_rate_annual(&mut self, value: f64) {
+        self.borrow_rate_annual = value;
+    }
+
+    #[getter]
+    pub fn get_allow_force_liquidation(&self) -> bool {
+        self.allow_force_liquidation
+    }
+
+    #[setter]
+    pub fn set_allow_force_liquidation(&mut self, value: bool) {
+        self.allow_force_liquidation = value;
+    }
+
+    #[getter]
+    pub fn get_liquidation_priority(&self) -> String {
+        self.liquidation_priority.clone()
+    }
+
+    #[setter]
+    pub fn set_liquidation_priority(&mut self, value: String) {
+        self.liquidation_priority = value;
+    }
+
+    #[getter]
+    pub fn get_option_portfolio_margin(&self) -> bool {
+        self.option_portfolio_margin
+    }
+
+    #[setter]
+    pub fn set_option_portfolio_margin(&mut self, value: bool) {
+        self.option_portfolio_margin = value;
     }
 }
 

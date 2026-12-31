@@ -12,6 +12,12 @@ authors = ["AKQuant Developers"]
 name = "akquant"
 crate-type = ["cdylib", "rlib"]
 
+# 存根生成器依赖 pyo3-stub-gen，仅在启用 python 特性时构建。
+[[bin]]
+name = "stub_gen"
+path = "src/bin/stub_gen.rs"
+required-features = ["python"]
+
 [dependencies]
 pyo3 = { version = "0.30.1", features = ["abi3-py310", "chrono", "multiple-pymethods"], optional = true }
 numpy = { version = "0.30", optional = true }

@@ -1,13 +1,14 @@
+use crate::error::AkQuantError;
 use crate::event::Event;
+#[cfg(feature = "python")]
+use pyo3::prelude::*;
+#[cfg(feature = "python")]
+use pyo3_stub_gen::derive::*;
 use crate::log_context::{AkqLogContext, format_event_time_nanos, render_log_message};
 use crate::model::{Bar, Tick};
 use chrono::NaiveDate;
 use chrono::Utc;
-use numpy::{PyArray1, PyReadonlyArray1};
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
-use pyo3::prelude::*;
-use pyo3_stub_gen::derive::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use crossbeam_channel::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,7 +16,6 @@ use std::time::Duration;
 use super::client::{
     CsvDataClient, DataClient, FeedAction, RealtimeDataClient, SimulatedDataClient, WaitOutcome,
 };
-use super::columns::BarColumns;
 use super::parquet_stream::{DEFAULT_CHUNK_ROWS, ParquetStreamClient};
 
 fn clock_fallback_context(next_timer_ts: Option<i64>) -> AkqLogContext {
@@ -42,8 +42,8 @@ fn warn_clock_fallback(next_timer_ts: Option<i64>) {
 ///
 /// 负责管理历史数据和实时数据流。
 /// 支持 CSV 文件读取、数组批量加载和实时数据推送。
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Clone)]
 pub struct DataFeed {
     pub provider: Arc<Mutex<Box<dyn DataClient>>>,
@@ -52,10 +52,9 @@ pub struct DataFeed {
     pub live_sender: Option<Sender<Event>>,
 }
 
-#[pymethods]
+// Python 侧绑定见 `data/python.rs`(核心方法在此处, 返回 `crate::error::Result`)。
 impl DataFeed {
     /// 创建空的数据源.
-    #[new]
     pub fn new() -> Self {
         DataFeed {
             provider: Arc::new(Mutex::new(Box::new(SimulatedDataClient::new()))),
@@ -68,8 +67,7 @@ impl DataFeed {
     /// :param path: CSV 文件路径
     /// :param symbol: 标的代码
     /// :return: DataFeed 实例
-    #[staticmethod]
-    pub fn from_csv(path: &str, symbol: &str) -> PyResult<Self> {
+    pub fn from_csv(path: &str, symbol: &str) -> crate::error::Result<Self> {
         let provider = CsvDataClient::new(path, symbol)?;
         Ok(DataFeed {
             provider: Arc::new(Mutex::new(Box::new(provider))),
@@ -87,13 +85,11 @@ impl DataFeed {
     /// :param symbol: 无 symbol 列时使用的默认标的代码
     /// :param chunk_size: 每次读取的行数 (默认 65536)
     /// :return: DataFeed 实例
-    #[staticmethod]
-    #[pyo3(signature = (path, symbol=None, chunk_size=None))]
     pub fn from_parquet(
         path: &str,
         symbol: Option<String>,
         chunk_size: Option<usize>,
-    ) -> PyResult<Self> {
+    ) -> crate::error::Result<Self> {
         let provider = ParquetStreamClient::new(
             path,
             symbol.unwrap_or_else(|| "UNKNOWN".to_string()),
@@ -110,7 +106,6 @@ impl DataFeed {
     /// 适用于 CTP 等实时接口推送数据。
     ///
     /// :return: DataFeed 实例
-    #[staticmethod]
     pub fn create_live() -> Self {
         let provider = RealtimeDataClient::new();
         let sender = provider.get_sender();
@@ -123,11 +118,11 @@ impl DataFeed {
     /// 添加 Bar 数据.
     ///
     /// :param bar: K 线数据
-    pub fn add_bar(&mut self, bar: Bar) -> PyResult<()> {
+    pub fn add_bar(&mut self, bar: Bar) -> crate::error::Result<()> {
         if let Some(sender) = &self.live_sender {
             sender
                 .send(Event::Bar(bar))
-                .map_err(|e| PyValueError::new_err(e.to_string()))
+                .map_err(|e| AkQuantError::DataError(e.to_string()))
         } else {
             let mut provider = self.provider.lock().expect("provider 锁被污染");
             provider.add(Event::Bar(bar))?;
@@ -138,12 +133,12 @@ impl DataFeed {
     /// 批量添加 Bar 数据.
     ///
     /// :param bars: K 线数据列表
-    pub fn add_bars(&mut self, bars: Vec<Bar>) -> PyResult<()> {
+    pub fn add_bars(&mut self, bars: Vec<Bar>) -> crate::error::Result<()> {
         if let Some(sender) = &self.live_sender {
             for bar in bars {
                 sender
                     .send(Event::Bar(bar))
-                    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+                    .map_err(|e| AkQuantError::DataError(e.to_string()))?;
             }
             Ok(())
         } else {
@@ -155,103 +150,15 @@ impl DataFeed {
         }
     }
 
-    /// 从数组批量添加 Bar 数据 (高性能优化 - Zero Copy).
-    ///
-    /// :param timestamps: 时间戳数组 (int64, 纳秒)
-    /// :param opens: 开盘价数组 (float64)
-    /// :param highs: 最高价数组 (float64)
-    /// :param lows: 最低价数组 (float64)
-    /// :param closes: 收盘价数组 (float64)
-    /// :param volumes: 成交量数组 (float64)
-    /// :param symbol: 标的代码 (可选，单一标的)
-    /// :param symbols: 标的代码数组 (可选，多标的，长度需与数据一致)
-    /// :param extra: 额外数据字典 {name: array} (可选)
-    /// :param interval_starts: bar 区间起点数组 (int64 纳秒, 可选; int64 最小值表示该行未知)
-    #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (timestamps, opens, highs, lows, closes, volumes, symbol=None, symbols=None, extra=None, interval_starts=None))]
-    pub fn add_arrays(
-        &mut self,
-        timestamps: &Bound<'_, PyAny>,
-        opens: &Bound<'_, PyAny>,
-        highs: &Bound<'_, PyAny>,
-        lows: &Bound<'_, PyAny>,
-        closes: &Bound<'_, PyAny>,
-        volumes: &Bound<'_, PyAny>,
-        symbol: Option<String>,
-        symbols: Option<Vec<String>>,
-        extra: Option<HashMap<String, Py<PyAny>>>,
-        interval_starts: Option<&Bound<'_, PyAny>>,
-        py: Python<'_>,
-    ) -> PyResult<()> {
-        let columns = BarColumns::from_py_arrays(
-            timestamps,
-            opens,
-            highs,
-            lows,
-            closes,
-            volumes,
-            symbol,
-            symbols,
-            extra,
-            interval_starts,
-            py,
-        )?;
-        if self.live_sender.is_some() {
-            // 实时模式: 重构为 Bar 事件逐个发送
-            self.add_bars(columns.to_bars())
-        } else {
-            let mut provider = self.provider.lock().expect("provider 锁被污染");
-            provider
-                .add_bar_columns(columns)
-                .map_err(|e| PyValueError::new_err(e.to_string()))
-        }
-    }
-
-    /// 尚未投递的 K 线的索引.
-    ///
-    /// 返回 ``(时间戳, 标的编号, 标的名列表, 区间起点)``: 前三项逐行对应(标的编号
-    /// 指向标的名列表), 区间起点为 int64 最小值表示该行未知。行序为 ``add_arrays``
-    /// 装入的在前、``add_bar`` / ``add_bars`` 装入的在后。流式文件与实时数据源
-    /// 无法枚举, 返回 ``None``。
-    #[allow(clippy::type_complexity)]
-    pub fn pending_bar_index<'py>(
-        &self,
-        py: Python<'py>,
-    ) -> Option<(
-        Bound<'py, PyArray1<i64>>,
-        Bound<'py, PyArray1<u32>>,
-        Vec<String>,
-        Bound<'py, PyArray1<i64>>,
-    )> {
-        let index = self.provider.lock().expect("provider 锁被污染").pending_bar_index()?;
-        Some((
-            PyArray1::from_vec(py, index.ts),
-            PyArray1::from_vec(py, index.codes),
-            index.names,
-            PyArray1::from_vec(py, index.starts),
-        ))
-    }
-
     /// 按 ``pending_bar_index`` 的行序给区间未知的 K 线补区间起点.
     ///
-    /// :param starts: 区间起点数组 (int64 纳秒); int64 最小值表示该行不补
+    /// :param starts: 区间起点 (int64 纳秒); int64 最小值表示该行不补
     /// :return: 补上的行数; 已有区间的行不覆盖
-    /// :raises ValueError: 行数与尚未投递的 K 线数不一致, 或起点不早于时间戳
-    pub fn fill_interval_starts(&self, starts: PyReadonlyArray1<i64>) -> PyResult<usize> {
-        let view = starts.as_array();
-        let owned;
-        let slice = match view.as_slice() {
-            Some(slice) => slice,
-            None => {
-                owned = view.to_vec();
-                owned.as_slice()
-            }
-        };
+    pub fn fill_interval_starts(&self, starts: &[i64]) -> crate::error::Result<usize> {
         self.provider
             .lock()
             .expect("provider 锁被污染")
-            .fill_pending_interval_starts(slice)
-            .map_err(|e| PyValueError::new_err(e.to_string()))
+            .fill_pending_interval_starts(starts)
     }
 
     /// 尚未投递的 Bar / Tick 是否已按时间戳不降序排列.
@@ -270,11 +177,11 @@ impl DataFeed {
     /// 添加 Tick 数据.
     ///
     /// :param tick: Tick 数据
-    pub fn add_tick(&mut self, tick: Tick) -> PyResult<()> {
+    pub fn add_tick(&mut self, tick: Tick) -> crate::error::Result<()> {
         if let Some(sender) = &self.live_sender {
             sender
                 .send(Event::Tick(tick))
-                .map_err(|e| PyValueError::new_err(e.to_string()))
+                .map_err(|e| AkQuantError::DataError(e.to_string()))
         } else {
             let mut provider = self.provider.lock().expect("provider 锁被污染");
             provider.add(Event::Tick(tick))?;
@@ -297,10 +204,10 @@ impl DataFeed {
         timestamp_ns: i64,
         trading_day: NaiveDate,
         source: String,
-    ) -> PyResult<()> {
+    ) -> crate::error::Result<()> {
         let Some(sender) = &self.live_sender else {
-            return Err(PyRuntimeError::new_err(
-                "add_trading_day_hint 仅实盘数据源可用（DataFeed.create_live() 创建的 feed）；回测请用 trading_calendar= 指定交易日历",
+            return Err(AkQuantError::ExecutionError(
+                "add_trading_day_hint 仅实盘数据源可用（DataFeed.create_live() 创建的 feed）；回测请用 trading_calendar= 指定交易日历".to_string(),
             ));
         };
         sender
@@ -309,7 +216,7 @@ impl DataFeed {
                 trading_day,
                 source,
             })
-            .map_err(|e| PyValueError::new_err(e.to_string()))
+            .map_err(|e| AkQuantError::DataError(e.to_string()))
     }
 
     /// 推送一根未收盘的 K 线（仅实盘）.
@@ -320,15 +227,15 @@ impl DataFeed {
     ///
     /// :param bar: 未收盘的 K 线
     /// :raises RuntimeError: 在回测数据源上调用
-    pub fn add_forming_bar(&mut self, bar: Bar) -> PyResult<()> {
+    pub fn add_forming_bar(&mut self, bar: Bar) -> crate::error::Result<()> {
         let Some(sender) = &self.live_sender else {
-            return Err(PyRuntimeError::new_err(
-                "add_forming_bar 仅实盘数据源可用（DataFeed.create_live() 创建的 feed）；回测没有未收盘的 K 线",
+            return Err(AkQuantError::ExecutionError(
+                "add_forming_bar 仅实盘数据源可用（DataFeed.create_live() 创建的 feed）；回测没有未收盘的 K 线".to_string(),
             ));
         };
         sender
             .send(Event::FormingBar(bar))
-            .map_err(|e| PyValueError::new_err(e.to_string()))
+            .map_err(|e| AkQuantError::DataError(e.to_string()))
     }
 }
 
@@ -554,7 +461,6 @@ mod tests {
 
     #[test]
     fn add_forming_bar_is_rejected_on_backtest_feed() {
-        Python::initialize();
         let mut feed = DataFeed::new();
 
         assert!(feed.add_forming_bar(forming_test_bar()).is_err());

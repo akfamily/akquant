@@ -5,20 +5,30 @@ impl SimulatedExecutionClient {
     ///
     /// 先查静态表(回测预解析结果), 未命中且注册了实盘回调时按 `(symbol, timestamp)`
     /// 现查 Python 侧规则解析。回调异常只记告警并按可交易处理, 不影响撮合主流程。
-    fn trade_state_blocked(
+    fn trade_state_blocked_static(
         blocks: &HashMap<String, HashSet<i64>>,
-        callback: Option<&Py<PyAny>>,
         event: &Event,
     ) -> bool {
         let Event::Bar(bar) = event else {
             return false;
         };
-        if blocks
+        blocks
             .get(&bar.symbol)
             .is_some_and(|stamps| stamps.contains(&bar.timestamp))
-        {
+    }
+
+    #[cfg(feature = "python")]
+    fn trade_state_blocked(
+        blocks: &HashMap<String, HashSet<i64>>,
+        callback: Option<&Py<PyAny>>,
+        event: &Event,
+    ) -> bool {
+        if Self::trade_state_blocked_static(blocks, event) {
             return true;
         }
+        let Event::Bar(bar) = event else {
+            return false;
+        };
         let Some(callback) = callback else {
             return false;
         };
@@ -91,11 +101,15 @@ impl SimulatedExecutionClient {
             };
             // 执行时交易状态复核: 静态表(回测预解析)命中, 或实盘回调现查为不可交易。
             // 每根事件只查一次, 不随在途订单数重复调用 Python 回调。
+            #[cfg(feature = "python")]
             let trade_state_blocked = Self::trade_state_blocked(
                 &self.execution_trade_state_blocks,
                 self.execution_trade_state_check_callback.as_ref(),
                 event,
             );
+            #[cfg(not(feature = "python"))]
+            let trade_state_blocked =
+                Self::trade_state_blocked_static(&self.execution_trade_state_blocks, event);
             for order_id in &queue {
                 let mut synced_report: Option<Event> = None;
                 // 先按引用做只读筛选, 过了筛选再克隆快照: 多数订单在这里就被跳过

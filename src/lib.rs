@@ -1,4 +1,6 @@
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::define_stub_info_gatherer;
 
 mod account;
@@ -31,26 +33,34 @@ pub mod settlement;
 pub mod signal_port;
 pub mod statistics;
 
+#[cfg(feature = "python")]
 use analysis::{
     BacktestResult, ClosedTrade, LiquidationAudit, LiveTradeStats, PerformanceMetrics, TradePnL,
 };
+#[cfg(feature = "python")]
 use context::{ExpiryEvent, PyStrategyContext};
+#[cfg(feature = "python")]
 use data::{
     BarAggregator, DataFeed, from_arrays, vec_cumsum, vec_ema, vec_log_returns, vec_returns,
     vec_rolling_max, vec_rolling_min, vec_rolling_std, vec_rolling_sum, vec_sma, vec_wma,
     vec_zscore,
 };
+#[cfg(feature = "python")]
 use engine::Engine;
+#[cfg(feature = "python")]
 use model::{
     AssetType, Bar, ExecutionMode, Instrument, OptionMarginModel, OptionType, Order, OrderRole,
     OrderSide, OrderStatus, OrderType, PositionEffect, SettlementType, Tick, TimeInForce, Trade,
     TradingSession,
     corporate_action::{CorporateAction, CorporateActionType},
 };
+#[cfg(feature = "python")]
 use portfolio::Portfolio;
+#[cfg(feature = "python")]
 use risk::{RiskConfig, RiskManager};
 
 /// 使用 Rust 实现的 Python 模块
+#[cfg(feature = "python")]
 #[pymodule]
 fn akquant(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let _ = pyo3_log::init();
@@ -125,4 +135,5 @@ fn akquant(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
+#[cfg(feature = "python")]
 define_stub_info_gatherer!(stub_info);

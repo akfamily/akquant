@@ -1,5 +1,7 @@
 use super::result::BacktestResult;
-use chrono::{TimeZone, Utc};
+use super::types::{ClosedTrade, LiquidationAudit, PerformanceMetrics, PositionSnapshot, TradePnL};
+use crate::model::{Order, Trade};
+use chrono::{NaiveDate, TimeZone, Utc};
 use polars::prelude::*;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -10,6 +12,61 @@ use rust_decimal::prelude::*;
 #[gen_stub_pymethods]
 #[pymethods]
 impl BacktestResult {
+    #[getter]
+    pub fn get_equity_curve(&self) -> Vec<(i64, f64)> {
+        self.equity_curve.clone()
+    }
+
+    #[getter]
+    pub fn get_cash_curve(&self) -> Vec<(i64, f64)> {
+        self.cash_curve.clone()
+    }
+
+    #[getter]
+    pub fn get_margin_curve(&self) -> Vec<(i64, f64)> {
+        self.margin_curve.clone()
+    }
+
+    #[getter]
+    pub fn get_metrics(&self) -> PerformanceMetrics {
+        self.metrics.clone()
+    }
+
+    #[getter]
+    pub fn get_trade_metrics(&self) -> TradePnL {
+        self.trade_metrics.clone()
+    }
+
+    #[getter]
+    pub fn get_trades(&self) -> Vec<ClosedTrade> {
+        self.trades.clone()
+    }
+
+    #[getter]
+    pub fn get_snapshots(&self) -> Vec<(i64, Vec<PositionSnapshot>)> {
+        self.snapshots.clone()
+    }
+
+    #[getter]
+    pub fn get_orders(&self) -> Vec<Order> {
+        self.orders.clone()
+    }
+
+    #[getter]
+    pub fn get_executions(&self) -> Vec<Trade> {
+        self.executions.clone()
+    }
+
+    #[getter]
+    pub fn get_liquidation_audits(&self) -> Vec<LiquidationAudit> {
+        self.liquidation_audits.clone()
+    }
+
+    #[getter]
+    pub fn get_trading_day_ends(&self) -> Vec<(NaiveDate, i64)> {
+        self.trading_day_ends.clone()
+    }
+
     /// Get trades as Arrow IPC bytes (Zero-Copy-ish to Python)
     pub fn get_trades_ipc(&self, py: Python) -> PyResult<Py<PyBytes>> {
         if self.trades.is_empty() {

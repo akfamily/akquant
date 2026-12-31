@@ -7,8 +7,9 @@ use crate::model::market_data::extract_decimal;
 use crate::model::{
     AssetType, ExecutionPolicyCore, Instrument, Order, Timer, Trade, TradingSession,
 };
+use crate::model::Bar;
 #[cfg(any(feature = "python", test))]
-use crate::model::{Bar, OrderSide, OrderType};
+use crate::model::{OrderSide, OrderType};
 #[cfg(feature = "python")]
 use crate::model::{ExecutionMode, PositionEffect, TimeInForce};
 use crate::portfolio::Portfolio;

@@ -3,9 +3,13 @@
 //! 输入是等长的一维数组(Python 侧负责广播); 数组较长时用 rayon 并行, 计算期间
 //! 释放 GIL。求解区间、容差、迭代次数由 Python 传入, 与策略侧的诊断信息同源。
 
+#[cfg(feature = "python")]
 use numpy::{PyArray1, PyReadonlyArray1};
+#[cfg(feature = "python")]
 use pyo3::exceptions::PyValueError;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use rayon::prelude::*;
 use std::f64::consts::{PI, SQRT_2};
 
@@ -124,11 +128,13 @@ fn implied_vol(p: f64, f: f64, k: f64, t: f64, r: f64, call: bool, s: Solver) ->
     f64::NAN
 }
 
+#[cfg(feature = "python")]
 fn slice<'a>(arr: &'a PyReadonlyArray1<'_, f64>, name: &str) -> PyResult<&'a [f64]> {
     arr.as_slice()
         .map_err(|_| PyValueError::new_err(format!("{name} 必须是连续的一维 float64 数组")))
 }
 
+#[cfg(feature = "python")]
 fn check_len(n: usize, others: &[(&str, usize)]) -> PyResult<()> {
     for (name, len) in others {
         if *len != n {
@@ -140,6 +146,7 @@ fn check_len(n: usize, others: &[(&str, usize)]) -> PyResult<()> {
     Ok(())
 }
 
+#[cfg(feature = "python")]
 fn map_indices<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
     if n >= PARALLEL_MIN_LEN {
         (0..n).into_par_iter().map(f).collect()
@@ -149,6 +156,7 @@ fn map_indices<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T
 }
 
 /// Black-76 批量定价(数组等长).
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn _option_black76_price<'py>(
     py: Python<'py>,
@@ -185,6 +193,7 @@ pub fn _option_black76_price<'py>(
 }
 
 /// Black-76 批量 Greeks, 返回 `(delta, gamma, vega, theta, rho)` 五个数组.
+#[cfg(feature = "python")]
 #[pyfunction]
 #[allow(clippy::type_complexity)]
 pub fn _option_black76_greeks<'py>(
@@ -229,6 +238,7 @@ pub fn _option_black76_greeks<'py>(
 }
 
 /// Black-76 批量隐含波动率; 无解或不收敛为 NaN.
+#[cfg(feature = "python")]
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 pub fn _option_black76_implied_vol<'py>(

@@ -7,7 +7,9 @@
 //! NaN 约定与 pandas 一致: 窗口不足 (`< period`) 输出 `NaN`; `returns[0]=NaN`。
 //! 滚动标准差为**样本标准差** (ddof=1), 与 pandas `rolling(period).std()` 默认一致。
 
+#[cfg(feature = "python")]
 use numpy::{PyArray1, PyReadonlyArray1};
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
 
 const NAN: f64 = f64::NAN;
@@ -211,6 +213,7 @@ pub fn zscore(values: &[f64], period: usize) -> Vec<f64> {
 // --------------------------------------------------------------------------- #
 
 /// 向量化 SMA (简单移动平均).
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn vec_sma<'py>(
     py: Python<'py>,
@@ -221,6 +224,7 @@ pub fn vec_sma<'py>(
 }
 
 /// 向量化 EMA (指数移动平均).
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn vec_ema<'py>(
     py: Python<'py>,
@@ -231,6 +235,7 @@ pub fn vec_ema<'py>(
 }
 
 /// 向量化 WMA (加权移动平均).
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn vec_wma<'py>(
     py: Python<'py>,
@@ -241,6 +246,7 @@ pub fn vec_wma<'py>(
 }
 
 /// 向量化滚动求和.
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn vec_rolling_sum<'py>(
     py: Python<'py>,
@@ -251,6 +257,7 @@ pub fn vec_rolling_sum<'py>(
 }
 
 /// 向量化滚动最小值.
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn vec_rolling_min<'py>(
     py: Python<'py>,
@@ -261,6 +268,7 @@ pub fn vec_rolling_min<'py>(
 }
 
 /// 向量化滚动最大值.
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn vec_rolling_max<'py>(
     py: Python<'py>,
@@ -271,6 +279,7 @@ pub fn vec_rolling_max<'py>(
 }
 
 /// 向量化滚动样本标准差 (ddof=1).
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn vec_rolling_std<'py>(
     py: Python<'py>,
@@ -281,6 +290,7 @@ pub fn vec_rolling_std<'py>(
 }
 
 /// 向量化滚动 z-score.
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn vec_zscore<'py>(
     py: Python<'py>,
@@ -291,6 +301,7 @@ pub fn vec_zscore<'py>(
 }
 
 /// 向量化简单收益率 (pct_change).
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn vec_returns<'py>(
     py: Python<'py>,
@@ -300,6 +311,7 @@ pub fn vec_returns<'py>(
 }
 
 /// 向量化对数收益率.
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn vec_log_returns<'py>(
     py: Python<'py>,
@@ -309,6 +321,7 @@ pub fn vec_log_returns<'py>(
 }
 
 /// 向量化累积求和.
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn vec_cumsum<'py>(
     py: Python<'py>,

@@ -34,7 +34,7 @@ pub(super) fn resolve_history_source(
     buffer: &HistoryBuffer,
     symbol: &str,
     freq: Option<&str>,
-) -> PyResult<HistorySource> {
+) -> crate::error::Result<HistorySource> {
     match freq {
         Some("tick") => Ok(HistorySource::Tick),
         Some("bar") => Ok(HistorySource::Bar),
@@ -44,7 +44,7 @@ pub(super) fn resolve_history_source(
             if has_bar && has_tick {
                 let mut series = vec!["bar".to_string(), "tick".to_string()];
                 series.extend(buffer.window_freqs(symbol));
-                return Err(PyValueError::new_err(format!(
+                return Err(crate::error::AkQuantError::DataError(format!(
                     "symbol {symbol} 同时存在多条历史序列 {series:?}, 无法判断该取哪条; \
                      请在取历史数据时显式指定 freq(如 'bar' / 'tick' / '5min')"
                 )));
@@ -57,7 +57,7 @@ pub(super) fn resolve_history_source(
         }
         Some(other) => match crate::data::window::WindowFreq::parse(other) {
             Ok(_) => Ok(HistorySource::Window(other.trim().to_ascii_lowercase())),
-            Err(_) => Err(PyValueError::new_err(format!(
+            Err(_) => Err(crate::error::AkQuantError::DataError(format!(
                 "不支持的 freq={other:?}; 当前支持 'tick' / 'bar' / 已订阅的窗口周期(如 '5min' / '1h' / '1d' / '1w' / '1mon')"
             ))),
         },
@@ -98,7 +98,7 @@ pub(super) fn resolve_history<'a>(
     count: usize,
     end_before_ns: Option<i64>,
     freq: Option<&str>,
-) -> PyResult<HistoryResolution<'a>> {
+) -> crate::error::Result<HistoryResolution<'a>> {
     let source = resolve_history_source(buffer, symbol, freq)?;
     let use_tick = matches!(source, HistorySource::Tick);
     let current = match &source {

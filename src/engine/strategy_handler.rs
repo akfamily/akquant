@@ -285,8 +285,8 @@ mod tests {
         assert_no_lazy_python_error(&err, &msg);
     }
 
-    /// 未初始化 Python 解释器时, 会话配置错误(`ensure_session_resolver` 里的
-    /// `PyValueError`)同样不能以惰性 `PythonError` 形态流出。
+    /// 未初始化 Python 解释器时, 会话配置错误(`ensure_session_resolver` 返回的
+    /// 核心 `ConfigError`)同样不能以惰性 `PythonError` 形态流出。
     #[test]
     fn invalid_session_config_returns_err_without_python_interpreter() {
         let mut engine = Engine::new();
@@ -300,11 +300,7 @@ mod tests {
             .run_with_strategy(&handle, false)
             .expect_err("未知时段模板应返回 Err");
         let msg = err.to_string();
-        assert!(!msg.is_empty());
+        assert!(msg.contains("no-such-template"), "{msg}");
         assert_no_lazy_python_error(&err, &msg);
-        #[cfg(feature = "python")]
-        if pyo3::Python::try_attach(|_| ()).is_none() {
-            assert!(msg.contains("解释器未初始化"), "{msg}");
-        }
     }
 }

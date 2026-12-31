@@ -4,10 +4,13 @@ use super::strategy_stats::{
     DrawdownState, StatsState, StrategyStatsValues, compute_strategy_stats,
 };
 use super::tracker::{TradeEntry, TradeTracker};
+use crate::error::AkQuantError;
 use crate::model::{OrderSide, PositionEffect, Trade};
-use pyo3::exceptions::PyValueError;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::types::PyDict;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::*;
 use rust_decimal::prelude::*;
 use std::collections::{HashMap, VecDeque};
@@ -15,8 +18,8 @@ use std::collections::{HashMap, VecDeque};
 /// 实盘会话级统计累加器.
 ///
 /// 由柜台真实成交驱动 `TradeTracker`，回撤与汇总公式和回测共用同一套实现。
-#[gen_stub_pyclass]
-#[pyclass(module = "akquant.akquant")]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(module = "akquant.akquant"))]
 pub struct LiveTradeStats {
     tracker: TradeTracker,
     drawdown: DrawdownState,
@@ -24,14 +27,15 @@ pub struct LiveTradeStats {
     seq: usize,
 }
 
-fn dec(v: f64, name: &str) -> PyResult<Decimal> {
-    Decimal::from_f64(v).ok_or_else(|| PyValueError::new_err(format!("{name} 不是有限数: {v}")))
+fn dec(v: f64, name: &str) -> crate::error::Result<Decimal> {
+    Decimal::from_f64(v)
+        .ok_or_else(|| AkQuantError::ConfigError(format!("{name} 不是有限数: {v}")))
 }
 
-fn positive(v: f64, name: &str) -> PyResult<Decimal> {
+fn positive(v: f64, name: &str) -> crate::error::Result<Decimal> {
     let d = dec(v, name)?;
     if d <= Decimal::ZERO {
-        return Err(PyValueError::new_err(format!("{name} 必须大于 0: {v}")));
+        return Err(AkQuantError::ConfigError(format!("{name} 必须大于 0: {v}")));
     }
     Ok(d)
 }
@@ -74,12 +78,12 @@ impl LiveTradeStats {
         timestamp_ns: i64,
         multiplier: f64,
         commission: f64,
-    ) -> PyResult<()> {
+    ) -> crate::error::Result<()> {
         let side = match side.to_ascii_lowercase().as_str() {
             "buy" => OrderSide::Buy,
             "sell" => OrderSide::Sell,
             other => {
-                return Err(PyValueError::new_err(format!(
+                return Err(AkQuantError::ConfigError(format!(
                     "side 须为 buy/sell: {other}"
                 )));
             }
@@ -90,7 +94,7 @@ impl LiveTradeStats {
         let multiplier = positive(multiplier, "multiplier")?;
         let commission = dec(commission, "commission")?;
         if commission.is_sign_negative() {
-            return Err(PyValueError::new_err(format!(
+            return Err(AkQuantError::ConfigError(format!(
                 "commission 不能为负: {commission}"
             )));
         }
@@ -146,11 +150,9 @@ impl LiveTradeStats {
     }
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl LiveTradeStats {
-    #[new]
-    pub fn new(initial_equity: f64) -> PyResult<Self> {
+    /// 创建实盘会话级统计累加器.
+    pub fn new(initial_equity: f64) -> crate::error::Result<Self> {
         let initial = dec(initial_equity, "initial_equity")?;
         Ok(Self {
             tracker: TradeTracker::new(),
@@ -160,10 +162,26 @@ impl LiveTradeStats {
         })
     }
 
+    /// 记录一个权益点（用于回撤）.
+    pub fn on_equity(&mut self, timestamp_ns: i64, equity: f64) -> crate::error::Result<()> {
+        self.drawdown.push(timestamp_ns, dec(equity, "equity")?);
+        Ok(())
+    }
+}
+
+#[cfg(feature = "python")]
+#[gen_stub_pymethods]
+#[pymethods]
+impl LiveTradeStats {
+    #[new]
+    pub fn py_new(initial_equity: f64) -> PyResult<Self> {
+        Self::new(initial_equity).map_err(Into::into)
+    }
+
     /// 记录一笔成交（side 取 "buy" 或 "sell"）.
-    #[pyo3(signature = (symbol, side, quantity, price, timestamp_ns, multiplier=1.0, commission=0.0))]
+    #[pyo3(name = "on_fill", signature = (symbol, side, quantity, price, timestamp_ns, multiplier=1.0, commission=0.0))]
     #[allow(clippy::too_many_arguments)]
-    fn on_fill(
+    fn py_on_fill(
         &mut self,
         symbol: &str,
         side: &str,
@@ -182,23 +200,26 @@ impl LiveTradeStats {
             multiplier,
             commission,
         )
+        .map_err(Into::into)
     }
 
     /// 记录一个权益点（用于回撤）.
-    fn on_equity(&mut self, timestamp_ns: i64, equity: f64) -> PyResult<()> {
-        self.drawdown.push(timestamp_ns, dec(equity, "equity")?);
-        Ok(())
+    #[pyo3(name = "on_equity")]
+    fn py_on_equity(&mut self, timestamp_ns: i64, equity: f64) -> PyResult<()> {
+        self.on_equity(timestamp_ns, equity).map_err(Into::into)
     }
 
     /// tracker 库存的带符号净持仓.
-    fn position(&self, symbol: &str) -> f64 {
+    #[pyo3(name = "position")]
+    fn py_position(&self, symbol: &str) -> f64 {
         self.position_inner(symbol)
     }
 
     /// 当前统计快照，键与 `ctx.strategy_stats()` 相同.
     ///
     /// equity 非有限数会抛 ValueError；last_prices 中的非有限价格会被静默忽略.
-    fn snapshot<'py>(
+    #[pyo3(name = "snapshot")]
+    fn py_snapshot<'py>(
         &self,
         py: Python<'py>,
         timestamp_ns: i64,

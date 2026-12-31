@@ -1,12 +1,12 @@
-use pyo3::exceptions::PyValueError;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::*;
 use rust_decimal::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::feed::DataFeed;
-use crate::calendar::python::PySessionResolver;
 use crate::calendar::resolver::{SessionResolver, TradingBlock, epoch_bucket};
 
 const NS_PER_MIN: i64 = 60 * 1_000_000_000;
@@ -87,8 +87,8 @@ struct SessionClamp {
     last_in_session: HashMap<String, (i64, Decimal, i64)>,
 }
 
-#[gen_stub_pyclass]
-#[pyclass]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass)]
 /// K 线合成器.
 ///
 /// 用于将 Tick 数据合成为 K 线 (Bar) 数据。按右闭区间 `(S, E]` 分桶(恰在整分
@@ -309,39 +309,11 @@ impl BarAggregator {
     }
 
     /// 封闭并推出 bar, 登记该品种最近推出的区间终点。
-    fn emit_bar(&mut self, symbol: &str, bar: &ActiveBar) -> PyResult<()> {
+    fn emit_bar(&mut self, symbol: &str, bar: &ActiveBar) -> crate::error::Result<()> {
         let finished = self.close_bar(symbol, bar);
         self.feed.add_bar(finished)?;
         self.last_emitted_key.insert(symbol.to_string(), bar.end_ns);
         Ok(())
-    }
-}
-
-#[gen_stub_pymethods]
-#[pymethods]
-impl BarAggregator {
-    /// 创建 K 线合成器.
-    ///
-    /// :param feed: 数据源 (合成的 Bar 将添加到此数据源)
-    /// :param interval_min: K 线周期 (分钟, 默认 1 分钟)
-    /// :param volume_is_cumulative: `on_tick` 的 `volume` 是否为累计量
-    ///     (默认 True, 对应 CTP 的日累计 Volume)。回测喂单笔量时传 False。
-    /// :param stamp_bar_at_interval_end: 已废弃, 仅为兼容旧调用保留。封闭 bar
-    ///     恒用区间终点戳; 传 True 静默接受, 传 False 报错。
-    #[new]
-    #[pyo3(signature = (feed, interval_min=None, volume_is_cumulative=true, stamp_bar_at_interval_end=None))]
-    pub fn py_new(
-        feed: DataFeed,
-        interval_min: Option<i64>,
-        volume_is_cumulative: bool,
-        stamp_bar_at_interval_end: Option<bool>,
-    ) -> PyResult<Self> {
-        if stamp_bar_at_interval_end == Some(false) {
-            return Err(PyValueError::new_err(
-                "实盘与回测统一用区间终点戳，已不支持起点戳；去掉该参数即可",
-            ));
-        }
-        Ok(Self::new(feed, interval_min, volume_is_cumulative))
     }
 
     /// 处理新的 Tick 数据
@@ -360,7 +332,7 @@ impl BarAggregator {
         price: f64,
         volume: f64,
         timestamp_ns: i64,
-    ) -> PyResult<()> {
+    ) -> crate::error::Result<()> {
         let price = Decimal::from_f64(price).unwrap_or(Decimal::ZERO);
         let volume = Decimal::from_f64(volume).unwrap_or(Decimal::ZERO);
 
@@ -462,8 +434,7 @@ impl BarAggregator {
     /// :param now_ns: 当前时刻 (纳秒)
     /// :param grace_ns: 区间结束后的宽限期 (纳秒, 默认 2 秒)
     /// :return: 本次推出的 bar 根数
-    #[pyo3(signature = (now_ns, grace_ns=2_000_000_000))]
-    pub fn flush_due(&mut self, now_ns: i64, grace_ns: i64) -> PyResult<usize> {
+    pub fn flush_due(&mut self, now_ns: i64, grace_ns: i64) -> crate::error::Result<usize> {
         let mut due: Vec<(String, ActiveBar)> = self
             .active_bars
             .iter()
@@ -477,48 +448,6 @@ impl BarAggregator {
             self.emit_bar(symbol, bar)?;
         }
         Ok(due.len())
-    }
-
-    /// 开启收盘宽限钳制(实盘).
-    ///
-    /// tick 时间戳落在其品种所属交易日 D 的 `(收盘(D), 收盘(D) + grace_ns]` 内、且
-    /// 早于下一交易日首段起点时, 计入以收盘(D) 结尾的那根 bar(OHLC 与量都含它);
-    /// 该 bar 推迟到 `收盘(D) + grace_ns` 再加 `flush_due` 的补发宽限之后才推出,
-    /// 并在 `extra["__akq_close_price"]` 写入不晚于收盘的最后一笔价格(引擎按它
-    /// 记当日结算价; 引擎只在结构上是钳制收盘 bar 时采用: 实盘、带 `interval_start`、
-    /// 时间戳恰为该品种交易日收盘、当日未结算)。收盘按品种自己的时段表取; 午休
-    /// 不钳, ALWAYS_OPEN 不钳。
-    /// 默认关闭, 由实盘 runner 经行情网关的 `configure_session_clamp` 钩子开启。
-    ///
-    /// :param resolver: 与引擎同配置的时段解析器(须已 `set_active` 全部合约)
-    /// :param grace_ns: 收盘后宽限 (纳秒, 不能为负)
-    #[pyo3(name = "set_session_clamp")]
-    pub fn py_set_session_clamp(
-        &mut self,
-        resolver: PyRef<'_, PySessionResolver>,
-        grace_ns: i64,
-    ) -> PyResult<()> {
-        self.set_session_clamp_arc(resolver.arc(), grace_ns)
-            .map_err(PyValueError::new_err)
-    }
-
-    /// 接入时段解析器, 之后的 tick 按交易时段分桶.
-    ///
-    /// 股票、基金、期权的内置时段表从交易块的连续竞价起点起算(A 股 60 分钟:
-    /// 10:30、11:30、14:00、15:00), 开盘集合竞价的 tick 归首根, 1 分钟周期下单独成
-    /// 一根终点为 09:30 的 bar; 块外的 tick 与其余时段表仍按绝对时间取整。须在喂入
-    /// tick 之前调用。`set_session_clamp` 也会接入其解析器。
-    ///
-    /// :param resolver: 与引擎同配置的时段解析器(须已 `set_active` 全部合约)
-    #[pyo3(name = "set_session_resolver")]
-    pub fn py_set_session_resolver(&mut self, resolver: PyRef<'_, PySessionResolver>) {
-        self.set_session_resolver_arc(resolver.arc());
-    }
-
-    /// 关闭收盘宽限钳制.
-    #[pyo3(name = "clear_session_clamp")]
-    pub fn py_clear_session_clamp(&mut self) {
-        self.clear_session_clamp();
     }
 
     /// 某品种的迟到 tick 数(所属区间已封闭推出, 量已计入下一根).

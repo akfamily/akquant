@@ -2,6 +2,14 @@ use super::*;
 use indicatif::ProgressStyle;
 
 impl Engine {
+    /// 扩容历史缓冲并保留已有数据（`HistoryBuffer::set_capacity_preserve_existing`）。
+    pub(crate) fn configure_history_depth(&mut self, depth: usize) {
+        self.history_buffer
+            .write()
+            .expect("history_buffer 写锁被污染")
+            .set_capacity_preserve_existing(depth);
+    }
+
     /// 主策略与全部槽位策略的 `on_start` 都执行完之后, 把共享历史缓冲区加到它们
     /// 要求的最大深度(只增不减, 已有数据保留)。
     ///
@@ -39,9 +47,7 @@ impl Engine {
         // 这些订单号属于已结束的会话, 丢弃而不是带进本次运行。
         self.deferred_cancels.clear();
         // 会话解析器（交易日归属、收盘时刻）在数据循环前构造，配置错误在这里报出。
-        // 下面这些 `PyResult` 调用一律经 `map_py_result_bridged` 转成核心错误: 解释器
-        // 未初始化的纯 Rust 调用方拿到的不能是惰性 `PyErr`(见该函数文档)。
-        Self::map_py_result_bridged(self.ensure_session_resolver())?;
+        self.ensure_session_resolver()?;
         // 每次运行一次：未传交易日历、按工作日推算时告警（节假日会被当作交易日）。
         self.warn_if_default_calendar();
 
@@ -71,23 +77,21 @@ impl Engine {
         // 使它在续跑段的下一交易日盘前之前按收盘时刻结算并触发 on_after_trading,
         // 与连续跑一致; 否则要等下一交易日首个事件开日时才补结算。续跑段仍在
         // 该日内时, 首个事件不再重复登记(scheduled_day_close)。
-        Self::map_py_result_bridged(self.schedule_resumed_day_close())?;
+        self.schedule_resumed_day_close()?;
         if self.state.feed.is_live() {
             let wall = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0);
             // replay 锚定首个回放事件(见 `_set_live_lifecycle_anchor`); 真实实盘按墙钟。
             match self.live_lifecycle_anchor_ns {
                 Some(anchor) if anchor < wall => {
-                    Self::map_py_result_bridged(self.schedule_live_lifecycle_anchored(anchor))?;
+                    self.schedule_live_lifecycle_anchored(anchor)?;
                 }
-                _ => Self::map_py_result_bridged(self.schedule_live_lifecycle(wall))?,
+                _ => self.schedule_live_lifecycle(wall)?,
             }
         } else if let Some(first_ts) = self.state.feed.peek_timestamp() {
             let anchor = self
                 .active_start_time_ns
                 .map_or(first_ts, |start| first_ts.max(start));
-            Self::map_py_result_bridged(
-                self.schedule_lifecycle_for_event(anchor, self.snapshot_time),
-            )?;
+            self.schedule_lifecycle_for_event(anchor, self.snapshot_time)?;
         }
 
         // 策略要求的历史缓冲深度(Python 策略的 `_history_depth`)。
@@ -330,18 +334,11 @@ impl Engine {
     }
 }
 
-/// 无 Python 构建下的占位实现: 解释器不存在, 不可能是 `KeyboardInterrupt`;
-/// `map_py_result_bridged` 的入参已是核心错误, 直接透传。
+/// 无 Python 构建下的占位实现: 解释器不存在, 不可能是 `KeyboardInterrupt`。
 #[cfg(not(feature = "python"))]
 impl Engine {
     pub(crate) fn is_keyboard_interrupt_bridged(_err: &crate::error::AkQuantError) -> bool {
         false
-    }
-
-    pub(crate) fn map_py_result_bridged<T>(
-        result: crate::error::Result<T>,
-    ) -> crate::error::Result<T> {
-        result
     }
 
     pub(crate) fn error_message_bridged(err: &crate::error::AkQuantError) -> String {
@@ -349,30 +346,12 @@ impl Engine {
     }
 }
 
-/// Python 构建下的桥接辅助: 部分引擎方法(会话解析、生命周期排程)仍返回 `PyResult`。
+/// Python 构建下的桥接辅助: 管线错误可能携带惰性 `PyErr`(`PythonError`)。
 ///
-/// 把可能携带惰性 `PyErr` 的结果转成核心错误。解释器已初始化时保留 `PyErr`
-/// (`PythonError`); 未初始化时(纯 Rust 调用方)换成固定的非 Python 错误文案 ——
-/// `PyErr::new`/`PyValueError::new_err` 不需要 GIL, 惰性 `PyErr` 的 `Display`/
-/// `Debug` 却会调用 `Python::attach`(未初始化时 panic), 而未初始化时也拿不到
-/// GIL-free 的异常消息。
+/// `PythonError` 的 `Display` 会调用 `Python::attach`(解释器未初始化时 panic),
+/// 纯 Rust 调用方拿不到 GIL-free 的异常消息, 故未初始化时给固定文案。
 #[cfg(feature = "python")]
 impl Engine {
-    pub(crate) fn map_py_result_bridged<T>(result: PyResult<T>) -> crate::error::Result<T> {
-        match result {
-            Ok(value) => Ok(value),
-            Err(py_err) => {
-                if Python::try_attach(|_| ()).is_some() {
-                    Err(crate::error::AkQuantError::PythonError(py_err))
-                } else {
-                    Err(crate::error::AkQuantError::ExecutionError(
-                        "运行失败: Python 解释器未初始化, 无法读取异常详情".to_string(),
-                    ))
-                }
-            }
-        }
-    }
-
     /// 错误的可格式化文本。`PythonError` 只在解释器可用时走 `Display`(内部调用
     /// `Python::attach`), 未初始化时给固定文案, 保证 `to_string()` 不 panic。
     pub(crate) fn error_message_bridged(err: &crate::error::AkQuantError) -> String {

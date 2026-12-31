@@ -13,13 +13,6 @@ impl Engine {
         self.history_buffer.write().expect("history_buffer 写锁被污染").set_capacity(depth);
     }
 
-    pub fn configure_history_depth(&mut self, depth: usize) {
-        self.history_buffer
-            .write()
-            .expect("history_buffer 写锁被污染")
-            .set_capacity_preserve_existing(depth);
-    }
-
     /// 批量灌入历史 K 线, 只写历史缓冲, 不进 pipeline.
     ///
     /// 与行情事件路径的唯一共同点是最终都落到 `HistoryBuffer::update`:

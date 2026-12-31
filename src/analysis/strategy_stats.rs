@@ -4,7 +4,9 @@
 //! 公式逐项复刻 `analysis/result.rs`（回撤、收益）与 `analysis/tracker.rs::calculate_pnl`
 //! （交易汇总）、`analysis/python.rs`（metrics_df 的 total_pnl），任何口径改动必须同时改这里。
 
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::types::PyDict;
 use rust_decimal::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -224,6 +226,7 @@ pub fn compute_strategy_stats(
 }
 
 impl StrategyStatsValues {
+    #[cfg(feature = "python")]
     pub fn to_pydict<'py>(self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let d = PyDict::new(py);
         macro_rules! put {

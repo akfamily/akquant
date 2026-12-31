@@ -77,7 +77,7 @@ impl Engine {
     ///
     /// :param bars: K 线列表
     fn add_bars(&mut self, bars: Vec<Bar>) -> PyResult<()> {
-        self.state.feed.add_bars(bars)
+        self.state.feed.add_bars(bars).map_err(Into::into)
     }
 
     /// 运行回测

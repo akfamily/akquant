@@ -1,7 +1,9 @@
 use crate::error::AkQuantError;
 use crate::model::{AssetType, Instrument, Order};
 use crate::portfolio::Portfolio;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::*;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::*;
@@ -19,11 +21,10 @@ use super::portfolio::{
 use super::rule::RiskRule;
 use super::stock::StockAvailablePositionRule;
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct RiskManager {
-    #[pyo3(get, set)]
     pub config: RiskConfig,
 
     // Internal fields, not exposed to Python directly (unless we add getters)
@@ -46,9 +47,7 @@ impl Default for RiskManager {
     }
 }
 
-#[pymethods]
 impl RiskManager {
-    #[new]
     pub fn new() -> Self {
         Self::default()
     }
@@ -152,6 +151,78 @@ impl RiskManager {
         self.dynamic_rules.push(Box::new(StopLossRule::new(
             Decimal::from_f64(threshold).unwrap_or(Decimal::ZERO),
         )));
+    }
+}
+
+#[cfg(feature = "python")]
+#[gen_stub_pymethods]
+#[pymethods]
+impl RiskManager {
+    #[new]
+    pub fn py_new() -> Self {
+        Self::new()
+    }
+
+    #[getter]
+    pub fn get_config(&self) -> RiskConfig {
+        self.config.clone()
+    }
+
+    #[setter]
+    pub fn set_config(&mut self, value: RiskConfig) {
+        self.config = value;
+    }
+
+    #[pyo3(name = "check")]
+    pub fn py_check(
+        &self,
+        order: &Order,
+        portfolio: &Portfolio,
+        instruments: HashMap<String, Instrument>,
+        active_orders: Vec<Order>,
+        current_prices: Option<HashMap<String, f64>>,
+    ) -> Option<String> {
+        self.check(order, portfolio, instruments, active_orders, current_prices)
+    }
+
+    /// Add max position percentage rule (0.1 = 10%)
+    #[pyo3(name = "add_max_position_percent_rule")]
+    pub fn py_add_max_position_percent_rule(&mut self, max_pct: f64) {
+        self.add_max_position_percent_rule(max_pct);
+    }
+
+    /// Add max leverage rule (e.g. 1.5 = 150%)
+    #[pyo3(name = "add_max_leverage_rule")]
+    pub fn py_add_max_leverage_rule(&mut self, max_leverage: f64) {
+        self.add_max_leverage_rule(max_leverage);
+    }
+
+    /// Add sector concentration rule
+    #[pyo3(name = "add_sector_concentration_rule")]
+    pub fn py_add_sector_concentration_rule(
+        &mut self,
+        max_pct: f64,
+        sector_map: HashMap<String, String>,
+    ) {
+        self.add_sector_concentration_rule(max_pct, sector_map);
+    }
+
+    /// Add max drawdown rule (0.2 = max 20% drawdown)
+    #[pyo3(name = "add_max_drawdown_rule")]
+    pub fn py_add_max_drawdown_rule(&mut self, limit: f64) {
+        self.add_max_drawdown_rule(limit);
+    }
+
+    /// Add max daily loss rule (0.05 = max 5% daily loss)
+    #[pyo3(name = "add_max_daily_loss_rule")]
+    pub fn py_add_max_daily_loss_rule(&mut self, limit: f64) {
+        self.add_max_daily_loss_rule(limit);
+    }
+
+    /// Add stop loss rule (0.8 = stop if equity < initial_equity * 0.8)
+    #[pyo3(name = "add_stop_loss_rule")]
+    pub fn py_add_stop_loss_rule(&mut self, threshold: f64) {
+        self.add_stop_loss_rule(threshold);
     }
 }
 

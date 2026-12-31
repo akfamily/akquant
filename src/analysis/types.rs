@@ -1,9 +1,11 @@
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::*;
 use serde::{Deserialize, Serialize};
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 /// 平仓交易记录.
 ///
@@ -27,82 +29,184 @@ use serde::{Deserialize, Serialize};
 /// :ivar entry_portfolio_value: 开仓时账户权益
 /// :ivar max_drawdown_pct: 交易期间最大回撤 (%)
 pub struct ClosedTrade {
-    #[pyo3(get)]
     pub symbol: String,
-    #[pyo3(get)]
     pub entry_time: i64,
-    #[pyo3(get)]
     pub exit_time: i64,
-    #[pyo3(get)]
     pub entry_price: f64,
-    #[pyo3(get)]
     pub exit_price: f64,
-    #[pyo3(get)]
     pub quantity: f64,
-    #[pyo3(get)]
     pub side: String, // "long" or "short"
-    #[pyo3(get)]
     pub pnl: f64, // Gross PnL (aligned with Backtrader)
-    #[pyo3(get)]
     pub net_pnl: f64, // Net PnL (pnl - commission)
-    #[pyo3(get)]
     pub return_pct: f64,
-    #[pyo3(get)]
     pub commission: f64,
-    #[pyo3(get)]
     pub duration_bars: usize,
-    #[pyo3(get)]
     pub duration: u64, // Duration in nanoseconds
-    #[pyo3(get)]
     pub mae: f64, // Maximum Adverse Excursion
-    #[pyo3(get)]
     pub mfe: f64, // Maximum Favorable Excursion
-    #[pyo3(get)]
     pub entry_tag: String, // Entry order tag
-    #[pyo3(get)]
     pub exit_tag: String, // Exit order tag
-    #[pyo3(get)]
     pub entry_portfolio_value: f64, // Portfolio value at entry
-    #[pyo3(get)]
     pub max_drawdown_pct: f64, // Max drawdown percentage during trade
 }
 
+#[cfg(feature = "python")]
 #[gen_stub_pymethods]
 #[pymethods]
 impl ClosedTrade {
+    #[getter]
+    pub fn get_symbol(&self) -> String {
+        self.symbol.clone()
+    }
+
+    #[getter]
+    pub fn get_entry_time(&self) -> i64 {
+        self.entry_time
+    }
+
+    #[getter]
+    pub fn get_exit_time(&self) -> i64 {
+        self.exit_time
+    }
+
+    #[getter]
+    pub fn get_entry_price(&self) -> f64 {
+        self.entry_price
+    }
+
+    #[getter]
+    pub fn get_exit_price(&self) -> f64 {
+        self.exit_price
+    }
+
+    #[getter]
+    pub fn get_quantity(&self) -> f64 {
+        self.quantity
+    }
+
+    #[getter]
+    pub fn get_side(&self) -> String {
+        self.side.clone()
+    }
+
+    #[getter]
+    pub fn get_pnl(&self) -> f64 {
+        self.pnl
+    }
+
+    #[getter]
+    pub fn get_net_pnl(&self) -> f64 {
+        self.net_pnl
+    }
+
+    #[getter]
+    pub fn get_return_pct(&self) -> f64 {
+        self.return_pct
+    }
+
+    #[getter]
+    pub fn get_commission(&self) -> f64 {
+        self.commission
+    }
+
+    #[getter]
+    pub fn get_duration_bars(&self) -> usize {
+        self.duration_bars
+    }
+
+    #[getter]
+    pub fn get_duration(&self) -> u64 {
+        self.duration
+    }
+
+    #[getter]
+    pub fn get_mae(&self) -> f64 {
+        self.mae
+    }
+
+    #[getter]
+    pub fn get_mfe(&self) -> f64 {
+        self.mfe
+    }
+
+    #[getter]
+    pub fn get_entry_tag(&self) -> String {
+        self.entry_tag.clone()
+    }
+
+    #[getter]
+    pub fn get_exit_tag(&self) -> String {
+        self.exit_tag.clone()
+    }
+
+    #[getter]
+    pub fn get_entry_portfolio_value(&self) -> f64 {
+        self.entry_portfolio_value
+    }
+
+    #[getter]
+    pub fn get_max_drawdown_pct(&self) -> f64 {
+        self.max_drawdown_pct
+    }
+
     pub fn __repr__(&self) -> String {
         format!("{:?}", self)
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiquidationAudit {
-    #[pyo3(get)]
     pub timestamp: i64,
-    #[pyo3(get)]
     pub date: String,
-    #[pyo3(get)]
     pub daily_interest: f64,
-    #[pyo3(get)]
     pub liquidated_count: usize,
-    #[pyo3(get)]
     pub liquidated_symbols: Vec<String>,
-    #[pyo3(get)]
     pub priority: String,
 }
 
+#[cfg(feature = "python")]
 #[gen_stub_pymethods]
 #[pymethods]
 impl LiquidationAudit {
+    #[getter]
+    pub fn get_timestamp(&self) -> i64 {
+        self.timestamp
+    }
+
+    #[getter]
+    pub fn get_date(&self) -> String {
+        self.date.clone()
+    }
+
+    #[getter]
+    pub fn get_daily_interest(&self) -> f64 {
+        self.daily_interest
+    }
+
+    #[getter]
+    pub fn get_liquidated_count(&self) -> usize {
+        self.liquidated_count
+    }
+
+    #[getter]
+    pub fn get_liquidated_symbols(&self) -> Vec<String> {
+        self.liquidated_symbols.clone()
+    }
+
+    #[getter]
+    pub fn get_priority(&self) -> String {
+        self.priority.clone()
+    }
+
     pub fn __repr__(&self) -> String {
         format!("{:?}", self)
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 /// 绩效指标.
 ///
@@ -133,65 +237,170 @@ impl LiquidationAudit {
 /// :ivar cvar_95: 95% CVaR (条件在风险价值)
 /// :ivar cvar_99: 99% CVaR
 pub struct PerformanceMetrics {
-    #[pyo3(get)]
     pub total_return: f64,
-    #[pyo3(get)]
     pub annualized_return: f64,
-    #[pyo3(get)]
     pub max_drawdown: f64,
-    #[pyo3(get)]
     pub max_drawdown_value: f64,
-    #[pyo3(get)]
     pub max_drawdown_pct: f64, // max_drawdown * 100
-    #[pyo3(get)]
     pub sharpe_ratio: f64,
-    #[pyo3(get)]
     pub sortino_ratio: f64,
-    #[pyo3(get)]
     pub calmar_ratio: f64,
-    #[pyo3(get)]
     pub volatility: f64,
-    #[pyo3(get)]
     pub ulcer_index: f64,
-    #[pyo3(get)]
     pub upi: f64,
-    #[pyo3(get)]
     pub equity_r2: f64,
-    #[pyo3(get)]
     pub std_error: f64,
-    #[pyo3(get)]
     pub win_rate: f64,
-    #[pyo3(get)]
     pub initial_market_value: f64,
-    #[pyo3(get)]
     pub end_market_value: f64,
-    #[pyo3(get)]
     pub total_return_pct: f64,
-    #[pyo3(get)]
     pub start_time: i64,
-    #[pyo3(get)]
     pub end_time: i64,
-    #[pyo3(get)]
     pub duration: u64,
-    #[pyo3(get)]
     pub total_bars: usize,
 
     // New risk metrics
-    #[pyo3(get)]
     pub exposure_time_pct: f64,
-    #[pyo3(get)]
     pub var_95: f64,
-    #[pyo3(get)]
     pub var_99: f64,
-    #[pyo3(get)]
     pub cvar_95: f64,
-    #[pyo3(get)]
     pub cvar_99: f64,
 }
 
+#[cfg(feature = "python")]
 #[gen_stub_pymethods]
 #[pymethods]
 impl PerformanceMetrics {
+    #[getter]
+    pub fn get_total_return(&self) -> f64 {
+        self.total_return
+    }
+
+    #[getter]
+    pub fn get_annualized_return(&self) -> f64 {
+        self.annualized_return
+    }
+
+    #[getter]
+    pub fn get_max_drawdown(&self) -> f64 {
+        self.max_drawdown
+    }
+
+    #[getter]
+    pub fn get_max_drawdown_value(&self) -> f64 {
+        self.max_drawdown_value
+    }
+
+    #[getter]
+    pub fn get_max_drawdown_pct(&self) -> f64 {
+        self.max_drawdown_pct
+    }
+
+    #[getter]
+    pub fn get_sharpe_ratio(&self) -> f64 {
+        self.sharpe_ratio
+    }
+
+    #[getter]
+    pub fn get_sortino_ratio(&self) -> f64 {
+        self.sortino_ratio
+    }
+
+    #[getter]
+    pub fn get_calmar_ratio(&self) -> f64 {
+        self.calmar_ratio
+    }
+
+    #[getter]
+    pub fn get_volatility(&self) -> f64 {
+        self.volatility
+    }
+
+    #[getter]
+    pub fn get_ulcer_index(&self) -> f64 {
+        self.ulcer_index
+    }
+
+    #[getter]
+    pub fn get_upi(&self) -> f64 {
+        self.upi
+    }
+
+    #[getter]
+    pub fn get_equity_r2(&self) -> f64 {
+        self.equity_r2
+    }
+
+    #[getter]
+    pub fn get_std_error(&self) -> f64 {
+        self.std_error
+    }
+
+    #[getter]
+    pub fn get_win_rate(&self) -> f64 {
+        self.win_rate
+    }
+
+    #[getter]
+    pub fn get_initial_market_value(&self) -> f64 {
+        self.initial_market_value
+    }
+
+    #[getter]
+    pub fn get_end_market_value(&self) -> f64 {
+        self.end_market_value
+    }
+
+    #[getter]
+    pub fn get_total_return_pct(&self) -> f64 {
+        self.total_return_pct
+    }
+
+    #[getter]
+    pub fn get_start_time(&self) -> i64 {
+        self.start_time
+    }
+
+    #[getter]
+    pub fn get_end_time(&self) -> i64 {
+        self.end_time
+    }
+
+    #[getter]
+    pub fn get_duration(&self) -> u64 {
+        self.duration
+    }
+
+    #[getter]
+    pub fn get_total_bars(&self) -> usize {
+        self.total_bars
+    }
+
+    #[getter]
+    pub fn get_exposure_time_pct(&self) -> f64 {
+        self.exposure_time_pct
+    }
+
+    #[getter]
+    pub fn get_var_95(&self) -> f64 {
+        self.var_95
+    }
+
+    #[getter]
+    pub fn get_var_99(&self) -> f64 {
+        self.var_99
+    }
+
+    #[getter]
+    pub fn get_cvar_95(&self) -> f64 {
+        self.cvar_95
+    }
+
+    #[getter]
+    pub fn get_cvar_99(&self) -> f64 {
+        self.cvar_99
+    }
+
     pub fn __repr__(&self) -> String {
         format!("{:?}", self)
     }
@@ -325,8 +534,8 @@ impl PerformanceMetrics {
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 /// 交易盈亏统计 (FIFO).
 ///
@@ -364,86 +573,219 @@ impl PerformanceMetrics {
 /// :ivar sqn: 系统质量数 (System Quality Number)
 /// :ivar kelly_criterion: 凯利公式比例
 pub struct TradePnL {
-    #[pyo3(get)]
     pub gross_pnl: f64,
-    #[pyo3(get)]
     pub net_pnl: f64,
-    #[pyo3(get)]
     pub total_commission: f64,
-    #[pyo3(get)]
     pub total_closed_trades: usize,
-    #[pyo3(get)]
     pub won_count: usize,
-    #[pyo3(get)]
     pub lost_count: usize,
-    #[pyo3(get)]
     pub won_pnl: f64,
-    #[pyo3(get)]
     pub lost_pnl: f64,
-    #[pyo3(get)]
     pub win_rate: f64,
-    #[pyo3(get)]
     pub loss_rate: f64,
-    #[pyo3(get)]
     pub unrealized_pnl: f64,
 
     // New fields
-    #[pyo3(get)]
     pub avg_pnl: f64,
-    #[pyo3(get)]
     pub avg_return_pct: f64,
-    #[pyo3(get)]
     pub avg_trade_bars: f64,
-    #[pyo3(get)]
     pub avg_profit: f64,
-    #[pyo3(get)]
     pub avg_profit_pct: f64,
-    #[pyo3(get)]
     pub avg_winning_trade_bars: f64,
-    #[pyo3(get)]
     pub avg_loss: f64,
-    #[pyo3(get)]
     pub avg_loss_pct: f64,
-    #[pyo3(get)]
     pub avg_losing_trade_bars: f64,
-    #[pyo3(get)]
     pub largest_win: f64,
-    #[pyo3(get)]
     pub largest_win_pct: f64,
-    #[pyo3(get)]
     pub largest_win_bars: f64,
-    #[pyo3(get)]
     pub largest_loss: f64,
-    #[pyo3(get)]
     pub largest_loss_pct: f64,
-    #[pyo3(get)]
     pub largest_loss_bars: f64,
-    #[pyo3(get)]
     pub max_wins: usize,
-    #[pyo3(get)]
     pub max_losses: usize,
-    #[pyo3(get)]
     pub profit_factor: f64,
-    #[pyo3(get)]
     pub total_profit: f64, // Same as won_pnl
-    #[pyo3(get)]
     pub total_loss: f64, // Same as lost_pnl
-    #[pyo3(get)]
     pub sqn: f64,
-    #[pyo3(get)]
     pub kelly_criterion: f64,
 }
 
+#[cfg(feature = "python")]
 #[gen_stub_pymethods]
 #[pymethods]
 impl TradePnL {
+    #[getter]
+    pub fn get_gross_pnl(&self) -> f64 {
+        self.gross_pnl
+    }
+
+    #[getter]
+    pub fn get_net_pnl(&self) -> f64 {
+        self.net_pnl
+    }
+
+    #[getter]
+    pub fn get_total_commission(&self) -> f64 {
+        self.total_commission
+    }
+
+    #[getter]
+    pub fn get_total_closed_trades(&self) -> usize {
+        self.total_closed_trades
+    }
+
+    #[getter]
+    pub fn get_won_count(&self) -> usize {
+        self.won_count
+    }
+
+    #[getter]
+    pub fn get_lost_count(&self) -> usize {
+        self.lost_count
+    }
+
+    #[getter]
+    pub fn get_won_pnl(&self) -> f64 {
+        self.won_pnl
+    }
+
+    #[getter]
+    pub fn get_lost_pnl(&self) -> f64 {
+        self.lost_pnl
+    }
+
+    #[getter]
+    pub fn get_win_rate(&self) -> f64 {
+        self.win_rate
+    }
+
+    #[getter]
+    pub fn get_loss_rate(&self) -> f64 {
+        self.loss_rate
+    }
+
+    #[getter]
+    pub fn get_unrealized_pnl(&self) -> f64 {
+        self.unrealized_pnl
+    }
+
+    #[getter]
+    pub fn get_avg_pnl(&self) -> f64 {
+        self.avg_pnl
+    }
+
+    #[getter]
+    pub fn get_avg_return_pct(&self) -> f64 {
+        self.avg_return_pct
+    }
+
+    #[getter]
+    pub fn get_avg_trade_bars(&self) -> f64 {
+        self.avg_trade_bars
+    }
+
+    #[getter]
+    pub fn get_avg_profit(&self) -> f64 {
+        self.avg_profit
+    }
+
+    #[getter]
+    pub fn get_avg_profit_pct(&self) -> f64 {
+        self.avg_profit_pct
+    }
+
+    #[getter]
+    pub fn get_avg_winning_trade_bars(&self) -> f64 {
+        self.avg_winning_trade_bars
+    }
+
+    #[getter]
+    pub fn get_avg_loss(&self) -> f64 {
+        self.avg_loss
+    }
+
+    #[getter]
+    pub fn get_avg_loss_pct(&self) -> f64 {
+        self.avg_loss_pct
+    }
+
+    #[getter]
+    pub fn get_avg_losing_trade_bars(&self) -> f64 {
+        self.avg_losing_trade_bars
+    }
+
+    #[getter]
+    pub fn get_largest_win(&self) -> f64 {
+        self.largest_win
+    }
+
+    #[getter]
+    pub fn get_largest_win_pct(&self) -> f64 {
+        self.largest_win_pct
+    }
+
+    #[getter]
+    pub fn get_largest_win_bars(&self) -> f64 {
+        self.largest_win_bars
+    }
+
+    #[getter]
+    pub fn get_largest_loss(&self) -> f64 {
+        self.largest_loss
+    }
+
+    #[getter]
+    pub fn get_largest_loss_pct(&self) -> f64 {
+        self.largest_loss_pct
+    }
+
+    #[getter]
+    pub fn get_largest_loss_bars(&self) -> f64 {
+        self.largest_loss_bars
+    }
+
+    #[getter]
+    pub fn get_max_wins(&self) -> usize {
+        self.max_wins
+    }
+
+    #[getter]
+    pub fn get_max_losses(&self) -> usize {
+        self.max_losses
+    }
+
+    #[getter]
+    pub fn get_profit_factor(&self) -> f64 {
+        self.profit_factor
+    }
+
+    #[getter]
+    pub fn get_total_profit(&self) -> f64 {
+        self.total_profit
+    }
+
+    #[getter]
+    pub fn get_total_loss(&self) -> f64 {
+        self.total_loss
+    }
+
+    #[getter]
+    pub fn get_sqn(&self) -> f64 {
+        self.sqn
+    }
+
+    #[getter]
+    pub fn get_kelly_criterion(&self) -> f64 {
+        self.kelly_criterion
+    }
+
     pub fn __repr__(&self) -> String {
         format!("{:?}", self)
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 /// 每日持仓快照.
 ///
@@ -458,31 +800,72 @@ impl TradePnL {
 /// :ivar margin: 保证金
 /// :ivar unrealized_pnl: 未实现盈亏
 pub struct PositionSnapshot {
-    #[pyo3(get)]
     pub symbol: String,
-    #[pyo3(get)]
     pub quantity: f64,
-    #[pyo3(get)]
     pub entry_price: f64,
-    #[pyo3(get)]
     pub long_shares: f64,
-    #[pyo3(get)]
     pub short_shares: f64,
-    #[pyo3(get)]
     pub close: f64,
-    #[pyo3(get)]
     pub equity: f64,
-    #[pyo3(get)]
     pub market_value: f64,
-    #[pyo3(get)]
     pub margin: f64,
-    #[pyo3(get)]
     pub unrealized_pnl: f64,
 }
 
+#[cfg(feature = "python")]
 #[gen_stub_pymethods]
 #[pymethods]
 impl PositionSnapshot {
+    #[getter]
+    pub fn get_symbol(&self) -> String {
+        self.symbol.clone()
+    }
+
+    #[getter]
+    pub fn get_quantity(&self) -> f64 {
+        self.quantity
+    }
+
+    #[getter]
+    pub fn get_entry_price(&self) -> f64 {
+        self.entry_price
+    }
+
+    #[getter]
+    pub fn get_long_shares(&self) -> f64 {
+        self.long_shares
+    }
+
+    #[getter]
+    pub fn get_short_shares(&self) -> f64 {
+        self.short_shares
+    }
+
+    #[getter]
+    pub fn get_close(&self) -> f64 {
+        self.close
+    }
+
+    #[getter]
+    pub fn get_equity(&self) -> f64 {
+        self.equity
+    }
+
+    #[getter]
+    pub fn get_market_value(&self) -> f64 {
+        self.market_value
+    }
+
+    #[getter]
+    pub fn get_margin(&self) -> f64 {
+        self.margin
+    }
+
+    #[getter]
+    pub fn get_unrealized_pnl(&self) -> f64 {
+        self.unrealized_pnl
+    }
+
     pub fn __repr__(&self) -> String {
         format!("{:?}", self)
     }

@@ -6,6 +6,28 @@ type SessionConfigPair<'py> = (Option<Bound<'py, PyDict>>, Option<Vec<NaiveDate>
 #[gen_stub_pymethods]
 #[pymethods]
 impl Engine {
+    /// 风控管理器。
+    #[getter]
+    fn get_risk_manager(&self) -> RiskManager {
+        self.risk_manager.clone()
+    }
+
+    #[setter]
+    fn set_risk_manager(&mut self, risk_manager: RiskManager) {
+        self.risk_manager = risk_manager;
+    }
+
+    /// 策略正式开始接收行情的时间戳（纳秒），`None` 表示不限制。
+    #[getter]
+    fn get_active_start_time_ns(&self) -> Option<i64> {
+        self.active_start_time_ns
+    }
+
+    #[setter]
+    fn set_active_start_time_ns(&mut self, value: Option<i64>) {
+        self.active_start_time_ns = value;
+    }
+
     /// 初始化回测引擎.
     ///
     /// :return: Engine 实例

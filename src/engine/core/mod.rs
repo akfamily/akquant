@@ -4,8 +4,9 @@ use chrono::NaiveTime;
 use chrono::{DateTime, NaiveDate, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
 use indicatif::ProgressBar;
-use pyo3::exceptions::PyValueError;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::*;
 use rust_decimal::prelude::*;
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -199,8 +200,8 @@ impl LiveReplayClose {
 /// :ivar portfolio: 投资组合
 /// :ivar orders: 订单列表
 /// :ivar trades: 成交列表
-#[gen_stub_pyclass]
-#[pyclass]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass)]
 pub struct Engine {
     pub(crate) state: SharedState,
     /// 每 bar 交给 StrategyContext 的价格表。用 Arc<RwLock<..>> 而非每 bar
@@ -334,7 +335,6 @@ pub struct Engine {
     pub(crate) closed_session_warned: HashSet<String>,
     /// 落在闭市时段的行情事件总数（回测结束汇总用）。
     pub(crate) closed_session_event_count: u64,
-    #[pyo3(get, set)]
     pub risk_manager: RiskManager,
     pub(crate) timezone_offset: i32,
     pub(crate) timezone_name: Option<String>,
@@ -359,7 +359,6 @@ pub struct Engine {
     /// 存在, 步与步之间恒为空, 不进存档。
     pub(crate) deferred_cancels: HashSet<String>,
     pub(crate) initial_cash: Decimal,
-    #[pyo3(get, set)]
     pub active_start_time_ns: Option<i64>,
     // Components
     pub(crate) event_manager: EventManager,
@@ -449,6 +448,7 @@ pub struct Engine {
     /// 流事件的接收端; `None` 表示未安装流回调, 所有流事件早退。
     pub(crate) stream_sink: Option<Arc<dyn stream::StreamSink>>,
     /// 缺省日历被行情源交易日提示修正后的回调 `callback(added, removed)`。
+    #[cfg(feature = "python")]
     pub(crate) calendar_override_callback: Option<Py<PyAny>>,
     pub(crate) stream_run_id: Option<String>,
     pub(crate) stream_seq: u64,
@@ -659,7 +659,7 @@ impl Engine {
         ts: i64,
         hinted: NaiveDate,
         source: &str,
-    ) -> PyResult<()> {
+    ) -> crate::error::Result<()> {
         self.ensure_session_resolver()?;
         let resolver = self.session_resolver.clone().expect("已构造");
         let computed = match resolver.session_trading_day(ts) {
@@ -736,13 +736,16 @@ impl Engine {
         if added.is_empty() && removed.is_empty() {
             return Ok(());
         }
+        #[cfg(feature = "python")]
         let added_dates = overrides.added.clone();
+        #[cfg(feature = "python")]
         let removed_dates = overrides.removed.clone();
         self.session_config.calendar_overrides = overrides;
         self.invalidate_session_resolver();
         self.ensure_session_resolver()?;
         // 通知已注册的回调(实盘用它把日历修正同步给行情网关的收盘钳制解析器),
         // 传累计修正量: 回调方在基准解析器上叠加即可得到与引擎一致的日历。
+        #[cfg(feature = "python")]
         if let Some(callback) = self.calendar_override_callback.as_ref() {
             Python::attach(|py| {
                 if let Err(err) = callback.bind(py).call1((added_dates, removed_dates)) {

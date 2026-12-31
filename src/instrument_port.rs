@@ -9,19 +9,23 @@
 //! 快照不在本端口的职责内, 由调用方另行处理。
 
 use crossbeam_channel::Sender;
+#[cfg(feature = "python")]
 use pyo3::exceptions::PyRuntimeError;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
 
 use crate::event::Event;
+#[cfg(feature = "python")]
 use crate::model::Instrument;
 
 /// 运行中合约登记端口。
 ///
 /// 由 `Engine.instrument_port()` 取得, **必须在 `run()` 之前取**(取的是 channel
 /// sender 的克隆, 取到后即与引擎对象解耦, 可安全交给任意线程)。
-#[gen_stub_pyclass]
-#[pyclass]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass)]
 pub struct InstrumentPort {
     tx: Sender<Event>,
 }
@@ -32,6 +36,7 @@ impl InstrumentPort {
     }
 }
 
+#[cfg(feature = "python")]
 #[gen_stub_pymethods]
 #[pymethods]
 impl InstrumentPort {

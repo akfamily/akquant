@@ -2,7 +2,9 @@ use super::types::*;
 use crate::model::{Order, Trade};
 use chrono::{NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::*;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::*;
@@ -31,8 +33,8 @@ pub struct CalculatorInput {
     pub trading_day_ends: Vec<(NaiveDate, i64)>,
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 /// 回测结果.
 ///
@@ -48,28 +50,17 @@ pub struct CalculatorInput {
 /// :ivar liquidation_audits: 强平审计记录
 /// :ivar trading_day_ends: 引擎实际开过的交易日及收盘时刻 [(date, close_ns)]
 pub struct BacktestResult {
-    #[pyo3(get)]
     pub equity_curve: Vec<(i64, f64)>,
-    #[pyo3(get)]
     pub cash_curve: Vec<(i64, f64)>,
-    #[pyo3(get)]
     pub margin_curve: Vec<(i64, f64)>,
-    #[pyo3(get)]
     pub metrics: PerformanceMetrics,
-    #[pyo3(get)]
     pub trade_metrics: TradePnL,
-    #[pyo3(get)]
     pub trades: Vec<ClosedTrade>,
 
-    #[pyo3(get)]
     pub snapshots: Vec<(i64, Vec<PositionSnapshot>)>,
-    #[pyo3(get)]
     pub orders: Vec<Order>,
-    #[pyo3(get)]
     pub executions: Vec<Trade>,
-    #[pyo3(get)]
     pub liquidation_audits: Vec<LiquidationAudit>,
-    #[pyo3(get)]
     #[serde(default)]
     pub trading_day_ends: Vec<(NaiveDate, i64)>,
 }
