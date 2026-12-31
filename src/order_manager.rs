@@ -672,7 +672,7 @@ impl OrderManager {
             // 内部统计, 不该因为多了一条 tick 序列就改变纯 bar 场景下的既有
             // MAE/MFE 数值(golden 基线锁定的正是这条路径)。修复前只读 bar 容器,
             // 纯 tick 回测下恒为 None, MAE/MFE/max_drawdown_pct 静默变 0。
-            let history_guard = history_buffer.read().unwrap();
+            let history_guard = history_buffer.read().expect("history_buffer 读锁被污染");
             let histories = crate::analysis::ExcursionHistories {
                 bar: history_guard.get_history(&trade.symbol),
                 tick: history_guard.get_tick_history(&trade.symbol),

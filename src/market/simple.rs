@@ -26,7 +26,7 @@ impl Default for SimpleMarketConfig {
     fn default() -> Self {
         Self {
             commission_mode: CommissionMode::Percent,
-            commission_rate: Decimal::from_str("0.0003").unwrap(),
+            commission_rate: Decimal::from_str("0.0003").expect("字面量费率可解析"),
             stamp_tax: Decimal::ZERO,
             stamp_tax_schedule: Vec::new(),
             transfer_fee: Decimal::ZERO,

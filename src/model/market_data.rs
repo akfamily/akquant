@@ -550,7 +550,7 @@ pub fn extract_timestamp(timestamp: &Bound<'_, PyAny>) -> PyResult<i64> {
                 .unwrap_or(dt.and_utc().timestamp() * 1_000_000_000))
         } else if let Ok(date) = NaiveDate::parse_from_str(&s, "%Y-%m-%d") {
             // Default to 00:00:00 UTC
-            let dt = date.and_hms_opt(0, 0, 0).unwrap().and_utc();
+            let dt = date.and_hms_opt(0, 0, 0).expect("00:00:00 是合法时刻").and_utc();
             Ok(dt
                 .timestamp_nanos_opt()
                 .unwrap_or(dt.timestamp() * 1_000_000_000))

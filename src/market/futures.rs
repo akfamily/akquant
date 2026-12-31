@@ -18,7 +18,7 @@ impl Default for FuturesConfig {
     fn default() -> Self {
         Self {
             commission_mode: CommissionMode::Percent,
-            commission_rate: Decimal::from_str("0.000023").unwrap(),
+            commission_rate: Decimal::from_str("0.000023").expect("字面量费率可解析"),
         }
     }
 }

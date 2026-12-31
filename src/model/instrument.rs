@@ -324,12 +324,12 @@ impl Instrument {
         if let Some(v) = quantity_step_val {
             ensure_positive(v, "quantity_step")?;
         }
-        if let Some(v) = volume_limit_pct {
-            if !v.is_finite() || v < 0.0 {
-                return Err(validation_err(&format!(
-                    "volume_limit_pct must be a finite number >= 0, got {v:?}"
-                )));
-            }
+        if let Some(v) = volume_limit_pct
+            && (!v.is_finite() || v < 0.0)
+        {
+            return Err(validation_err(&format!(
+                "volume_limit_pct must be a finite number >= 0, got {v:?}"
+            )));
         }
         let settlement_price_val = settlement_price.map(extract_decimal).transpose()?;
         let strike_price_val = strike_price.map(extract_decimal).transpose()?;

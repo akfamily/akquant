@@ -129,7 +129,7 @@ impl DataFeed {
                 .send(Event::Bar(bar))
                 .map_err(|e| PyValueError::new_err(e.to_string()))
         } else {
-            let mut provider = self.provider.lock().unwrap();
+            let mut provider = self.provider.lock().expect("provider 锁被污染");
             provider.add(Event::Bar(bar))?;
             Ok(())
         }
@@ -147,7 +147,7 @@ impl DataFeed {
             }
             Ok(())
         } else {
-            let mut provider = self.provider.lock().unwrap();
+            let mut provider = self.provider.lock().expect("provider 锁被污染");
             for bar in bars {
                 provider.add(Event::Bar(bar))?;
             }
@@ -200,7 +200,7 @@ impl DataFeed {
             // 实时模式: 重构为 Bar 事件逐个发送
             self.add_bars(columns.to_bars())
         } else {
-            let mut provider = self.provider.lock().unwrap();
+            let mut provider = self.provider.lock().expect("provider 锁被污染");
             provider
                 .add_bar_columns(columns)
                 .map_err(|e| PyValueError::new_err(e.to_string()))
@@ -223,7 +223,7 @@ impl DataFeed {
         Vec<String>,
         Bound<'py, PyArray1<i64>>,
     )> {
-        let index = self.provider.lock().unwrap().pending_bar_index()?;
+        let index = self.provider.lock().expect("provider 锁被污染").pending_bar_index()?;
         Some((
             PyArray1::from_vec(py, index.ts),
             PyArray1::from_vec(py, index.codes),
@@ -249,7 +249,7 @@ impl DataFeed {
         };
         self.provider
             .lock()
-            .unwrap()
+            .expect("provider 锁被污染")
             .fill_pending_interval_starts(slice)
             .map_err(|e| PyValueError::new_err(e.to_string()))
     }
@@ -258,12 +258,12 @@ impl DataFeed {
     ///
     /// 流式文件与实时数据源无法枚举, 视为有序。
     pub fn is_sorted(&self) -> bool {
-        self.provider.lock().unwrap().is_time_ordered()
+        self.provider.lock().expect("provider 锁被污染").is_time_ordered()
     }
 
     /// 对数据源进行排序 (按时间戳).
     pub fn sort(&self) {
-        let mut provider = self.provider.lock().unwrap();
+        let mut provider = self.provider.lock().expect("provider 锁被污染");
         provider.sort();
     }
 
@@ -276,7 +276,7 @@ impl DataFeed {
                 .send(Event::Tick(tick))
                 .map_err(|e| PyValueError::new_err(e.to_string()))
         } else {
-            let mut provider = self.provider.lock().unwrap();
+            let mut provider = self.provider.lock().expect("provider 锁被污染");
             provider.add(Event::Tick(tick))?;
             Ok(())
         }
@@ -335,12 +335,12 @@ impl DataFeed {
 // Helper method for Engine
 impl DataFeed {
     pub fn peek_timestamp(&self) -> Option<i64> {
-        let mut provider = self.provider.lock().unwrap();
+        let mut provider = self.provider.lock().expect("provider 锁被污染");
         provider.peek_timestamp()
     }
 
     pub fn next(&self) -> Option<Event> {
-        let mut provider = self.provider.lock().unwrap();
+        let mut provider = self.provider.lock().expect("provider 锁被污染");
         provider.next()
     }
 
@@ -357,7 +357,7 @@ impl DataFeed {
     }
 
     pub fn progress_len_hint(&self, whitelist: Option<&HashSet<String>>) -> Option<usize> {
-        let provider = self.provider.lock().unwrap();
+        let provider = self.provider.lock().expect("provider 锁被污染");
         provider.progress_len_hint(whitelist)
     }
 
@@ -366,12 +366,12 @@ impl DataFeed {
         timeout: Duration,
         wakeup: Option<&Receiver<Event>>,
     ) -> WaitOutcome {
-        let mut provider = self.provider.lock().unwrap();
+        let mut provider = self.provider.lock().expect("provider 锁被污染");
         provider.wait_peek_with_wakeup(timeout, wakeup)
     }
 
     pub fn is_live(&self) -> bool {
-        let provider = self.provider.lock().unwrap();
+        let provider = self.provider.lock().expect("provider 锁被污染");
         provider.is_live()
     }
 
@@ -395,10 +395,10 @@ impl DataFeed {
                     if tt <= et {
                         FeedAction::Timer
                     } else {
-                        FeedAction::Event(Box::new(self.next().unwrap()))
+                        FeedAction::Event(Box::new(self.next().expect("peek 已确认有事件但 next() 返回 None")))
                     }
                 }
-                (Some(_), None) => FeedAction::Event(Box::new(self.next().unwrap())),
+                (Some(_), None) => FeedAction::Event(Box::new(self.next().expect("peek 已确认有事件但 next() 返回 None"))),
                 (None, Some(_)) => FeedAction::Timer,
                 (None, None) => FeedAction::End,
             }
@@ -448,14 +448,14 @@ impl DataFeed {
                                 FeedAction::Timer
                             } else {
                                 // Timer not due, but event is here.
-                                FeedAction::Event(Box::new(self.next().unwrap()))
+                                FeedAction::Event(Box::new(self.next().expect("peek 已确认有事件但 next() 返回 None")))
                             }
                         } else {
                             // Event is earlier than timer
-                            FeedAction::Event(Box::new(self.next().unwrap()))
+                            FeedAction::Event(Box::new(self.next().expect("peek 已确认有事件但 next() 返回 None")))
                         }
                     } else {
-                        FeedAction::Event(Box::new(self.next().unwrap()))
+                        FeedAction::Event(Box::new(self.next().expect("peek 已确认有事件但 next() 返回 None")))
                     }
                 }
                 None => {

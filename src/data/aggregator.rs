@@ -378,7 +378,7 @@ impl BarAggregator {
             if !self.last_cumulative_volumes.contains_key(&symbol) {
                 self.last_cumulative_volumes.insert(symbol.clone(), volume);
             }
-            let last_cum_vol = *self.last_cumulative_volumes.get(&symbol).unwrap();
+            let last_cum_vol = *self.last_cumulative_volumes.get(&symbol).expect("上一行已播种该标的的累计成交量");
             let delta = if volume >= last_cum_vol {
                 volume - last_cum_vol
             } else {

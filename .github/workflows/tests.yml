@@ -97,7 +97,7 @@ jobs:
         run: |
           PY_LIB_DIR="$(python -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))')"
           export LD_LIBRARY_PATH="${PY_LIB_DIR}:${LD_LIBRARY_PATH:-}"
-          cargo clippy --all-targets --locked -- -D warnings
+          cargo clippy --all-targets --locked -- -D warnings -D clippy::unwrap_used
 
   lint:
     runs-on: ubuntu-latest

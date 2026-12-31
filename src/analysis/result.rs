@@ -175,7 +175,7 @@ impl BacktestResult {
         }
 
         let initial_equity = input.initial_cash;
-        let final_equity = input.equity_curve_decimal.last().unwrap().1;
+        let final_equity = input.equity_curve_decimal.last().expect("equity_curve_decimal 已确认非空").1;
 
         // 1. Total Return (Decimal)
         let total_return_dec = if !initial_equity.is_zero() {
@@ -245,8 +245,8 @@ impl BacktestResult {
         }
 
         // 4. Annualized Return & Volatility
-        let start_ts = equity_curve.first().unwrap().0;
-        let end_ts = equity_curve.last().unwrap().0;
+        let start_ts = equity_curve.first().expect("equity_curve 已确认非空").0;
+        let end_ts = equity_curve.last().expect("equity_curve 已确认非空").0;
         // Use i128 to prevent overflow when calculating duration for very long backtests (e.g. > 292 years)
         let duration_ns = (end_ts as i128) - (start_ts as i128);
         let duration_seconds = duration_ns as f64 / 1_000_000_000.0;

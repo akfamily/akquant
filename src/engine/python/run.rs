@@ -111,7 +111,7 @@ impl Engine {
                         .template(
                             "{spinner:.green} [{elapsed_precise}] [{bar:40.cyan/blue}] {pos}/{len} ({eta})",
                         )
-                        .unwrap()
+                        .expect("进度条模板为常量")
                         .progress_chars("#>-"),
                 );
                 pb
@@ -120,7 +120,7 @@ impl Engine {
                 pb.set_style(
                     ProgressStyle::default_spinner()
                         .template("{spinner:.green} [{elapsed_precise}] {pos} events processed")
-                        .unwrap(),
+                        .expect("进度条模板为常量"),
                 );
                 pb
             };
