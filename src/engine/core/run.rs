@@ -39,7 +39,9 @@ impl Engine {
         // 这些订单号属于已结束的会话, 丢弃而不是带进本次运行。
         self.deferred_cancels.clear();
         // 会话解析器（交易日归属、收盘时刻）在数据循环前构造，配置错误在这里报出。
-        self.ensure_session_resolver()?;
+        // 下面这些 `PyResult` 调用一律经 `map_py_result_bridged` 转成核心错误: 解释器
+        // 未初始化的纯 Rust 调用方拿到的不能是惰性 `PyErr`(见该函数文档)。
+        Self::map_py_result_bridged(self.ensure_session_resolver())?;
         // 每次运行一次：未传交易日历、按工作日推算时告警（节假日会被当作交易日）。
         self.warn_if_default_calendar();
 
@@ -69,19 +71,23 @@ impl Engine {
         // 使它在续跑段的下一交易日盘前之前按收盘时刻结算并触发 on_after_trading,
         // 与连续跑一致; 否则要等下一交易日首个事件开日时才补结算。续跑段仍在
         // 该日内时, 首个事件不再重复登记(scheduled_day_close)。
-        self.schedule_resumed_day_close()?;
+        Self::map_py_result_bridged(self.schedule_resumed_day_close())?;
         if self.state.feed.is_live() {
             let wall = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0);
             // replay 锚定首个回放事件(见 `_set_live_lifecycle_anchor`); 真实实盘按墙钟。
             match self.live_lifecycle_anchor_ns {
-                Some(anchor) if anchor < wall => self.schedule_live_lifecycle_anchored(anchor)?,
-                _ => self.schedule_live_lifecycle(wall)?,
+                Some(anchor) if anchor < wall => {
+                    Self::map_py_result_bridged(self.schedule_live_lifecycle_anchored(anchor))?;
+                }
+                _ => Self::map_py_result_bridged(self.schedule_live_lifecycle(wall))?,
             }
         } else if let Some(first_ts) = self.state.feed.peek_timestamp() {
             let anchor = self
                 .active_start_time_ns
                 .map_or(first_ts, |start| first_ts.max(start));
-            self.schedule_lifecycle_for_event(anchor, self.snapshot_time)?;
+            Self::map_py_result_bridged(
+                self.schedule_lifecycle_for_event(anchor, self.snapshot_time),
+            )?;
         }
 
         // 策略要求的历史缓冲深度(Python 策略的 `_history_depth`)。
@@ -178,10 +184,13 @@ impl Engine {
             {
                 return Err(flush_err);
             }
+            // 错误文本经桥接格式化: 解释器未初始化时 `PythonError` 的 `Display` 会
+            // 调用 `Python::attach` 而 panic(见 `error_message_bridged`)。
+            let message = Self::error_message_bridged(&e);
             let mut payload: HashMap<String, String> = HashMap::new();
-            payload.insert("message".to_string(), e.to_string());
+            payload.insert("message".to_string(), message.clone());
             self.emit_stream_event_owned_bridged("error", None, "error", payload);
-            self.finish_stream_run_bridged("failed", Some(&e.to_string()));
+            self.finish_stream_run_bridged("failed", Some(&message));
             // Clean up pb if error
             self.progress_bar = None;
             return Err(e);
@@ -357,5 +366,15 @@ impl Engine {
 
     pub(crate) fn is_keyboard_interrupt_bridged(_err: &crate::error::AkQuantError) -> bool {
         false
+    }
+
+    pub(crate) fn map_py_result_bridged<T>(
+        result: crate::error::Result<T>,
+    ) -> crate::error::Result<T> {
+        result
+    }
+
+    pub(crate) fn error_message_bridged(err: &crate::error::AkQuantError) -> String {
+        err.to_string()
     }
 }

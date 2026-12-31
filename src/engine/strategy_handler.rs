@@ -207,4 +207,100 @@ mod tests {
             Some(Decimal::from(100))
         );
     }
+
+    /// 纯 Rust 策略: 首次回调就返回 `Err`, 用于验证错误路径不依赖 Python 解释器。
+    struct FailingOnInvoke;
+
+    impl StrategyHandler for FailingOnInvoke {
+        fn on_start(&self, _ctx: &ContextHandle) -> crate::error::Result<()> {
+            Ok(())
+        }
+
+        fn history_depth(&self) -> Option<usize> {
+            None
+        }
+
+        fn handles_window_bars(&self) -> crate::error::Result<bool> {
+            Ok(false)
+        }
+
+        fn invoke(
+            &self,
+            _callback: StrategyCallback<'_>,
+            _ctx: &ContextHandle,
+        ) -> crate::error::Result<Option<PendingEnginePlans>> {
+            Err(crate::error::AkQuantError::ConfigError(
+                "native strategy boom".to_string(),
+            ))
+        }
+    }
+
+    /// 2024-01-02 10:00 (+08:00) 的一根 bar(连续竞价时段内)。
+    fn single_bar(px: Decimal) -> Bar {
+        Bar {
+            timestamp: 1_704_160_800_000_000_000_i64,
+            symbol: "A".to_string(),
+            open: px,
+            high: px,
+            low: px,
+            close: px,
+            volume: dec!(100000),
+            extra: BarExtra::default(),
+            freq: None,
+            interval_start: None,
+        }
+    }
+
+    /// 解释器未初始化时, 返回的错误必须是非 Python 的固定文案; 已初始化(例如同一
+    /// 进程里别的测试调过 `Python::initialize`)时保留 `PythonError` 也能安全格式化,
+    /// 只要求能格式化为非空文本。
+    fn assert_no_lazy_python_error(err: &crate::error::AkQuantError, msg: &str) {
+        #[cfg(feature = "python")]
+        if pyo3::Python::try_attach(|_| ()).is_none() {
+            assert!(
+                !matches!(err, crate::error::AkQuantError::PythonError(_)),
+                "解释器未初始化时不应返回惰性 PyErr: {msg}"
+            );
+            assert!(msg.contains("解释器未初始化"), "{msg}");
+        }
+        #[cfg(not(feature = "python"))]
+        let _ = (err, msg);
+    }
+
+    /// 未初始化 Python 解释器的纯 Rust 调用方: 策略回调报错时 `run_with_strategy`
+    /// 必须返回 `Err`, 且错误不能是惰性 `PyErr`(其 `Display`/`Debug` 会调用
+    /// `Python::attach`, 未初始化时 panic)。单独跑本测试即可命中未初始化分支。
+    #[test]
+    fn native_strategy_error_returns_err_without_python_interpreter() {
+        let mut engine = Engine::new();
+        engine.add_instrument(stock("A"));
+        engine.state.feed.add_bar(single_bar(dec!(10))).unwrap();
+        let handle: StrategyHandle = Arc::new(FailingOnInvoke);
+        let err = engine
+            .run_with_strategy(&handle, false)
+            .expect_err("策略回调报错应返回 Err");
+        // 格式化错误本身不能 panic。
+        let msg = err.to_string();
+        assert!(!msg.is_empty());
+        assert_no_lazy_python_error(&err, &msg);
+    }
+
+    /// 未初始化 Python 解释器时, 会话配置错误(`ensure_session_resolver` 里的
+    /// `PyValueError`)同样不能以惰性 `PythonError` 形态流出。
+    #[test]
+    fn invalid_session_config_returns_err_without_python_interpreter() {
+        let mut engine = Engine::new();
+        engine.add_instrument(stock("A"));
+        engine.session_config.sessions = Some(vec![(
+            "default".to_string(),
+            "no-such-template".to_string(),
+        )]);
+        let handle: StrategyHandle = Arc::new(BuyOnFirstBar::default());
+        let err = engine
+            .run_with_strategy(&handle, false)
+            .expect_err("未知时段模板应返回 Err");
+        let msg = err.to_string();
+        assert!(!msg.is_empty());
+        assert_no_lazy_python_error(&err, &msg);
+    }
 }

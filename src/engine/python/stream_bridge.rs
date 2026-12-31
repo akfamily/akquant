@@ -70,18 +70,52 @@ impl Engine {
         // SAFETY: 解释器未初始化、当前线程未 attach; 该令牌不调用任何 pyo3 API,
         // 仅作为形参透传(见上)。Task 10 去掉 `Processor::process` 的 `py` 后删除。
         let py = unsafe { Python::assume_attached() };
-        pipeline.run(self, py, strategy).map_err(Into::into)
+        // 错误不能以惰性 `PyErr` 的 `PythonError` 形态流出(见 `map_py_result_bridged`)。
+        Self::map_py_result_bridged(pipeline.run(self, py, strategy))
+    }
+
+    /// 把可能携带惰性 `PyErr` 的结果转成核心错误。解释器已初始化时保留 `PyErr`
+    /// (`PythonError`); 未初始化时(纯 Rust 调用方)换成固定的非 Python 错误文案 ——
+    /// `PyErr::new`/`PyValueError::new_err` 不需要 GIL, 惰性 `PyErr` 的 `Display`/
+    /// `Debug` 却会调用 `Python::attach`(未初始化时 panic), 而未初始化时也拿不到
+    /// GIL-free 的异常消息。
+    pub(crate) fn map_py_result_bridged<T>(result: PyResult<T>) -> crate::error::Result<T> {
+        match result {
+            Ok(value) => Ok(value),
+            Err(py_err) => {
+                if Python::try_attach(|_| ()).is_some() {
+                    Err(crate::error::AkQuantError::PythonError(py_err))
+                } else {
+                    Err(crate::error::AkQuantError::ExecutionError(
+                        "运行失败: Python 解释器未初始化, 无法读取异常详情".to_string(),
+                    ))
+                }
+            }
+        }
+    }
+
+    /// 错误的可格式化文本。`PythonError` 只在解释器可用时走 `Display`(内部调用
+    /// `Python::attach`), 未初始化时给固定文案, 保证 `to_string()` 不 panic。
+    pub(crate) fn error_message_bridged(err: &crate::error::AkQuantError) -> String {
+        match err {
+            crate::error::AkQuantError::PythonError(py_err) => {
+                Python::try_attach(|_| py_err.to_string())
+                    .unwrap_or_else(|| "Python 异常(解释器未初始化, 无法读取异常详情)".to_string())
+            }
+            other => other.to_string(),
+        }
     }
 
     /// 管线返回的错误是不是 `KeyboardInterrupt`(实盘会话的优雅停止信号)。
+    ///
+    /// 解释器未初始化时(纯 Rust 调用方)不可能是 `KeyboardInterrupt`, 且
+    /// `Python::attach` 会 panic, 所以用 `try_attach` 并在未初始化时返回 false。
     pub(crate) fn is_keyboard_interrupt_bridged(err: &crate::error::AkQuantError) -> bool {
         match err {
-            crate::error::AkQuantError::PythonError(py_err) => {
-                // 能持有 PyErr 说明解释器已初始化。
-                Python::attach(|py| {
-                    py_err.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py)
-                })
-            }
+            crate::error::AkQuantError::PythonError(py_err) => Python::try_attach(|py| {
+                py_err.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py)
+            })
+            .unwrap_or(false),
             _ => false,
         }
     }
