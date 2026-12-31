@@ -332,6 +332,40 @@ impl DataFeed {
     }
 }
 
+/// 实盘行情等待策略。
+///
+/// `DataFeed::next_action` 在实时模式等待下一笔行情(或定时器到点/内部指令唤醒)时,
+/// 把阻塞等待委托给该策略, 从而让核心不再依赖 `Python` 令牌。核心默认用
+/// [`BlockingWait`] 直接阻塞; Python 侧用 `PyWaitPolicy` 在等待期间释放 GIL。
+pub trait WaitPolicy: Send + Sync {
+    /// 阻塞至行情到达、`timeout` 到期或 `wakeup` 通道就绪。
+    fn wait(
+        &self,
+        feed: &DataFeed,
+        timeout: Duration,
+        wakeup: Option<&crossbeam_channel::Receiver<Event>>,
+    ) -> WaitOutcome;
+}
+
+/// 核心默认等待策略: 直接在当前线程阻塞等待行情。
+///
+/// 当前唯一的 `Engine` 构造入口是 Python 侧的 `Engine::new`, 它会覆盖为
+/// `PyWaitPolicy`(等待期间释放 GIL); 无 Python 构造入口使用本默认, 故此处暂
+/// 无调用点。
+#[allow(dead_code)]
+pub struct BlockingWait;
+
+impl WaitPolicy for BlockingWait {
+    fn wait(
+        &self,
+        feed: &DataFeed,
+        timeout: Duration,
+        wakeup: Option<&Receiver<Event>>,
+    ) -> WaitOutcome {
+        feed.wait_peek_with_wakeup(timeout, wakeup)
+    }
+}
+
 // Helper method for Engine
 impl DataFeed {
     pub fn peek_timestamp(&self) -> Option<i64> {
@@ -361,7 +395,7 @@ impl DataFeed {
         provider.progress_len_hint(whitelist)
     }
 
-    fn wait_peek_with_wakeup(
+    pub(crate) fn wait_peek_with_wakeup(
         &self,
         timeout: Duration,
         wakeup: Option<&Receiver<Event>>,
@@ -383,7 +417,7 @@ impl DataFeed {
     pub fn next_action(
         &self,
         next_timer_ts: Option<i64>,
-        py: Python,
+        wait: &dyn WaitPolicy,
         wakeup: Option<&Receiver<Event>>,
     ) -> FeedAction {
         if !self.is_live() {
@@ -421,12 +455,10 @@ impl DataFeed {
             };
 
             let next_ts_opt = if timeout > Duration::ZERO {
-                let feed_clone = self.clone();
-                // Release GIL and wait。wakeup 让注入的指令能立刻打断本次等待;
+                // 等待期间是否释放 GIL 由策略决定(Python 侧释放)。
+                // wakeup 让注入的指令能立刻打断本次等待;
                 // 它只被探测就绪、不被取走, 消费仍由 ChannelProcessor 完成。
-                let outcome = py.detach(move || {
-                    feed_clone.wait_peek_with_wakeup(timeout, wakeup)
-                });
+                let outcome = wait.wait(self, timeout, wakeup);
                 match outcome {
                     WaitOutcome::Event(ts) => Some(ts),
                     // 有待处理的内部事件 → 立即让主循环转一圈回到 ChannelProcessor。
@@ -527,5 +559,51 @@ mod tests {
 
         assert!(feed.add_forming_bar(forming_test_bar()).is_err());
         assert!(feed.next().is_none());
+    }
+
+    #[test]
+    fn live_next_action_returns_event_via_blocking_wait() {
+        let feed = DataFeed::create_live();
+        feed.live_sender
+            .as_ref()
+            .expect("create_live 应带 live_sender")
+            .send(Event::Bar(forming_test_bar()))
+            .expect("行情通道应可用");
+
+        let action = feed.next_action(None, &BlockingWait, None);
+
+        match action {
+            FeedAction::Event(event) => {
+                assert!(matches!(&*event, Event::Bar(bar) if bar.symbol == "A"));
+            }
+            _ => panic!("有行情入队时应返回 Event"),
+        }
+    }
+
+    #[test]
+    fn live_next_action_returns_wait_when_wakeup_ready() {
+        let feed = DataFeed::create_live();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        tx.send(Event::Bar(forming_test_bar()))
+            .expect("唤醒通道应可用");
+
+        let action = feed.next_action(None, &BlockingWait, Some(&rx));
+
+        assert!(matches!(action, FeedAction::Wait));
+        // 唤醒事件只被探测就绪、不被取走, 留给 ChannelProcessor 消费。
+        assert!(rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn live_next_action_times_out_to_wait_without_market_data() {
+        let feed = DataFeed::create_live();
+        let now = Utc::now()
+            .timestamp_nanos_opt()
+            .expect("系统时钟应可转为纳秒");
+
+        // 定时器 20ms 后到点 → 本次等待 timeout=20ms, 无行情时超时返回 Wait。
+        let action = feed.next_action(Some(now + 20_000_000), &BlockingWait, None);
+
+        assert!(matches!(action, FeedAction::Wait));
     }
 }

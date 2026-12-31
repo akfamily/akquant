@@ -138,6 +138,7 @@ impl Engine {
             stream_mode: "observability".to_string(),
             stream_sampling_enabled: true,
             stream_drop_non_critical: true,
+            wait_policy: Arc::new(crate::data::python_wait::PyWaitPolicy),
             session_config: crate::engine::core::SessionConfig::default(),
         }
     }

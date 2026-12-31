@@ -467,6 +467,9 @@ pub struct Engine {
     pub(crate) stream_mode: String,
     pub(crate) stream_sampling_enabled: bool,
     pub(crate) stream_drop_non_critical: bool,
+    /// 实盘行情等待策略: 核心默认直接阻塞(`BlockingWait`), Python 入口设为
+    /// `PyWaitPolicy`(等待期间释放 GIL)。见 `crate::data::feed::WaitPolicy`。
+    pub(crate) wait_policy: Arc<dyn crate::data::feed::WaitPolicy>,
     pub(crate) session_config: SessionConfig,
 }
 

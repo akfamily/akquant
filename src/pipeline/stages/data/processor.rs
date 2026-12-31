@@ -98,7 +98,7 @@ impl Processor for DataProcessor {
             }
         } else {
             let wakeup = engine.event_manager.receiver();
-            engine.state.feed.next_action(next_timer_time, py, wakeup)
+            engine.state.feed.next_action(next_timer_time, engine.wait_policy.as_ref(), wakeup)
         };
 
         match action {
