@@ -32,6 +32,8 @@ fn create_instrument(symbol: &str) -> Instrument {
             quantity_step: None,
             sellable_after_days: Some(1),
             validation: ValidationFlags::default(),
+            round_fill_price: None,
+            volume_limit_pct: None,
         },
         kind: InstrumentKind::Stock {
             expiry_date: None,
@@ -225,6 +227,8 @@ fn account_metrics_memo_follows_inventory_for_futures() {
                 quantity_step: None,
                 sellable_after_days: Some(0),
                 validation: ValidationFlags::default(),
+                round_fill_price: None,
+                volume_limit_pct: None,
             },
             kind: InstrumentKind::Futures {
                 expiry_date: None,
@@ -287,6 +291,8 @@ fn frozen_cash_is_margin_added_by_open_orders() {
                 quantity_step: None,
                 sellable_after_days: Some(0),
                 validation: ValidationFlags::default(),
+                round_fill_price: None,
+                volume_limit_pct: None,
             },
             kind: InstrumentKind::Futures {
                 expiry_date: None,

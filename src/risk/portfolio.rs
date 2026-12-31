@@ -305,7 +305,7 @@ impl RiskRule for MaxDrawdownRule {
             return Ok(());
         }
 
-        let mut peak_guard = self.peak_equity.lock().unwrap();
+        let mut peak_guard = self.peak_equity.lock().expect("peak_equity 锁被污染");
         let peak = peak_guard.unwrap_or(equity);
         let new_peak = if equity > peak { equity } else { peak };
         *peak_guard = Some(new_peak);
@@ -363,7 +363,7 @@ impl RiskRule for MaxDailyLossRule {
         }
 
         let day_key = ctx.local_date();
-        let mut state_guard = self.state.lock().unwrap();
+        let mut state_guard = self.state.lock().expect("daily_loss_state 锁被污染");
         let state = state_guard.get_or_insert(DailyLossState {
             day_key,
             start_equity: equity,
@@ -420,7 +420,7 @@ impl RiskRule for StopLossRule {
             return Ok(());
         }
 
-        let mut init_guard = self.initial_equity.lock().unwrap();
+        let mut init_guard = self.initial_equity.lock().expect("initial_equity 锁被污染");
         let base = *init_guard.get_or_insert(equity);
         let trigger_equity = base * self.threshold;
 
@@ -517,6 +517,8 @@ mod tests {
                 quantity_step: None,
                 sellable_after_days: Some(0),
                 validation: ValidationFlags::default(),
+                round_fill_price: None,
+                volume_limit_pct: None,
             },
             kind: InstrumentKind::Stock {
                 expiry_date: None,
@@ -579,6 +581,8 @@ mod tests {
                 quantity_step: None,
                 sellable_after_days: Some(1),
                 validation: ValidationFlags::default(),
+                round_fill_price: None,
+                volume_limit_pct: None,
             },
             kind: InstrumentKind::Stock {
                 expiry_date: None,
@@ -641,6 +645,8 @@ mod tests {
                 quantity_step: None,
                 sellable_after_days: Some(0),
                 validation: ValidationFlags::default(),
+                round_fill_price: None,
+                volume_limit_pct: None,
             },
             kind: InstrumentKind::Stock {
                 expiry_date: None,

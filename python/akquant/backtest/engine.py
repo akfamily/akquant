@@ -158,7 +158,6 @@ _instrument_defaults_from_kwargs = (
 _select_market_model = _engine_fee_setup._select_market_model
 _apply_stock_fee_policy = _engine_fee_setup._apply_stock_fee_policy
 _apply_slippage_policy = _engine_fee_setup._apply_slippage_policy
-_apply_volume_limit = _engine_fee_setup._apply_volume_limit
 _apply_global_fee_rules = _engine_fee_setup._apply_global_fee_rules
 _handle_price_limit_missing = _price_limits._handle_price_limit_missing
 _symbols_with_limit_columns = _price_limits._symbols_with_limit_columns

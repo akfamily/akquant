@@ -26,7 +26,7 @@ impl Default for SimpleMarketConfig {
     fn default() -> Self {
         Self {
             commission_mode: CommissionMode::Percent,
-            commission_rate: Decimal::from_str("0.0003").unwrap(),
+            commission_rate: Decimal::from_str("0.0003").expect("字面量费率可解析"),
             stamp_tax: Decimal::ZERO,
             stamp_tax_schedule: Vec::new(),
             transfer_fee: Decimal::ZERO,
@@ -162,6 +162,8 @@ mod tests {
                 quantity_step: None,
                 sellable_after_days: Some(sellable_after_days),
                 validation: ValidationFlags::default(),
+                round_fill_price: None,
+                volume_limit_pct: None,
             },
             kind: InstrumentKind::Stock {
                 expiry_date: None,

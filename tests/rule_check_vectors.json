@@ -1,0 +1,525 @@
+{
+  "comment": "Shared quantity-rule vectors for the Python pre-trade check (order_rules.quantity_rule_violation) and the Rust matching check (CommonMatcher::quantity_rule_reject_reason). All vectors are opening orders (buy, or sell with position_effect=open); closing sells are exempt from the matching-side check. Numeric fields are decimal strings so both sides parse them exactly.",
+  "quantity_rule": [
+    {
+      "name": "legacy buy qty=100",
+      "min_quantity": null,
+      "quantity_step": null,
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "100",
+      "violation": false
+    },
+    {
+      "name": "legacy buy qty=200",
+      "min_quantity": null,
+      "quantity_step": null,
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "200",
+      "violation": false
+    },
+    {
+      "name": "legacy buy qty=50",
+      "min_quantity": null,
+      "quantity_step": null,
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "50",
+      "violation": true
+    },
+    {
+      "name": "legacy buy qty=150",
+      "min_quantity": null,
+      "quantity_step": null,
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "150",
+      "violation": true
+    },
+    {
+      "name": "legacy sell-open qty=100",
+      "min_quantity": null,
+      "quantity_step": null,
+      "lot_size": "100",
+      "side": "sell",
+      "position_effect": "open",
+      "quantity": "100",
+      "violation": false
+    },
+    {
+      "name": "legacy sell-open qty=150",
+      "min_quantity": null,
+      "quantity_step": null,
+      "lot_size": "100",
+      "side": "sell",
+      "position_effect": "open",
+      "quantity": "150",
+      "violation": true
+    },
+    {
+      "name": "main buy qty=100",
+      "min_quantity": "100",
+      "quantity_step": "100",
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "100",
+      "violation": false
+    },
+    {
+      "name": "main buy qty=150",
+      "min_quantity": "100",
+      "quantity_step": "100",
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "150",
+      "violation": true
+    },
+    {
+      "name": "main buy qty=200",
+      "min_quantity": "100",
+      "quantity_step": "100",
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "200",
+      "violation": false
+    },
+    {
+      "name": "main buy qty=99",
+      "min_quantity": "100",
+      "quantity_step": "100",
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "99",
+      "violation": true
+    },
+    {
+      "name": "main sell-open qty=100",
+      "min_quantity": "100",
+      "quantity_step": "100",
+      "lot_size": "100",
+      "side": "sell",
+      "position_effect": "open",
+      "quantity": "100",
+      "violation": false
+    },
+    {
+      "name": "main sell-open qty=99",
+      "min_quantity": "100",
+      "quantity_step": "100",
+      "lot_size": "100",
+      "side": "sell",
+      "position_effect": "open",
+      "quantity": "99",
+      "violation": true
+    },
+    {
+      "name": "main sell-open qty=200",
+      "min_quantity": "100",
+      "quantity_step": "100",
+      "lot_size": "100",
+      "side": "sell",
+      "position_effect": "open",
+      "quantity": "200",
+      "violation": false
+    },
+    {
+      "name": "star buy qty=1",
+      "min_quantity": "200",
+      "quantity_step": "1",
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "1",
+      "violation": true
+    },
+    {
+      "name": "star buy qty=199",
+      "min_quantity": "200",
+      "quantity_step": "1",
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "199",
+      "violation": true
+    },
+    {
+      "name": "star buy qty=200",
+      "min_quantity": "200",
+      "quantity_step": "1",
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "200",
+      "violation": false
+    },
+    {
+      "name": "star buy qty=201",
+      "min_quantity": "200",
+      "quantity_step": "1",
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "201",
+      "violation": false
+    },
+    {
+      "name": "star buy qty=300",
+      "min_quantity": "200",
+      "quantity_step": "1",
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "300",
+      "violation": false
+    },
+    {
+      "name": "star sell-open qty=1",
+      "min_quantity": "200",
+      "quantity_step": "1",
+      "lot_size": "100",
+      "side": "sell",
+      "position_effect": "open",
+      "quantity": "1",
+      "violation": true
+    },
+    {
+      "name": "star sell-open qty=200",
+      "min_quantity": "200",
+      "quantity_step": "1",
+      "lot_size": "100",
+      "side": "sell",
+      "position_effect": "open",
+      "quantity": "200",
+      "violation": false
+    },
+    {
+      "name": "star sell-open qty=201",
+      "min_quantity": "200",
+      "quantity_step": "1",
+      "lot_size": "100",
+      "side": "sell",
+      "position_effect": "open",
+      "quantity": "201",
+      "violation": false
+    },
+    {
+      "name": "step-only buy qty=50",
+      "min_quantity": null,
+      "quantity_step": "100",
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "50",
+      "violation": true
+    },
+    {
+      "name": "step-only buy qty=100",
+      "min_quantity": null,
+      "quantity_step": "100",
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "100",
+      "violation": false
+    },
+    {
+      "name": "step-only buy qty=150",
+      "min_quantity": null,
+      "quantity_step": "100",
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "150",
+      "violation": true
+    },
+    {
+      "name": "min-only buy qty=199",
+      "min_quantity": "200",
+      "quantity_step": null,
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "199",
+      "violation": true
+    },
+    {
+      "name": "min-only buy qty=200",
+      "min_quantity": "200",
+      "quantity_step": null,
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "200",
+      "violation": false
+    },
+    {
+      "name": "min-only buy qty=250",
+      "min_quantity": "200",
+      "quantity_step": null,
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "250",
+      "violation": true
+    },
+    {
+      "name": "min-only buy qty=300",
+      "min_quantity": "200",
+      "quantity_step": null,
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "300",
+      "violation": false
+    },
+    {
+      "name": "step1 buy qty=1",
+      "min_quantity": null,
+      "quantity_step": "1",
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "1",
+      "violation": true
+    },
+    {
+      "name": "step1 buy qty=99",
+      "min_quantity": null,
+      "quantity_step": "1",
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "99",
+      "violation": true
+    },
+    {
+      "name": "step1 buy qty=100",
+      "min_quantity": null,
+      "quantity_step": "1",
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "100",
+      "violation": false
+    },
+    {
+      "name": "step1 buy qty=101",
+      "min_quantity": null,
+      "quantity_step": "1",
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "101",
+      "violation": false
+    },
+    {
+      "name": "step1 buy qty=105",
+      "min_quantity": null,
+      "quantity_step": "1",
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "105",
+      "violation": false
+    },
+    {
+      "name": "crypto buy qty=1",
+      "min_quantity": "1",
+      "quantity_step": "0.01",
+      "lot_size": "0.01",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "1",
+      "violation": false
+    },
+    {
+      "name": "crypto buy qty=1.01",
+      "min_quantity": "1",
+      "quantity_step": "0.01",
+      "lot_size": "0.01",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "1.01",
+      "violation": false
+    },
+    {
+      "name": "crypto buy qty=1.005",
+      "min_quantity": "1",
+      "quantity_step": "0.01",
+      "lot_size": "0.01",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "1.005",
+      "violation": true
+    },
+    {
+      "name": "crypto buy qty=0.99",
+      "min_quantity": "1",
+      "quantity_step": "0.01",
+      "lot_size": "0.01",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "0.99",
+      "violation": true
+    },
+    {
+      "name": "crypto buy qty=2.50",
+      "min_quantity": "1",
+      "quantity_step": "0.01",
+      "lot_size": "0.01",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "2.50",
+      "violation": false
+    },
+    {
+      "name": "fractional buy qty=0.01",
+      "min_quantity": "0.01",
+      "quantity_step": "0.01",
+      "lot_size": "0.01",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "0.01",
+      "violation": false
+    },
+    {
+      "name": "fractional buy qty=0.015",
+      "min_quantity": "0.01",
+      "quantity_step": "0.01",
+      "lot_size": "0.01",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "0.015",
+      "violation": true
+    },
+    {
+      "name": "fractional buy qty=0.10",
+      "min_quantity": "0.01",
+      "quantity_step": "0.01",
+      "lot_size": "0.01",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "0.10",
+      "violation": false
+    },
+    {
+      "name": "fractional buy qty=0.005",
+      "min_quantity": "0.01",
+      "quantity_step": "0.01",
+      "lot_size": "0.01",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "0.005",
+      "violation": true
+    },
+    {
+      "name": "futures buy qty=1",
+      "min_quantity": "1",
+      "quantity_step": "1",
+      "lot_size": "1",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "1",
+      "violation": false
+    },
+    {
+      "name": "futures buy qty=0.5",
+      "min_quantity": "1",
+      "quantity_step": "1",
+      "lot_size": "1",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "0.5",
+      "violation": true
+    },
+    {
+      "name": "futures buy qty=2",
+      "min_quantity": "1",
+      "quantity_step": "1",
+      "lot_size": "1",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "2",
+      "violation": false
+    },
+    {
+      "name": "min10-step10 buy qty=10",
+      "min_quantity": "10",
+      "quantity_step": "10",
+      "lot_size": "1",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "10",
+      "violation": false
+    },
+    {
+      "name": "min10-step10 buy qty=15",
+      "min_quantity": "10",
+      "quantity_step": "10",
+      "lot_size": "1",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "15",
+      "violation": true
+    },
+    {
+      "name": "min10-step10 buy qty=20",
+      "min_quantity": "10",
+      "quantity_step": "10",
+      "lot_size": "1",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "20",
+      "violation": false
+    },
+    {
+      "name": "min10-step10 buy qty=1",
+      "min_quantity": "10",
+      "quantity_step": "10",
+      "lot_size": "1",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "1",
+      "violation": true
+    },
+    {
+      "name": "large buy qty=1000000",
+      "min_quantity": "100",
+      "quantity_step": "100",
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "1000000",
+      "violation": false
+    },
+    {
+      "name": "large buy qty=1000100",
+      "min_quantity": "100",
+      "quantity_step": "100",
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "1000100",
+      "violation": false
+    },
+    {
+      "name": "large buy qty=1000150",
+      "min_quantity": "100",
+      "quantity_step": "100",
+      "lot_size": "100",
+      "side": "buy",
+      "position_effect": "auto",
+      "quantity": "1000150",
+      "violation": true
+    }
+  ]
+}

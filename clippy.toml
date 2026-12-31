@@ -1,0 +1,4 @@
+# 测试代码允许 unwrap/expect(夹具与断言用); 生产代码由 CI 的
+# `-D clippy::unwrap_used` 约束: 不变量处用 expect("原因"), 可恢复处用 `?`。
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

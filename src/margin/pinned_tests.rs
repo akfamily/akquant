@@ -138,6 +138,8 @@ fn option_instrument(row: &Row, model: OptionMarginModel) -> Instrument {
             quantity_step: None,
             sellable_after_days: Some(0),
             validation: ValidationFlags::default(),
+            round_fill_price: None,
+            volume_limit_pct: None,
         },
         kind: InstrumentKind::Option {
             option_margin_model: model,
@@ -195,6 +197,8 @@ fn option_margin_without_option_type_matches_pinned_values() {
             quantity_step: None,
             sellable_after_days: Some(0),
             validation: ValidationFlags::default(),
+            round_fill_price: None,
+            volume_limit_pct: None,
         },
         kind: InstrumentKind::Futures {
             expiry_date: None,
@@ -216,6 +220,8 @@ fn option_margin_without_option_type_matches_pinned_values() {
             quantity_step: None,
             sellable_after_days: Some(1),
             validation: ValidationFlags::default(),
+            round_fill_price: None,
+            volume_limit_pct: None,
         },
         kind: InstrumentKind::Stock {
             expiry_date: None,

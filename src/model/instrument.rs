@@ -122,6 +122,15 @@ pub struct InstrumentCore {
     pub quantity_step: Option<Decimal>,
     /// 买入份额需 N 个交易日后可卖(0=T+0,1=T+1); None 表示未设置, 按 T+0。
     pub sellable_after_days: Option<u32>,
+    /// 滑点后成交价是否按 tick_size 向不利方向取整; None 表示未设置(沿用全局开关)。
+    ///
+    /// 不入存档: 引擎快照用紧凑 msgpack 数组编码, 增删字段会破坏既有存档布局;
+    /// 这两个字段只供 Python 解析层读取, 续跑时由规则规格重新下发覆盖。
+    #[serde(skip)]
+    pub round_fill_price: Option<bool>,
+    /// 成交量限制比例覆盖(0 = 不限制); None 表示未设置(沿用全局开关)。
+    #[serde(skip)]
+    pub volume_limit_pct: Option<f64>,
     pub validation: ValidationFlags,
 }
 
@@ -222,9 +231,13 @@ impl Instrument {
     /// :param enforce_tick_size: 是否执行最小变动价位校验 (可选, 默认 true)
     /// :param enforce_lot_size: 是否执行最小交易单位校验 (可选, 默认 true)
     /// :param enforce_price_limit: 是否执行涨跌停校验 (可选, 默认 true)
+    /// :param round_fill_price: 滑点后成交价是否按 tick_size 向不利方向取整
+    ///     (可选, 未设置时沿用全局开关)
+    /// :param volume_limit_pct: 成交量限制比例覆盖 (可选, 0 表示不限制,
+    ///     未设置时沿用全局开关)
     #[new]
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (symbol, asset_type, multiplier=None, margin_ratio=None, tick_size=None, option_type=None, strike_price=None, expiry_date=None, lot_size=None, underlying_symbol=None, settlement_type=None, settlement_price=None, option_margin_model=None, implied_volatility=None, reference_volatility=None, sellable_after_days=None, min_quantity=None, quantity_step=None, market=None, board=None, enforce_tick_size=None, enforce_lot_size=None, enforce_price_limit=None))]
+    #[pyo3(signature = (symbol, asset_type, multiplier=None, margin_ratio=None, tick_size=None, option_type=None, strike_price=None, expiry_date=None, lot_size=None, underlying_symbol=None, settlement_type=None, settlement_price=None, option_margin_model=None, implied_volatility=None, reference_volatility=None, sellable_after_days=None, min_quantity=None, quantity_step=None, market=None, board=None, enforce_tick_size=None, enforce_lot_size=None, enforce_price_limit=None, round_fill_price=None, volume_limit_pct=None))]
     pub fn new(
         symbol: String,
         asset_type: AssetType,
@@ -249,6 +262,8 @@ impl Instrument {
         enforce_tick_size: Option<bool>,
         enforce_lot_size: Option<bool>,
         enforce_price_limit: Option<bool>,
+        round_fill_price: Option<bool>,
+        volume_limit_pct: Option<f64>,
     ) -> PyResult<Self> {
         let clean_symbol = normalize_symbol_suffix(symbol.trim());
         let market_val = match market {
@@ -308,6 +323,13 @@ impl Instrument {
         }
         if let Some(v) = quantity_step_val {
             ensure_positive(v, "quantity_step")?;
+        }
+        if let Some(v) = volume_limit_pct
+            && (!v.is_finite() || v < 0.0)
+        {
+            return Err(validation_err(&format!(
+                "volume_limit_pct must be a finite number >= 0, got {v:?}"
+            )));
         }
         let settlement_price_val = settlement_price.map(extract_decimal).transpose()?;
         let strike_price_val = strike_price.map(extract_decimal).transpose()?;
@@ -398,6 +420,8 @@ impl Instrument {
                 min_quantity: core_min_quantity,
                 quantity_step: core_quantity_step,
                 sellable_after_days: core_sellable_after_days,
+                round_fill_price,
+                volume_limit_pct,
                 validation,
             },
             kind,
@@ -454,6 +478,18 @@ impl Instrument {
     #[getter]
     pub fn get_enforce_price_limit(&self) -> bool {
         self.core.validation.price_limit
+    }
+
+    /// 显式设置的滑点后成交价取整开关; 未设置时为 None(沿用全局开关)。
+    #[getter]
+    pub fn get_round_fill_price(&self) -> Option<bool> {
+        self.core.round_fill_price
+    }
+
+    /// 显式设置的成交量限制比例覆盖; 未设置时为 None(沿用全局开关)。
+    #[getter]
+    pub fn get_volume_limit_pct(&self) -> Option<f64> {
+        self.core.volume_limit_pct
     }
 
     /// 返回带已解析 sellable_after_days 的副本(不修改原对象)。
@@ -733,6 +769,8 @@ pub(crate) mod test_support {
             quantity_step: None,
             sellable_after_days: Some(1),
             validation: ValidationFlags::default(),
+            round_fill_price: None,
+            volume_limit_pct: None,
         }
     }
 
@@ -758,6 +796,8 @@ pub(crate) mod test_support {
                 quantity_step: None,
                 sellable_after_days: Some(1),
                 validation: ValidationFlags::default(),
+                round_fill_price: None,
+                volume_limit_pct: None,
             },
             kind: InstrumentKind::Fund,
         }
@@ -778,6 +818,8 @@ pub(crate) mod test_support {
                 quantity_step: None,
                 sellable_after_days: Some(0),
                 validation: ValidationFlags::default(),
+                round_fill_price: None,
+                volume_limit_pct: None,
             },
             kind: InstrumentKind::Futures {
                 expiry_date: None,
@@ -802,6 +844,8 @@ pub(crate) mod test_support {
                 quantity_step: None,
                 sellable_after_days: Some(0),
                 validation: ValidationFlags::default(),
+                round_fill_price: None,
+                volume_limit_pct: None,
             },
             kind: InstrumentKind::Option {
                 option_margin_model: OptionMarginModel::default(),
@@ -832,6 +876,8 @@ pub(crate) mod test_support {
                 quantity_step: None,
                 sellable_after_days: Some(0),
                 validation: ValidationFlags::default(),
+                round_fill_price: None,
+                volume_limit_pct: None,
             },
             kind: InstrumentKind::Crypto,
         }
@@ -852,6 +898,8 @@ pub(crate) mod test_support {
                 quantity_step: None,
                 sellable_after_days: Some(0),
                 validation: ValidationFlags::default(),
+                round_fill_price: None,
+                volume_limit_pct: None,
             },
             kind: InstrumentKind::Forex,
         }
@@ -878,6 +926,8 @@ mod tests {
             asset_type,
             None, None, None, None, None, None, None, None, None, None, None, None,
             None, None, None, None, None, None, None, None, None,
+            None,
+            None,
         )
         .expect("instrument should build")
     }
@@ -904,6 +954,8 @@ mod tests {
                 None, None, None, None, None, None, Some(lot_size.as_any()), None, None, None,
                 None, None, None, Some(1), None, None, Some("CN".to_string()),
                 Some(" STAR ".to_string()), Some(false), Some(true), Some(false),
+                None,
+                None,
             )
         })
         .expect("instrument should build");
@@ -972,6 +1024,8 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
+                None,
             )
         })
         .expect("instrument should build");
@@ -989,6 +1043,8 @@ mod tests {
                 None, None, None, Some(OptionType::Call), Some(strike_price.as_any()), Some(0),
                 None, Some("UNDERLYING".to_string()), None, None, None, None, None, None, None,
                 None, None, None, None, None, None,
+                None,
+                None,
             )
         })
         .expect("instrument should build");
@@ -1045,6 +1101,8 @@ mod tests {
                 quantity_step,
                 sellable_after_days: Some(1),
                 validation: ValidationFlags::default(),
+                round_fill_price: None,
+                volume_limit_pct: None,
             },
             kind: InstrumentKind::Stock { expiry_date: None },
         }
@@ -1055,6 +1113,8 @@ mod tests {
         let inst = Instrument::new(
             "X".to_string(),
             AssetType::Stock,
+            None,
+            None,
             None,
             None,
             None,
@@ -1159,6 +1219,8 @@ mod tests {
             Some(20260101),
             None,
             Some("".to_string()),
+            None,
+            None,
             None,
             None,
             None,

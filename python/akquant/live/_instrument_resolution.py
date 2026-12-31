@@ -65,6 +65,8 @@ def _apply_market_rules_to_instrument(
         enforce_tick_size=spec.trading.validation.tick_size,
         enforce_lot_size=spec.trading.validation.lot_size,
         enforce_price_limit=spec.trading.validation.price_limit,
+        round_fill_price=getattr(inst, "round_fill_price", None),
+        volume_limit_pct=getattr(inst, "volume_limit_pct", None),
     )
 
 
@@ -127,6 +129,12 @@ def _resolve_live_instrument_specs(
             settlement_type=_explicit_or_unset(getattr(inst, "settlement_type", None)),
             settlement_price=_explicit_or_unset(
                 getattr(inst, "settlement_price", None)
+            ),
+            volume_limit_pct=_explicit_or_unset(
+                getattr(inst, "volume_limit_pct", None)
+            ),
+            round_fill_price=_explicit_or_unset(
+                getattr(inst, "round_fill_price", None)
             ),
             contract_source=RuleSource.INSTRUMENT_OBJECT.value,
             explicit_sellable_source=RuleSource.INSTRUMENT_OBJECT.value,

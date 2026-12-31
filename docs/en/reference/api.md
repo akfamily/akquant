@@ -195,7 +195,7 @@ def run_backtest(
 *   `analyzer_plugins`: Optional analyzer plugin list. Plugins receive `on_start/on_bar/on_trade/on_finish` callbacks and final outputs are stored in `result.analyzer_outputs`.
 *   `on_event`: Optional stream callback. When omitted, an internal no-op callback keeps legacy blocking return semantics; when provided, runtime events are emitted.
 *   `broker_profile`: Optional broker cost/execution template for quick defaults (fees/slippage/minimum commission/lot size); explicit arguments take precedence (for slippage too: to override the template's slippage you must pass an explicit `slippage={"type": "zero"}` or another policy dict; omitting it or passing `None` leaves the template's slippage in effect). Built-in names: `cn_stock_standard`, `cn_stock_t1_low_fee`, `cn_stock_sim_high_slippage`; a `BrokerProfile(...)` object is also accepted. Templates carry no market rules (T+1 is resolved by market/asset class) and dict templates are no longer accepted (passing a dict raises `TypeError`).
-*   `market_rules`: run-level `MarketRulesConfig` (`enforce_tick_size` / `enforce_lot_size` / `enforce_price_limit` / `price_limit_mode` / `price_limit_missing` / `limit_up_key` / `limit_down_key` / `slippage_price_bounds` / `state_provider` / `state_provider_strict` / `rule_tables` / `price_limit_table`); see `akquant.MarketRulesConfig` below and the [Runtime Config Guide](../advanced/runtime_config.md).
+*   `market_rules`: run-level `MarketRulesConfig` (`enforce_tick_size` / `enforce_lot_size` / `enforce_price_limit` / `price_limit_mode` / `price_limit_missing` / `limit_up_key` / `limit_down_key` / `slippage_price_bounds` / `auction_zero_volume` / `state_provider` / `state_provider_strict` / `state_provider_execution_check` / `rule_tables` / `price_limit_table`); see `akquant.MarketRulesConfig` below and the [Runtime Config Guide](../advanced/runtime_config.md).
 
 **Recommended fill_policy examples (primary path):**
 
@@ -553,7 +553,7 @@ class StrategyConfig:
 
     # Execution
     enable_fractional_shares: bool = False
-    round_fill_price: bool = True
+    round_fill_price: bool = False
     slippage: Optional[Dict[str, Any]] = None
     volume_limit_pct: float = 0.0
     exit_on_last_bar: bool = True
@@ -607,6 +607,8 @@ class InstrumentConfig:
     stamp_tax_rate: Any = UNSET
     transfer_fee_rate: Any = UNSET
     slippage: Any = UNSET
+    volume_limit_pct: Any = UNSET   # per-instrument volume limit ratio (0 = no limit); overrides StrategyConfig.volume_limit_pct
+    round_fill_price: Any = UNSET   # whether to round the slippage-adjusted fill price to tick_size against the order; overrides StrategyConfig.round_fill_price
 
     # Option specific
     option_type: Optional[InstrumentOptionTypeInput] = None
@@ -726,13 +728,15 @@ class MarketRulesConfig:
     limit_up_key: str = "limit_up"
     limit_down_key: str = "limit_down"
     slippage_price_bounds: str = "limit_only" # "limit_only" | "bar_hl"
+    auction_zero_volume: str = "ignore_volume" # "ignore_volume" | "no_fill"
     state_provider: Any = None                # fn(symbol, timestamp) -> TradeState | None
     state_provider_strict: bool = False
+    state_provider_execution_check: bool = False
     rule_tables: Tuple[Any, ...] = ()         # CNStockRules / CNFuturesRules / CNOptionsRules / custom
     price_limit_table: Any = CNStockPriceLimitTable()
 ```
 
-Invalid enum values, an empty column name, a non-callable `state_provider`, or non-bool switches raise `ValueError` at construction. `rule_tables` is empty by default (no board-level quantity rules). `policy_dict()` / `to_dict()` return the serializable policy (without `state_provider`); `from_policy_dict(payload, state_provider=..., rule_tables=...)` rebuilds it on resume.
+Invalid enum values, an empty column name, a non-callable `state_provider`, or non-bool switches raise `ValueError` at construction. `rule_tables` is empty by default (no board-level quantity rules). With `auction_zero_volume="no_fill"`, a zero-volume bar inside an auction session does not match resting orders (orders stay open and follow their TIF); the default `"ignore_volume"` keeps the compatible behaviour of not applying the volume limit there. With `state_provider_execution_check=True`, backtest/resume calls `state_provider` once per bar at the execution event timestamp and skips matching on non-tradeable bars (pre-resolved into a timestamp table in backtests; live paper checks it per bar at match time). `policy_dict()` / `to_dict()` return the serializable policy (without `state_provider`); `from_policy_dict(payload, state_provider=..., rule_tables=...)` rebuilds it on resume.
 
 ### `akquant.BrokerProfile`
 
@@ -1514,11 +1518,14 @@ run_live(
 ```
 
 *   **Only for `trading_mode="paper"`**: paper sessions are matched by AKQuant itself, with the same matcher as backtests, and these parameters have the same names and meaning as in `run_backtest`, so a paper session can fill on the same terms as the backtest. Under `broker_live` the broker does the matching and reports fill price, quantity and fees, so passing any of them (including `strategy_config`) raises `ValueError`.
-*   **Shared resolution**: paper and `run_backtest` / `run_from_checkpoint` use the same resolver, with precedence explicit arguments > explicit `broker_profile` > `strategy_config` > default zero cost (matching `run_backtest`). `strategy_config` only contributes its fee, stamp-tax, slippage and volume-limit fields (`commission_policy`, `commission_rate`, `stamp_tax_rate`, `stamp_tax_schedule`, `transfer_fee_rate`, `min_commission`, `slippage`, `volume_limit_pct`); its other fields do not affect the live session.
+*   **Shared resolution**: paper and `run_backtest` / `run_from_checkpoint` use the same resolver, with precedence explicit arguments > explicit `broker_profile` > `strategy_config` > default zero cost (matching `run_backtest`). `strategy_config` only contributes its fee, stamp-tax, slippage and volume-limit fields (`commission_policy`, `commission_rate`, `stamp_tax_rate`, `stamp_tax_schedule`, `transfer_fee_rate`, `min_commission`, `slippage`, `volume_limit_pct`, `round_fill_price`); its other fields do not affect the live session.
 *   `commission_policy` / `commission_rate` / `transfer_fee_rate` / `min_commission` apply to stocks and funds (ETFs); `commission_policy` supports `percent`, `fixed` and `per_unit` (as in `run_backtest`); `stamp_tax_rate` is charged on stock sells only. Passing no fee parameters and no `broker_profile` means zero cost; passing `broker_profile` applies the template's fees, slippage, volume limit and stamp-tax schedule, with explicit arguments taking precedence over the template (an explicit `stamp_tax_rate` disables the schedule). Passing fee parameters to a session with only futures/options instruments raises `ValueError`, and a mixed session logs a warning once.
 *   `stamp_tax_schedule`: stamp-tax schedule `[(effective_date, rate), ...]` looked up by each sell's trade date (same format as `run_backtest(stamp_tax_schedule=)`); passing it together with `stamp_tax_rate` raises `ValueError`.
 *   `slippage`: same format as `run_backtest(slippage=)`, `{"type": "percent" | "fixed" | "ticks" | "zero", "value": ...}`; bare numbers are rejected; `ticks` is converted with each instrument's own `tick_size`. Omitted means no slippage.
 *   `volume_limit_pct`: a bar fills at most this fraction of its volume, the capped quantity is rounded down to whole lots and the rest carries over to later bars; omitted or `0` means no limit. The data source's volume unit must match the order quantity unit (some AKShare endpoints report volume in lots).
+*   `round_fill_price`: `strategy_config.round_fill_price` controls whether the slippage-adjusted fill price is rounded to the instrument's `tick_size` against the order (buys up, sells down); off by default (same as backtests).
+*   **Per-instrument overrides**: `Instrument(volume_limit_pct=..., round_fill_price=...)` overrides the global values per symbol (same meaning as the same-named `InstrumentConfig` fields in backtests); instruments without the field fall back to the global switches.
+*   **Execution-time trade-state check**: with `market_rules=MarketRulesConfig(state_provider=..., state_provider_execution_check=True)`, paper matching calls `state_provider` once per bar at the bar timestamp before matching and does not fill resting orders on non-tradeable bars (orders stay open and follow their TIF, same as backtests); off by default.
 *   Values must be finite and non-negative; invalid values raise before any gateway connects.
 
 ### `akquant.run_live(run_info=...)` (run information) {: #live-run-info }

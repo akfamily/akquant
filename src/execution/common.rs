@@ -224,6 +224,47 @@ impl CommonMatcher {
         }
     }
 
+    /// 数量规则校验(买入与显式开仓卖单): 违反时返回拒单原因.
+    ///
+    /// 未设置 min_quantity / quantity_step 时两者均回落到 lot_size, 退化为旧的
+    /// "lot_size 整除"校验并保留原拒单文案。Python 预检
+    /// (``order_rules.quantity_rule_violation``) 与本函数共用
+    /// ``tests/rule_check_vectors.json`` 的对拍用例。
+    pub(crate) fn quantity_rule_reject_reason(
+        quantity: Decimal,
+        min_qty: Decimal,
+        step: Decimal,
+        lot_size: Decimal,
+    ) -> Option<String> {
+        // 两个新字段都未显式设置时回落到 lot_size: 完整保留旧的"lot_size 整除"
+        // 校验(含小于一手的情形)与原拒单文案。
+        let legacy = min_qty == lot_size && step == lot_size;
+        if legacy {
+            if lot_size > Decimal::ZERO && quantity % lot_size != Decimal::ZERO {
+                return Some(format!(
+                    "Quantity {} is not a multiple of lot size {}",
+                    quantity, lot_size
+                ));
+            }
+            return None;
+        }
+        if min_qty > Decimal::ZERO && quantity < min_qty {
+            return Some(format!(
+                "Quantity {} violates quantity rule: below minimum quantity {}",
+                quantity, min_qty
+            ));
+        }
+        if step > Decimal::ZERO && (quantity - min_qty.max(Decimal::ZERO)) % step != Decimal::ZERO {
+            return Some(format!(
+                "Quantity {} violates quantity rule: not aligned to quantity step {} from minimum quantity {}",
+                quantity,
+                step,
+                min_qty.max(Decimal::ZERO)
+            ));
+        }
+        None
+    }
+
     /// 核心撮合逻辑 (支持穿透检查、Bar内止损、价格改善)
     ///
     /// :param order: 订单
@@ -248,38 +289,12 @@ impl CommonMatcher {
             || (order.side == OrderSide::Sell
                 && order.position_effect == PositionEffect::Open);
         if check_lot_size && is_opening_order {
-            let min_qty = instrument.min_quantity();
-            let step = instrument.quantity_step();
-            let lot_size = instrument.lot_size();
-            // 两个新字段都未显式设置时回落到 lot_size: 完整保留旧的"lot_size 整除"
-            // 校验(含小于一手的情形)与原拒单文案。
-            let legacy = min_qty == lot_size && step == lot_size;
-            let reject_reason = if legacy {
-                if lot_size > Decimal::ZERO && order.quantity % lot_size != Decimal::ZERO {
-                    Some(format!(
-                        "Quantity {} is not a multiple of lot size {}",
-                        order.quantity, lot_size
-                    ))
-                } else {
-                    None
-                }
-            } else if min_qty > Decimal::ZERO && order.quantity < min_qty {
-                Some(format!(
-                    "Quantity {} violates quantity rule: below minimum quantity {}",
-                    order.quantity, min_qty
-                ))
-            } else if step > Decimal::ZERO
-                && (order.quantity - min_qty.max(Decimal::ZERO)) % step != Decimal::ZERO
-            {
-                Some(format!(
-                    "Quantity {} violates quantity rule: not aligned to quantity step {} from minimum quantity {}",
-                    order.quantity,
-                    step,
-                    min_qty.max(Decimal::ZERO)
-                ))
-            } else {
-                None
-            };
+            let reject_reason = Self::quantity_rule_reject_reason(
+                order.quantity,
+                instrument.min_quantity(),
+                instrument.quantity_step(),
+                instrument.lot_size(),
+            );
             if let Some(reason) = reject_reason {
                 order.status = OrderStatus::Rejected;
                 order.reject_reason = reason;
@@ -835,5 +850,66 @@ impl CommonMatcher {
             _ => {}
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rust_decimal::Decimal;
+    use std::str::FromStr;
+
+    #[derive(serde::Deserialize)]
+    struct QuantityRuleVector {
+        name: String,
+        min_quantity: Option<String>,
+        quantity_step: Option<String>,
+        lot_size: String,
+        side: String,
+        position_effect: String,
+        quantity: String,
+        violation: bool,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct VectorFile {
+        quantity_rule: Vec<QuantityRuleVector>,
+    }
+
+    /// 与 Python 预检 (order_rules.quantity_rule_violation) 共用同一批向量:
+    /// tests/test_rule_check_parity.py 与这里的断言结论须一致。
+    #[test]
+    fn quantity_rule_matches_shared_python_vectors() {
+        let raw = include_str!("../../tests/rule_check_vectors.json");
+        let file: VectorFile = serde_json::from_str(raw).expect("parse rule vectors");
+        assert!(!file.quantity_rule.is_empty());
+        for v in &file.quantity_rule {
+            let is_opening = v.side == "buy" || (v.side == "sell" && v.position_effect == "open");
+            assert!(is_opening, "{}: vectors must be opening orders", v.name);
+            let lot = Decimal::from_str(&v.lot_size).unwrap();
+            let min_qty = v
+                .min_quantity
+                .as_deref()
+                .map(|s| Decimal::from_str(s).unwrap())
+                .unwrap_or(lot);
+            let step = v
+                .quantity_step
+                .as_deref()
+                .map(|s| Decimal::from_str(s).unwrap())
+                .unwrap_or(lot);
+            let qty = Decimal::from_str(&v.quantity).unwrap();
+            let reason = CommonMatcher::quantity_rule_reject_reason(qty, min_qty, step, lot);
+            assert_eq!(
+                reason.is_some(),
+                v.violation,
+                "{}: qty={} min={:?} step={:?} lot={} -> {:?}",
+                v.name,
+                v.quantity,
+                v.min_quantity,
+                v.quantity_step,
+                v.lot_size,
+                reason
+            );
+        }
     }
 }

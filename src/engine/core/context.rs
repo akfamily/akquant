@@ -141,7 +141,7 @@ impl Engine {
             order_ledger,
             slot_ownership,
         );
-        let py_ctx = Py::new(py, ctx).unwrap();
+        let py_ctx = Py::new(py, ctx)?;
         let persistent_ref = py_ctx.clone_ref(py);
         if let Some(slot_ctx) = self.strategy_contexts.get_mut(slot_index) {
             *slot_ctx = Some(persistent_ref);

@@ -50,10 +50,10 @@ impl Default for StockConfig {
     fn default() -> Self {
         Self {
             commission_mode: CommissionMode::Percent,
-            commission_rate: Decimal::from_str("0.0003").unwrap(),
-            stamp_tax: Decimal::from_str("0.0005").unwrap(),
+            commission_rate: Decimal::from_str("0.0003").expect("字面量费率可解析"),
+            stamp_tax: Decimal::from_str("0.0005").expect("字面量费率可解析"),
             stamp_tax_schedule: Vec::new(),
-            transfer_fee: Decimal::from_str("0.00001").unwrap(),
+            transfer_fee: Decimal::from_str("0.00001").expect("字面量费率可解析"),
             min_commission: Decimal::from(5),
         }
     }
@@ -126,6 +126,8 @@ mod tests {
                 quantity_step: None,
                 sellable_after_days: Some(1),
                 validation: ValidationFlags::default(),
+                round_fill_price: None,
+                volume_limit_pct: None,
             },
             kind: InstrumentKind::Stock {
                 expiry_date: None,

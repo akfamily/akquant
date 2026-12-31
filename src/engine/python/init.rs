@@ -187,7 +187,7 @@ impl Engine {
     /// 导出当前状态为二进制数据
     pub(crate) fn get_state_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let history_state = Some(crate::history::HistoryBufferSnapshot::from(
-            &*self.history_buffer.read().unwrap(),
+            &*self.history_buffer.read().expect("history_buffer 读锁被污染"),
         ));
         let snapshot = crate::engine::state::EngineSnapshot {
             current_time: self.clock.timestamp().unwrap_or(0),

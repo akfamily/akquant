@@ -76,6 +76,8 @@ fn test_portfolio_calculate_margin() {
             quantity_step: None,
             sellable_after_days: Some(0),
             validation: ValidationFlags::default(),
+            round_fill_price: None,
+            volume_limit_pct: None,
         },
         kind: InstrumentKind::Futures {
             expiry_date: None,
@@ -100,6 +102,8 @@ fn test_portfolio_calculate_margin() {
             quantity_step: None,
             sellable_after_days: Some(0),
             validation: ValidationFlags::default(),
+            round_fill_price: None,
+            volume_limit_pct: None,
         },
         kind: InstrumentKind::Option {
             option_margin_model: OptionMarginModel::ChinaSingleLeg,
@@ -130,6 +134,8 @@ fn test_portfolio_calculate_margin() {
             quantity_step: None,
             sellable_after_days: Some(0),
             validation: ValidationFlags::default(),
+            round_fill_price: None,
+            volume_limit_pct: None,
         },
         kind: InstrumentKind::Option {
             option_margin_model: OptionMarginModel::ChinaSingleLeg,
@@ -442,6 +448,8 @@ mod tests {
                 quantity_step: None,
                 sellable_after_days: Some(1),
                 validation: ValidationFlags::default(),
+                round_fill_price: None,
+                volume_limit_pct: None,
             },
             kind: InstrumentKind::Stock {
                 expiry_date: None,
@@ -488,6 +496,8 @@ mod tests {
                 quantity_step: None,
                 sellable_after_days: Some(0),
                 validation: ValidationFlags::default(),
+                round_fill_price: None,
+                volume_limit_pct: None,
             },
             kind: InstrumentKind::Futures {
                 expiry_date: None,

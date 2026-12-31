@@ -18,8 +18,8 @@ impl Default for FundConfig {
     fn default() -> Self {
         Self {
             commission_mode: CommissionMode::Percent,
-            commission_rate: Decimal::from_str("0.0003").unwrap(),
-            transfer_fee: Decimal::from_str("0.00001").unwrap(),
+            commission_rate: Decimal::from_str("0.0003").expect("字面量费率可解析"),
+            transfer_fee: Decimal::from_str("0.00001").expect("字面量费率可解析"),
             min_commission: Decimal::from(5),
             stamp_tax: Decimal::ZERO,
         }
@@ -91,6 +91,8 @@ mod tests {
                 quantity_step: None,
                 sellable_after_days: Some(1),
                 validation: ValidationFlags::default(),
+                round_fill_price: None,
+                volume_limit_pct: None,
             },
             kind: InstrumentKind::Fund,
         }

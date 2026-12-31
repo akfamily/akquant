@@ -248,6 +248,15 @@ impl Engine {
             .set_execution_trade_state_blocks(blocks);
     }
 
+    /// 注册执行时交易状态复核回调(仅实盘 paper 用, 回测用静态表)
+    ///
+    /// :param callback: ``callback(symbol, timestamp_ns) -> bool``, 返回真表示该根
+    ///     bar 不可交易(不撮合该标的在途订单); 传 ``None`` 清除回调
+    fn set_execution_trade_state_check_callback(&mut self, callback: Option<Py<PyAny>>) {
+        self.execution_model
+            .set_execution_trade_state_check_callback(callback);
+    }
+
     /// 设置基金费率规则
     ///
     /// :param commission_rate: 佣金率

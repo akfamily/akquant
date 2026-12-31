@@ -160,7 +160,7 @@ impl StrategyContext {
     /// :param symbol: 标的代码
     /// :return: 时间戳列表; 该标的没有基础周期 K 线历史(或上下文未绑定历史缓冲)时为 None
     pub(in crate::context) fn bar_history_timestamps(&self, symbol: &str) -> Option<Vec<i64>> {
-        let buffer = self.history_buffer.as_ref()?.read().unwrap();
+        let buffer = self.history_buffer.as_ref()?.read().expect("history_buffer 读锁被污染");
         let history = buffer.get_history(symbol)?;
         Some(history.view().timestamps().collect())
     }
@@ -186,7 +186,7 @@ impl StrategyContext {
         freq: Option<&str>,
     ) -> PyResult<Option<Bound<'py, PyArray1<f64>>>> {
         if let Some(ref buffer_lock) = self.history_buffer {
-            let buffer = buffer_lock.read().unwrap();
+            let buffer = buffer_lock.read().expect("history_buffer 读锁被污染");
             let slice = match resolve_history(&buffer, &symbol, count, end_before_ns, freq)? {
                 HistoryResolution::MissingSymbol => return Ok(None),
                 HistoryResolution::MissingSeries | HistoryResolution::Empty => {
@@ -244,7 +244,7 @@ impl StrategyContext {
         freq: Option<&str>,
     ) -> PyResult<Option<HashMap<String, Bound<'py, PyArray1<f64>>>>> {
         if let Some(ref buffer_lock) = self.history_buffer {
-            let buffer = buffer_lock.read().unwrap();
+            let buffer = buffer_lock.read().expect("history_buffer 读锁被污染");
             let slice = match resolve_history(&buffer, &symbol, count, end_before_ns, freq)? {
                 HistoryResolution::MissingSymbol => return Ok(None),
                 HistoryResolution::MissingSeries | HistoryResolution::Empty => {
@@ -307,7 +307,7 @@ impl StrategyContext {
         freq: Option<&str>,
     ) -> PyResult<Option<Bound<'py, PyArray1<i64>>>> {
         if let Some(ref buffer_lock) = self.history_buffer {
-            let buffer = buffer_lock.read().unwrap();
+            let buffer = buffer_lock.read().expect("history_buffer 读锁被污染");
             match resolve_history(&buffer, &symbol, count, end_before_ns, freq)? {
                 HistoryResolution::MissingSymbol => Ok(None),
                 HistoryResolution::MissingSeries | HistoryResolution::Empty => {

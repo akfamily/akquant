@@ -10,13 +10,13 @@ impl Engine {
     ///
     /// :param depth: 历史数据长度
     fn set_history_depth(&mut self, depth: usize) {
-        self.history_buffer.write().unwrap().set_capacity(depth);
+        self.history_buffer.write().expect("history_buffer 写锁被污染").set_capacity(depth);
     }
 
     pub fn configure_history_depth(&mut self, depth: usize) {
         self.history_buffer
             .write()
-            .unwrap()
+            .expect("history_buffer 写锁被污染")
             .set_capacity_preserve_existing(depth);
     }
 
@@ -55,7 +55,7 @@ impl Engine {
                 "预加载历史: 会话解析器构造失败({e}), 多周期窗口退回按本地时钟切分; 请检查 sessions / trading_calendar 配置"
             );
         }
-        let mut buffer = self.history_buffer.write().unwrap();
+        let mut buffer = self.history_buffer.write().expect("history_buffer 写锁被污染");
         let mut aggregator = self
             .window_aggregator
             .write()
@@ -117,7 +117,7 @@ impl Engine {
                 .cmp(&b.timestamp)
                 .then_with(|| a.symbol.cmp(&b.symbol))
         });
-        let mut buffer = self.history_buffer.write().unwrap();
+        let mut buffer = self.history_buffer.write().expect("history_buffer 写锁被污染");
         let mut aggregator = self
             .window_aggregator
             .write()

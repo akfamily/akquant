@@ -18,7 +18,7 @@ impl Default for FuturesConfig {
     fn default() -> Self {
         Self {
             commission_mode: CommissionMode::Percent,
-            commission_rate: Decimal::from_str("0.000023").unwrap(),
+            commission_rate: Decimal::from_str("0.000023").expect("字面量费率可解析"),
         }
     }
 }
@@ -91,6 +91,8 @@ mod tests {
                 quantity_step: None,
                 sellable_after_days: Some(0),
                 validation: ValidationFlags::default(),
+                round_fill_price: None,
+                volume_limit_pct: None,
             },
             kind: InstrumentKind::Futures {
                 expiry_date: None,

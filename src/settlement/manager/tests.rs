@@ -25,6 +25,8 @@ fn stock_instrument(symbol: &str) -> Instrument {
             quantity_step: None,
             sellable_after_days: Some(1),
             validation: ValidationFlags::default(),
+            round_fill_price: None,
+            volume_limit_pct: None,
         },
         kind: InstrumentKind::Stock { expiry_date: None },
     }
@@ -347,6 +349,8 @@ fn exercise_fee_charged_only_on_itm_long() {
             quantity_step: None,
             sellable_after_days: Some(0),
             validation: ValidationFlags::default(),
+            round_fill_price: None,
+            volume_limit_pct: None,
         },
         kind: InstrumentKind::Option {
             option_margin_model: crate::model::OptionMarginModel::ChinaSingleLeg,
@@ -424,6 +428,8 @@ fn margin_futures_expiry_books_realized_pnl_not_notional() {
                 quantity_step: None,
                 sellable_after_days: Some(0),
                 validation: ValidationFlags::default(),
+                round_fill_price: None,
+                volume_limit_pct: None,
             },
             kind: InstrumentKind::Futures {
                 expiry_date: Some(20260130),
@@ -498,6 +504,8 @@ fn expiry_of_locked_t_plus_one_position_leaves_no_negative_available() {
                 quantity_step: None,
                 sellable_after_days: Some(1),
                 validation: ValidationFlags::default(),
+                round_fill_price: None,
+                volume_limit_pct: None,
             },
             kind: InstrumentKind::Stock {
                 expiry_date: Some(20231201),

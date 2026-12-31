@@ -134,7 +134,7 @@ impl TradeTracker {
                 // Try to cover shorts
                 if let Some(inventory) = self.short_inventory.get_mut(&symbol) {
                     while remaining_qty > Decimal::ZERO && !inventory.is_empty() {
-                        let match_entry = inventory.front_mut().unwrap();
+                        let match_entry = inventory.front_mut().expect("循环条件已确认 inventory 非空");
                         let covered_qty = remaining_qty.min(match_entry.quantity);
 
                         // Short PnL = (Entry Price - Exit Price) * Qty
@@ -254,7 +254,7 @@ impl TradeTracker {
                 // Try to close longs
                 if let Some(inventory) = self.long_inventory.get_mut(&symbol) {
                     while remaining_qty > Decimal::ZERO && !inventory.is_empty() {
-                        let match_entry = inventory.front_mut().unwrap();
+                        let match_entry = inventory.front_mut().expect("循环条件已确认 inventory 非空");
                         let covered_qty = remaining_qty.min(match_entry.quantity);
 
                         // Long PnL = (Exit Price - Entry Price) * Qty
