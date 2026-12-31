@@ -47,7 +47,7 @@ impl Engine {
         }
         self.account_metrics_memo = None;
         self.invalidate_session_resolver();
-        self.ensure_session_resolver().map_err(Into::into)
+        self.ensure_session_resolver()
     }
 
     /// 首次调用时按 `session_config`、引擎时区与规则 B 构造会话解析器，并把全部

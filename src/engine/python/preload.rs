@@ -13,6 +13,16 @@ impl Engine {
         self.history_buffer.write().expect("history_buffer 写锁被污染").set_capacity(depth);
     }
 
+    /// 设置历史缓冲容量, 保留已有数据(按新容量裁剪最旧的).
+    ///
+    /// 与 ``set_history_depth`` 不同, 它不清空缓冲, 可在 ``preload_history`` 之后调用。
+    ///
+    /// :param depth: 历史数据长度
+    #[pyo3(name = "configure_history_depth")]
+    pub fn py_configure_history_depth(&mut self, depth: usize) {
+        self.configure_history_depth(depth);
+    }
+
     /// 批量灌入历史 K 线, 只写历史缓冲, 不进 pipeline.
     ///
     /// 与行情事件路径的唯一共同点是最终都落到 `HistoryBuffer::update`:

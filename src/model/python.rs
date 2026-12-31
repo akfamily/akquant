@@ -225,6 +225,26 @@ impl Instrument {
     pub fn get_expiry_date(&self) -> Option<u32> {
         self.expiry_date()
     }
+
+    /// 返回带已解析 sellable_after_days 的副本(不修改原对象)。
+    #[pyo3(name = "with_sellable_after_days")]
+    pub fn py_with_sellable_after_days(&self, sellable_after_days: u32) -> Instrument {
+        self.with_sellable_after_days(sellable_after_days)
+    }
+
+    /// 返回带已解析校验开关与板块的副本(不修改原对象).
+    ///
+    /// ``board`` 与构造函数同样归一化: 去除首尾空白并转小写, 空串视为 ``None``。
+    #[pyo3(name = "with_validation_flags")]
+    pub fn py_with_validation_flags(
+        &self,
+        tick_size: bool,
+        lot_size: bool,
+        price_limit: bool,
+        board: Option<String>,
+    ) -> Instrument {
+        self.with_validation_flags(tick_size, lot_size, price_limit, board)
+    }
 }
 
 

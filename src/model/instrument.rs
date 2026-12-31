@@ -213,6 +213,7 @@ pub(crate) fn normalize_symbol_suffix(symbol: &str) -> String {
 
 // Python 侧绑定见 `model/python.rs`(核心构造器在此处, 返回 `crate::error::Result`)。
 impl Instrument {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         symbol: String,
         asset_type: AssetType,
