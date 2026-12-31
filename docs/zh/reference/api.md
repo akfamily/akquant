@@ -319,7 +319,7 @@ def run_from_checkpoint(
 *   `analyzer_plugins`: 可选 Analyzer 插件列表。插件接收 `on_start/on_bar/on_trade/on_finish` 生命周期回调，结果汇总到 `result.analyzer_outputs`。
 *   `on_event`: 可选事件回调。不传时内部使用 no-op 回调并保持阻塞返回语义；传入时可实时消费事件。
 *   `broker_profile`: 可选券商成本/执行模板，用于快速注入费率/滑点/最小手数/每手数量等默认值，显式参数优先（滑点同理：要覆盖模板里的滑点须显式传 `slippage={"type": "zero"}` 或其他策略字典，不传或传 `None` 时模板滑点生效）。内置模板名：`cn_stock_standard`、`cn_stock_t1_low_fee`、`cn_stock_sim_high_slippage`；也可传 `BrokerProfile(...)` 对象。模板不含交易制度规则（T+1 按市场/资产类别解析），也不再接受字典模板（传字典抛 `TypeError`）。
-*   `market_rules`: 运行级市场规则配置 `MarketRulesConfig`（`enforce_tick_size` / `enforce_lot_size` / `enforce_price_limit` / `price_limit_mode` / `price_limit_missing` / `limit_up_key` / `limit_down_key` / `slippage_price_bounds` / `state_provider` / `state_provider_strict` / `rule_tables` / `price_limit_table`），详见下文 `akquant.MarketRulesConfig` 与 [Runtime Config 指南](../advanced/runtime_config.md)。
+*   `market_rules`: 运行级市场规则配置 `MarketRulesConfig`（`enforce_tick_size` / `enforce_lot_size` / `enforce_price_limit` / `price_limit_mode` / `price_limit_missing` / `limit_up_key` / `limit_down_key` / `slippage_price_bounds` / `auction_zero_volume` / `state_provider` / `state_provider_strict` / `state_provider_execution_check` / `rule_tables` / `price_limit_table`），详见下文 `akquant.MarketRulesConfig` 与 [Runtime Config 指南](../advanced/runtime_config.md)。
 
 **fill_policy 推荐示例（主路径）：**
 
@@ -543,7 +543,7 @@ class StrategyConfig:
     transfer_fee_rate: float = 0.0
     min_commission: float = 0.0
     enable_fractional_shares: bool = False
-    round_fill_price: bool = True
+    round_fill_price: bool = False
     slippage: Optional[Dict[str, Any]] = None
     volume_limit_pct: float = 0.0
     max_long_positions: Optional[int] = None
@@ -592,6 +592,8 @@ class InstrumentConfig:
     stamp_tax_rate: Any = UNSET
     transfer_fee_rate: Any = UNSET
     slippage: Any = UNSET
+    volume_limit_pct: Any = UNSET   # 该品种成交量限制比例 (0 不限制), 覆盖 StrategyConfig.volume_limit_pct
+    round_fill_price: Any = UNSET   # 该品种滑点后成交价是否按 tick_size 向不利方向取整, 覆盖 StrategyConfig.round_fill_price
 
     # 期权相关
     option_type: Optional[InstrumentOptionTypeInput] = None
@@ -686,13 +688,15 @@ class MarketRulesConfig:
     limit_up_key: str = "limit_up"
     limit_down_key: str = "limit_down"
     slippage_price_bounds: str = "limit_only" # "limit_only" | "bar_hl"
+    auction_zero_volume: str = "ignore_volume" # "ignore_volume" | "no_fill"
     state_provider: Any = None                # fn(symbol, timestamp) -> TradeState | None
     state_provider_strict: bool = False
+    state_provider_execution_check: bool = False
     rule_tables: Tuple[Any, ...] = ()         # CNStockRules / CNFuturesRules / CNOptionsRules / 自定义
     price_limit_table: Any = CNStockPriceLimitTable()
 ```
 
-非法枚举值、空列名、不可调用的 `state_provider`、非 bool 开关在构造时抛 `ValueError`。`rule_tables` 缺省为空（不开启分板块数量规则）。`policy_dict()` / `to_dict()` 输出可序列化策略（不含 `state_provider`），`from_policy_dict(payload, state_provider=..., rule_tables=...)` 用于续跑重建。
+非法枚举值、空列名、不可调用的 `state_provider`、非 bool 开关在构造时抛 `ValueError`。`rule_tables` 缺省为空（不开启分板块数量规则）。`auction_zero_volume` 为 `"no_fill"` 时，集合竞价时段零成交量的 bar 不撮合在途订单（订单保留并按原 TIF 处理）；缺省 `"ignore_volume"` 沿用不受成交量限制的兼容行为。`state_provider_execution_check` 为真时，回测/续跑按每根 bar 的执行事件时间戳调用 `state_provider`，不可交易的 bar 不撮合（回测预解析为时间戳表，实盘 paper 在撮合时逐 bar 回调）。`policy_dict()` / `to_dict()` 输出可序列化策略（不含 `state_provider`），`from_policy_dict(payload, state_provider=..., rule_tables=...)` 用于续跑重建。
 
 ### `akquant.BrokerProfile`
 
@@ -1628,11 +1632,14 @@ run_live(
 ```
 
 *   **只作用于 `trading_mode="paper"`**：paper 会话由 AKQuant 自己撮合，与回测是同一个撮合器，这些参数与 `run_backtest` 同名同义，用来让模拟盘与回测按同一口径成交。`broker_live` 由柜台撮合，成交价、成交量与手续费都以柜台回报为准，传了任一参数（含 `strategy_config`）即抛 `ValueError`。
-*   **统一解析**：paper 与 `run_backtest` / `run_from_checkpoint` 共用同一个解析函数，优先级为显式参数 > 显式 `broker_profile` > `strategy_config` > 默认零成本（与 `run_backtest` 一致）。`strategy_config` 只读取费率、印花税、滑点与成交量限制字段（`commission_policy`、`commission_rate`、`stamp_tax_rate`、`stamp_tax_schedule`、`transfer_fee_rate`、`min_commission`、`slippage`、`volume_limit_pct`），其余字段不影响实盘会话。
+*   **统一解析**：paper 与 `run_backtest` / `run_from_checkpoint` 共用同一个解析函数，优先级为显式参数 > 显式 `broker_profile` > `strategy_config` > 默认零成本（与 `run_backtest` 一致）。`strategy_config` 只读取费率、印花税、滑点与成交量限制字段（`commission_policy`、`commission_rate`、`stamp_tax_rate`、`stamp_tax_schedule`、`transfer_fee_rate`、`min_commission`、`slippage`、`volume_limit_pct`、`round_fill_price`），其余字段不影响实盘会话。
 *   `commission_policy` / `commission_rate` / `transfer_fee_rate` / `min_commission`：作用于股票与基金（ETF），`commission_policy` 支持 `percent`、`fixed`、`per_unit` 三种口径（同 `run_backtest`）；`stamp_tax_rate` 只在股票卖出时收取。不传任何费率参数、也不传 `broker_profile` 时默认零成本；传 `broker_profile` 时取模板的费率、滑点、成交量限制与印花税时间表，显式参数优先于模板，显式 `stamp_tax_rate` 时不查时间表。会话里只有期货/期权标的却传了费率参数时抛 `ValueError`，混有股票/基金时告警一次。
 *   `stamp_tax_schedule`：印花税时间表 `[(生效日, 税率), ...]`，按每笔卖出的成交日查表（与 `run_backtest(stamp_tax_schedule=)` 同格式）；与 `stamp_tax_rate` 同时传报 `ValueError`。
 *   `slippage`：与 `run_backtest(slippage=)` 同格式，`{"type": "percent" | "fixed" | "ticks" | "zero", "value": ...}`，不接受裸数字；`ticks` 按每个标的自己的 `tick_size` 换算。不传则无滑点。
 *   `volume_limit_pct`：单根 bar 最多成交该 bar 成交量的这一比例，截断量按手数取整，未成交部分留到后续 bar；不传或 `0` 表示不限制。行情源的成交量单位要与下单数量一致（AKShare 部分接口的成交量单位是“手”）。
+*   `round_fill_price`：`strategy_config.round_fill_price` 控制滑点后成交价是否按标的 `tick_size` 向不利方向取整（买向上、卖向下），默认关（与回测一致）。
+*   **逐品种覆盖**：`Instrument(volume_limit_pct=..., round_fill_price=...)` 按品种覆盖上述全局值（与回测的 `InstrumentConfig` 同名字段同口径），未设置的品种沿用全局开关。
+*   **执行时交易状态复核**：`market_rules=MarketRulesConfig(state_provider=..., state_provider_execution_check=True)` 时，paper 撮合在每根 bar 撮合前按该 bar 时间戳调用 `state_provider`，不可交易的 bar 不撮合在途订单（订单保留并按原 TIF 处理，与回测口径一致）；默认关。
 *   取值须为有限的非负数，非法值在连接网关之前报错。
 
 ### `akquant.run_live(run_info=...)`（运行信息） {: #live-run-info }
