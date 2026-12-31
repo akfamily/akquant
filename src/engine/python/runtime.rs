@@ -41,10 +41,7 @@ impl Engine {
     /// :param instrument: 交易标的对象
     /// :type instrument: Instrument
     pub fn add_instrument(&mut self, instrument: Instrument) {
-        self.instruments
-            .insert(instrument.symbol().to_string(), instrument);
-        // 在用时段表随标的集合变化，下次 run() 重建解析器。
-        self.invalidate_session_resolver();
+        self.register_instrument(instrument);
     }
 
     /// 设置初始资金

@@ -38,7 +38,7 @@ impl Engine {
 
     /// 用给定策略跑完一次会话(回测或实盘)。Python 的 `Engine.run` 是它的薄包装;
     /// Rust 侧可直接传入任意 [`StrategyHandler`](crate::engine::strategy_handler::StrategyHandler) 实现。
-    pub(crate) fn run_with_strategy(
+    pub fn run_with_strategy(
         &mut self,
         strategy: &StrategyHandle,
         show_progress: bool,

@@ -18,6 +18,11 @@ name = "stub_gen"
 path = "src/bin/stub_gen.rs"
 required-features = ["python"]
 
+# 不依赖 Python 的独立回测二进制；默认特性与 --no-default-features 下都可构建。
+[[bin]]
+name = "akquant_backtest"
+path = "src/bin/akquant_backtest.rs"
+
 [dependencies]
 pyo3 = { version = "0.30.1", features = ["abi3-py310", "chrono", "multiple-pymethods"], optional = true }
 numpy = { version = "0.30", optional = true }

@@ -665,6 +665,48 @@ impl Order {
         (self.is_bracket_exit() || graph.starts_with(OCO_GRAPH_PREFIX)).then_some(graph)
     }
 
+    /// 市价单的公开构造（原生调用方与集成测试用）。
+    pub fn market_order(
+        id: impl Into<String>,
+        symbol: impl Into<String>,
+        side: OrderSide,
+        quantity: Decimal,
+        timestamp: i64,
+    ) -> Self {
+        Order {
+            id: id.into(),
+            symbol: symbol.into(),
+            side,
+            order_type: OrderType::Market,
+            quantity,
+            price: None,
+            time_in_force: TimeInForce::Day,
+            trigger_price: None,
+            trail_offset: None,
+            trail_reference_price: None,
+            fill_policy_override: None,
+            slippage_type_override: None,
+            slippage_value_override: None,
+            commission_type_override: None,
+            commission_value_override: None,
+            graph_id: None,
+            parent_order_id: None,
+            order_role: OrderRole::Standalone,
+            position_effect: PositionEffect::Auto,
+            status: OrderStatus::New,
+            filled_quantity: Decimal::ZERO,
+            average_filled_price: None,
+            created_at: timestamp,
+            updated_at: timestamp,
+            commission: Decimal::ZERO,
+            tag: String::new(),
+            reject_reason: String::new(),
+            owner_strategy_id: None,
+            allow_quantity_auto_resize: false,
+            reduce_only: false,
+        }
+    }
+
     #[cfg(test)]
     pub fn test_new(
         id: &str,

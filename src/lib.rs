@@ -22,6 +22,8 @@ mod log_context;
 pub mod margin;
 pub mod market;
 pub mod model;
+#[doc(hidden)]
+pub mod native_example;
 mod option_pricing;
 pub mod order_manager;
 pub mod order_ledger;
@@ -32,6 +34,18 @@ mod risk;
 pub mod settlement;
 pub mod signal_port;
 pub mod statistics;
+
+/// 无 Python 调用方（独立二进制、集成测试）的公开门面。
+pub mod native {
+    pub use crate::context::ContextHandle;
+    pub use crate::data::feed::DataFeed as Feed;
+    pub use crate::engine::core::PendingEnginePlans;
+    pub use crate::engine::strategy_handler::{StrategyCallback, StrategyHandler, StrategyHandle};
+    pub use crate::engine::Engine;
+    pub use crate::error::{AkQuantError, Result};
+    pub use crate::model::Order;
+    pub use crate::native_example::{stock_for_test, BuyOnFirstBar};
+}
 
 #[cfg(feature = "python")]
 use analysis::{

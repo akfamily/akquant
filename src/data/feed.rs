@@ -52,6 +52,12 @@ pub struct DataFeed {
     pub live_sender: Option<Sender<Event>>,
 }
 
+impl Default for DataFeed {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 // Python 侧绑定见 `data/python.rs`(核心方法在此处, 返回 `crate::error::Result`)。
 impl DataFeed {
     /// 创建空的数据源.
@@ -256,10 +262,8 @@ pub trait WaitPolicy: Send + Sync {
 
 /// 核心默认等待策略: 直接在当前线程阻塞等待行情。
 ///
-/// 当前唯一的 `Engine` 构造入口是 Python 侧的 `Engine::new`, 它会覆盖为
-/// `PyWaitPolicy`(等待期间释放 GIL); 无 Python 构造入口使用本默认, 故此处暂
-/// 无调用点。
-#[allow(dead_code)]
+/// Python 侧 `Engine::new` 会覆盖为 `PyWaitPolicy`(等待期间释放 GIL); 无 Python
+/// 的构造入口(核心 `Engine::new`)使用本默认。
 pub struct BlockingWait;
 
 impl WaitPolicy for BlockingWait {
