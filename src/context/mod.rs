@@ -2,23 +2,33 @@ use crate::analysis::{AppendLog, ClosedTrade, TradeTracker};
 use crate::event::Event;
 use crate::history::{HistoryBuffer, HistoryView};
 use crate::market::MarketModel;
+#[cfg(feature = "python")]
 use crate::model::market_data::extract_decimal;
 use crate::model::{
-    AssetType, Bar, ExecutionMode, ExecutionPolicyCore, Instrument, Order, OrderSide, OrderType,
-    PositionEffect, TimeInForce, Timer, Trade, TradingSession,
+    AssetType, ExecutionPolicyCore, Instrument, Order, Timer, Trade, TradingSession,
 };
+#[cfg(any(feature = "python", test))]
+use crate::model::{Bar, OrderSide, OrderType};
+#[cfg(feature = "python")]
+use crate::model::{ExecutionMode, PositionEffect, TimeInForce};
 use crate::portfolio::Portfolio;
 use crate::risk::RiskConfig;
 use crossbeam_channel::Sender;
+#[cfg(feature = "python")]
 use numpy::PyArray1;
+#[cfg(feature = "python")]
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::types::PyDict;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::*;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::*;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
+#[cfg(feature = "python")]
 use uuid::Uuid;
 
 /// 下单前检查拒单却没给出原因时登记的原因文字。
@@ -253,103 +263,29 @@ pub struct ContextUpdate {
     pub stats_equity: Decimal,
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct ExpiryEvent {
-    #[pyo3(get)]
     pub symbol: String,
-    #[pyo3(get)]
     pub asset_type: AssetType,
-    #[pyo3(get)]
     pub trading_date: String,
-    #[pyo3(get)]
     pub expiry_date: Option<u32>,
-    #[pyo3(get)]
     pub quantity_before: f64,
-    #[pyo3(get)]
     pub quantity_closed: f64,
-    #[pyo3(get)]
     pub cash_flow: f64,
     /// 结算费用(期权行权结算费)。账户实际入账 = cash_flow - fee
-    #[pyo3(get)]
     pub fee: f64,
-    #[pyo3(get)]
     pub settlement_type: Option<String>,
-    #[pyo3(get)]
     pub settlement_price: Option<f64>,
     /// 实物交割的标的合约(未交割时为 None)
-    #[pyo3(get)]
     pub delivery_symbol: Option<String>,
     /// 实物交割的标的数量(带符号: 正=买入开多, 负=卖出开空)
-    #[pyo3(get)]
     pub delivery_quantity: Option<f64>,
     /// 实物交割价(期权行权价)
-    #[pyo3(get)]
     pub delivery_price: Option<f64>,
-    #[pyo3(get)]
     pub reason: String,
-    #[pyo3(get)]
     pub description: String,
-}
-
-#[gen_stub_pymethods]
-#[pymethods]
-impl ExpiryEvent {
-    #[new]
-    #[pyo3(signature = (
-        symbol,
-        asset_type,
-        trading_date,
-        expiry_date,
-        quantity_before,
-        quantity_closed,
-        cash_flow,
-        settlement_type,
-        settlement_price,
-        reason,
-        description,
-        fee = 0.0,
-        delivery_symbol = None,
-        delivery_quantity = None,
-        delivery_price = None
-    ))]
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        symbol: String,
-        asset_type: AssetType,
-        trading_date: String,
-        expiry_date: Option<u32>,
-        quantity_before: f64,
-        quantity_closed: f64,
-        cash_flow: f64,
-        settlement_type: Option<String>,
-        settlement_price: Option<f64>,
-        reason: String,
-        description: String,
-        fee: f64,
-        delivery_symbol: Option<String>,
-        delivery_quantity: Option<f64>,
-        delivery_price: Option<f64>,
-    ) -> Self {
-        Self {
-            symbol,
-            asset_type,
-            trading_date,
-            expiry_date,
-            quantity_before,
-            quantity_closed,
-            cash_flow,
-            fee,
-            settlement_type,
-            settlement_price,
-            delivery_symbol,
-            delivery_quantity,
-            delivery_price,
-            reason,
-            description,
-        }
-    }
 }
 
 impl ExpiryEvent {
@@ -374,6 +310,7 @@ impl ExpiryEvent {
     }
 }
 
+#[cfg(feature = "python")]
 fn parse_order_fill_policy_override(
     fill_mode: Option<ExecutionMode>,
     fill_timer_timing: Option<String>,
@@ -391,6 +328,7 @@ fn parse_order_fill_policy_override(
     Ok(Some(ExecutionPolicyCore::from_legacy(mode, &timing)))
 }
 
+#[cfg(feature = "python")]
 fn parse_order_slippage_override(
     slippage_type: Option<String>,
     slippage_value: Option<&Bound<'_, PyAny>>,
@@ -417,6 +355,7 @@ fn parse_order_slippage_override(
     Ok((Some(raw_type), Some(value)))
 }
 
+#[cfg(feature = "python")]
 fn parse_order_commission_override(
     commission_type: Option<String>,
     commission_value: Option<&Bound<'_, PyAny>>,
@@ -443,8 +382,8 @@ fn parse_order_commission_override(
     Ok((Some(raw_type), Some(value)))
 }
 
-#[gen_stub_pyclass]
-#[pyclass]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass)]
 /// 策略上下文.
 ///
 /// :ivar orders: 订单列表 (内部使用)
@@ -453,15 +392,12 @@ fn parse_order_commission_override(
 /// :ivar available_positions: 可用持仓
 /// :ivar session: 当前交易时段
 pub struct StrategyContext {
-    #[pyo3(get)]
-    pub orders: Vec<Order>, // Accumulated orders (new)
-    #[pyo3(get)]
+    pub orders: Vec<Order>,              // Accumulated orders (new)
     pub canceled_order_ids: Vec<String>, // Accumulated cancellations
     /// 本次回调里刚登记、引擎还没写组号的 OCO 订单对(见 `note_oco_group`)
     pub noted_oco_pairs: Vec<(String, String)>,
     /// 本回调里被下单前检查拒掉的订单号: 提交时命运已定(不会成交), 不算在途单
     pub pre_rejected_order_ids: Vec<String>,
-    #[pyo3(get)]
     pub timers: Vec<Timer>, // Accumulated timers
 
     // Internal thread-safe storage
@@ -479,27 +415,20 @@ pub struct StrategyContext {
     pub positions: Arc<HashMap<String, Decimal>>,
     pub available_positions: Arc<HashMap<String, Decimal>>,
     pub position_entry_prices: Arc<HashMap<String, Decimal>>,
-    #[pyo3(get)]
     pub session: TradingSession,
-    #[pyo3(get)]
     pub current_time: i64,
     // Do NOT expose closed_trades as a direct getter to avoid expensive cloning on every access
     pub closed_trades: AppendLog<ClosedTrade>,
     // Recent trades generated in the last step
-    #[pyo3(get)]
     pub recent_trades: Vec<Trade>,
     // Recent rejected orders generated in the last step
-    #[pyo3(get)]
     pub recent_rejected_orders: Vec<Order>,
     // Day orders expired by the latest day-close settlement (delivered as on_order Expired)
-    #[pyo3(get)]
     pub recent_expired_orders: Vec<Order>,
     // Orders that left the active book in the last step without a fill
     // (cancelled/expired/rejected), terminal snapshots
-    #[pyo3(get)]
     pub recent_finalized_orders: Vec<Order>,
     // Recent expiry events generated in the last step
-    #[pyo3(get)]
     pub recent_expiry_events: Vec<ExpiryEvent>,
     // History Buffer (Shared with Engine)
     pub history_buffer: Option<Arc<RwLock<HistoryBuffer>>>,
@@ -508,47 +437,29 @@ pub struct StrategyContext {
     pub(crate) window_aggregator: Option<Arc<RwLock<crate::data::WindowAggregator>>>,
     // Event Channel (Optional, for async order submission)
     pub event_tx: Option<Sender<Event>>,
-    #[pyo3(get)]
     pub risk_config: RiskConfig,
-    #[pyo3(get)]
     pub strategy_id: Option<String>,
-    #[pyo3(get)]
     pub account_equity: f64,
-    #[pyo3(get)]
     pub account_market_value: f64,
-    #[pyo3(get)]
     pub account_notional_value: f64,
-    #[pyo3(get)]
     pub account_used_margin: f64,
-    #[pyo3(get)]
     pub account_unrealized_pnl: f64,
-    #[pyo3(get)]
     pub account_maintenance_ratio: f64,
-    #[pyo3(get)]
     pub account_short_market_value: f64,
     /// 冻结资金: 延后计算时的输入(`None` 表示数值已定)与算出的数值, 见
     /// [`FrozenCash`] 与 `account_frozen_cash` 取值器。
     frozen_cash_inputs: Option<FrozenCashInputs>,
     frozen_cash_value: OnceLock<f64>,
-    #[pyo3(get)]
     pub previous_account_equity: f64,
-    #[pyo3(get)]
     pub previous_account_market_value: f64,
-    #[pyo3(get)]
     pub previous_account_notional_value: f64,
-    #[pyo3(get)]
     pub previous_account_used_margin: f64,
-    #[pyo3(get)]
     pub previous_account_unrealized_pnl: f64,
-    #[pyo3(get)]
     pub previous_account_maintenance_ratio: f64,
-    #[pyo3(get)]
     pub margin_accrued_interest: f64,
-    #[pyo3(get)]
     pub margin_daily_interest: f64,
     /// 当前时刻所属交易日（夜盘属下一交易日；收盘后至下一交易日开盘前属下一交易日，
     /// 与风控口径一致；首个交易日开日前按解析器求）；无上下文时刻时为 None。
-    #[pyo3(get)]
     pub trading_day: Option<chrono::NaiveDate>,
     pub(crate) sessions: ContextSessions,
     /// 运行时统计状态（引擎每次回调前推入）。
