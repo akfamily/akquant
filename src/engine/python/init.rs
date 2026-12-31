@@ -83,7 +83,6 @@ impl Engine {
             progress_total_steps: 0,
             progress_bar: None,
             strategy_contexts: vec![None],
-            strategy_context_py: vec![None],
             strategy_slot_strategies: vec![None],
             order_ledgers: HashMap::new(),
             strategy_slots: vec![StrategySlot {

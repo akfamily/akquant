@@ -1,6 +1,18 @@
 use super::*;
 
 impl Engine {
+    /// 清空一次运行的流状态(无流回调时 `start_stream_run` / `finish_stream_run` 的复位)。
+    pub(crate) fn reset_stream_run_state(&mut self) {
+        self.stream_run_id = None;
+        self.stream_seq = 0;
+        self.stream_buffer.clear();
+        self.stream_callback_error_count = 0;
+        self.stream_callback_last_error = None;
+        self.stream_fatal_error = None;
+        self.stream_dropped_event_count = 0;
+        self.stream_dropped_event_count_by_type.clear();
+    }
+
     pub(crate) fn set_stream_callback_internal(&mut self, callback: Option<Py<PyAny>>) {
         self.stream_callback = callback;
         self.stream_run_id = None;
@@ -40,14 +52,7 @@ impl Engine {
 
     pub(crate) fn start_stream_run(&mut self, py: Python<'_>, total_events: Option<usize>) {
         if self.stream_callback.is_none() {
-            self.stream_run_id = None;
-            self.stream_seq = 0;
-            self.stream_buffer.clear();
-            self.stream_callback_error_count = 0;
-            self.stream_callback_last_error = None;
-            self.stream_fatal_error = None;
-            self.stream_dropped_event_count = 0;
-            self.stream_dropped_event_count_by_type.clear();
+            self.reset_stream_run_state();
             return;
         }
         self.stream_seq = 0;
@@ -204,14 +209,7 @@ impl Engine {
 
     pub(crate) fn finish_stream_run(&mut self, py: Python<'_>, status: &str, reason: Option<&str>) {
         if self.stream_callback.is_none() {
-            self.stream_run_id = None;
-            self.stream_seq = 0;
-            self.stream_buffer.clear();
-            self.stream_callback_error_count = 0;
-            self.stream_callback_last_error = None;
-            self.stream_fatal_error = None;
-            self.stream_dropped_event_count = 0;
-            self.stream_dropped_event_count_by_type.clear();
+            self.reset_stream_run_state();
             return;
         }
 

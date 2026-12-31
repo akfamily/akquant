@@ -169,11 +169,11 @@ pub(super) fn session_day_span_for(
 /// 阶段同序。
 pub(super) fn dispatch_day_close_windows(
     engine: &mut Engine,
-    py: Python<'_>,
+    _py: Python<'_>,
     strategy: &crate::engine::strategy_handler::StrategyHandle,
     day: NaiveDate,
     close_ts: i64,
-) -> PyResult<()> {
+) -> crate::error::Result<()> {
     let closed = engine
         .window_aggregator
         .write()
@@ -202,7 +202,7 @@ pub(super) fn dispatch_day_close_windows(
         payload: "__day_close_windows__".to_string(),
         owner: None,
     }));
-    let result = engine.dispatch_window_bars(py, strategy, bars);
+    let result = engine.dispatch_window_bars(strategy, bars);
     engine.current_event = previous_event;
     if let (Some(prev_ts), prev_session) = previous_clock {
         engine.clock.update(prev_ts, prev_session);

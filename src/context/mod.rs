@@ -386,7 +386,7 @@ fn parse_order_commission_override(
 ///
 /// 引擎各槽位持有一份 `Arc<Mutex<StrategyContext>>`; Python 侧经
 /// [`PyStrategyContext`](crate::context::PyStrategyContext) 包装同一个 `Arc`,
-/// 跨回调拿到的 Python 对象是同一个(见 `Engine::py_strategy_context`)。
+/// 跨回调拿到的 Python 对象是同一个(见 `PyStrategy::py_ctx`)。
 pub type ContextHandle = Arc<Mutex<StrategyContext>>;
 
 /// 策略上下文.

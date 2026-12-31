@@ -22,7 +22,7 @@ impl DataProcessor {
                 .as_ref()
                 .is_none_or(|whitelist| whitelist.contains(bar.symbol.as_str()));
             if allowed {
-                engine.dispatch_forming_bar(py, strategy, bar)?;
+                engine.dispatch_forming_bar(strategy, bar)?;
             }
             return Ok(ProcessorResult::Loop);
         }

@@ -6,8 +6,8 @@ use crate::context::{ContextHandle, StrategyContext};
 /// 策略上下文（Python 侧句柄）.
 ///
 /// 包装引擎持有的 [`ContextHandle`]（`Arc<Mutex<StrategyContext>>`），每个 pymethod
-/// 先锁句柄再调用 `StrategyContext` 上的核心方法。同一槽位跨回调拿到的是同一个
-/// Python 对象（引擎按槽位缓存 `Py<PyStrategyContext>`），因此 `self.ctx` 身份稳定。
+/// 先锁句柄再调用 `StrategyContext` 上的核心方法。同一上下文句柄跨回调拿到的是同一个
+/// Python 对象（`PyStrategy` 按句柄地址缓存 `Py<PyStrategyContext>`），因此 `self.ctx` 身份稳定。
 ///
 /// :ivar orders: 订单列表 (内部使用)
 /// :ivar cash: 当前现金

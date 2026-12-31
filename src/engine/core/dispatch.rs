@@ -12,7 +12,6 @@ impl Engine {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn call_strategy_for_slot(
         &mut self,
-        py: Python<'_>,
         strategy: &StrategyHandle,
         event: &Event,
         slot_index: usize,
@@ -20,7 +19,7 @@ impl Engine {
         step_trades: Vec<Trade>,
         step_rejected_orders: Vec<Order>,
         deliver_timer: bool,
-    ) -> PyResult<StrategyCallbackOutput> {
+    ) -> crate::error::Result<StrategyCallbackOutput> {
         self.active_strategy_slot = slot_index;
         let (callback, price_update) = match event {
             Event::Bar(b) => (StrategyCallback::Bar(b), Some((&b.symbol, b.close))),
@@ -78,8 +77,7 @@ impl Engine {
             ctx_mut.hold_order_events = true;
             ctx_mut.recent_expiry_events.clear();
         }
-        let py_ctx = self.py_strategy_context(py, slot_index, &handle)?;
-        let pending_plans = strategy.invoke(py, callback, &py_ctx)?;
+        let pending_plans = strategy.invoke(callback, &handle)?;
         let (new_orders, new_timers, canceled_ids) = Self::take_context_outputs(&handle);
         Ok((new_orders, new_timers, canceled_ids, pending_plans))
     }
@@ -123,14 +121,13 @@ impl Engine {
     /// 状态不变。
     pub(crate) fn dispatch_forming_bar(
         &mut self,
-        py: Python<'_>,
         strategy: &StrategyHandle,
         bar: &Bar,
-    ) -> PyResult<()> {
+    ) -> crate::error::Result<()> {
         self.ensure_strategy_slot_exists();
         for slot_index in 0..self.strategy_slots.len() {
             self.strategy_for_slot(slot_index, strategy)
-                .on_forming_bar(py, bar)?;
+                .on_forming_bar(bar)?;
         }
         Ok(())
     }
@@ -142,10 +139,9 @@ impl Engine {
     /// 每个槽是否真的订阅了该 (symbol, freq) 由策略侧过滤。
     pub(crate) fn dispatch_window_bars(
         &mut self,
-        py: Python<'_>,
         strategy: &StrategyHandle,
         bars: Vec<Bar>,
-    ) -> PyResult<()> {
+    ) -> crate::error::Result<()> {
         if bars.is_empty() {
             return Ok(());
         }
@@ -177,12 +173,11 @@ impl Engine {
                     previous_account_metrics,
                 );
                 let target = self.strategy_for_slot(slot_index, strategy);
-                if !target.handles_window_bars(py)? {
+                if !target.handles_window_bars()? {
                     continue;
                 }
-                let py_ctx = self.py_strategy_context(py, slot_index, &handle)?;
                 let pending_plans =
-                    target.invoke(py, StrategyCallback::WindowBar(&bar), &py_ctx)?;
+                    target.invoke(StrategyCallback::WindowBar(&bar), &handle)?;
                 let (new_orders, new_timers, canceled_ids) = Self::take_context_outputs(&handle);
                 crate::pipeline::stages::strategy::apply_pending_engine_plans(self, pending_plans);
                 for id in canceled_ids {
@@ -273,9 +268,8 @@ impl Engine {
     /// (`update_window` 先于 `dispatch_window_bars`)。
     pub(crate) fn flush_window_tail(
         &mut self,
-        py: Python<'_>,
         strategy: &StrategyHandle,
-    ) -> PyResult<()> {
+    ) -> crate::error::Result<()> {
         // `pending_window_bars` 只在"同一基础事件里某窗口已即时闭合、写入
         // pending_window_bars, 但 StrategyProcessor 派发那一段还没来得及跑"时
         // 非空——典型场景是 KeyboardInterrupt 在同一步的 on_bar 回调之后、
@@ -301,7 +295,7 @@ impl Engine {
         // 派发顺序 = pending 在前(它们更早闭合), tail 在后, 且只派发一次。
         bars.extend(tail);
         // 空列表时 dispatch_window_bars 直接返回 Ok。
-        let result = self.dispatch_window_bars(py, strategy, bars);
+        let result = self.dispatch_window_bars(strategy, bars);
         // 收尾之后不再有 ChannelProcessor: 收尾派发里下的单不会进引擎, 撤单按原样
         // 告警; 中断(KeyboardInterrupt)时上一步回调留下的延迟撤单也在这里清掉。
         // 无论有没有窗口要派发都要清。
@@ -365,9 +359,8 @@ impl Engine {
     /// 收尾时已没有下一根 bar)。
     pub(crate) fn flush_terminal_expiry_events(
         &mut self,
-        py: Python<'_>,
         strategy: &StrategyHandle,
-    ) -> PyResult<()> {
+    ) -> crate::error::Result<()> {
         if self.recent_expiry_events.is_empty() {
             return Ok(());
         }
@@ -396,21 +389,16 @@ impl Engine {
                 previous_cash,
                 previous_account_metrics,
             );
-            let py_ctx = self.py_strategy_context(py, slot_index, &handle)?;
-            self.strategy_for_slot(slot_index, strategy).invoke(
-                py,
-                StrategyCallback::TerminalExpiry,
-                &py_ctx,
-            )?;
+            self.strategy_for_slot(slot_index, strategy)
+                .invoke(StrategyCallback::TerminalExpiry, &handle)?;
         }
         Ok(())
     }
 
     pub(crate) fn flush_terminal_pending_order_events(
         &mut self,
-        py: Python<'_>,
         strategy: &StrategyHandle,
-    ) -> PyResult<()> {
+    ) -> crate::error::Result<()> {
         // 日终过期的 Day 单也在这里派发: 最后一个交易日收盘结算之后已没有下一个
         // 策略事件来触发常规回调入口。
         if self.state.order_manager.current_step_trades.is_empty()
@@ -456,12 +444,8 @@ impl Engine {
                 previous_cash,
                 previous_account_metrics,
             );
-            let py_ctx = self.py_strategy_context(py, slot_index, &handle)?;
-            self.strategy_for_slot(slot_index, strategy).invoke(
-                py,
-                StrategyCallback::TerminalOrderEvents,
-                &py_ctx,
-            )?;
+            self.strategy_for_slot(slot_index, strategy)
+                .invoke(StrategyCallback::TerminalOrderEvents, &handle)?;
         }
 
         self.state.order_manager.current_step_trades.clear();

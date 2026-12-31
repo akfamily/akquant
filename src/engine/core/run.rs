@@ -1,4 +1,5 @@
 use super::*;
+use indicatif::ProgressStyle;
 
 impl Engine {
     /// 主策略与全部槽位策略的 `on_start` 都执行完之后, 把共享历史缓冲区加到它们
@@ -9,13 +10,13 @@ impl Engine {
     /// 侧在 `run()` 之前调, 直接用 `Engine.run` 时同理 —— 这些地方设的深度都要靠
     /// 这里补上, 否则缓冲区停在默认容量(1 行)。回测的 `on_start` 早在 `run()`
     /// 之前、各策略深度已统一下发, 这里不会再加长。读法与开跑前那次相同。
-    fn ensure_history_depth_after_start(&mut self, py: Python<'_>, strategy: &StrategyHandle) {
-        let depth = std::iter::once(strategy.history_depth(py))
+    fn ensure_history_depth_after_start(&mut self, strategy: &StrategyHandle) {
+        let depth = std::iter::once(strategy.history_depth())
             .chain(
                 self.strategy_slot_strategies
                     .iter()
                     .flatten()
-                    .map(|slot_strategy| slot_strategy.history_depth(py)),
+                    .map(|slot_strategy| slot_strategy.history_depth()),
             )
             .flatten()
             .max();
@@ -31,10 +32,9 @@ impl Engine {
     /// Rust 侧可直接传入任意 [`StrategyHandler`](crate::engine::strategy_handler::StrategyHandler) 实现。
     pub(crate) fn run_with_strategy(
         &mut self,
-        py: Python<'_>,
         strategy: &StrategyHandle,
         show_progress: bool,
-    ) -> PyResult<String> {
+    ) -> crate::error::Result<String> {
         // 延迟撤单只在一步之内存在: 上一次 run() 若因异常中途退出可能留有残余,
         // 这些订单号属于已结束的会话, 丢弃而不是带进本次运行。
         self.deferred_cancels.clear();
@@ -85,12 +85,15 @@ impl Engine {
         }
 
         // 策略要求的历史缓冲深度(Python 策略的 `_history_depth`)。
-        if let Some(depth) = strategy.history_depth(py) {
+        if let Some(depth) = strategy.history_depth() {
             self.configure_history_depth(depth);
         }
 
-        strategy.on_start(py)?;
-        self.ensure_history_depth_after_start(py, strategy);
+        // `on_start` 的上下文是开跑前的只读账户视图(与 `prestart_context` 同源):
+        // 主策略的绑定上下文要到第一个行情回调才建立, 这里不绑定到 `self.ctx`。
+        let prestart = Arc::new(Mutex::new(self.build_prestart_context()));
+        strategy.on_start(&prestart)?;
+        self.ensure_history_depth_after_start(strategy);
 
         // Progress Bar Initialization
         // 传入 symbol_whitelist: 过滤生效后被丢弃标的独占的时间戳不该计入
@@ -130,7 +133,7 @@ impl Engine {
         };
         self.progress_bar = pb;
         self.progress_total_steps = total_progress_steps;
-        self.start_stream_run(py, Some(total_progress_steps));
+        self.start_stream_run_bridged(Some(total_progress_steps));
 
         // Record initial equity
         if self.state.feed.peek_timestamp().is_some() {
@@ -140,9 +143,6 @@ impl Engine {
                 .portfolio
                 .calculate_equity(&prices, &self.instruments);
         }
-
-        // Initialize Pipeline
-        let mut pipeline = self.build_pipeline();
 
         // Run Pipeline
         // 账户指标缓存只在管线运行期间启用(见字段说明); 进出都清掉, 不带旧值。
@@ -158,7 +158,7 @@ impl Engine {
             ctx.risk_config = self.risk_manager.config.clone();
         }
         self.run_instruments = Some(run_instruments);
-        let pipeline_result = pipeline.run(self, py, strategy);
+        let pipeline_result = self.run_pipeline_bridged(strategy);
         self.execution_model.flush_run_summary();
         self.run_instruments = None;
         self.account_metrics_memo_enabled = false;
@@ -173,17 +173,15 @@ impl Engine {
             // (让 `_runner.py` 的 `except KeyboardInterrupt` 走既有 live 清理)
             // 之前, 要先补上正常路径本该做的尾部窗口 flush, 否则尾部未满窗口
             // 会静默丢失。其它异常类型维持原样, 不做 flush、立即返回。
-            if e.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py)
-                && let Err(flush_err) = self.flush_window_tail(py, strategy)
+            if Self::is_keyboard_interrupt_bridged(&e)
+                && let Err(flush_err) = self.flush_window_tail(strategy)
             {
                 return Err(flush_err);
             }
             let mut payload: HashMap<String, String> = HashMap::new();
             payload.insert("message".to_string(), e.to_string());
-            crate::engine::core::Engine::emit_stream_event_owned(
-                self, py, "error", None, "error", payload,
-            );
-            self.finish_stream_run(py, "failed", Some(&e.to_string()));
+            self.emit_stream_event_owned_bridged("error", None, "error", payload);
+            self.finish_stream_run_bridged("failed", Some(&e.to_string()));
             // Clean up pb if error
             self.progress_bar = None;
             return Err(e);
@@ -192,9 +190,9 @@ impl Engine {
         // 会话结束: 闭合全部尾部未满窗口并派发(规格 5.3)。写历史与派发顺序同数据阶段。
         // 注意: flush 之后在形成窗口为空, 随后 save_checkpoint 存下的聚合器状态也为空;
         // 续跑时尾部区间会重新形成一根同标签窗口(文档写明, 见 Task 8)。
-        self.flush_window_tail(py, strategy)?;
+        self.flush_window_tail(strategy)?;
 
-        self.flush_terminal_pending_order_events(py, strategy)?;
+        self.flush_terminal_pending_order_events(strategy)?;
 
         // Final cleanup
         self.state.order_manager.cleanup_finished_orders();
@@ -259,10 +257,10 @@ impl Engine {
                 .iter()
                 .map(crate::context::ExpiryEvent::from_executed)
                 .collect();
-            self.emit_expiry_stream_events(py);
-            self.flush_terminal_expiry_events(py, strategy)?;
+            self.emit_expiry_stream_events_bridged();
+            self.flush_terminal_expiry_events(strategy)?;
         } else {
-            self.flush_terminal_expiry_events(py, strategy)?;
+            self.flush_terminal_expiry_events(strategy)?;
         }
 
         // 最终快照只在当前交易日未结算时记; 已结算则当日收盘快照已存在。实盘在
@@ -311,7 +309,7 @@ impl Engine {
         }
 
         let count = self.bar_count;
-        self.finish_stream_run(py, "completed", None);
+        self.finish_stream_run_bridged("completed", None);
         self.progress_bar = None;
 
         Ok(format!(
@@ -319,5 +317,45 @@ impl Engine {
             count,
             self.state.order_manager.trades.len()
         ))
+    }
+}
+
+/// 无 Python 构建下 [`run_with_strategy`](Engine::run_with_strategy) 所调桥接方法的
+/// 占位实现: 没有流事件与 Python 策略, 流相关调用都是空操作; 管线阶段在 Task 10
+/// 之前仍带 `Python<'_>` 形参, 无 Python 构建下暂时无法运行会话。
+#[cfg(not(feature = "python"))]
+impl Engine {
+    pub(crate) fn start_stream_run_bridged(&mut self, _total_events: Option<usize>) {
+        self.reset_stream_run_state();
+    }
+
+    pub(crate) fn emit_stream_event_owned_bridged(
+        &mut self,
+        _event_type: &str,
+        _symbol: Option<String>,
+        _level: &str,
+        _payload: HashMap<String, String>,
+    ) {
+    }
+
+    pub(crate) fn finish_stream_run_bridged(&mut self, _status: &str, _reason: Option<&str>) {
+        self.reset_stream_run_state();
+    }
+
+    pub(crate) fn emit_expiry_stream_events_bridged(&mut self) {}
+
+    pub(crate) fn run_pipeline_bridged(
+        &mut self,
+        _strategy: &StrategyHandle,
+    ) -> crate::error::Result<()> {
+        // Task 10 去掉 `Processor::process` 的 `py` 之后, 这里改为 `pipeline.run(self, strategy)`。
+        let _ = self.build_pipeline();
+        Err(crate::error::AkQuantError::ConfigError(
+            "无 Python 构建下管线阶段仍依赖 Python 令牌(Task 10 之后可用)".to_string(),
+        ))
+    }
+
+    pub(crate) fn is_keyboard_interrupt_bridged(_err: &crate::error::AkQuantError) -> bool {
+        false
     }
 }

@@ -90,12 +90,11 @@ impl Engine {
     /// :rtype: str
     fn run(
         &mut self,
-        py: Python<'_>,
         strategy: &Bound<'_, PyAny>,
         show_progress: bool,
     ) -> PyResult<String> {
         let handle = PyStrategy::handle(strategy.clone().unbind());
-        self.run_with_strategy(py, &handle, show_progress)
+        Ok(self.run_with_strategy(&handle, show_progress)?)
     }
 
     /// 运行时绩效统计；用于 run() 返回之后（如 on_stop）。期末点的补法与 get_results 相同。

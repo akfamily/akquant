@@ -7,10 +7,6 @@ impl Engine {
         while self.strategy_contexts.len() < self.strategy_slots.len() {
             self.strategy_contexts.push(None);
         }
-        #[cfg(feature = "python")]
-        while self.strategy_context_py.len() < self.strategy_slots.len() {
-            self.strategy_context_py.push(None);
-        }
         while self.strategy_slot_strategies.len() < self.strategy_slots.len() {
             self.strategy_slot_strategies.push(None);
         }
@@ -149,32 +145,6 @@ impl Engine {
             *slot_ctx = Some(handle.clone());
         }
         handle
-    }
-
-    /// 取(或新建)该槽位缓存的 Python 侧上下文对象, 与 `handle` 是同一个底层 Arc。
-    ///
-    /// Python 策略把回调传入的 ctx 存进 `self.ctx`, 跨回调要拿到同一个对象, 所以按
-    /// 槽位缓存; 若缓存的句柄与当前 `handle` 不是同一个 Arc(槽位被重置后重建),
-    /// 则新建并替换缓存。
-    #[cfg(feature = "python")]
-    pub(crate) fn py_strategy_context(
-        &mut self,
-        py: Python<'_>,
-        slot_index: usize,
-        handle: &ContextHandle,
-    ) -> PyResult<Py<PyStrategyContext>> {
-        self.ensure_strategy_context_capacity();
-        if let Some(Some(existing)) = self.strategy_context_py.get(slot_index) {
-            let same = Arc::ptr_eq(&existing.borrow(py).inner, handle);
-            if same {
-                return Ok(existing.clone_ref(py));
-            }
-        }
-        let py_ctx = Py::new(py, PyStrategyContext::new(handle.clone()))?;
-        if let Some(slot) = self.strategy_context_py.get_mut(slot_index) {
-            *slot = Some(py_ctx.clone_ref(py));
-        }
-        Ok(py_ctx)
     }
 
     /// 开跑前的账户视图: 按引擎此刻的账户状态生成一份上下文, 供策略在 `on_start`

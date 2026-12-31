@@ -81,7 +81,7 @@ impl Processor for StrategyProcessor {
     fn process(
         &mut self,
         engine: &mut Engine,
-        py: Python<'_>,
+        _py: Python<'_>,
         strategy: &crate::engine::strategy_handler::StrategyHandle,
     ) -> PyResult<ProcessorResult> {
         // 上一次策略回调留下的延迟撤单已由紧随其后的 ChannelProcessor 处理完。
@@ -124,7 +124,6 @@ impl Processor for StrategyProcessor {
                 let deliver_timer = timer_target.is_none_or(|target| target == slot_index);
                 let slot_strategy = engine.strategy_for_slot(slot_index, strategy);
                 let (new_orders, new_timers, canceled_ids, plans) = engine.call_strategy_for_slot(
-                    py,
                     &slot_strategy,
                     &event,
                     slot_index,
@@ -162,7 +161,7 @@ impl Processor for StrategyProcessor {
             // 基础事件回调之后、同一时间步内派发本步闭合的窗口 bar(规格 5.4)。
             if !engine.pending_window_bars.is_empty() {
                 let bars = std::mem::take(&mut engine.pending_window_bars);
-                engine.dispatch_window_bars(py, strategy, bars)?;
+                engine.dispatch_window_bars(strategy, bars)?;
             }
             // 有槽位把订单回调留到了下一步(回调里没下单): 每步列表原样留给下一步。
             // 已派发过的槽位下一步再看到同样的内容不会重复回调(订单账本按状态指纹
