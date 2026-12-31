@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.42] - 2026-12-31
+
+### Added
+
+- **`run_live` paper 对齐回测执行开关**：paper 会话现支持 `StrategyConfig.round_fill_price`（滑点后成交价按标的 `tick_size` 向不利方向取整，默认关）、`Instrument(volume_limit_pct=..., round_fill_price=...)` 逐品种覆盖（与回测 `InstrumentConfig` 同名字段同口径）与 `MarketRulesConfig.state_provider_execution_check`（paper 撮合在每根 bar 撮合前按该 bar 时间戳调用 `state_provider`，不可交易的 bar 不撮合在途订单，订单保留并按原 TIF 处理，默认关）。执行开关与逐品种覆盖由新增的 `akquant.execution_switches` 模块统一下发，回测、续跑与实盘 paper 共用；`Instrument` 新增 `round_fill_price` / `volume_limit_pct` 可选字段（不入引擎存档），撮合层新增逐 bar 交易状态复核回调。
+
+### Changed
+
+- **回测与续跑共用执行配置解析**：`_engine_fee_setup` 新增 `_derive_market_model_flags` 与 `_apply_runtime_fee_config`（选市场 → 股票费率 → 全局费率 → 滑点 → 执行开关），`run_backtest` 与 `run_from_checkpoint` 改为调用同一函数。对外行为不变。
+- **CI clippy 启用 `-D clippy::unwrap_used` 门禁**：新增 `clippy.toml` 放行测试代码的 `unwrap` / `expect`（`allow-unwrap-in-tests` / `allow-expect-in-tests`）；生产代码 48 处裸 `unwrap` 改为带原因的 `expect` 或 `?`，并修正 `Instrument` 校验中的 `collapsible_if`。
+
 ## [0.4.41] - 2026-12-31
 
 ### Added
