@@ -287,7 +287,8 @@ impl Engine {
     }
 }
 
-#[cfg(all(test, feature = "python"))]
+#[cfg(test)]
+#[cfg(feature = "python")]
 mod tests {
     use super::*;
 

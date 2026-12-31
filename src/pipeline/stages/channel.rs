@@ -429,7 +429,8 @@ impl Processor for ChannelProcessor {
     }
 }
 
-#[cfg(all(test, feature = "python"))]
+#[cfg(test)]
+#[cfg(feature = "python")]
 mod tests {
     use super::record_creation_session;
     use crate::engine::Engine;
