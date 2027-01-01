@@ -61,6 +61,8 @@ use data::{
 #[cfg(feature = "python")]
 use engine::Engine;
 #[cfg(feature = "python")]
+use engine::python::bookkeeping::StrategyBookkeeping;
+#[cfg(feature = "python")]
 use model::{
     AssetType, Bar, ExecutionMode, Instrument, OptionMarginModel, OptionType, Order, OrderRole,
     OrderSide, OrderStatus, OrderType, PositionEffect, SettlementType, Tick, TimeInForce, Trade,
@@ -112,6 +114,7 @@ fn akquant(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<signal_port::SignalPort>()?;
     m.add_class::<instrument_port::InstrumentPort>()?;
     m.add_class::<engine::stop_flag::StopFlag>()?;
+    m.add_class::<StrategyBookkeeping>()?;
     m.add_class::<BarAggregator>()?;
     m.add_class::<Engine>()?;
     m.add_class::<PyStrategyContext>()?;

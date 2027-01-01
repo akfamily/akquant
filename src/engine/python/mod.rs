@@ -23,6 +23,7 @@ use super::core::{Engine, StrategySlot};
 use super::stop_flag::StopFlag;
 use super::strategy_handler::PyStrategy;
 
+pub(crate) mod bookkeeping;
 mod calendar;
 mod execution;
 mod init;

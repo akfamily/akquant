@@ -890,6 +890,71 @@ class StopFlag:
         r"""当前是否已置位."""
         ...
 
+class _StrategyBookkeeping:
+    r"""策略逐 bar 簿记状态(内部使用): 持仓 bar 计数、上一根持仓方向、per-symbol warmup 计数与全局 bar 计数."""
+
+    def __new__(cls) -> "_StrategyBookkeeping": ...
+    def update_holding_bars(self, symbol: str, position: float) -> None:
+        r"""按本根 bar 的持仓更新该标的的持仓 bar 数与方向."""
+        ...
+
+    def holding_bars(self, symbol: str) -> int:
+        r"""该标的当前连续持仓 bar 数; 缺键返回 0."""
+        ...
+
+    def count_bar(self, symbol: str, count_for_symbol: bool) -> int:
+        r"""记一根 bar: 全局计数 +1, 并按需推进该标的 warmup 计数; 返回该标的最新计数."""
+        ...
+
+    def inc_bar_count(self) -> None:
+        r"""全局 bar 计数 +1."""
+        ...
+
+    def bump_symbol_bar_count(self, symbol: str) -> int:
+        r"""该标的 warmup 计数 +1 并返回新值(缺键从 0 起)."""
+        ...
+
+    def symbol_bar_count(self, symbol: str) -> int:
+        r"""该标的 warmup 计数; 缺键返回 0."""
+        ...
+
+    def has_symbol_bar_count(self, symbol: str) -> bool:
+        r"""该标的是否已有 warmup 计数条目."""
+        ...
+
+    def set_symbol_bar_count(self, symbol: str, count: int) -> None:
+        r"""直接设置该标的 warmup 计数."""
+        ...
+
+    @property
+    def bar_count(self) -> int:
+        r"""全局 bar 事件计数."""
+        ...
+
+    @bar_count.setter
+    def bar_count(self, value: int) -> None: ...
+    def hold_bars_snapshot(self) -> dict[str, int]:
+        r"""持仓 bar 计数的快照副本."""
+        ...
+
+    def last_position_signs_snapshot(self) -> dict[str, float]:
+        r"""上一根持仓方向的快照副本."""
+        ...
+
+    def symbol_bar_counts_snapshot(self) -> dict[str, int]:
+        r"""per-symbol warmup 计数的快照副本."""
+        ...
+
+    @staticmethod
+    def from_snapshot(
+        hold_bars: dict[str, int] | None = None,
+        last_position_signs: dict[str, float] | None = None,
+        symbol_bar_counts: dict[str, int] | None = None,
+        bar_count: int = 0,
+    ) -> "_StrategyBookkeeping":
+        r"""从快照重建簿记(缺省值即空簿记)."""
+        ...
+
 class Engine:
     r"""
     主回测引擎.
