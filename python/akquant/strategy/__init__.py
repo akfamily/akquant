@@ -221,8 +221,6 @@ class Strategy(
     _last_prices: Dict[str, float]
     _rolling_train_window: int
     _rolling_step: int
-    # 全局 bar 事件计数(不分 symbol), 供 ML 滚动训练节奏使用(见 strategy/ml.py)。
-    # warmup 门槛请用 per-symbol 的 _symbol_bar_counts, 不要复用这个字段。
     # 无 validation_config 时滚动训练用的阈值状态: 上次触发训练时的
     # _bar_count(见 strategy/ml.py::should_trigger_training/
     # consume_training_trigger)。
