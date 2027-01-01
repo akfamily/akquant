@@ -37,7 +37,6 @@ mod momentum;
 mod moving_average;
 mod trend;
 mod volatility;
-#[cfg(feature = "python")]
 mod volume;
 
 pub use momentum::{CMO, MOM, ROC, ROCP, ROCR, ROCR100, RSI, WILLR};
@@ -55,7 +54,6 @@ pub use volatility::{
     ATR, AVGPRICE, BollingerBands, HeikinAshi, MEDPRICE, MIDPRICE, NATR, STDDEV, TRANGE, TYPPRICE,
     VAR, WCLPRICE,
 };
-#[cfg(feature = "python")]
 pub use volume::{AD, ADOSC, BOP, MFI, OBV};
 
 #[cfg(feature = "python")]

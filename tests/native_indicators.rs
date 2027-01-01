@@ -1,10 +1,10 @@
 #![cfg(not(feature = "python"))]
 
 use akquant::indicators::{
-    ADD, ADX, APO, ATR, AVGPRICE, BollingerBands, CCI, CLAMP01, CLIP, CMO, CORREL, DEMA, EMA,
-    HT_TRENDLINE, HeikinAshi, KAMA, LINEARREG, LOG10, MACD, MAMA, MAX, MAXINDEX, MIDPOINT, MINMAX,
-    MINMAXINDEX, MOM, PPO, RANGE, ROC, ROCP, ROCR, ROCR100, RSI, SMA, SQRT, STDDEV, STOCH, T3,
-    TEMA, TRIMA, TRIX, ULTOSC, WILLR, WMA,
+    AD, ADD, ADOSC, ADX, APO, ATR, AVGPRICE, BOP, BollingerBands, CCI, CLAMP01, CLIP, CMO, CORREL,
+    DEMA, EMA, HT_TRENDLINE, HeikinAshi, KAMA, LINEARREG, LOG10, MACD, MAMA, MAX, MAXINDEX, MFI,
+    MIDPOINT, MINMAX, MINMAXINDEX, MOM, OBV, PPO, RANGE, ROC, ROCP, ROCR, ROCR100, RSI, SMA, SQRT,
+    STDDEV, STOCH, T3, TEMA, TRIMA, TRIX, ULTOSC, WILLR, WMA,
 };
 
 #[test]
@@ -187,4 +187,25 @@ fn volatility_indicators_native() {
 
     let mut avg = AVGPRICE::new();
     assert_eq!(avg.update(10.0, 14.0, 8.0, 12.0), Some(11.0));
+}
+
+#[test]
+fn volume_indicators_native() {
+    let mut obv = OBV::new();
+    obv.update(10.0, 100.0);
+    assert_eq!(obv.update(11.0, 150.0), Some(250.0));
+    assert_eq!(obv.value(), Some(250.0));
+
+    let mut bop = BOP::new();
+    assert!(bop.update(12.0, 10.0, 8.0, 11.0).is_some());
+
+    let mut mfi = MFI::new(2);
+    for (h, l, c, v) in [
+        (10.0, 8.0, 9.0, 100.0),
+        (11.0, 9.0, 10.0, 100.0),
+        (12.0, 10.0, 11.0, 100.0),
+    ] {
+        mfi.update(h, l, c, v);
+    }
+    let _ = (AD::new(), ADOSC::new(2, 3));
 }

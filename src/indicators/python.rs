@@ -45,6 +45,8 @@ mod volatility_candle;
 mod volatility_price;
 #[path = "python/volatility_stats.rs"]
 mod volatility_stats;
+#[path = "python/volume.rs"]
+mod volume;
 
 /// 复制一个内建增量指标的完整状态, 返回同类型的新对象.
 ///
