@@ -7,7 +7,6 @@ mod moving_average_hilbert;
 #[cfg(feature = "python")]
 #[path = "moving_average_transforms.rs"]
 mod moving_average_transforms;
-#[cfg(feature = "python")]
 #[path = "moving_average_windowed.rs"]
 mod moving_average_windowed;
 
@@ -20,7 +19,6 @@ pub use moving_average_transforms::{
     FLOOR, INV_SQRT, LOG1P, LOG10, MAX2, MIN2, MOD, MULT, POW, RECIP, ROUND, SIGN, SIN, SINH, SQ,
     SQRT, SUB, TAN, TANH,
 };
-#[cfg(feature = "python")]
 pub use moving_average_windowed::{
     AVGDEV, LN, MAX, MAXINDEX, MIDPOINT, MIN, MININDEX, MINMAX, MINMAXINDEX, RANGE, SUM,
 };

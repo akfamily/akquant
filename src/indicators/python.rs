@@ -27,6 +27,8 @@ mod moving_average_compound;
 mod moving_average_core;
 #[path = "python/moving_average_hilbert.rs"]
 mod moving_average_hilbert;
+#[path = "python/moving_average_windowed.rs"]
+mod moving_average_windowed;
 
 /// 复制一个内建增量指标的完整状态, 返回同类型的新对象.
 ///

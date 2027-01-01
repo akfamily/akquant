@@ -1,8 +1,9 @@
 #![cfg(not(feature = "python"))]
 
 use akquant::indicators::{
-    APO, CMO, DEMA, EMA, HT_TRENDLINE, KAMA, MACD, MAMA, MOM, PPO, ROC, ROCP, ROCR, ROCR100, RSI,
-    SMA, T3, TEMA, TRIMA, TRIX, WILLR, WMA,
+    APO, CMO, DEMA, EMA, HT_TRENDLINE, KAMA, MACD, MAMA, MAX, MAXINDEX, MIDPOINT, MINMAX,
+    MINMAXINDEX, MOM, PPO, RANGE, ROC, ROCP, ROCR, ROCR100, RSI, SMA, T3, TEMA, TRIMA, TRIX, WILLR,
+    WMA,
 };
 
 #[test]
@@ -83,4 +84,34 @@ fn moving_average_compound_and_hilbert_native() {
         MAMA::new(0.5, 0.05),
         HT_TRENDLINE::new(),
     );
+}
+
+#[test]
+fn moving_average_windowed_native() {
+    let mut mid = MIDPOINT::new(2);
+    assert_eq!(mid.update(1.0), None);
+    assert_eq!(mid.update(3.0), Some(2.0));
+    assert_eq!(mid.value(), Some(2.0));
+
+    let mut hi = MAX::new(2);
+    assert_eq!(hi.update(1.0), None);
+    assert_eq!(hi.update(3.0), Some(3.0));
+    assert_eq!(hi.update(2.0), Some(3.0));
+
+    let mut idx = MAXINDEX::new(2);
+    idx.update(1.0);
+    idx.update(3.0);
+    assert!(idx.value().is_some());
+
+    let mut rng = RANGE::new(2);
+    rng.update(1.0);
+    assert_eq!(rng.update(4.0), Some(3.0));
+
+    let mut mm = MINMAX::new(2);
+    mm.update(1.0);
+    assert_eq!(mm.update(4.0), Some((1.0, 4.0)));
+
+    let mut mmi = MINMAXINDEX::new(2);
+    mmi.update(1.0);
+    assert!(mmi.update(4.0).is_some());
 }

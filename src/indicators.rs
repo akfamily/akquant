@@ -44,15 +44,15 @@ mod volume;
 
 pub use momentum::{CMO, MOM, ROC, ROCP, ROCR, ROCR100, RSI, WILLR};
 pub use moving_average::{
-    APO, DEMA, EMA, HT_TRENDLINE, KAMA, MACD, MAMA, PPO, SMA, T3, TEMA, TRIMA, TRIX, WMA,
+    APO, AVGDEV, DEMA, EMA, HT_TRENDLINE, KAMA, LN, MACD, MAMA, MAX, MAXINDEX, MIDPOINT, MIN,
+    MININDEX, MINMAX, MINMAXINDEX, PPO, RANGE, SMA, SUM, T3, TEMA, TRIMA, TRIX, WMA,
 };
-// 尚未转换的 transforms / windowed 子模块仍门控在 python feature 下，转换完成后并入上面一行。
+// 尚未转换的 transforms 子模块仍门控在 python feature 下，转换完成后并入上面一行。
 #[cfg(feature = "python")]
 pub use moving_average::{
-    ABS, ACOS, ADD, ASIN, ATAN, AVGDEV, CEIL, CLAMP01, CLIP, COS, COSH, CUBE, DEG2RAD, DIV, EXP,
-    EXPM1, FLOOR, INV_SQRT, LN, LOG1P, LOG10, MAX, MAX2, MAXINDEX, MIDPOINT, MIN, MIN2, MININDEX,
-    MINMAX, MINMAXINDEX, MOD, MULT, POW, RANGE, RECIP, ROUND, SIGN, SIN, SINH, SQ, SQRT, SUB, SUM,
-    TAN, TANH,
+    ABS, ACOS, ADD, ASIN, ATAN, CEIL, CLAMP01, CLIP, COS, COSH, CUBE, DEG2RAD, DIV, EXP, EXPM1,
+    FLOOR, INV_SQRT, LOG1P, LOG10, MAX2, MIN2, MOD, MULT, POW, RECIP, ROUND, SIGN, SIN, SINH, SQ,
+    SQRT, SUB, TAN, TANH,
 };
 #[cfg(feature = "python")]
 pub use trend::{
