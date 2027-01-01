@@ -376,7 +376,7 @@ def on_window_bar_event(strategy: Any, bar: Bar, ctx: StrategyContext) -> None:
     if hasattr(strategy, "_update_incremental_indicators"):
         strategy._update_incremental_indicators(bar)
     warmup = int(getattr(strategy, "warmup_period", 0) or 0)
-    if warmup > 0 and int(strategy._symbol_bar_counts.get(bar.symbol, 0)) < warmup:
+    if warmup > 0 and strategy._bookkeeping.symbol_bar_count(bar.symbol) < warmup:
         _flush_indicator_snapshots(strategy)
         return
     previous_bar = strategy.current_bar

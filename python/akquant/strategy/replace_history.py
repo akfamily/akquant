@@ -356,10 +356,10 @@ def _rebuild_strategy(
     last_base: Dict[str, Any],
 ) -> None:
     """重置一个策略实例的 warmup 计数与指标状态, 再按回放序列推进."""
-    counts = strategy._symbol_bar_counts
+    bookkeeping = strategy._bookkeeping
     for symbol, count in bar_counts.items():
         # 与启动预热同口径: 预热了 N 根就等于攒了 N 根。
-        counts[symbol] = count
+        bookkeeping.set_symbol_bar_count(symbol, count)
     # 上一次替换留下的"已覆盖到哪"先清掉, 否则这次的回放会被自己挡住。
     covered: Dict[Tuple[str, Optional[str]], int] = strategy.__dict__.setdefault(
         "_replaced_history_tails", {}

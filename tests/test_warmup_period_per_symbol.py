@@ -21,7 +21,7 @@ import logging
 import math
 import pickle
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pandas as pd
 import pytest
@@ -169,19 +169,48 @@ class _WarmupGateObserver(Strategy):
         self.on_bar_symbols.append(bar.symbol)
 
 
+def _restore_legacy_strategy(cls: type, state: dict) -> object:
+    """按旧格式 state 重建策略, 供 pickle 反序列化调用."""
+    strategy = cast(Any, cls).__new__(cls)
+    strategy.__setstate__(state)
+    return strategy
+
+
+class _LegacyStrategyPickle:
+    """把策略替换成"旧格式存档"的 pickle 包装(见 _strip_symbol_bar_counts)."""
+
+    def __init__(self, cls: type, state: dict) -> None:
+        """记录策略类与旧格式 state."""
+        self._cls = cls
+        self._state = state
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        """Pickle 时还原为直接对旧格式 state 调 __setstate__."""
+        return (_restore_legacy_strategy, (self._cls, self._state))
+
+
 def _strip_symbol_bar_counts(checkpoint_path: Path) -> None:
     """就地改写 checkpoint, 移除 ``_symbol_bar_counts`` 字段模拟旧存档.
 
-    直接 ``del`` 整个 key(而不是清空成空 dict), 才能让反序列化时
+    直接删掉整个 key(而不是清空成空 dict), 才能让反序列化时
     ``"_symbol_bar_counts" not in state`` 成立——这正是
     ``Strategy.__setstate__`` 用来判断"这是一份早于该字段存在的旧存档"的
     条件, 也是本测试要模拟的真实场景。
+
+    不能只删 ``snapshot["strategy"].__dict__`` 里的键: 簿记状态存在 Rust 对象
+    ``_bookkeeping`` 里, 重新 dump 时 ``Strategy.__getstate__`` 会从它重新生成
+    该键。这里改为取出旧格式 state(``__getstate__`` 的输出就是存档格式)、删掉
+    该键, 再用 ``_LegacyStrategyPickle`` 让反序列化直接拿这份 state 调
+    ``__setstate__``——与旧版 akquant 写出的存档等价。
     """
     with checkpoint_path.open("rb") as fh:
         snapshot = pickle.load(fh)
-    strategy_state = snapshot["strategy"].__dict__
-    assert "_symbol_bar_counts" in strategy_state
-    del strategy_state["_symbol_bar_counts"]
+    strategy = snapshot["strategy"]
+    state = strategy.__getstate__()
+    assert "_symbol_bar_counts" in state
+    assert "_bookkeeping" not in state
+    del state["_symbol_bar_counts"]
+    snapshot["strategy"] = _LegacyStrategyPickle(type(strategy), state)
     with checkpoint_path.open("wb") as fh:
         pickle.dump(snapshot, fh)
 

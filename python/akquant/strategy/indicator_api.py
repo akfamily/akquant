@@ -417,7 +417,7 @@ class _IndicatorMixin:
         "这个标的怎么一直没信号", 无从排查。
 
         `_symbol_bar_counts[symbol]` 是单调递增的(每收到一根 bar +1, 见
-        `_next_symbol_warmup_count`), 门槛判定又是"< warmup_period 就 return"
+        `_backfill_symbol_warmup_count`), 门槛判定又是"< warmup_period 就 return"
         (即放行是最终态、不可逆)。因此会话结束时若某 symbol 的计数仍
         `< warmup_period`, 等价于它从未跨过门槛——`on_bar` 对它一次都没触发过。
         用这个条件而非额外维护一份"是否触发过"的标记, 避免引入第二份可能与
