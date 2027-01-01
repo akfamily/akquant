@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import threading
-from collections import deque
+from collections import defaultdict, deque
 from typing import Any, Dict, Literal, Optional, Tuple, cast
 
 from ..akquant import _StrategyBookkeeping
@@ -204,9 +204,16 @@ def strategy_getstate(self: Any) -> Dict[str, Any]:
     # 读新存档时照旧能恢复; 本版恢复时由 __setstate__ 从这四个键重建簿记对象。
     bookkeeping = state.pop("_bookkeeping", None)
     if bookkeeping is not None:
-        state["_hold_bars"] = bookkeeping.hold_bars_snapshot()
-        state["_last_position_signs"] = bookkeeping.last_position_signs_snapshot()
-        state["_symbol_bar_counts"] = bookkeeping.symbol_bar_counts_snapshot()
+        # 三张表写回 defaultdict: 旧版 akquant 读存档时依赖缺键自动补 0/0.0
+        # (如 ``_last_position_signs[symbol]``、``_symbol_bar_counts[symbol]``),
+        # 写成普通 dict 会让旧版遇到未出现过的 symbol 抛 KeyError。
+        state["_hold_bars"] = defaultdict(int, bookkeeping.hold_bars_snapshot())
+        state["_last_position_signs"] = defaultdict(
+            float, bookkeeping.last_position_signs_snapshot()
+        )
+        state["_symbol_bar_counts"] = defaultdict(
+            int, bookkeeping.symbol_bar_counts_snapshot()
+        )
         state["_bar_count"] = int(bookkeeping.bar_count)
     if "ctx" in state:
         del state["ctx"]

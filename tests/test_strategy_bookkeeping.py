@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 import pickle
+from collections import defaultdict
 from typing import cast
 
 import pandas as pd
@@ -208,6 +209,13 @@ def test_getstate_writes_legacy_keys_and_pickle_roundtrip() -> None:
     assert state["_last_position_signs"] == {"A": 1.0}
     assert state["_symbol_bar_counts"] == {"A": 5}
     assert state["_bar_count"] == 9
+    # 旧版 akquant 依赖缺键自动补 0/0.0: 写回的必须是 defaultdict.
+    assert isinstance(state["_hold_bars"], defaultdict)
+    assert isinstance(state["_last_position_signs"], defaultdict)
+    assert isinstance(state["_symbol_bar_counts"], defaultdict)
+    assert state["_hold_bars"]["MISSING"] == 0
+    assert state["_last_position_signs"]["MISSING"] == 0.0
+    assert state["_symbol_bar_counts"]["MISSING"] == 0
 
     restored = pickle.loads(pickle.dumps(strategy))
     assert restored._hold_bars["A"] == 2
