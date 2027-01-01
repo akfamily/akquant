@@ -1,9 +1,9 @@
 #![cfg(not(feature = "python"))]
 
 use akquant::indicators::{
-    APO, CMO, DEMA, EMA, HT_TRENDLINE, KAMA, MACD, MAMA, MAX, MAXINDEX, MIDPOINT, MINMAX,
-    MINMAXINDEX, MOM, PPO, RANGE, ROC, ROCP, ROCR, ROCR100, RSI, SMA, T3, TEMA, TRIMA, TRIX, WILLR,
-    WMA,
+    ADD, APO, CLAMP01, CLIP, CMO, DEMA, EMA, HT_TRENDLINE, KAMA, LOG10, MACD, MAMA, MAX, MAXINDEX,
+    MIDPOINT, MINMAX, MINMAXINDEX, MOM, PPO, RANGE, ROC, ROCP, ROCR, ROCR100, RSI, SMA, SQRT, T3,
+    TEMA, TRIMA, TRIX, WILLR, WMA,
 };
 
 #[test]
@@ -114,4 +114,25 @@ fn moving_average_windowed_native() {
     let mut mmi = MINMAXINDEX::new(2);
     mmi.update(1.0);
     assert!(mmi.update(4.0).is_some());
+}
+
+#[test]
+fn moving_average_transforms_native() {
+    let mut log10 = LOG10::new();
+    assert_eq!(log10.update(100.0), Some(2.0));
+    assert_eq!(log10.value(), Some(2.0));
+    // 非正输入按宏内实现返回 NaN，不出值但状态照写（与改造前一致）
+    let mut sqrt = SQRT::new();
+    assert_eq!(sqrt.update(9.0), Some(3.0));
+
+    let mut add = ADD::new();
+    assert_eq!(add.update(2.0, 3.0), Some(5.0));
+    assert_eq!(add.value(), Some(5.0));
+
+    let mut clip = CLIP::new();
+    assert_eq!(clip.update(15.0, 0.0, 10.0), Some(10.0));
+    assert_eq!(clip.value(), Some(10.0));
+
+    let mut c = CLAMP01::new();
+    assert_eq!(c.update(1.5), Some(1.0));
 }

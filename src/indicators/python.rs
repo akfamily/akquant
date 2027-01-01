@@ -27,6 +27,8 @@ mod moving_average_compound;
 mod moving_average_core;
 #[path = "python/moving_average_hilbert.rs"]
 mod moving_average_hilbert;
+#[path = "python/moving_average_transforms.rs"]
+mod moving_average_transforms;
 #[path = "python/moving_average_windowed.rs"]
 mod moving_average_windowed;
 

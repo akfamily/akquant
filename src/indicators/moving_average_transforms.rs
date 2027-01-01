@@ -1,22 +1,23 @@
+#[cfg(feature = "python")]
 use numpy::PyArray1;
+#[cfg(feature = "python")]
 use pyo3::exceptions::PyValueError;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::*;
 
 macro_rules! define_unary_indicator {
     ($name:ident, $calc:expr) => {
-        #[gen_stub_pyclass]
-        #[pyclass(from_py_object)]
+        #[cfg_attr(feature = "python", gen_stub_pyclass)]
+        #[cfg_attr(feature = "python", pyclass(from_py_object))]
         #[allow(non_camel_case_types)]
         #[derive(Debug, Clone)]
         pub struct $name {
             current_value: Option<f64>,
         }
 
-        #[gen_stub_pymethods]
-        #[pymethods]
         impl $name {
-            #[new]
             pub fn new() -> Self {
                 Self {
                     current_value: None,
@@ -29,7 +30,27 @@ macro_rules! define_unary_indicator {
                 self.current_value
             }
 
-            pub fn update_many<'py>(
+            pub fn value(&self) -> Option<f64> {
+                self.current_value
+            }
+        }
+
+        #[cfg(feature = "python")]
+        #[gen_stub_pymethods]
+        #[pymethods]
+        impl $name {
+            #[new]
+            pub fn py_new() -> Self {
+                Self::new()
+            }
+
+            #[pyo3(name = "update")]
+            pub fn py_update(&mut self, value: f64) -> Option<f64> {
+                self.update(value)
+            }
+
+            #[pyo3(name = "update_many")]
+            pub fn py_update_many<'py>(
                 &mut self,
                 py: Python<'py>,
                 values: Vec<f64>,
@@ -42,8 +63,8 @@ macro_rules! define_unary_indicator {
             }
 
             #[getter]
-            pub fn value(&self) -> Option<f64> {
-                self.current_value
+            pub fn get_value(&self) -> Option<f64> {
+                self.value()
             }
         }
 
@@ -57,17 +78,14 @@ macro_rules! define_unary_indicator {
 
 macro_rules! define_binary_indicator {
     ($name:ident, $calc:expr) => {
-        #[gen_stub_pyclass]
-        #[pyclass(from_py_object)]
+        #[cfg_attr(feature = "python", gen_stub_pyclass)]
+        #[cfg_attr(feature = "python", pyclass(from_py_object))]
         #[derive(Debug, Clone)]
         pub struct $name {
             current_value: Option<f64>,
         }
 
-        #[gen_stub_pymethods]
-        #[pymethods]
         impl $name {
-            #[new]
             pub fn new() -> Self {
                 Self {
                     current_value: None,
@@ -80,7 +98,27 @@ macro_rules! define_binary_indicator {
                 self.current_value
             }
 
-            pub fn update_many_dual<'py>(
+            pub fn value(&self) -> Option<f64> {
+                self.current_value
+            }
+        }
+
+        #[cfg(feature = "python")]
+        #[gen_stub_pymethods]
+        #[pymethods]
+        impl $name {
+            #[new]
+            pub fn py_new() -> Self {
+                Self::new()
+            }
+
+            #[pyo3(name = "update")]
+            pub fn py_update(&mut self, left: f64, right: f64) -> Option<f64> {
+                self.update(left, right)
+            }
+
+            #[pyo3(name = "update_many_dual")]
+            pub fn py_update_many_dual<'py>(
                 &mut self,
                 py: Python<'py>,
                 lefts: Vec<f64>,
@@ -97,8 +135,8 @@ macro_rules! define_binary_indicator {
             }
 
             #[getter]
-            pub fn value(&self) -> Option<f64> {
-                self.current_value
+            pub fn get_value(&self) -> Option<f64> {
+                self.value()
             }
         }
 
@@ -188,17 +226,14 @@ define_unary_indicator!(LOG1P, |value: f64| value.ln_1p());
 define_unary_indicator!(EXPM1, |value: f64| value.exp_m1());
 define_unary_indicator!(DEG2RAD, |value: f64| value.to_radians());
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct CLIP {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl CLIP {
-    #[new]
     pub fn new() -> Self {
         Self {
             current_value: None,
@@ -213,29 +248,6 @@ impl CLIP {
         self.current_value
     }
 
-    pub fn update_many_clip<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-        min_values: Vec<f64>,
-        max_values: Vec<f64>,
-    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        if values.len() != min_values.len() || values.len() != max_values.len() {
-            return Err(PyValueError::new_err(
-                "values/min_values/max_values length mismatch",
-            ));
-        }
-        let mut out = Vec::with_capacity(values.len());
-        for (value, (min_value, max_value)) in values
-            .into_iter()
-            .zip(min_values.into_iter().zip(max_values))
-        {
-            out.push(self.update(value, min_value, max_value).unwrap_or(f64::NAN));
-        }
-        Ok(PyArray1::from_vec(py, out))
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
@@ -245,42 +257,4 @@ impl Default for CLIP {
     fn default() -> Self {
         Self::new()
     }
-}
-
-pub fn register_classes(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<LOG10>()?;
-    m.add_class::<SQRT>()?;
-    m.add_class::<CEIL>()?;
-    m.add_class::<FLOOR>()?;
-    m.add_class::<SIN>()?;
-    m.add_class::<COS>()?;
-    m.add_class::<TAN>()?;
-    m.add_class::<ASIN>()?;
-    m.add_class::<ACOS>()?;
-    m.add_class::<ATAN>()?;
-    m.add_class::<SINH>()?;
-    m.add_class::<COSH>()?;
-    m.add_class::<TANH>()?;
-    m.add_class::<EXP>()?;
-    m.add_class::<ABS>()?;
-    m.add_class::<SIGN>()?;
-    m.add_class::<ADD>()?;
-    m.add_class::<SUB>()?;
-    m.add_class::<MULT>()?;
-    m.add_class::<DIV>()?;
-    m.add_class::<MAX2>()?;
-    m.add_class::<MIN2>()?;
-    m.add_class::<CLIP>()?;
-    m.add_class::<ROUND>()?;
-    m.add_class::<POW>()?;
-    m.add_class::<MOD>()?;
-    m.add_class::<CLAMP01>()?;
-    m.add_class::<SQ>()?;
-    m.add_class::<CUBE>()?;
-    m.add_class::<RECIP>()?;
-    m.add_class::<INV_SQRT>()?;
-    m.add_class::<LOG1P>()?;
-    m.add_class::<EXPM1>()?;
-    m.add_class::<DEG2RAD>()?;
-    Ok(())
 }
