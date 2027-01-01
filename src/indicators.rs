@@ -34,7 +34,6 @@ pub(crate) fn true_range(high: f64, low: f64, prev_close: f64) -> f64 {
 }
 
 mod momentum;
-#[cfg(feature = "python")]
 mod moving_average;
 #[cfg(feature = "python")]
 mod trend;
@@ -44,12 +43,16 @@ mod volatility;
 mod volume;
 
 pub use momentum::{CMO, MOM, ROC, ROCP, ROCR, ROCR100, RSI, WILLR};
+pub use moving_average::{
+    APO, DEMA, EMA, HT_TRENDLINE, KAMA, MACD, MAMA, PPO, SMA, T3, TEMA, TRIMA, TRIX, WMA,
+};
+// 尚未转换的 transforms / windowed 子模块仍门控在 python feature 下，转换完成后并入上面一行。
 #[cfg(feature = "python")]
 pub use moving_average::{
-    ABS, ACOS, ADD, APO, ASIN, ATAN, AVGDEV, CEIL, CLAMP01, CLIP, COS, COSH, CUBE, DEG2RAD, DEMA,
-    DIV, EMA, EXP, EXPM1, FLOOR, HT_TRENDLINE, INV_SQRT, KAMA, LN, LOG1P, LOG10, MACD, MAMA, MAX,
-    MAX2, MAXINDEX, MIDPOINT, MIN, MIN2, MININDEX, MINMAX, MINMAXINDEX, MOD, MULT, POW, PPO, RANGE,
-    RECIP, ROUND, SIGN, SIN, SINH, SMA, SQ, SQRT, SUB, SUM, T3, TAN, TANH, TEMA, TRIMA, TRIX, WMA,
+    ABS, ACOS, ADD, ASIN, ATAN, AVGDEV, CEIL, CLAMP01, CLIP, COS, COSH, CUBE, DEG2RAD, DIV, EXP,
+    EXPM1, FLOOR, INV_SQRT, LN, LOG1P, LOG10, MAX, MAX2, MAXINDEX, MIDPOINT, MIN, MIN2, MININDEX,
+    MINMAX, MINMAXINDEX, MOD, MULT, POW, RANGE, RECIP, ROUND, SIGN, SIN, SINH, SQ, SQRT, SUB, SUM,
+    TAN, TANH,
 };
 #[cfg(feature = "python")]
 pub use trend::{

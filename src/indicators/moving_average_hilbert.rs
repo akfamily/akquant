@@ -1,7 +1,8 @@
 // TA-Lib Hilbert-transform kernels (MAMA / HT_TRENDLINE), streaming form.
 // 逐步复刻 TA-Lib `ta_MAMA.c` / `ta_HT_TRENDLINE.c` 的增量算术顺序, 浮点结果才对得上。
-use numpy::PyArray1;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::*;
 use std::collections::VecDeque;
 
@@ -138,8 +139,8 @@ impl PriceWma {
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct MAMA {
     fast_limit: f64,
@@ -158,10 +159,7 @@ impl MAMA {
     const FIRST_HILBERT: usize = 12;
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl MAMA {
-    #[new]
     pub fn new(fast_limit: f64, slow_limit: f64) -> Self {
         MAMA {
             fast_limit,
@@ -211,36 +209,13 @@ impl MAMA {
         self.current_value
     }
 
-    pub fn update_many_pair<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>) {
-        let mut first = Vec::with_capacity(values.len());
-        let mut second = Vec::with_capacity(values.len());
-        for value in values {
-            if let Some((f, s)) = self.update(value) {
-                first.push(f);
-                second.push(s);
-            } else {
-                first.push(f64::NAN);
-                second.push(f64::NAN);
-            }
-        }
-        (
-            PyArray1::from_vec(py, first),
-            PyArray1::from_vec(py, second),
-        )
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<(f64, f64)> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 #[allow(non_camel_case_types)]
 pub struct HT_TRENDLINE {
@@ -259,10 +234,7 @@ impl HT_TRENDLINE {
     const MAX_CYCLE: usize = 50;
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl HT_TRENDLINE {
-    #[new]
     pub fn new() -> Self {
         HT_TRENDLINE {
             index: 0,
@@ -308,19 +280,6 @@ impl HT_TRENDLINE {
         self.current_value
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
@@ -330,10 +289,4 @@ impl Default for HT_TRENDLINE {
     fn default() -> Self {
         Self::new()
     }
-}
-
-pub fn register_classes(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<MAMA>()?;
-    m.add_class::<HT_TRENDLINE>()?;
-    Ok(())
 }

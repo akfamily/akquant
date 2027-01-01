@@ -1,10 +1,11 @@
-use numpy::PyArray1;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::*;
 use std::collections::VecDeque;
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct SMA {
     period: usize,
@@ -12,10 +13,7 @@ pub struct SMA {
     sum: f64,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl SMA {
-    #[new]
     pub fn new(period: usize) -> Self {
         SMA {
             period,
@@ -40,19 +38,6 @@ impl SMA {
         }
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         if self.buffer.len() == self.period {
             Some(self.sum / self.period as f64)
@@ -61,14 +46,13 @@ impl SMA {
         }
     }
 
-    #[getter]
     pub fn is_ready(&self) -> bool {
         self.buffer.len() == self.period
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct EMA {
     period: usize,
@@ -79,10 +63,7 @@ pub struct EMA {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl EMA {
-    #[new]
     pub fn new(period: usize) -> Self {
         EMA {
             period,
@@ -113,46 +94,28 @@ impl EMA {
         self.current_value
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 
-    #[getter]
     pub fn is_ready(&self) -> bool {
         self.current_value.is_some()
     }
 
-    #[getter]
     pub fn period(&self) -> usize {
         self.period
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct WMA {
     period: usize,
     buffer: VecDeque<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl WMA {
-    #[new]
     pub fn new(period: usize) -> Self {
         WMA {
             period,
@@ -172,19 +135,6 @@ impl WMA {
         self.value()
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         if self.buffer.len() < self.period {
             return None;
@@ -198,18 +148,15 @@ impl WMA {
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct TRIMA {
     period: usize,
     buffer: VecDeque<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl TRIMA {
-    #[new]
     pub fn new(period: usize) -> Self {
         TRIMA {
             period,
@@ -226,19 +173,6 @@ impl TRIMA {
         self.value()
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         if self.buffer.len() < self.period {
             return None;
@@ -266,12 +200,4 @@ impl TRIMA {
             Some(weighted_sum / denom)
         }
     }
-}
-
-pub fn register_classes(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<SMA>()?;
-    m.add_class::<EMA>()?;
-    m.add_class::<WMA>()?;
-    m.add_class::<TRIMA>()?;
-    Ok(())
 }

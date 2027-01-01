@@ -21,6 +21,12 @@ use super::{
 mod momentum_oscillators;
 #[path = "python/momentum_rates.rs"]
 mod momentum_rates;
+#[path = "python/moving_average_compound.rs"]
+mod moving_average_compound;
+#[path = "python/moving_average_core.rs"]
+mod moving_average_core;
+#[path = "python/moving_average_hilbert.rs"]
+mod moving_average_hilbert;
 
 /// 复制一个内建增量指标的完整状态, 返回同类型的新对象.
 ///

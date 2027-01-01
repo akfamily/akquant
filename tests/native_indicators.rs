@@ -1,6 +1,9 @@
 #![cfg(not(feature = "python"))]
 
-use akquant::indicators::{CMO, MOM, ROC, ROCP, ROCR, ROCR100, RSI, WILLR};
+use akquant::indicators::{
+    APO, CMO, DEMA, EMA, HT_TRENDLINE, KAMA, MACD, MAMA, MOM, PPO, ROC, ROCP, ROCR, ROCR100, RSI,
+    SMA, T3, TEMA, TRIMA, TRIX, WILLR, WMA,
+};
 
 #[test]
 fn momentum_indicators_are_constructible_without_python() {
@@ -40,4 +43,44 @@ fn rsi_native_skips_non_finite_without_poisoning_state() {
     assert_eq!(rsi.value(), Some(100.0));
     // 下一根有效值接着上一根有效值(3.0)算: 变化 +1 -> gain=1, loss=0 -> 仍 100
     assert_eq!(rsi.update(4.0), Some(100.0));
+}
+
+#[test]
+fn moving_average_core_native() {
+    let mut sma = SMA::new(2);
+    assert!(!sma.is_ready());
+    assert_eq!(sma.update(1.0), None);
+    assert!(!sma.is_ready());
+    assert_eq!(sma.update(2.0), Some(1.5));
+    assert!(sma.is_ready());
+    assert_eq!(sma.value(), Some(1.5));
+
+    let mut ema = EMA::new(2);
+    assert_eq!(ema.period(), 2);
+    assert_eq!(ema.update(1.0), None);
+    assert_eq!(ema.update(3.0), Some(2.0)); // 种子 = 前 2 个值的均值
+    assert_eq!(ema.update(5.0), Some(2.0 * 1.0 + (5.0 - 2.0) * (2.0 / 3.0))); // k = 2/(2+1)
+
+    let _ = (WMA::new(3), TRIMA::new(3));
+}
+
+#[test]
+fn moving_average_compound_and_hilbert_native() {
+    let mut macd = MACD::new(2, 3, 2);
+    for v in [1.0, 2.0, 3.0, 4.0, 5.0, 6.0] {
+        macd.update(v);
+    }
+    let (_, _, hist) = macd.value().expect("MACD 在 6 根之后应有值");
+    assert!(hist.is_finite());
+    let _ = (
+        DEMA::new(3),
+        TRIX::new(3),
+        TEMA::new(3),
+        KAMA::new(3),
+        APO::new(2, 3),
+        PPO::new(2, 3),
+        T3::new(3, 0.7),
+        MAMA::new(0.5, 0.05),
+        HT_TRENDLINE::new(),
+    );
 }
