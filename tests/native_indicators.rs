@@ -1,9 +1,10 @@
 #![cfg(not(feature = "python"))]
 
 use akquant::indicators::{
-    ADD, ADX, APO, CCI, CLAMP01, CLIP, CMO, CORREL, DEMA, EMA, HT_TRENDLINE, KAMA, LINEARREG, LOG10,
-    MACD, MAMA, MAX, MAXINDEX, MIDPOINT, MINMAX, MINMAXINDEX, MOM, PPO, RANGE, ROC, ROCP, ROCR,
-    ROCR100, RSI, SMA, SQRT, STOCH, T3, TEMA, TRIMA, TRIX, ULTOSC, WILLR, WMA,
+    ADD, ADX, APO, ATR, AVGPRICE, BollingerBands, CCI, CLAMP01, CLIP, CMO, CORREL, DEMA, EMA,
+    HT_TRENDLINE, HeikinAshi, KAMA, LINEARREG, LOG10, MACD, MAMA, MAX, MAXINDEX, MIDPOINT, MINMAX,
+    MINMAXINDEX, MOM, PPO, RANGE, ROC, ROCP, ROCR, ROCR100, RSI, SMA, SQRT, STDDEV, STOCH, T3,
+    TEMA, TRIMA, TRIX, ULTOSC, WILLR, WMA,
 };
 
 #[test]
@@ -162,4 +163,28 @@ fn trend_indicators_native() {
     assert!(corr.update(2.0, 4.0).is_some());
 
     let _ = (STOCH::new(2, 2, 2), ULTOSC::new(2, 2, 2));
+}
+
+#[test]
+fn volatility_indicators_native() {
+    let mut ha = HeikinAshi::new();
+    let (o, h, l, c) = ha.update(10.0, 14.0, 8.0, 12.0).expect("第一根即有值");
+    assert_eq!((o, h, l, c), (11.0, 14.0, 8.0, 11.0));
+
+    let mut atr = ATR::new(2);
+    // 首根只记前收; 第二根起累计 seed, period=2 时第三根才出首值
+    assert_eq!(atr.update(10.0, 8.0, 9.0), None);
+    assert_eq!(atr.update(11.0, 9.0, 10.0), None);
+    assert_eq!(atr.update(12.0, 10.0, 11.0), Some(2.0));
+
+    let mut bb = BollingerBands::new(2, 2.0);
+    bb.update(1.0);
+    assert!(bb.update(3.0).is_some());
+
+    let mut sd = STDDEV::new(2, 1.0);
+    sd.update(1.0);
+    assert!(sd.update(3.0).is_some());
+
+    let mut avg = AVGPRICE::new();
+    assert_eq!(avg.update(10.0, 14.0, 8.0, 12.0), Some(11.0));
 }

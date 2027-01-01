@@ -1,16 +1,9 @@
 use crate::indicators::true_range;
-use numpy::PyArray1;
-use pyo3::exceptions::PyValueError;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::*;
 use std::collections::VecDeque;
-
-/// 多输出指标 `update_many` 的返回：三条等长的 numpy 数组。
-type ThreeArrays<'py> = (
-    Bound<'py, PyArray1<f64>>,
-    Bound<'py, PyArray1<f64>>,
-    Bound<'py, PyArray1<f64>>,
-);
 
 // 窗口内每个值减去窗口首值后的方差: 平盘窗口恰为 0, 避免大数相减的舍入残差;
 // 负的舍入残差记 0。BollingerBands、STDDEV、VAR 共用。
@@ -28,8 +21,8 @@ fn window_variance(window: &VecDeque<f64>) -> f64 {
     (sum_sq / n - mean * mean).max(0.0)
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct BollingerBands {
     period: usize,
@@ -37,10 +30,7 @@ pub struct BollingerBands {
     buffer: VecDeque<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl BollingerBands {
-    #[new]
     pub fn new(period: usize, multiplier: f64) -> Self {
         BollingerBands {
             period,
@@ -62,29 +52,6 @@ impl BollingerBands {
         self.bands()
     }
 
-    pub fn update_many<'py>(&mut self, py: Python<'py>, values: Vec<f64>) -> ThreeArrays<'py> {
-        let mut upper = Vec::with_capacity(values.len());
-        let mut middle = Vec::with_capacity(values.len());
-        let mut lower = Vec::with_capacity(values.len());
-        for value in values {
-            if let Some((u, m, l)) = self.update(value) {
-                upper.push(u);
-                middle.push(m);
-                lower.push(l);
-            } else {
-                upper.push(f64::NAN);
-                middle.push(f64::NAN);
-                lower.push(f64::NAN);
-            }
-        }
-        (
-            PyArray1::from_vec(py, upper),
-            PyArray1::from_vec(py, middle),
-            PyArray1::from_vec(py, lower),
-        )
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<(f64, f64, f64)> {
         self.bands()
     }
@@ -102,8 +69,8 @@ impl BollingerBands {
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct ATR {
     period: usize,
@@ -113,10 +80,7 @@ pub struct ATR {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl ATR {
-    #[new]
     pub fn new(period: usize) -> Self {
         ATR {
             period,
@@ -146,41 +110,20 @@ impl ATR {
         self.current_value
     }
 
-    pub fn update_many_hlc<'py>(
-        &mut self,
-        py: Python<'py>,
-        highs: Vec<f64>,
-        lows: Vec<f64>,
-        closes: Vec<f64>,
-    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        if highs.len() != lows.len() || highs.len() != closes.len() {
-            return Err(PyValueError::new_err("highs/lows/closes length mismatch"));
-        }
-        let mut out = Vec::with_capacity(highs.len());
-        for (high, (low, close)) in highs.into_iter().zip(lows.into_iter().zip(closes)) {
-            out.push(self.update(high, low, close).unwrap_or(f64::NAN));
-        }
-        Ok(PyArray1::from_vec(py, out))
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct NATR {
     atr: ATR,
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl NATR {
-    #[new]
     pub fn new(period: usize) -> Self {
         NATR {
             atr: ATR::new(period),
@@ -199,41 +142,20 @@ impl NATR {
         self.current_value
     }
 
-    pub fn update_many_hlc<'py>(
-        &mut self,
-        py: Python<'py>,
-        highs: Vec<f64>,
-        lows: Vec<f64>,
-        closes: Vec<f64>,
-    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        if highs.len() != lows.len() || highs.len() != closes.len() {
-            return Err(PyValueError::new_err("highs/lows/closes length mismatch"));
-        }
-        let mut out = Vec::with_capacity(highs.len());
-        for (high, (low, close)) in highs.into_iter().zip(lows.into_iter().zip(closes)) {
-            out.push(self.update(high, low, close).unwrap_or(f64::NAN));
-        }
-        Ok(PyArray1::from_vec(py, out))
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct TRANGE {
     prev_close: Option<f64>,
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl TRANGE {
-    #[new]
     pub fn new() -> Self {
         TRANGE {
             prev_close: None,
@@ -248,24 +170,6 @@ impl TRANGE {
         self.current_value
     }
 
-    pub fn update_many_hlc<'py>(
-        &mut self,
-        py: Python<'py>,
-        highs: Vec<f64>,
-        lows: Vec<f64>,
-        closes: Vec<f64>,
-    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        if highs.len() != lows.len() || highs.len() != closes.len() {
-            return Err(PyValueError::new_err("highs/lows/closes length mismatch"));
-        }
-        let mut out = Vec::with_capacity(highs.len());
-        for (high, (low, close)) in highs.into_iter().zip(lows.into_iter().zip(closes)) {
-            out.push(self.update(high, low, close).unwrap_or(f64::NAN));
-        }
-        Ok(PyArray1::from_vec(py, out))
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
@@ -277,8 +181,8 @@ impl Default for TRANGE {
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct STDDEV {
     period: usize,
@@ -287,10 +191,7 @@ pub struct STDDEV {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl STDDEV {
-    #[new]
     pub fn new(period: usize, nbdev: f64) -> Self {
         STDDEV {
             period,
@@ -318,26 +219,13 @@ impl STDDEV {
         self.current_value
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct VAR {
     period: usize,
@@ -345,10 +233,7 @@ pub struct VAR {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl VAR {
-    #[new]
     pub fn new(period: usize, nbdev: f64) -> Self {
         // TA-Lib 的 VAR 不使用 nbdev, 保留参数只为不破坏构造签名
         let _ = nbdev;
@@ -377,30 +262,7 @@ impl VAR {
         self.current_value
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
-}
-
-pub fn register_classes(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<BollingerBands>()?;
-    m.add_class::<ATR>()?;
-    m.add_class::<NATR>()?;
-    m.add_class::<TRANGE>()?;
-    m.add_class::<STDDEV>()?;
-    m.add_class::<VAR>()?;
-    Ok(())
 }

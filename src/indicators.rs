@@ -36,7 +36,6 @@ pub(crate) fn true_range(high: f64, low: f64, prev_close: f64) -> f64 {
 mod momentum;
 mod moving_average;
 mod trend;
-#[cfg(feature = "python")]
 mod volatility;
 #[cfg(feature = "python")]
 mod volume;
@@ -52,7 +51,6 @@ pub use trend::{
     ADX, ADXR, AROON, AROONOSC, BETA, CCI, CORREL, COVAR, DX, LINEARREG, LINEARREG_ANGLE,
     LINEARREG_INTERCEPT, LINEARREG_R2, LINEARREG_SLOPE, MINUS_DI, PLUS_DI, SAR, STOCH, TSF, ULTOSC,
 };
-#[cfg(feature = "python")]
 pub use volatility::{
     ATR, AVGPRICE, BollingerBands, HeikinAshi, MEDPRICE, MIDPRICE, NATR, STDDEV, TRANGE, TYPPRICE,
     VAR, WCLPRICE,
