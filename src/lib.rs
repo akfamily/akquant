@@ -15,7 +15,6 @@ mod event;
 pub mod event_manager;
 pub mod execution;
 pub mod history;
-#[cfg(feature = "python")]
 pub mod indicators;
 pub mod instrument_port;
 mod log_context;
@@ -145,7 +144,7 @@ fn akquant(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<LiquidationAudit>()?;
     m.add_class::<RiskManager>()?;
     m.add_class::<RiskConfig>()?;
-    indicators::register_py_classes(m)?;
+    indicators::python::register_py_classes(m)?;
     Ok(())
 }
 
