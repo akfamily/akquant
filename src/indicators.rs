@@ -35,7 +35,6 @@ pub(crate) fn true_range(high: f64, low: f64, prev_close: f64) -> f64 {
 
 mod momentum;
 mod moving_average;
-#[cfg(feature = "python")]
 mod trend;
 #[cfg(feature = "python")]
 mod volatility;
@@ -49,7 +48,6 @@ pub use moving_average::{
     MAX2, MAXINDEX, MIDPOINT, MIN, MIN2, MININDEX, MINMAX, MINMAXINDEX, MOD, MULT, POW, PPO, RANGE,
     RECIP, ROUND, SIGN, SIN, SINH, SMA, SQ, SQRT, SUB, SUM, T3, TAN, TANH, TEMA, TRIMA, TRIX, WMA,
 };
-#[cfg(feature = "python")]
 pub use trend::{
     ADX, ADXR, AROON, AROONOSC, BETA, CCI, CORREL, COVAR, DX, LINEARREG, LINEARREG_ANGLE,
     LINEARREG_INTERCEPT, LINEARREG_R2, LINEARREG_SLOPE, MINUS_DI, PLUS_DI, SAR, STOCH, TSF, ULTOSC,

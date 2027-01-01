@@ -1,13 +1,10 @@
-use numpy::PyArray1;
-use pyo3::exceptions::PyValueError;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::*;
 use std::collections::VecDeque;
 
 use crate::indicators::is_zero_scaled;
-
-/// 双输出指标 `update_many_*` 的返回：两条等长的 numpy 数组。
-type TwoArrayResult<'py> = PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)>;
 
 // 窗口最高价/最低价; 用于 STOCH。
 fn high_low(highs: &VecDeque<f64>, lows: &VecDeque<f64>) -> (f64, f64) {
@@ -43,8 +40,8 @@ impl SmaWindow {
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct STOCH {
     fastk_period: usize,
@@ -55,10 +52,7 @@ pub struct STOCH {
     current_value: Option<(f64, f64)>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl STOCH {
-    #[new]
     pub fn new(fastk_period: usize, slowk_period: usize, slowd_period: usize) -> Self {
         STOCH {
             fastk_period,
@@ -103,41 +97,13 @@ impl STOCH {
         self.current_value
     }
 
-    pub fn update_many_hlc_pair<'py>(
-        &mut self,
-        py: Python<'py>,
-        highs: Vec<f64>,
-        lows: Vec<f64>,
-        closes: Vec<f64>,
-    ) -> TwoArrayResult<'py> {
-        if highs.len() != lows.len() || highs.len() != closes.len() {
-            return Err(PyValueError::new_err("highs/lows/closes length mismatch"));
-        }
-        let mut out_first = Vec::with_capacity(highs.len());
-        let mut out_second = Vec::with_capacity(highs.len());
-        for (high, (low, close)) in highs.into_iter().zip(lows.into_iter().zip(closes)) {
-            if let Some((first, second)) = self.update(high, low, close) {
-                out_first.push(first);
-                out_second.push(second);
-            } else {
-                out_first.push(f64::NAN);
-                out_second.push(f64::NAN);
-            }
-        }
-        Ok((
-            PyArray1::from_vec(py, out_first),
-            PyArray1::from_vec(py, out_second),
-        ))
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<(f64, f64)> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct AROON {
     period: usize,
@@ -146,10 +112,7 @@ pub struct AROON {
     current_value: Option<(f64, f64)>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl AROON {
-    #[new]
     pub fn new(period: usize) -> Self {
         AROON {
             period,
@@ -198,50 +161,20 @@ impl AROON {
         self.current_value
     }
 
-    pub fn update_many_hl_pair<'py>(
-        &mut self,
-        py: Python<'py>,
-        highs: Vec<f64>,
-        lows: Vec<f64>,
-    ) -> TwoArrayResult<'py> {
-        if highs.len() != lows.len() {
-            return Err(PyValueError::new_err("highs/lows length mismatch"));
-        }
-        let mut first = Vec::with_capacity(highs.len());
-        let mut second = Vec::with_capacity(highs.len());
-        for (high, low) in highs.into_iter().zip(lows) {
-            if let Some((f, s)) = self.update(high, low) {
-                first.push(f);
-                second.push(s);
-            } else {
-                first.push(f64::NAN);
-                second.push(f64::NAN);
-            }
-        }
-        Ok((
-            PyArray1::from_vec(py, first),
-            PyArray1::from_vec(py, second),
-        ))
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<(f64, f64)> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct AROONOSC {
     inner: AROON,
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl AROONOSC {
-    #[new]
     pub fn new(period: usize) -> Self {
         AROONOSC {
             inner: AROON::new(period),
@@ -256,30 +189,13 @@ impl AROONOSC {
         self.current_value
     }
 
-    pub fn update_many_hl<'py>(
-        &mut self,
-        py: Python<'py>,
-        highs: Vec<f64>,
-        lows: Vec<f64>,
-    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        if highs.len() != lows.len() {
-            return Err(PyValueError::new_err("highs/lows length mismatch"));
-        }
-        let mut out = Vec::with_capacity(highs.len());
-        for (high, low) in highs.into_iter().zip(lows) {
-            out.push(self.update(high, low).unwrap_or(f64::NAN));
-        }
-        Ok(PyArray1::from_vec(py, out))
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct SAR {
     acceleration: f64,
@@ -295,10 +211,7 @@ pub struct SAR {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl SAR {
-    #[new]
     pub fn new(acceleration: f64, maximum: f64) -> Self {
         // TA-Lib: 加速因子大于上限时两者都取上限
         let acceleration = acceleration.min(maximum);
@@ -386,30 +299,13 @@ impl SAR {
         self.current_value
     }
 
-    pub fn update_many_hl<'py>(
-        &mut self,
-        py: Python<'py>,
-        highs: Vec<f64>,
-        lows: Vec<f64>,
-    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        if highs.len() != lows.len() {
-            return Err(PyValueError::new_err("highs/lows length mismatch"));
-        }
-        let mut out = Vec::with_capacity(highs.len());
-        for (high, low) in highs.into_iter().zip(lows) {
-            out.push(self.update(high, low).unwrap_or(f64::NAN));
-        }
-        Ok(PyArray1::from_vec(py, out))
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct ULTOSC {
     periods: [usize; 3],
@@ -419,10 +315,7 @@ pub struct ULTOSC {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl ULTOSC {
-    #[new]
     pub fn new(period1: usize, period2: usize, period3: usize) -> Self {
         // TA-Lib: 三个周期先排序
         let mut periods = [period1, period2, period3];
@@ -464,34 +357,7 @@ impl ULTOSC {
         self.current_value
     }
 
-    pub fn update_many_hlc<'py>(
-        &mut self,
-        py: Python<'py>,
-        highs: Vec<f64>,
-        lows: Vec<f64>,
-        closes: Vec<f64>,
-    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        if highs.len() != lows.len() || highs.len() != closes.len() {
-            return Err(PyValueError::new_err("highs/lows/closes length mismatch"));
-        }
-        let mut out = Vec::with_capacity(highs.len());
-        for (high, (low, close)) in highs.into_iter().zip(lows.into_iter().zip(closes)) {
-            out.push(self.update(high, low, close).unwrap_or(f64::NAN));
-        }
-        Ok(PyArray1::from_vec(py, out))
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
-}
-
-pub fn register_classes(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<AROON>()?;
-    m.add_class::<AROONOSC>()?;
-    m.add_class::<STOCH>()?;
-    m.add_class::<SAR>()?;
-    m.add_class::<ULTOSC>()?;
-    Ok(())
 }

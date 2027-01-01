@@ -31,6 +31,14 @@ mod moving_average_hilbert;
 mod moving_average_transforms;
 #[path = "python/moving_average_windowed.rs"]
 mod moving_average_windowed;
+#[path = "python/trend.rs"]
+mod trend;
+#[path = "python/trend_directional.rs"]
+mod trend_directional;
+#[path = "python/trend_oscillators.rs"]
+mod trend_oscillators;
+#[path = "python/trend_regression.rs"]
+mod trend_regression;
 
 /// 复制一个内建增量指标的完整状态, 返回同类型的新对象.
 ///

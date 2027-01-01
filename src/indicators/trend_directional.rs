@@ -1,7 +1,7 @@
 use crate::indicators::{is_zero, true_range};
-use numpy::PyArray1;
-use pyo3::exceptions::PyValueError;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::*;
 use std::collections::VecDeque;
 
@@ -57,8 +57,8 @@ impl DirectionalCore {
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct ADX {
     period: usize,
@@ -68,10 +68,7 @@ pub struct ADX {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl ADX {
-    #[new]
     pub fn new(period: usize) -> Self {
         ADX {
             period,
@@ -100,41 +97,20 @@ impl ADX {
         self.current_value
     }
 
-    pub fn update_many_hlc<'py>(
-        &mut self,
-        py: Python<'py>,
-        highs: Vec<f64>,
-        lows: Vec<f64>,
-        closes: Vec<f64>,
-    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        if highs.len() != lows.len() || highs.len() != closes.len() {
-            return Err(PyValueError::new_err("highs/lows/closes length mismatch"));
-        }
-        let mut out = Vec::with_capacity(highs.len());
-        for (high, (low, close)) in highs.into_iter().zip(lows.into_iter().zip(closes)) {
-            out.push(self.update(high, low, close).unwrap_or(f64::NAN));
-        }
-        Ok(PyArray1::from_vec(py, out))
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct DX {
     core: DirectionalCore,
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl DX {
-    #[new]
     pub fn new(period: usize) -> Self {
         DX {
             core: DirectionalCore::new(period),
@@ -156,31 +132,13 @@ impl DX {
         self.current_value
     }
 
-    pub fn update_many_hlc<'py>(
-        &mut self,
-        py: Python<'py>,
-        highs: Vec<f64>,
-        lows: Vec<f64>,
-        closes: Vec<f64>,
-    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        if highs.len() != lows.len() || highs.len() != closes.len() {
-            return Err(PyValueError::new_err("highs/lows/closes length mismatch"));
-        }
-        let mut out = Vec::with_capacity(highs.len());
-        for (high, (low, close)) in highs.into_iter().zip(lows.into_iter().zip(closes)) {
-            out.push(self.update(high, low, close).unwrap_or(f64::NAN));
-        }
-        Ok(PyArray1::from_vec(py, out))
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct ADXR {
     period: usize,
@@ -189,10 +147,7 @@ pub struct ADXR {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl ADXR {
-    #[new]
     pub fn new(period: usize) -> Self {
         ADXR {
             period,
@@ -217,31 +172,13 @@ impl ADXR {
         self.current_value
     }
 
-    pub fn update_many_hlc<'py>(
-        &mut self,
-        py: Python<'py>,
-        highs: Vec<f64>,
-        lows: Vec<f64>,
-        closes: Vec<f64>,
-    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        if highs.len() != lows.len() || highs.len() != closes.len() {
-            return Err(PyValueError::new_err("highs/lows/closes length mismatch"));
-        }
-        let mut out = Vec::with_capacity(highs.len());
-        for (high, (low, close)) in highs.into_iter().zip(lows.into_iter().zip(closes)) {
-            out.push(self.update(high, low, close).unwrap_or(f64::NAN));
-        }
-        Ok(PyArray1::from_vec(py, out))
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 #[allow(non_camel_case_types)]
 pub struct PLUS_DI {
@@ -249,10 +186,7 @@ pub struct PLUS_DI {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl PLUS_DI {
-    #[new]
     pub fn new(period: usize) -> Self {
         PLUS_DI {
             core: DirectionalCore::new(period),
@@ -267,31 +201,13 @@ impl PLUS_DI {
         self.current_value
     }
 
-    pub fn update_many_hlc<'py>(
-        &mut self,
-        py: Python<'py>,
-        highs: Vec<f64>,
-        lows: Vec<f64>,
-        closes: Vec<f64>,
-    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        if highs.len() != lows.len() || highs.len() != closes.len() {
-            return Err(PyValueError::new_err("highs/lows/closes length mismatch"));
-        }
-        let mut out = Vec::with_capacity(highs.len());
-        for (high, (low, close)) in highs.into_iter().zip(lows.into_iter().zip(closes)) {
-            out.push(self.update(high, low, close).unwrap_or(f64::NAN));
-        }
-        Ok(PyArray1::from_vec(py, out))
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 #[allow(non_camel_case_types)]
 pub struct MINUS_DI {
@@ -299,10 +215,7 @@ pub struct MINUS_DI {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl MINUS_DI {
-    #[new]
     pub fn new(period: usize) -> Self {
         MINUS_DI {
             core: DirectionalCore::new(period),
@@ -317,34 +230,7 @@ impl MINUS_DI {
         self.current_value
     }
 
-    pub fn update_many_hlc<'py>(
-        &mut self,
-        py: Python<'py>,
-        highs: Vec<f64>,
-        lows: Vec<f64>,
-        closes: Vec<f64>,
-    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        if highs.len() != lows.len() || highs.len() != closes.len() {
-            return Err(PyValueError::new_err("highs/lows/closes length mismatch"));
-        }
-        let mut out = Vec::with_capacity(highs.len());
-        for (high, (low, close)) in highs.into_iter().zip(lows.into_iter().zip(closes)) {
-            out.push(self.update(high, low, close).unwrap_or(f64::NAN));
-        }
-        Ok(PyArray1::from_vec(py, out))
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
-}
-
-pub fn register_classes(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<ADX>()?;
-    m.add_class::<DX>()?;
-    m.add_class::<ADXR>()?;
-    m.add_class::<PLUS_DI>()?;
-    m.add_class::<MINUS_DI>()?;
-    Ok(())
 }

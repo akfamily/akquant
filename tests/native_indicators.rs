@@ -1,9 +1,9 @@
 #![cfg(not(feature = "python"))]
 
 use akquant::indicators::{
-    ADD, APO, CLAMP01, CLIP, CMO, DEMA, EMA, HT_TRENDLINE, KAMA, LOG10, MACD, MAMA, MAX, MAXINDEX,
-    MIDPOINT, MINMAX, MINMAXINDEX, MOM, PPO, RANGE, ROC, ROCP, ROCR, ROCR100, RSI, SMA, SQRT, T3,
-    TEMA, TRIMA, TRIX, WILLR, WMA,
+    ADD, ADX, APO, CCI, CLAMP01, CLIP, CMO, CORREL, DEMA, EMA, HT_TRENDLINE, KAMA, LINEARREG, LOG10,
+    MACD, MAMA, MAX, MAXINDEX, MIDPOINT, MINMAX, MINMAXINDEX, MOM, PPO, RANGE, ROC, ROCP, ROCR,
+    ROCR100, RSI, SMA, SQRT, STOCH, T3, TEMA, TRIMA, TRIX, ULTOSC, WILLR, WMA,
 };
 
 #[test]
@@ -135,4 +135,31 @@ fn moving_average_transforms_native() {
 
     let mut c = CLAMP01::new();
     assert_eq!(c.update(1.5), Some(1.0));
+}
+
+#[test]
+fn trend_indicators_native() {
+    let mut cci = CCI::new(2, 0.015);
+    assert_eq!(cci.update(10.0, 8.0, 9.0), None);
+    let v = cci.update(11.0, 9.0, 10.0);
+    assert!(v.is_some());
+    assert_eq!(cci.value(), v);
+
+    let mut adx = ADX::new(2);
+    for (h, l, c) in [(10.0, 8.0, 9.0), (11.0, 9.0, 10.0), (12.0, 10.0, 11.0)] {
+        adx.update(h, l, c);
+    }
+    let _ = (ADX::new(2),);
+
+    let mut lr = LINEARREG::new(3);
+    for v in [1.0, 2.0, 3.0] {
+        lr.update(v);
+    }
+    assert!(lr.value().is_some());
+
+    let mut corr = CORREL::new(2);
+    corr.update(1.0, 2.0);
+    assert!(corr.update(2.0, 4.0).is_some());
+
+    let _ = (STOCH::new(2, 2, 2), ULTOSC::new(2, 2, 2));
 }
