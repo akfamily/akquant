@@ -43,7 +43,7 @@ impl PyStrategy {
     ///
     /// 缓存锁只护住查找与入表, 不跨 `Py::new` 持有; 并发首次创建同一句柄时,
     /// 后入表者以先入表的那个为准。
-    fn py_ctx(&self, py: Python<'_>, ctx: &ContextHandle) -> Py<PyStrategyContext> {
+    fn py_ctx(&self, py: Python<'_>, ctx: &ContextHandle) -> PyResult<Py<PyStrategyContext>> {
         let key = Arc::as_ptr(ctx) as usize;
         let cached = self
             .ctx_cache
@@ -53,15 +53,15 @@ impl PyStrategy {
             .find(|(k, _)| *k == key)
             .map(|(_, existing)| existing.clone_ref(py));
         if let Some(existing) = cached {
-            return existing;
+            return Ok(existing);
         }
-        let handle = Py::new(py, PyStrategyContext::new(ctx.clone())).expect("创建上下文句柄失败");
+        let handle = Py::new(py, PyStrategyContext::new(ctx.clone()))?;
         let mut cache = self.ctx_cache.lock().expect("ctx_cache 锁被污染");
         if let Some((_, existing)) = cache.iter().find(|(k, _)| *k == key) {
-            return existing.clone_ref(py);
+            return Ok(existing.clone_ref(py));
         }
         cache.push((key, handle.clone_ref(py)));
-        handle
+        Ok(handle)
     }
 }
 
@@ -104,7 +104,7 @@ impl StrategyHandler for PyStrategy {
     ) -> crate::error::Result<Option<PendingEnginePlans>> {
         Python::attach(|py| -> PyResult<Option<PendingEnginePlans>> {
             let strategy = self.obj.bind(py);
-            let py_ctx = self.py_ctx(py, ctx);
+            let py_ctx = self.py_ctx(py, ctx)?;
             let terminal = callback.is_terminal();
             let ret = match callback {
                 StrategyCallback::Bar(bar) => {

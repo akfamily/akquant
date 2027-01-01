@@ -79,6 +79,21 @@ jobs:
           export LD_LIBRARY_PATH="${PY_LIB_DIR}:${LD_LIBRARY_PATH:-}"
           cargo test --locked -q
 
+  cargo-test-no-python:
+    # 验证 Rust 核心不依赖 Python 即可构建与测试(无 python 特性)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: no-python-${{ hashFiles('**/Cargo.lock') }}
+      - name: Check without python feature
+        run: cargo check --locked --no-default-features
+      - name: Run Rust tests without python feature
+        run: cargo test --locked --no-default-features -q
+
   clippy:
     runs-on: ubuntu-latest
     timeout-minutes: 30
