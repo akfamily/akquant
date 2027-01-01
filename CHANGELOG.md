@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **策略逐 bar 簿记状态移入 Rust**：`Strategy` 的持仓 bar 计数、上一根持仓方向、per-symbol warmup 计数与全局 bar 计数改由 Rust 对象 `_StrategyBookkeeping` 维护，`on_bar_event` 每根 bar 少做多次 Python 字典读写与属性查找。`_hold_bars` / `_last_position_signs` / `_symbol_bar_counts` 保留为只读快照属性（每次读取返回副本，修改副本不影响簿记），`_bar_count` 仍可读写；pickle 存档格式不变，新旧存档互相可读。
+
 ## [0.4.42] - 2026-12-31
 
 ### Added
