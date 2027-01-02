@@ -78,43 +78,41 @@ def _close_forming_drawings(strategy: Any, symbol: Optional[str] = None) -> None
         api.close_forming(symbol)
 
 
-def _next_symbol_warmup_count(strategy: Any, symbol: str) -> int:
-    """返回该 symbol 处理完当前 bar 后的 warmup 计数.
+def _backfill_symbol_warmup_count(strategy: Any, symbol: str) -> int:
+    """热启动兼容: 按已恢复的历史深度回填该 symbol 的 warmup 计数并返回.
 
-    正常路径就是"在上次计数基础上 +1"。
-
-    热启动兼容: 若当前快照缺 ``_symbol_bar_counts`` 字段(早于 per-symbol
-    warmup 计数落地的旧存档, 见 ``Strategy.__setstate__`` 里
-    ``_symbol_bar_counts_needs_history_backfill`` 的置位逻辑), 该 symbol
-    在本次会话第一次出现时(用 ``in`` 判断 ``symbol`` 是否已作为 key 出现在
-    ``_symbol_bar_counts`` 里, 避免 defaultdict 的 ``__getitem__`` 副作用把
-    它误判为"已出现过") 改为查询 Rust 历史缓冲区(checkpoint 的
-    history_buffer_snapshot 已经把它完整恢复)里该 symbol **实际**有多少根
-    bar, 而不是从 0 重新计数——否则会白白重放一遍其实已经攒够的 warmup。
-    若该 symbol 在存档时历史本就不足 warmup_period 根(快照恰好存在预热期
-    内), 这里查到的实际深度同样小于 warmup_period, 预热会正确地从此处
-    继续、而不是直接放行。
+    仅在旧存档(缺 ``_symbol_bar_counts``, 见 ``Strategy.__setstate__`` 里
+    ``_symbol_bar_counts_needs_history_backfill`` 的置位逻辑)下, 该 symbol
+    在本会话首次入账时调用(调用方已先把全局 ``bar_count`` 加 1): 查询 Rust
+    历史缓冲区(checkpoint 的 history_buffer_snapshot 已经把它完整恢复)里该
+    symbol 实际有多少根 bar, 写入簿记并返回, 而不是从 0 重新计数——否则会
+    白白重放一遍其实已经攒够的 warmup。若该 symbol 在存档时历史本就不足
+    warmup_period 根(快照恰好存在预热期内), 查到的实际深度同样小于
+    warmup_period, 预热会正确地从此处继续、而不是直接放行。
 
     新快照(带 ``_symbol_bar_counts``)不受影响: 该 symbol 只要在存档前出现
-    过, key 就已经存在, 不会走到这条回填分支。
+    过, ``has_symbol_bar_count`` 即为真, 不会走到这条回填分支。
+
+    查询失败或 ``warmup_period <= 0`` 时与旧实现一致: 从 0 起记 1。
     """
-    if symbol not in strategy._symbol_bar_counts and getattr(
-        strategy, "_symbol_bar_counts_needs_history_backfill", False
-    ):
-        warmup_period = int(getattr(strategy, "warmup_period", 0) or 0)
-        if warmup_period > 0:
-            try:
-                history = strategy.get_history(
-                    count=warmup_period, symbol=symbol, field="close", freq="bar"
-                )
-                return int(np.count_nonzero(~np.isnan(history)))
-            except Exception as exc:
-                logger.warning(
-                    "热启动 warmup 回填失败(symbol=%s), 该标的将从 0 重新计数: %s",
-                    symbol,
-                    exc,
-                )
-    return int(strategy._symbol_bar_counts[symbol]) + 1
+    bookkeeping = strategy._bookkeeping
+    warmup_period = int(getattr(strategy, "warmup_period", 0) or 0)
+    if warmup_period > 0:
+        try:
+            history = strategy.get_history(
+                count=warmup_period, symbol=symbol, field="close", freq="bar"
+            )
+        except Exception as exc:
+            logger.warning(
+                "热启动 warmup 回填失败(symbol=%s), 该标的将从 0 重新计数: %s",
+                symbol,
+                exc,
+            )
+        else:
+            count = int(np.count_nonzero(~np.isnan(history)))
+            bookkeeping.set_symbol_bar_count(symbol, count)
+            return count
+    return int(bookkeeping.bump_symbol_bar_count(symbol))
 
 
 def _drive_local_stops(
@@ -208,7 +206,8 @@ def _restore_before_simulated_ticks(strategy: Any, saved: _SimTickSaved) -> None
 def on_bar_event(strategy: Any, bar: Bar, ctx: StrategyContext) -> None:
     """引擎调用的 Bar 回调 (Internal)."""
     ensure_framework_state(strategy)
-    _close_forming_drawings(strategy, getattr(bar, "symbol", None))
+    symbol = bar.symbol
+    _close_forming_drawings(strategy, symbol)
     strategy.ctx = ctx
     # simulate_ticks: 本组第一根 K 线到来时还原模拟 tick 写过的最新价、组合快照去重
     # 状态与 current_bar / current_tick(见 on_tick_event): 订单回调里看到的行情、
@@ -224,32 +223,22 @@ def on_bar_event(strategy: Any, bar: Bar, ctx: StrategyContext) -> None:
     strategy._check_order_events()
     check_expiry_events(strategy)
 
-    symbol = bar.symbol
+    # 本根 bar 的行情字段只读一次: 后面多处要用, 逐次取属性是纯 Python 侧的大头。
+    timestamp = int(bar.timestamp)
+    close = bar.close
     current_pos = _position_for_holding_bars(strategy, ctx, symbol)
-
-    if current_pos == 0:
-        strategy._hold_bars[symbol] = 0
-        strategy._last_position_signs[symbol] = 0.0
-    else:
-        current_sign = np.sign(current_pos)
-        prev_sign = strategy._last_position_signs[symbol]
-
-        if current_sign != prev_sign:
-            strategy._hold_bars[symbol] = 1
-        else:
-            strategy._hold_bars[symbol] += 1
-
-        strategy._last_position_signs[symbol] = current_sign
+    bookkeeping = strategy._bookkeeping
+    bookkeeping.update_holding_bars(symbol, current_pos)
 
     if not strategy._model_configured:
         strategy._auto_configure_model()
 
-    previous_price = strategy._last_prices.get(bar.symbol)
+    previous_price = strategy._last_prices.get(symbol)
     strategy.current_bar = None
     strategy.current_tick = None
 
-    check_preload_overlap(strategy, str(symbol), int(bar.timestamp))
-    if _is_before_active_start(strategy, int(bar.timestamp)):
+    check_preload_overlap(strategy, str(symbol), timestamp)
+    if _is_before_active_start(strategy, timestamp):
         note_bar_symbol(strategy, str(symbol))
         return
 
@@ -257,11 +246,11 @@ def on_bar_event(strategy: Any, bar: Bar, ctx: StrategyContext) -> None:
     # 须在本 bar 推进指标之前)。
     in_batch = collect_bar(strategy, bar)
 
-    if current_pos != 0 and previous_price is not None and previous_price != bar.close:
+    if current_pos != 0 and previous_price is not None and previous_price != close:
         mark_portfolio_dirty(strategy)
     strategy.current_bar = bar
-    _drive_local_stops(strategy, bar.symbol, bar.close, high=bar.high, low=bar.low)
-    _feed_broker_stats_equity(strategy, bar.timestamp)
+    _drive_local_stops(strategy, symbol, close, high=bar.high, low=bar.low)
+    _feed_broker_stats_equity(strategy, timestamp)
     # replace_history 时已入账的 bar(见 Strategy._update_incremental_indicators):
     # 不再计入 warmup; 只有用过 replace_history 的会话里这张表才非空。该标的出现
     # 更晚的 bar 后记录清除(与引擎侧一致: 此后迟到的旧 bar 照常入账)。
@@ -269,26 +258,29 @@ def on_bar_event(strategy: Any, bar: Bar, ctx: StrategyContext) -> None:
     already_counted = False
     if replaced_tails:
         replaced_tail = replaced_tails.get((symbol, None))
-        already_counted = replaced_tail is not None and (
-            int(bar.timestamp) <= replaced_tail
-        )
+        already_counted = replaced_tail is not None and timestamp <= replaced_tail
     if hasattr(strategy, "_update_incremental_indicators"):
         strategy._update_incremental_indicators(bar)
-    strategy._last_prices[bar.symbol] = bar.close
-    strategy._bar_count += 1
-    if not already_counted:
-        if replaced_tails:
-            # 窗口序列的记录一并清掉: 它只为挡住"替换时已闭合、尚未派发"的旧窗口
-            # bar, 那些在替换所在的时间步里就派发完了; 留着会把新数据聚出的、
-            # 标签不晚于旧末尾的窗口 bar 也挡在指标之外。
-            for key in [key for key in replaced_tails if key[0] == symbol]:
-                del replaced_tails[key]
-        strategy._symbol_bar_counts[symbol] = _next_symbol_warmup_count(
-            strategy, symbol
-        )
+    strategy._last_prices[symbol] = close
+    if not already_counted and replaced_tails:
+        # 窗口序列的记录一并清掉: 它只为挡住"替换时已闭合、尚未派发"的旧窗口
+        # bar, 那些在替换所在的时间步里就派发完了; 留着会把新数据聚出的、
+        # 标签不晚于旧末尾的窗口 bar 也挡在指标之外。
+        for key in [key for key in replaced_tails if key[0] == symbol]:
+            del replaced_tails[key]
+    if (
+        not already_counted
+        and strategy._symbol_bar_counts_needs_history_backfill
+        and not bookkeeping.has_symbol_bar_count(symbol)
+    ):
+        # 旧存档(缺 _symbol_bar_counts)热启动: 该标的首次入账时按实际历史深度回填。
+        bookkeeping.inc_bar_count()
+        symbol_bar_count = _backfill_symbol_warmup_count(strategy, symbol)
+    else:
+        symbol_bar_count = bookkeeping.count_bar(symbol, not already_counted)
     dispatch_portfolio_update(strategy)
 
-    if strategy._symbol_bar_counts[symbol] < strategy.warmup_period:
+    if symbol_bar_count < strategy.warmup_period:
         return
 
     activate_pending_model(strategy)

@@ -6,11 +6,10 @@ impl DataProcessor {
     pub(super) fn handle_event(
         &mut self,
         engine: &mut Engine,
-        py: Python<'_>,
         strategy: &crate::engine::strategy_handler::StrategyHandle,
         event: Event,
         sim_session: Option<TradingSession>,
-    ) -> PyResult<ProcessorResult> {
+    ) -> crate::error::Result<ProcessorResult> {
         let is_sim_tick = engine.simulate_ticks && matches!(event, Event::Tick(_));
 
         // 未收盘 K 线: 不是行情, 就地交给策略做指标试算后丢弃。必须在下面
@@ -22,7 +21,7 @@ impl DataProcessor {
                 .as_ref()
                 .is_none_or(|whitelist| whitelist.contains(bar.symbol.as_str()));
             if allowed {
-                engine.dispatch_forming_bar(py, strategy, bar)?;
+                engine.dispatch_forming_bar(strategy, bar)?;
             }
             return Ok(ProcessorResult::Loop);
         }
@@ -79,7 +78,7 @@ impl DataProcessor {
         }
 
         if self.last_timestamp != 0 && timestamp > self.last_timestamp {
-            self.finalize_current_timestamp(engine, py);
+            self.finalize_current_timestamp(engine);
             self.seen_symbols.clear();
             self.tradable_symbols.clear();
             self.slice_has_bar = false;
@@ -98,7 +97,7 @@ impl DataProcessor {
                 let mut progress_payload = HashMap::new();
                 progress_payload.insert("processed", engine.bar_count.to_string());
                 progress_payload.insert("total", engine.progress_total_steps.to_string());
-                engine.emit_stream_event(py, "progress", None, "info", progress_payload);
+                engine.emit_stream_event("progress", None, "info", progress_payload);
             }
         }
         if timestamp > self.last_timestamp {
@@ -169,7 +168,7 @@ impl DataProcessor {
             let resolved_day = engine.trading_day_for(timestamp)?;
             let day = event_trading_day(engine.current_trading_day, resolved_day);
             if engine.current_trading_day != Some(day) {
-                open_trading_day(engine, py, strategy, day, timestamp)?;
+                open_trading_day(engine, strategy, day, timestamp)?;
             }
             if engine.current_day_span.is_none() {
                 // 从存档恢复后同一交易日内续跑：重建当日跨度以登记收盘定时器
@@ -380,7 +379,7 @@ impl DataProcessor {
                     payload.insert("timestamp", b.timestamp.to_string());
                     payload.insert("close", b.close.to_string());
                     payload.insert("volume", b.volume.to_string());
-                    engine.emit_stream_event(py, "bar", Some(b.symbol.as_str()), "info", payload);
+                    engine.emit_stream_event("bar", Some(b.symbol.as_str()), "info", payload);
                 }
                 // 模拟 tick 不发 tick 流事件。
                 Event::Tick(t) if !is_sim_tick => {
@@ -388,7 +387,7 @@ impl DataProcessor {
                     payload.insert("timestamp", t.timestamp.to_string());
                     payload.insert("price", t.price.to_string());
                     payload.insert("volume", t.volume.to_string());
-                    engine.emit_stream_event(py, "tick", Some(t.symbol.as_str()), "info", payload);
+                    engine.emit_stream_event("tick", Some(t.symbol.as_str()), "info", payload);
                 }
                 _ => {}
             }

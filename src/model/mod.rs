@@ -2,6 +2,8 @@ pub mod corporate_action;
 pub mod instrument;
 pub mod market_data;
 pub mod order;
+#[cfg(feature = "python")]
+pub(crate) mod python;
 pub mod timer;
 pub mod types;
 

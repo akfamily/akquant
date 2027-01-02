@@ -1,22 +1,32 @@
+#[cfg(feature = "python")]
 use super::market_data::extract_decimal;
 use super::types::{
     ExecutionPolicyCore, OrderRole, OrderSide, OrderStatus, OrderType, PositionEffect, TimeInForce,
 };
+#[cfg(any(feature = "python", test))]
 use chrono::{SecondsFormat, TimeZone, Utc};
+#[cfg(feature = "python")]
 use pyo3::exceptions::PyValueError;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::types::PyBytes;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::*;
 use rust_decimal::Decimal;
+#[cfg(feature = "python")]
 use rust_decimal::prelude::*;
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "python")]
 const ORDER_VALIDATION_PREFIX: &str = "AKQ-ORDER-VALIDATION";
 
+#[cfg(feature = "python")]
 fn validation_err(message: &str) -> PyErr {
     PyValueError::new_err(format!("[{ORDER_VALIDATION_PREFIX}] {message}"))
 }
 
+#[cfg(feature = "python")]
 fn ensure_positive(value: Decimal, field: &str) -> PyResult<()> {
     if value <= Decimal::ZERO {
         return Err(validation_err(&format!("{field} must be > 0")));
@@ -24,6 +34,7 @@ fn ensure_positive(value: Decimal, field: &str) -> PyResult<()> {
     Ok(())
 }
 
+#[cfg(feature = "python")]
 fn ensure_non_negative(value: Decimal, field: &str) -> PyResult<()> {
     if value < Decimal::ZERO {
         return Err(validation_err(&format!("{field} must be >= 0")));
@@ -31,6 +42,7 @@ fn ensure_non_negative(value: Decimal, field: &str) -> PyResult<()> {
     Ok(())
 }
 
+#[cfg(feature = "python")]
 fn validate_order_inputs(
     quantity: Decimal,
     price: Option<Decimal>,
@@ -54,6 +66,7 @@ fn validate_order_inputs(
     Ok(())
 }
 
+#[cfg(any(feature = "python", test))]
 pub(crate) fn format_timestamp_iso(timestamp: i64) -> String {
     let secs = timestamp.div_euclid(1_000_000_000);
     let nanos = timestamp.rem_euclid(1_000_000_000) as u32;
@@ -200,8 +213,8 @@ pub fn is_position_reducing_order(order: &Order) -> bool {
     )
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 /// 订单.
 ///
@@ -222,17 +235,12 @@ pub fn is_position_reducing_order(order: &Order) -> bool {
 /// :ivar filled_quantity: 已成交数量
 /// :ivar average_filled_price: 成交均价
 pub struct Order {
-    #[pyo3(get)]
     pub id: String,
-    #[pyo3(get)]
     pub symbol: String,
-    #[pyo3(get)]
     pub side: OrderSide,
-    #[pyo3(get)]
     pub order_type: OrderType,
     pub quantity: Decimal,
     pub price: Option<Decimal>,
-    #[pyo3(get)]
     pub time_in_force: TimeInForce,
     pub trigger_price: Option<Decimal>,
     #[serde(default)]
@@ -249,53 +257,138 @@ pub struct Order {
     pub commission_type_override: Option<String>,
     #[serde(default)]
     pub commission_value_override: Option<Decimal>,
-    #[pyo3(get)]
     #[serde(default)]
     pub graph_id: Option<String>,
-    #[pyo3(get)]
     #[serde(default)]
     pub parent_order_id: Option<String>,
-    #[pyo3(get)]
     #[serde(default)]
     pub order_role: OrderRole,
-    #[pyo3(get)]
     #[serde(default)]
     pub position_effect: PositionEffect,
-    #[pyo3(get, set)]
     pub status: OrderStatus,
     pub filled_quantity: Decimal,
     pub average_filled_price: Option<Decimal>,
-    #[pyo3(get)]
     pub created_at: i64,
-    #[pyo3(get)]
     pub updated_at: i64,
     pub commission: Decimal,
-    #[pyo3(get, set)]
     pub tag: String,
     /// 拒单原因。订单请求(`Event::OrderRequest`)到达引擎时已带原因的, 是下单前检查
     /// 拒掉的单: 引擎直接按拒单处理(见 `ChannelProcessor`)。
-    #[pyo3(get)]
     pub reject_reason: String,
-    #[pyo3(get)]
     #[serde(default)]
     pub owner_strategy_id: Option<String>,
     #[serde(default)]
     pub allow_quantity_auto_resize: bool,
-    #[pyo3(get)]
     #[serde(default)]
     pub reduce_only: bool,
 }
 
 /// pickle 还原函数: 由 `Order.__reduce__` 引用.
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn _restore_order(data: &[u8]) -> PyResult<Order> {
     rmp_serde::from_slice(data)
         .map_err(|e| PyValueError::new_err(format!("Order 反序列化失败: {e}")))
 }
 
+#[cfg(feature = "python")]
 #[gen_stub_pymethods]
 #[pymethods]
 impl Order {
+    // 原先字段上的 `#[pyo3(get)]` / `#[pyo3(get, set)]`: pyo3 的字段属性不能写在
+    // `cfg_attr` 里(pyclass 宏看不到 cfg_attr 内的 pyo3 选项, 展开后会报未知属性),
+    // 而 `#[pyclass]` 本身在无 python feature 时被门控掉, 所以改为 pymethods 里的
+    // getter/setter —— Python 侧属性名与行为不变。
+    #[getter]
+    fn get_id(&self) -> String {
+        self.id.clone()
+    }
+
+    #[getter]
+    fn get_symbol(&self) -> String {
+        self.symbol.clone()
+    }
+
+    #[getter]
+    fn get_side(&self) -> OrderSide {
+        self.side
+    }
+
+    #[getter]
+    fn get_order_type(&self) -> OrderType {
+        self.order_type
+    }
+
+    #[getter]
+    fn get_time_in_force(&self) -> TimeInForce {
+        self.time_in_force
+    }
+
+    #[getter]
+    fn get_graph_id(&self) -> Option<String> {
+        self.graph_id.clone()
+    }
+
+    #[getter]
+    fn get_parent_order_id(&self) -> Option<String> {
+        self.parent_order_id.clone()
+    }
+
+    #[getter]
+    fn get_order_role(&self) -> OrderRole {
+        self.order_role
+    }
+
+    #[getter]
+    fn get_position_effect(&self) -> PositionEffect {
+        self.position_effect
+    }
+
+    #[getter]
+    fn get_status(&self) -> OrderStatus {
+        self.status
+    }
+
+    #[setter]
+    fn set_status(&mut self, value: OrderStatus) {
+        self.status = value;
+    }
+
+    #[getter]
+    fn get_created_at(&self) -> i64 {
+        self.created_at
+    }
+
+    #[getter]
+    fn get_updated_at(&self) -> i64 {
+        self.updated_at
+    }
+
+    #[getter]
+    fn get_tag(&self) -> String {
+        self.tag.clone()
+    }
+
+    #[setter]
+    fn set_tag(&mut self, value: String) {
+        self.tag = value;
+    }
+
+    #[getter]
+    fn get_reject_reason(&self) -> String {
+        self.reject_reason.clone()
+    }
+
+    #[getter]
+    fn get_owner_strategy_id(&self) -> Option<String> {
+        self.owner_strategy_id.clone()
+    }
+
+    #[getter]
+    fn get_reduce_only(&self) -> bool {
+        self.reduce_only
+    }
+
     /// pickle 支持: 以具名 MessagePack 编码还原.
     fn __reduce__(&self, py: Python<'_>) -> PyResult<(Py<PyAny>, (Py<PyBytes>,))> {
         let data = rmp_serde::to_vec_named(self)
@@ -572,6 +665,48 @@ impl Order {
         (self.is_bracket_exit() || graph.starts_with(OCO_GRAPH_PREFIX)).then_some(graph)
     }
 
+    /// 市价单的公开构造（原生调用方与集成测试用）。
+    pub fn market_order(
+        id: impl Into<String>,
+        symbol: impl Into<String>,
+        side: OrderSide,
+        quantity: Decimal,
+        timestamp: i64,
+    ) -> Self {
+        Order {
+            id: id.into(),
+            symbol: symbol.into(),
+            side,
+            order_type: OrderType::Market,
+            quantity,
+            price: None,
+            time_in_force: TimeInForce::Day,
+            trigger_price: None,
+            trail_offset: None,
+            trail_reference_price: None,
+            fill_policy_override: None,
+            slippage_type_override: None,
+            slippage_value_override: None,
+            commission_type_override: None,
+            commission_value_override: None,
+            graph_id: None,
+            parent_order_id: None,
+            order_role: OrderRole::Standalone,
+            position_effect: PositionEffect::Auto,
+            status: OrderStatus::New,
+            filled_quantity: Decimal::ZERO,
+            average_filled_price: None,
+            created_at: timestamp,
+            updated_at: timestamp,
+            commission: Decimal::ZERO,
+            tag: String::new(),
+            reject_reason: String::new(),
+            owner_strategy_id: None,
+            allow_quantity_auto_resize: false,
+            reduce_only: false,
+        }
+    }
+
     #[cfg(test)]
     pub fn test_new(
         id: &str,
@@ -615,8 +750,8 @@ impl Order {
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 /// 成交记录.
 ///
@@ -630,25 +765,17 @@ impl Order {
 /// :ivar timestamp: Unix 时间戳 (纳秒)
 /// :ivar raw_price: 滑点前的撮合基准价; 实盘回报、交割等没有这个概念的成交为 None
 pub struct Trade {
-    #[pyo3(get)]
     pub id: String,
-    #[pyo3(get)]
     pub order_id: String,
-    #[pyo3(get)]
     pub symbol: String,
-    #[pyo3(get)]
     pub side: OrderSide,
-    #[pyo3(get)]
     #[serde(default)]
     pub position_effect: PositionEffect,
     pub quantity: Decimal,
     pub price: Decimal,
     pub commission: Decimal,
-    #[pyo3(get)]
     pub timestamp: i64,
-    #[pyo3(get)]
     pub bar_index: usize,
-    #[pyo3(get)]
     #[serde(default)]
     pub owner_strategy_id: Option<String>,
     /// 滑点前的撮合基准价(也在涨跌停与 bar 高低价钳制之前). 回测内置撮合填写;
@@ -658,15 +785,58 @@ pub struct Trade {
 }
 
 /// pickle 还原函数: 由 `Trade.__reduce__` 引用.
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn _restore_trade(data: &[u8]) -> PyResult<Trade> {
     rmp_serde::from_slice(data)
         .map_err(|e| PyValueError::new_err(format!("Trade 反序列化失败: {e}")))
 }
 
+#[cfg(feature = "python")]
 #[gen_stub_pymethods]
 #[pymethods]
 impl Trade {
+    // 字段上的 `#[pyo3(get)]` 改为 getter 方法, 原因同 `Order`。
+    #[getter]
+    fn get_id(&self) -> String {
+        self.id.clone()
+    }
+
+    #[getter]
+    fn get_order_id(&self) -> String {
+        self.order_id.clone()
+    }
+
+    #[getter]
+    fn get_symbol(&self) -> String {
+        self.symbol.clone()
+    }
+
+    #[getter]
+    fn get_side(&self) -> OrderSide {
+        self.side
+    }
+
+    #[getter]
+    fn get_position_effect(&self) -> PositionEffect {
+        self.position_effect
+    }
+
+    #[getter]
+    fn get_timestamp(&self) -> i64 {
+        self.timestamp
+    }
+
+    #[getter]
+    fn get_bar_index(&self) -> usize {
+        self.bar_index
+    }
+
+    #[getter]
+    fn get_owner_strategy_id(&self) -> Option<String> {
+        self.owner_strategy_id.clone()
+    }
+
     /// pickle 支持: 以具名 MessagePack 编码还原.
     fn __reduce__(&self, py: Python<'_>) -> PyResult<(Py<PyAny>, (Py<PyBytes>,))> {
         let data = rmp_serde::to_vec_named(self)
@@ -860,12 +1030,14 @@ mod tests {
         assert!(trade.owner_strategy_id.is_none());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn test_order_new_rejects_non_positive_quantity() {
         let result = validate_order_inputs(Decimal::ZERO, None, None, None, None);
         assert!(result.is_err());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn test_order_new_rejects_non_positive_price() {
         let result = validate_order_inputs(Decimal::from(1), Some(Decimal::ZERO), None, None, None);
@@ -878,6 +1050,7 @@ mod tests {
         assert_eq!(format_timestamp_iso(timestamp), "2025-01-02T07:00:00Z");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn test_order_time_iso_getters() {
         let mut order = Order::test_new(
@@ -895,6 +1068,7 @@ mod tests {
         assert_eq!(order.updated_at_iso(), "2025-01-02T07:00:00Z");
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn test_trade_timestamp_iso_getter() {
         let trade = Trade {

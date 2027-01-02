@@ -30,9 +30,12 @@ impl Engine {
     fn prestart_context(
         &mut self,
         py: Python<'_>,
-    ) -> PyResult<Py<crate::context::StrategyContext>> {
+    ) -> PyResult<Py<crate::context::PyStrategyContext>> {
         let ctx = self.build_prestart_context();
-        Py::new(py, ctx)
+        Py::new(
+            py,
+            crate::context::PyStrategyContext::new(Arc::new(Mutex::new(ctx))),
+        )
     }
 
     fn get_account_metrics(&self) -> (f64, f64, f64, f64, f64, f64) {

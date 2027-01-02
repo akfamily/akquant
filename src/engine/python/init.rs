@@ -6,140 +6,37 @@ type SessionConfigPair<'py> = (Option<Bound<'py, PyDict>>, Option<Vec<NaiveDate>
 #[gen_stub_pymethods]
 #[pymethods]
 impl Engine {
+    /// 风控管理器。
+    #[getter]
+    fn get_risk_manager(&self) -> RiskManager {
+        self.risk_manager.clone()
+    }
+
+    #[setter]
+    fn set_risk_manager(&mut self, risk_manager: RiskManager) {
+        self.risk_manager = risk_manager;
+    }
+
+    /// 策略正式开始接收行情的时间戳（纳秒），`None` 表示不限制。
+    #[getter]
+    fn get_active_start_time_ns(&self) -> Option<i64> {
+        self.active_start_time_ns
+    }
+
+    #[setter]
+    fn set_active_start_time_ns(&mut self, value: Option<i64>) {
+        self.active_start_time_ns = value;
+    }
+
     /// 初始化回测引擎.
     ///
     /// :return: Engine 实例
     #[new]
     pub fn new() -> Self {
-        let initial_cash = Decimal::from(100_000);
-        Engine {
-            state: SharedState::new(initial_cash),
-            last_prices: Arc::new(RwLock::new(HashMap::new())),
-            prices_revision: crate::revision::Revision::fresh(),
-            account_metrics_memo: None,
-            account_metrics_memo_enabled: false,
-            entry_price_table: None,
-            run_instruments: None,
-            instruments: HashMap::new(),
-            session_resolver: None,
-            current_trading_day: None,
-            current_day_span: None,
-            trading_day_ends: Vec::new(),
-            last_settled_trading_day: None,
-            last_event_ts_in_day: None,
-            scheduled_day_close: None,
-            lifecycle_scheduled_for: None,
-            lifecycle_chain_warned: false,
-            live_day_close_delay_ns: crate::model::timer::LIVE_DAY_CLOSE_GRACE_NS,
-            day_close_prices: None,
-            live_lifecycle_anchor_ns: None,
-            live_replay_close: None,
-            source_trading_day_warned: HashSet::new(),
-            calendar_from_data: false,
-            trusted_close_marker: None,
-            current_event_day_settled: false,
-            close_marker_warned: HashSet::new(),
-            lifecycle_hooks_dispatch: Default::default(),
-            last_corp_action_date: None,
-            market_manager: MarketManager::new(),
-            corporate_action_manager: CorporateActionManager::new(),
-            execution_model: Box::new(SimulatedExecutionClient::new()),
-            execution_policy_core_state: ExecutionPolicyCore::default(),
-            clock: Clock::new(),
-            timers: BinaryHeap::new(),
-            slice_sessions: Arc::default(),
-            session_span_cache: HashMap::new(),
-            last_interval_session: None,
-            order_creation_sessions: HashMap::new(),
-            closed_session_warned: HashSet::new(),
-            closed_session_event_count: 0,
-            risk_manager: RiskManager::new(),
-            timezone_offset: 28800, // Default UTC+8
-            timezone_name: Some("Asia/Shanghai".to_string()),
-            days_per_year: 252.0,
-            risk_free_rate: 0.0,
-            // 默认只留 1 行: 用作"该标的有没有 bar / tick 序列"的标记(双流判断、停牌补 bar)。
-            // MAE / MFE 由持仓记录边走边算, 不依赖历史长度; 策略要取历史时按
-            // history_depth / warmup_period 扩容。
-            history_buffer: Arc::new(RwLock::new(HistoryBuffer::new(1))),
-            window_aggregator: Arc::new(RwLock::new(crate::data::WindowAggregator::with_clock(
-                Some("Asia/Shanghai"),
-                28800,
-            ))),
-            pending_window_bars: Vec::new(),
-            deferred_cancels: HashSet::new(),
-            initial_cash,
-            active_start_time_ns: None,
-            event_manager: EventManager::new(),
-            statistics_manager: StatisticsManager::new(),
-            settlement_manager: SettlementManager::new(),
-            current_event: None,
-            bar_count: 0,
-            symbol_whitelist: None,
-            simulate_ticks: false,
-            keep_orders_on_zero_volume: false,
-            sim_tick_open_orders: HashSet::new(),
-            whitelist_filtered_event_count: 0,
-            progress_total_steps: 0,
-            progress_bar: None,
-            strategy_contexts: vec![None],
-            strategy_slot_strategies: vec![None],
-            order_ledgers: HashMap::new(),
-            strategy_slots: vec![StrategySlot {
-                strategy_id: "_default".to_string(),
-            }],
-            active_strategy_slot: 0,
-            default_strategy_id: Some("_default".to_string()),
-            warned_orphan_timer_owners: HashSet::new(),
-            strategy_priorities: HashMap::new(),
-            strategy_risk_budget_limits: HashMap::new(),
-            portfolio_risk_budget_limit: None,
-            strategy_risk_budget_used: HashMap::new(),
-            portfolio_risk_budget_used: Decimal::ZERO,
-            risk_budget_mode: "order_notional".to_string(),
-            risk_budget_reset_daily: false,
-            session_deadline_ns: None,
-            stop_flag: None,
-            risk_budget_usage_day: None,
-            strategy_max_order_value_limits: HashMap::new(),
-            strategy_max_order_size_limits: HashMap::new(),
-            strategy_max_position_size_limits: HashMap::new(),
-            strategy_max_daily_loss_limits: HashMap::new(),
-            strategy_max_drawdown_limits: HashMap::new(),
-            strategy_risk_cooldown_bars: HashMap::new(),
-            strategy_risk_cooldown_until_bar: HashMap::new(),
-            strategy_reduce_only_after_risk: std::collections::HashSet::new(),
-            strategy_positions: HashMap::new(),
-            strategy_cashflows: HashMap::new(),
-            strategy_daily_loss_day: HashMap::new(),
-            strategy_daily_loss_baseline_pnl: HashMap::new(),
-            strategy_last_pnl: HashMap::new(),
-            strategy_peak_pnl: HashMap::new(),
-            strategy_reduce_only_active: std::collections::HashSet::new(),
-            margin_accrued_interest: Decimal::ZERO,
-            margin_daily_interest: Decimal::ZERO,
-            recent_expiry_events: Vec::new(),
-            snapshot_time: 0,
-            stream_callback: None,
-            calendar_override_callback: None,
-            stream_run_id: None,
-            stream_seq: 0,
-            stream_progress_interval: 1,
-            stream_equity_interval: 1,
-            stream_batch_size: 1,
-            stream_max_buffer: 1024,
-            stream_buffer: Vec::new(),
-            stream_fail_fast_on_callback_error: false,
-            stream_callback_error_count: 0,
-            stream_callback_last_error: None,
-            stream_fatal_error: None,
-            stream_dropped_event_count: 0,
-            stream_dropped_event_count_by_type: HashMap::new(),
-            stream_mode: "observability".to_string(),
-            stream_sampling_enabled: true,
-            stream_drop_non_critical: true,
-            session_config: crate::engine::core::SessionConfig::default(),
-        }
+        let mut engine = Self::new_core();
+        // 等待行情期间释放 GIL; 核心构造默认用 BlockingWait。
+        engine.wait_policy = Arc::new(crate::data::python_wait::PyWaitPolicy);
+        engine
     }
 
     /// 当前交易日（会话级）；尚未开日时为 None。

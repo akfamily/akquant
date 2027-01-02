@@ -7,7 +7,9 @@
 //! `Engine::check_strategy_*_limit` 与 Python 侧的 `check_strategy_limits`
 //! 都转发到这里,保证两条路径用的是**同一份**判定逻辑,不产生第二套规则。
 
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::gen_stub_pyfunction;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromPrimitive;
@@ -128,6 +130,7 @@ fn to_decimal(value: f64) -> Option<Decimal> {
 /// :param max_position_size: 持仓上限(None 表示不限)
 /// :param multiplier: 合约乘数, 名义额按 价格 × 数量 × 乘数 计; None 或非正数按 1
 /// :return: 拒单原因; None 表示通过
+#[cfg(feature = "python")]
 #[gen_stub_pyfunction]
 #[pyfunction]
 #[pyo3(signature = (
@@ -279,6 +282,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn pyfunction_maps_sell_to_negative_delta() {
         let mut positions = HashMap::new();

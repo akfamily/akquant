@@ -1,5 +1,6 @@
-use numpy::PyArray1;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::*;
 use std::collections::VecDeque;
 
@@ -74,8 +75,8 @@ impl ExtremeIndex {
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct MIDPOINT {
     period: usize,
@@ -83,10 +84,7 @@ pub struct MIDPOINT {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl MIDPOINT {
-    #[new]
     pub fn new(period: usize) -> Self {
         MIDPOINT {
             period,
@@ -111,26 +109,13 @@ impl MIDPOINT {
         self.current_value
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct MAX {
     period: usize,
@@ -138,10 +123,7 @@ pub struct MAX {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl MAX {
-    #[new]
     pub fn new(period: usize) -> Self {
         MAX {
             period,
@@ -165,26 +147,13 @@ impl MAX {
         self.current_value
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct MIN {
     period: usize,
@@ -192,10 +161,7 @@ pub struct MIN {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl MIN {
-    #[new]
     pub fn new(period: usize) -> Self {
         MIN {
             period,
@@ -219,36 +185,20 @@ impl MIN {
         self.current_value
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct MAXINDEX {
     inner: ExtremeIndex,
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl MAXINDEX {
-    #[new]
     pub fn new(period: usize) -> Self {
         MAXINDEX {
             inner: ExtremeIndex::new(period, true),
@@ -266,36 +216,20 @@ impl MAXINDEX {
         self.current_value
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct MININDEX {
     inner: ExtremeIndex,
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl MININDEX {
-    #[new]
     pub fn new(period: usize) -> Self {
         MININDEX {
             inner: ExtremeIndex::new(period, false),
@@ -313,26 +247,13 @@ impl MININDEX {
         self.current_value
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct MINMAXINDEX {
     min: ExtremeIndex,
@@ -340,10 +261,7 @@ pub struct MINMAXINDEX {
     current_value: Option<(f64, f64)>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl MINMAXINDEX {
-    #[new]
     pub fn new(period: usize) -> Self {
         MINMAXINDEX {
             min: ExtremeIndex::new(period, false),
@@ -365,36 +283,13 @@ impl MINMAXINDEX {
         self.current_value
     }
 
-    pub fn update_many_pair<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>) {
-        let mut first = Vec::with_capacity(values.len());
-        let mut second = Vec::with_capacity(values.len());
-        for value in values {
-            if let Some((f, s)) = self.update(value) {
-                first.push(f);
-                second.push(s);
-            } else {
-                first.push(f64::NAN);
-                second.push(f64::NAN);
-            }
-        }
-        (
-            PyArray1::from_vec(py, first),
-            PyArray1::from_vec(py, second),
-        )
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<(f64, f64)> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct MINMAX {
     period: usize,
@@ -402,10 +297,7 @@ pub struct MINMAX {
     current_value: Option<(f64, f64)>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl MINMAX {
-    #[new]
     pub fn new(period: usize) -> Self {
         MINMAX {
             period,
@@ -430,36 +322,13 @@ impl MINMAX {
         self.current_value
     }
 
-    pub fn update_many_pair<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>) {
-        let mut first = Vec::with_capacity(values.len());
-        let mut second = Vec::with_capacity(values.len());
-        for value in values {
-            if let Some((f, s)) = self.update(value) {
-                first.push(f);
-                second.push(s);
-            } else {
-                first.push(f64::NAN);
-                second.push(f64::NAN);
-            }
-        }
-        (
-            PyArray1::from_vec(py, first),
-            PyArray1::from_vec(py, second),
-        )
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<(f64, f64)> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct SUM {
     period: usize,
@@ -468,10 +337,7 @@ pub struct SUM {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl SUM {
-    #[new]
     pub fn new(period: usize) -> Self {
         SUM {
             period,
@@ -498,26 +364,13 @@ impl SUM {
         self.current_value
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct AVGDEV {
     period: usize,
@@ -525,10 +378,7 @@ pub struct AVGDEV {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl AVGDEV {
-    #[new]
     pub fn new(period: usize) -> Self {
         AVGDEV {
             period,
@@ -554,26 +404,13 @@ impl AVGDEV {
         self.current_value
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct RANGE {
     period: usize,
@@ -581,10 +418,7 @@ pub struct RANGE {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl RANGE {
-    #[new]
     pub fn new(period: usize) -> Self {
         RANGE {
             period,
@@ -609,35 +443,19 @@ impl RANGE {
         self.current_value
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct LN {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl LN {
-    #[new]
     pub fn new() -> Self {
         LN {
             current_value: None,
@@ -654,19 +472,6 @@ impl LN {
         self.current_value
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
@@ -676,19 +481,4 @@ impl Default for LN {
     fn default() -> Self {
         Self::new()
     }
-}
-
-pub fn register_classes(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<MIDPOINT>()?;
-    m.add_class::<MAX>()?;
-    m.add_class::<MIN>()?;
-    m.add_class::<MAXINDEX>()?;
-    m.add_class::<MININDEX>()?;
-    m.add_class::<MINMAXINDEX>()?;
-    m.add_class::<MINMAX>()?;
-    m.add_class::<SUM>()?;
-    m.add_class::<AVGDEV>()?;
-    m.add_class::<RANGE>()?;
-    m.add_class::<LN>()?;
-    Ok(())
 }

@@ -1,4 +1,6 @@
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::define_stub_info_gatherer;
 
 mod account;
@@ -19,6 +21,8 @@ mod log_context;
 pub mod margin;
 pub mod market;
 pub mod model;
+#[doc(hidden)]
+pub mod native_example;
 mod option_pricing;
 pub mod order_manager;
 pub mod order_ledger;
@@ -30,26 +34,48 @@ pub mod settlement;
 pub mod signal_port;
 pub mod statistics;
 
+/// 无 Python 调用方（独立二进制、集成测试）的公开门面。
+pub mod native {
+    pub use crate::context::ContextHandle;
+    pub use crate::data::feed::DataFeed as Feed;
+    pub use crate::engine::core::PendingEnginePlans;
+    pub use crate::engine::strategy_handler::{StrategyCallback, StrategyHandler, StrategyHandle};
+    pub use crate::engine::Engine;
+    pub use crate::error::{AkQuantError, Result};
+    pub use crate::model::Order;
+    pub use crate::native_example::{stock_for_test, BuyOnFirstBar};
+}
+
+#[cfg(feature = "python")]
 use analysis::{
     BacktestResult, ClosedTrade, LiquidationAudit, LiveTradeStats, PerformanceMetrics, TradePnL,
 };
-use context::{ExpiryEvent, StrategyContext};
+#[cfg(feature = "python")]
+use context::{ExpiryEvent, PyStrategyContext};
+#[cfg(feature = "python")]
 use data::{
     BarAggregator, DataFeed, from_arrays, vec_cumsum, vec_ema, vec_log_returns, vec_returns,
     vec_rolling_max, vec_rolling_min, vec_rolling_std, vec_rolling_sum, vec_sma, vec_wma,
     vec_zscore,
 };
+#[cfg(feature = "python")]
 use engine::Engine;
+#[cfg(feature = "python")]
+use engine::python::bookkeeping::StrategyBookkeeping;
+#[cfg(feature = "python")]
 use model::{
     AssetType, Bar, ExecutionMode, Instrument, OptionMarginModel, OptionType, Order, OrderRole,
     OrderSide, OrderStatus, OrderType, PositionEffect, SettlementType, Tick, TimeInForce, Trade,
     TradingSession,
     corporate_action::{CorporateAction, CorporateActionType},
 };
+#[cfg(feature = "python")]
 use portfolio::Portfolio;
+#[cfg(feature = "python")]
 use risk::{RiskConfig, RiskManager};
 
 /// 使用 Rust 实现的 Python 模块
+#[cfg(feature = "python")]
 #[pymodule]
 fn akquant(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let _ = pyo3_log::init();
@@ -88,9 +114,10 @@ fn akquant(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<signal_port::SignalPort>()?;
     m.add_class::<instrument_port::InstrumentPort>()?;
     m.add_class::<engine::stop_flag::StopFlag>()?;
+    m.add_class::<StrategyBookkeeping>()?;
     m.add_class::<BarAggregator>()?;
     m.add_class::<Engine>()?;
-    m.add_class::<StrategyContext>()?;
+    m.add_class::<PyStrategyContext>()?;
     m.add_class::<ExpiryEvent>()?;
     m.add_class::<Order>()?;
     m.add_class::<Trade>()?;
@@ -120,8 +147,9 @@ fn akquant(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<LiquidationAudit>()?;
     m.add_class::<RiskManager>()?;
     m.add_class::<RiskConfig>()?;
-    indicators::register_py_classes(m)?;
+    indicators::python::register_py_classes(m)?;
     Ok(())
 }
 
+#[cfg(feature = "python")]
 define_stub_info_gatherer!(stub_info);

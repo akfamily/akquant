@@ -88,11 +88,10 @@ pub(super) fn event_trading_day(current: Option<NaiveDate>, resolved: NaiveDate)
 /// (见 Timer 分支)共用。
 pub(super) fn open_trading_day(
     engine: &mut Engine,
-    py: Python<'_>,
     strategy: &crate::engine::strategy_handler::StrategyHandle,
     day: NaiveDate,
     timestamp: i64,
-) -> PyResult<()> {
+) -> crate::error::Result<()> {
     // 上一交易日未结算(实盘漏触发等): 先补结算。已结算进度晚于它
     // (实盘按日历结算了其后无行情的交易日)时不回头重复结算。
     if let Some(prev) = engine.current_trading_day
@@ -107,10 +106,10 @@ pub(super) fn open_trading_day(
                 .as_ref()
                 .expect("run() 已构造")
                 .session_day_end(prev)
-                .map_err(|e| PyValueError::new_err(e.to_string()))?,
+                .map_err(|e| crate::error::AkQuantError::ConfigError(e.to_string()))?,
         };
-        dispatch_day_close_windows(engine, py, strategy, prev, close)?;
-        run_day_close_settlement(engine, py, prev, close);
+        dispatch_day_close_windows(engine, strategy, prev, close)?;
+        run_day_close_settlement(engine, prev, close);
         engine.last_settled_trading_day = Some(prev);
         // 收盘后生命周期事件以本事件时刻压入, 在本事件处理之后触发
         // (比正常路径晚一个事件, Ruling S4-1)。
@@ -151,15 +150,15 @@ pub(super) fn session_day_span_for(
     engine: &Engine,
     day: NaiveDate,
     ts: i64,
-) -> PyResult<(i64, i64)> {
+) -> crate::error::Result<(i64, i64)> {
     let resolver = engine.session_resolver.as_ref().expect("run() 已构造");
     let end = resolver
         .session_day_end(day)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        .map_err(|e| crate::error::AkQuantError::ConfigError(e.to_string()))?;
     match resolver.session_day_span(day) {
         Ok(span) => Ok(span),
         Err(CalendarError::OutOfRange { .. }) => Ok((ts - 1, end)),
-        Err(e) => Err(PyValueError::new_err(e.to_string())),
+        Err(e) => Err(crate::error::AkQuantError::ConfigError(e.to_string())),
     }
 }
 
@@ -169,11 +168,10 @@ pub(super) fn session_day_span_for(
 /// 阶段同序。
 pub(super) fn dispatch_day_close_windows(
     engine: &mut Engine,
-    py: Python<'_>,
     strategy: &crate::engine::strategy_handler::StrategyHandle,
     day: NaiveDate,
     close_ts: i64,
-) -> PyResult<()> {
+) -> crate::error::Result<()> {
     let closed = engine
         .window_aggregator
         .write()
@@ -202,7 +200,7 @@ pub(super) fn dispatch_day_close_windows(
         payload: "__day_close_windows__".to_string(),
         owner: None,
     }));
-    let result = engine.dispatch_window_bars(py, strategy, bars);
+    let result = engine.dispatch_window_bars(strategy, bars);
     engine.current_event = previous_event;
     if let (Some(prev_ts), prev_session) = previous_clock {
         engine.clock.update(prev_ts, prev_session);
@@ -212,16 +210,11 @@ pub(super) fn dispatch_day_close_windows(
 
 /// 交易日 `day` 的日终结算：到期 → 利息与强平 → T+1 → Day 单过期 → 流事件 → 快照。
 /// `close_ts` 为会话收盘时刻（快照与流事件时间戳）。
-pub(super) fn run_day_close_settlement(
-    engine: &mut Engine,
-    py: Python<'_>,
-    day: NaiveDate,
-    close_ts: i64,
-) {
+pub(super) fn run_day_close_settlement(engine: &mut Engine, day: NaiveDate, close_ts: i64) {
     // 流事件信封的 ts 取 flush 时的 clock: 先把结算前已缓冲的事件按原时钟发出,
     // 结算期间把 clock 置为收盘时刻, 结算结束再 flush 一次, 结算产生的
     // settlement/risk/expiry 事件就都带收盘时刻。
-    engine.flush_stream_events(py);
+    engine.flush_stream_events();
     let previous_clock = (engine.clock.timestamp(), engine.clock.session);
     let session = engine.clock.session;
     engine.clock.update(close_ts, session);
@@ -253,14 +246,14 @@ pub(super) fn run_day_close_settlement(
         )
     });
 
-    settle_day_close(engine, py, day, close_ts);
+    settle_day_close(engine, day, close_ts);
 
     if let Some(latest) = latest_prices {
         *engine.last_prices.write().expect("last_prices 写锁被污染") = latest;
         engine.prices_revision.bump();
     }
 
-    engine.flush_stream_events(py);
+    engine.flush_stream_events();
     // 结算结束后还原 clock(而不是停在收盘时刻): clock 是"最后处理到的事件时刻",
     // save_checkpoint 把它存为 current_time, 续跑时丢弃不晚于它的行情; 停在收盘会
     // 让同一交易日内续跑的行情被整段丢弃(test_window_checkpoint 等)。补结算路径
@@ -272,10 +265,10 @@ pub(super) fn run_day_close_settlement(
 }
 
 /// [`run_day_close_settlement`] 的结算步骤本体。
-fn settle_day_close(engine: &mut Engine, py: Python<'_>, day: NaiveDate, close_ts: i64) {
+fn settle_day_close(engine: &mut Engine, day: NaiveDate, close_ts: i64) {
     // 收盘竞价收尾(缺收盘时刻行情时按最后一个收盘竞价价统一撮合): 先于到期结算与
     // Day 单过期, 成交就地落地, 使收盘快照包含竞价成交。
-    finalize_closing_auctions(engine, py, day, close_ts);
+    finalize_closing_auctions(engine, day, close_ts);
     // Settlement Manager (T+1, Option Expiry, Day Order Expiry)
     let mut expired_orders = Vec::new();
     // NextOpen(bar_offset == 1) 的 Day 单若创建于本交易日最后一个已处理行情事件
@@ -339,7 +332,7 @@ fn settle_day_close(engine: &mut Engine, py: Python<'_>, day: NaiveDate, close_t
     // 到期结算清掉的持仓与成交入账同样处理: 该品种上不再有持仓可平的 bracket
     // 出场子单随之撤销。
     for event in &expiry_settlement.events {
-        cancel_bracket_exits_without_position(engine, py, &event.symbol, close_ts);
+        cancel_bracket_exits_without_position(engine, &event.symbol, close_ts);
     }
     let settlement_prices = engine.last_prices.read().expect("last_prices 读锁被污染");
     let settlement_ctx = crate::settlement::manager::SettlementContext {
@@ -398,7 +391,7 @@ fn settle_day_close(engine: &mut Engine, py: Python<'_>, day: NaiveDate, close_t
             "accrued_interest",
             engine.margin_accrued_interest.to_string(),
         );
-        engine.emit_stream_event(py, "settlement", None, "info", settlement_payload);
+        engine.emit_stream_event("settlement", None, "info", settlement_payload);
     }
     if settlement_outcome.forced_liquidation {
         let liquidated_symbols = settlement_outcome.liquidated_symbols.clone();
@@ -428,7 +421,7 @@ fn settle_day_close(engine: &mut Engine, py: Python<'_>, day: NaiveDate, close_t
         {
             risk_payload.insert("owner_strategy_id", owner_strategy_id);
         }
-        engine.emit_stream_event(py, "risk", None, "warn", risk_payload);
+        engine.emit_stream_event("risk", None, "warn", risk_payload);
     }
     // 强平成交就地落地(与 finalize_current_timestamp 落地撮合回报的方式相同),
     // 而不是投进事件通道等下一轮 ChannelProcessor: 收盘快照要反映强平后的组合。
@@ -439,7 +432,6 @@ fn settle_day_close(engine: &mut Engine, py: Python<'_>, day: NaiveDate, close_t
         if let Event::ExecutionReport(order, trade) = event {
             apply_execution_report(
                 engine,
-                py,
                 order,
                 trade,
                 &mut oco_suppressed_fill_order_ids,
@@ -447,8 +439,8 @@ fn settle_day_close(engine: &mut Engine, py: Python<'_>, day: NaiveDate, close_t
             );
         }
     }
-    flush_accumulated_trades(engine, py, &mut liquidation_trades);
-    engine.emit_expiry_stream_events(py);
+    flush_accumulated_trades(engine, &mut liquidation_trades);
+    engine.emit_expiry_stream_events();
 
     for o in expired_orders {
         // Tell the execution client to drop the order too. Daily
@@ -474,7 +466,7 @@ fn settle_day_close(engine: &mut Engine, py: Python<'_>, day: NaiveDate, close_t
             "owner_strategy_id",
             o.owner_strategy_id.clone().unwrap_or_default(),
         );
-        engine.emit_stream_event(py, "order", Some(o.symbol.as_str()), "info", order_payload);
+        engine.emit_stream_event("order", Some(o.symbol.as_str()), "info", order_payload);
         engine.state.order_manager.orders.push(o);
     }
 
@@ -491,7 +483,7 @@ fn settle_day_close(engine: &mut Engine, py: Python<'_>, day: NaiveDate, close_t
 }
 
 /// 日终结算前收尾 `day` 的收盘集合竞价, 撮合回报按强平成交的方式就地落地。
-fn finalize_closing_auctions(engine: &mut Engine, py: Python<'_>, day: NaiveDate, close_ts: i64) {
+fn finalize_closing_auctions(engine: &mut Engine, day: NaiveDate, close_ts: i64) {
     // 无解析器(构造失败)时 SessionView 按连续竞价; 配置错误已在 run() 开始时报出。
     let _ = engine.ensure_session_resolver();
     let prices = engine.last_prices.read().expect("last_prices 读锁被污染");
@@ -527,7 +519,6 @@ fn finalize_closing_auctions(engine: &mut Engine, py: Python<'_>, day: NaiveDate
         if let Event::ExecutionReport(order, trade) = report {
             apply_execution_report(
                 engine,
-                py,
                 order,
                 trade,
                 &mut oco_suppressed_fill_order_ids,
@@ -535,7 +526,7 @@ fn finalize_closing_auctions(engine: &mut Engine, py: Python<'_>, day: NaiveDate
             );
         }
     }
-    flush_accumulated_trades(engine, py, &mut trades);
+    flush_accumulated_trades(engine, &mut trades);
 }
 
 /// 收盘定时器触发时交易日 `day` 是否真的走到了收盘。

@@ -4,6 +4,7 @@ pub mod forex;
 pub mod futures;
 pub mod matcher;
 pub mod option;
+#[cfg(feature = "python")]
 pub mod python;
 pub mod realtime;
 pub mod simulated;
@@ -13,6 +14,7 @@ pub mod validation;
 
 pub use common::CommonMatcher;
 pub use matcher::ExecutionMatcher;
+#[cfg(feature = "python")]
 pub use python::PyExecutionMatcher;
 pub use realtime::RealtimeExecutionClient;
 pub use simulated::SimulatedExecutionClient;
@@ -21,6 +23,7 @@ pub use slippage::{FixedSlippage, PercentSlippage, SlippageModel, TickSlippage, 
 use crate::context::EngineContext;
 use crate::event::Event;
 use crate::model::Order;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
 use std::collections::{HashMap, HashSet};
 
@@ -126,6 +129,7 @@ pub trait ExecutionClient: Send + Sync {
     /// 返回真表示该根 bar 不可交易, 与静态 blocks 同口径(仅 bar 事件, 回调异常按可交易处理)。
     ///
     /// 实盘行情实时到达、无法像回测那样预解析, 改为撮合时按 bar 现查。
+    #[cfg(feature = "python")]
     fn set_execution_trade_state_check_callback(&mut self, _callback: Option<Py<PyAny>>) {}
 
     /// 是否为实盘模式

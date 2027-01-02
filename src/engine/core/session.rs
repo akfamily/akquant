@@ -28,9 +28,8 @@ impl Engine {
     ///   前缀/默认时段表分桶。
     pub(crate) fn register_running_instruments(
         &mut self,
-        py: Python<'_>,
         instruments: Vec<Instrument>,
-    ) -> PyResult<()> {
+    ) -> crate::error::Result<()> {
         if instruments.is_empty() {
             return Ok(());
         }
@@ -41,7 +40,8 @@ impl Engine {
         if self.run_instruments.is_some() {
             let run_instruments = Arc::new(self.instruments.clone());
             for ctx in self.strategy_contexts.iter().flatten() {
-                ctx.borrow_mut(py).instruments = Arc::clone(&run_instruments);
+                ctx.lock().expect("strategy context 锁被污染").instruments =
+                    Arc::clone(&run_instruments);
             }
             self.run_instruments = Some(run_instruments);
         }
@@ -52,7 +52,7 @@ impl Engine {
 
     /// 首次调用时按 `session_config`、引擎时区与规则 B 构造会话解析器，并把全部
     /// 已登记标的设为在用。
-    pub(crate) fn ensure_session_resolver(&mut self) -> PyResult<()> {
+    pub(crate) fn ensure_session_resolver(&mut self) -> crate::error::Result<()> {
         if self.session_resolver.is_some() {
             return Ok(());
         }
@@ -62,7 +62,7 @@ impl Engine {
         );
         let user = match self.session_config.session_specs() {
             Some(specs) => Some(
-                crate::calendar::resolver::build_sessions(specs).map_err(PyValueError::new_err)?,
+                crate::calendar::resolver::build_sessions(specs).map_err(|e| crate::error::AkQuantError::ConfigError(e.to_string()))?,
             ),
             None => None,
         };
@@ -74,13 +74,13 @@ impl Engine {
         let calendar = match &self.session_config.trading_calendar {
             Some(days) => Some(
                 crate::calendar::trading_calendar::TradingCalendar::explicit(days.clone())
-                    .map_err(|e| PyValueError::new_err(e.to_string()))?,
+                    .map_err(|e| crate::error::AkQuantError::ConfigError(e.to_string()))?,
             ),
             None => None,
         };
         let mut resolver =
             crate::calendar::resolver::SessionResolver::new(clock, calendar, sessions)
-                .map_err(PyValueError::new_err)?;
+                .map_err(|e| crate::error::AkQuantError::ConfigError(e.to_string()))?;
         // 行情源对缺省日历的修正（显式日历不受影响）。
         resolver.set_calendar_overrides(&self.session_config.calendar_overrides);
         let active: Vec<(String, Option<crate::model::AssetType>)> = self
@@ -166,7 +166,7 @@ impl Engine {
         symbol: &str,
         interval_start: Option<i64>,
         ts: i64,
-    ) -> PyResult<crate::model::TradingSession> {
+    ) -> crate::error::Result<crate::model::TradingSession> {
         self.ensure_session_resolver()?;
         let point = ts.saturating_sub(1);
         if let Some(&span) = self.session_span_cache.get(symbol)
@@ -188,7 +188,7 @@ impl Engine {
         }
         let session = resolver
             .resolve_bar(symbol, asset_type, interval_start, ts)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?
+            .map_err(|e| crate::error::AkQuantError::ConfigError(e.to_string()))?
             .session;
         // 只缓存与本次解析结果一致、且确实覆盖本事件的区间；多段 bar、恰在段结束的
         // 时刻等情形改记到按区间的缓存。
@@ -203,7 +203,7 @@ impl Engine {
 
     /// `ts` 所属的会话交易日。命中当前交易日区间时直接返回；实盘收盘宽限期内的
     /// 时刻归当前交易日（[`Engine::live_grace_day`]）；否则交给解析器。
-    pub(crate) fn trading_day_for(&mut self, ts: i64) -> PyResult<NaiveDate> {
+    pub(crate) fn trading_day_for(&mut self, ts: i64) -> crate::error::Result<NaiveDate> {
         if let (Some(day), Some((prev_end, end))) =
             (self.current_trading_day, self.current_day_span)
             && prev_end < ts
@@ -219,7 +219,7 @@ impl Engine {
         let resolver = self.session_resolver.as_ref().expect("刚构造");
         let day = resolver
             .session_trading_day(ts)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(|e| crate::error::AkQuantError::ConfigError(e.to_string()))?;
         Ok(day)
     }
 
@@ -384,14 +384,14 @@ impl Engine {
     }
 
     /// 交易日 `day` 收盘定时器的触发时刻：回测为会话收盘 + 1ns，实盘为收盘 + 宽限。
-    pub(crate) fn close_timer_ts(&mut self, day: NaiveDate) -> PyResult<i64> {
+    pub(crate) fn close_timer_ts(&mut self, day: NaiveDate) -> crate::error::Result<i64> {
         self.ensure_session_resolver()?;
         let end = self
             .session_resolver
             .as_ref()
             .expect("已构造")
             .session_day_end(day)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(|e| crate::error::AkQuantError::ConfigError(e.to_string()))?;
         Ok(self.day_close_timer_timestamp(end))
     }
 
@@ -407,7 +407,7 @@ impl Engine {
 
     /// 续跑：存档所在交易日尚未结算时补登记它的收盘定时器（见 `run()` 中的说明）。
     /// 与实盘日历登记、开日登记按定时器键去重。
-    pub(crate) fn schedule_resumed_day_close(&mut self) -> PyResult<()> {
+    pub(crate) fn schedule_resumed_day_close(&mut self) -> crate::error::Result<()> {
         if let Some(day) = self.current_trading_day
             && self
                 .last_settled_trading_day
@@ -455,7 +455,7 @@ impl Engine {
         &mut self,
         day: NaiveDate,
         not_before: i64,
-    ) -> PyResult<()> {
+    ) -> crate::error::Result<()> {
         let ts = self.close_timer_ts(day)?;
         if ts > not_before {
             self.push_day_close_timer(day, ts);
@@ -471,7 +471,7 @@ impl Engine {
     ///   连续竞价段时不排。
     ///
     /// 日历首日的夜盘未展开（缺前一交易日）时最早时段只看锚定当日的时段。
-    pub(crate) fn schedule_lifecycle(&mut self, day: NaiveDate, not_before: i64) -> PyResult<()> {
+    pub(crate) fn schedule_lifecycle(&mut self, day: NaiveDate, not_before: i64) -> crate::error::Result<()> {
         use crate::model::timer::{
             LIFECYCLE_BEFORE_TRADING, LIFECYCLE_PRE_OPEN, lifecycle_payload,
         };
@@ -481,7 +481,7 @@ impl Engine {
         self.ensure_session_resolver()?;
         let resolver = self.session_resolver.clone().expect("已构造");
         let err = |e: crate::calendar::trading_calendar::CalendarError| {
-            PyValueError::new_err(e.to_string())
+            crate::error::AkQuantError::ConfigError(e.to_string())
         };
         let first = resolver.session_day_first_start(day).map_err(err)?;
         let prev_close = match resolver.session_calendar_before(day) {
@@ -518,7 +518,7 @@ impl Engine {
         &mut self,
         ts: i64,
         not_before: i64,
-    ) -> PyResult<()> {
+    ) -> crate::error::Result<()> {
         self.ensure_session_resolver()?;
         let day = self
             .session_resolver
@@ -534,14 +534,14 @@ impl Engine {
     /// 实盘：会话开始时按墙钟 `now` 排程——当日时刻已过的跳过；当日开始交易
     /// （before_trading）已过时改排下一交易日。`now` 不在交易日历内时不排并告警。
     /// 排到的每个交易日同时登记收盘定时器（已过的跳过），当日无行情也结算。
-    pub(crate) fn schedule_live_lifecycle(&mut self, now: i64) -> PyResult<()> {
+    pub(crate) fn schedule_live_lifecycle(&mut self, now: i64) -> crate::error::Result<()> {
         self.schedule_live_lifecycle_inner(now, false)
     }
 
     /// replay：按锚点 `anchor`（首个回放事件 - 1ns）所属交易日排程。与
     /// [`Engine::schedule_live_lifecycle`] 的区别只在锚点当日早于锚点的 pre_open /
     /// before_trading 照常登记（在首个事件之前触发，同回测），不按“已过”跳过。
-    pub(crate) fn schedule_live_lifecycle_anchored(&mut self, anchor: i64) -> PyResult<()> {
+    pub(crate) fn schedule_live_lifecycle_anchored(&mut self, anchor: i64) -> crate::error::Result<()> {
         self.schedule_live_lifecycle_inner(anchor, true)
     }
 
@@ -549,7 +549,7 @@ impl Engine {
         &mut self,
         now: i64,
         anchored: bool,
-    ) -> PyResult<()> {
+    ) -> crate::error::Result<()> {
         self.ensure_session_resolver()?;
         let resolver = self.session_resolver.clone().expect("已构造");
         let day = match resolver.session_trading_day(now) {
@@ -583,7 +583,7 @@ impl Engine {
 
     /// 实盘按日历串联：before_trading(D) 触发时排下一交易日；D 没有连续竞价段
     /// （不排 before_trading）时改在 pre_open(D) 触发时排。
-    pub(crate) fn chain_live_lifecycle(&mut self, timer: &Timer) -> PyResult<()> {
+    pub(crate) fn chain_live_lifecycle(&mut self, timer: &Timer) -> crate::error::Result<()> {
         use crate::model::timer::{LIFECYCLE_BEFORE_TRADING, LIFECYCLE_PRE_OPEN};
         let Some((kind, day)) = timer.lifecycle() else {
             return Ok(());
@@ -610,7 +610,7 @@ impl Engine {
         &mut self,
         day: NaiveDate,
         not_before: i64,
-    ) -> PyResult<()> {
+    ) -> crate::error::Result<()> {
         self.ensure_session_resolver()?;
         let next = self
             .session_resolver

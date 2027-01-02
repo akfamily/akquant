@@ -4,10 +4,9 @@ use chrono::NaiveTime;
 use chrono::{DateTime, NaiveDate, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
 use indicatif::ProgressBar;
-use pyo3::exceptions::PyRuntimeError;
-use pyo3::exceptions::PyValueError;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::*;
 use rust_decimal::prelude::*;
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -17,11 +16,11 @@ use uuid::Uuid;
 
 // use crate::analysis::{BacktestResult, PositionSnapshot};
 use crate::clock::Clock;
+use crate::context::ContextHandle;
 use crate::context::ExpiryEvent;
-use crate::context::StrategyContext;
 use crate::event::Event;
 use crate::event_manager::EventManager;
-use crate::execution::ExecutionClient;
+use crate::execution::{ExecutionClient, SimulatedExecutionClient};
 use crate::history::HistoryBuffer;
 use crate::market::corporate_action::CorporateActionManager;
 use crate::market::manager::MarketManager;
@@ -201,8 +200,8 @@ impl LiveReplayClose {
 /// :ivar portfolio: 投资组合
 /// :ivar orders: 订单列表
 /// :ivar trades: 成交列表
-#[gen_stub_pyclass]
-#[pyclass]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass)]
 pub struct Engine {
     pub(crate) state: SharedState,
     /// 每 bar 交给 StrategyContext 的价格表。用 Arc<RwLock<..>> 而非每 bar
@@ -336,7 +335,6 @@ pub struct Engine {
     pub(crate) closed_session_warned: HashSet<String>,
     /// 落在闭市时段的行情事件总数（回测结束汇总用）。
     pub(crate) closed_session_event_count: u64,
-    #[pyo3(get, set)]
     pub risk_manager: RiskManager,
     pub(crate) timezone_offset: i32,
     pub(crate) timezone_name: Option<String>,
@@ -361,7 +359,6 @@ pub struct Engine {
     /// 存在, 步与步之间恒为空, 不进存档。
     pub(crate) deferred_cancels: HashSet<String>,
     pub(crate) initial_cash: Decimal,
-    #[pyo3(get, set)]
     pub active_start_time_ns: Option<i64>,
     // Components
     pub(crate) event_manager: EventManager,
@@ -396,7 +393,9 @@ pub struct Engine {
     pub(crate) whitelist_filtered_event_count: u64,
     pub(crate) progress_total_steps: usize,
     pub(crate) progress_bar: Option<ProgressBar>,
-    pub(crate) strategy_contexts: Vec<Option<Py<StrategyContext>>>,
+    /// 各槽位持有的策略上下文句柄（Python 侧 `PyStrategyContext` 包装同一个 Arc，
+    /// 由 `PyStrategy` 按句柄地址缓存）。
+    pub(crate) strategy_contexts: Vec<Option<ContextHandle>>,
     /// 各槽位绑定的策略; `None` 表示该槽位用 `run()` 传入的主策略。
     pub(crate) strategy_slot_strategies: Vec<Option<StrategyHandle>>,
     pub(crate) strategy_slots: Vec<StrategySlot>,
@@ -446,8 +445,10 @@ pub struct Engine {
     pub(crate) margin_daily_interest: Decimal,
     pub(crate) recent_expiry_events: Vec<ExpiryEvent>,
     pub(crate) snapshot_time: i64,
-    pub(crate) stream_callback: Option<Py<PyAny>>,
+    /// 流事件的接收端; `None` 表示未安装流回调, 所有流事件早退。
+    pub(crate) stream_sink: Option<Arc<dyn stream::StreamSink>>,
     /// 缺省日历被行情源交易日提示修正后的回调 `callback(added, removed)`。
+    #[cfg(feature = "python")]
     pub(crate) calendar_override_callback: Option<Py<PyAny>>,
     pub(crate) stream_run_id: Option<String>,
     pub(crate) stream_seq: u64,
@@ -465,6 +466,9 @@ pub struct Engine {
     pub(crate) stream_mode: String,
     pub(crate) stream_sampling_enabled: bool,
     pub(crate) stream_drop_non_critical: bool,
+    /// 实盘行情等待策略: 核心默认直接阻塞(`BlockingWait`), Python 入口设为
+    /// `PyWaitPolicy`(等待期间释放 GIL)。见 `crate::data::feed::WaitPolicy`。
+    pub(crate) wait_policy: Arc<dyn crate::data::feed::WaitPolicy>,
     pub(crate) session_config: SessionConfig,
 }
 
@@ -505,6 +509,171 @@ pub(crate) struct EntryPriceTable {
     positions: Arc<HashMap<String, Decimal>>,
     inventory_revision: crate::revision::Revision,
     table: Arc<HashMap<String, Decimal>>,
+}
+
+/// 原生（非 Python）调用方入口与核心构造。
+impl Engine {
+    /// 核心构造：与 Python 侧 `Engine::new` 同一份初始状态，但等待策略用核心默认的
+    /// [`BlockingWait`](crate::data::feed::BlockingWait)；Python 入口构造后再覆盖为
+    /// `PyWaitPolicy`。
+    pub(crate) fn new_core() -> Self {
+        let initial_cash = Decimal::from(100_000);
+        Engine {
+            state: SharedState::new(initial_cash),
+            last_prices: Arc::new(RwLock::new(HashMap::new())),
+            prices_revision: crate::revision::Revision::fresh(),
+            account_metrics_memo: None,
+            account_metrics_memo_enabled: false,
+            entry_price_table: None,
+            run_instruments: None,
+            instruments: HashMap::new(),
+            session_resolver: None,
+            current_trading_day: None,
+            current_day_span: None,
+            trading_day_ends: Vec::new(),
+            last_settled_trading_day: None,
+            last_event_ts_in_day: None,
+            scheduled_day_close: None,
+            lifecycle_scheduled_for: None,
+            lifecycle_chain_warned: false,
+            live_day_close_delay_ns: crate::model::timer::LIVE_DAY_CLOSE_GRACE_NS,
+            day_close_prices: None,
+            live_lifecycle_anchor_ns: None,
+            live_replay_close: None,
+            source_trading_day_warned: HashSet::new(),
+            calendar_from_data: false,
+            trusted_close_marker: None,
+            current_event_day_settled: false,
+            close_marker_warned: HashSet::new(),
+            lifecycle_hooks_dispatch: Default::default(),
+            last_corp_action_date: None,
+            market_manager: MarketManager::new(),
+            corporate_action_manager: CorporateActionManager::new(),
+            execution_model: Box::new(SimulatedExecutionClient::new()),
+            execution_policy_core_state: ExecutionPolicyCore::default(),
+            clock: Clock::new(),
+            timers: BinaryHeap::new(),
+            slice_sessions: Arc::default(),
+            session_span_cache: HashMap::new(),
+            last_interval_session: None,
+            order_creation_sessions: HashMap::new(),
+            closed_session_warned: HashSet::new(),
+            closed_session_event_count: 0,
+            risk_manager: RiskManager::new(),
+            timezone_offset: 28800, // Default UTC+8
+            timezone_name: Some("Asia/Shanghai".to_string()),
+            days_per_year: 252.0,
+            risk_free_rate: 0.0,
+            // 默认只留 1 行: 用作"该标的有没有 bar / tick 序列"的标记(双流判断、停牌补 bar)。
+            // MAE / MFE 由持仓记录边走边算, 不依赖历史长度; 策略要取历史时按
+            // history_depth / warmup_period 扩容。
+            history_buffer: Arc::new(RwLock::new(HistoryBuffer::new(1))),
+            window_aggregator: Arc::new(RwLock::new(crate::data::WindowAggregator::with_clock(
+                Some("Asia/Shanghai"),
+                28800,
+            ))),
+            pending_window_bars: Vec::new(),
+            deferred_cancels: HashSet::new(),
+            initial_cash,
+            active_start_time_ns: None,
+            event_manager: EventManager::new(),
+            statistics_manager: StatisticsManager::new(),
+            settlement_manager: SettlementManager::new(),
+            current_event: None,
+            bar_count: 0,
+            symbol_whitelist: None,
+            simulate_ticks: false,
+            keep_orders_on_zero_volume: false,
+            sim_tick_open_orders: HashSet::new(),
+            whitelist_filtered_event_count: 0,
+            progress_total_steps: 0,
+            progress_bar: None,
+            strategy_contexts: vec![None],
+            strategy_slot_strategies: vec![None],
+            order_ledgers: HashMap::new(),
+            strategy_slots: vec![StrategySlot {
+                strategy_id: "_default".to_string(),
+            }],
+            active_strategy_slot: 0,
+            default_strategy_id: Some("_default".to_string()),
+            warned_orphan_timer_owners: HashSet::new(),
+            strategy_priorities: HashMap::new(),
+            strategy_risk_budget_limits: HashMap::new(),
+            portfolio_risk_budget_limit: None,
+            strategy_risk_budget_used: HashMap::new(),
+            portfolio_risk_budget_used: Decimal::ZERO,
+            risk_budget_mode: "order_notional".to_string(),
+            risk_budget_reset_daily: false,
+            session_deadline_ns: None,
+            stop_flag: None,
+            risk_budget_usage_day: None,
+            strategy_max_order_value_limits: HashMap::new(),
+            strategy_max_order_size_limits: HashMap::new(),
+            strategy_max_position_size_limits: HashMap::new(),
+            strategy_max_daily_loss_limits: HashMap::new(),
+            strategy_max_drawdown_limits: HashMap::new(),
+            strategy_risk_cooldown_bars: HashMap::new(),
+            strategy_risk_cooldown_until_bar: HashMap::new(),
+            strategy_reduce_only_after_risk: std::collections::HashSet::new(),
+            strategy_positions: HashMap::new(),
+            strategy_cashflows: HashMap::new(),
+            strategy_daily_loss_day: HashMap::new(),
+            strategy_daily_loss_baseline_pnl: HashMap::new(),
+            strategy_last_pnl: HashMap::new(),
+            strategy_peak_pnl: HashMap::new(),
+            strategy_reduce_only_active: std::collections::HashSet::new(),
+            margin_accrued_interest: Decimal::ZERO,
+            margin_daily_interest: Decimal::ZERO,
+            recent_expiry_events: Vec::new(),
+            snapshot_time: 0,
+            stream_sink: None,
+            #[cfg(feature = "python")]
+            calendar_override_callback: None,
+            stream_run_id: None,
+            stream_seq: 0,
+            stream_progress_interval: 1,
+            stream_equity_interval: 1,
+            stream_batch_size: 1,
+            stream_max_buffer: 1024,
+            stream_buffer: Vec::new(),
+            stream_fail_fast_on_callback_error: false,
+            stream_callback_error_count: 0,
+            stream_callback_last_error: None,
+            stream_fatal_error: None,
+            stream_dropped_event_count: 0,
+            stream_dropped_event_count_by_type: HashMap::new(),
+            stream_mode: "observability".to_string(),
+            stream_sampling_enabled: true,
+            stream_drop_non_critical: true,
+            wait_policy: Arc::new(crate::data::feed::BlockingWait),
+            session_config: SessionConfig::default(),
+        }
+    }
+
+    /// 无 Python 构建的默认构造（Python 构建由 `#[pymethods]` 里的 `Engine::new` 提供）。
+    #[cfg(not(feature = "python"))]
+    pub fn new() -> Self {
+        Self::new_core()
+    }
+
+    /// 原生调用方入口：注入一份行情源。
+    pub fn set_feed(&mut self, feed: crate::data::feed::DataFeed) {
+        self.state.feed = feed;
+    }
+
+    /// 原生调用方入口：注册一个标的（与 Python 侧 `add_instrument` 同一实现）。
+    pub fn register_instrument(&mut self, instrument: crate::model::Instrument) {
+        self.instruments
+            .insert(instrument.symbol().to_string(), instrument);
+        // 在用时段表随标的集合变化，下次 run() 重建解析器。
+        self.invalidate_session_resolver();
+    }
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // Internal implementation of Engine (not exposed to Python)
@@ -655,7 +824,7 @@ impl Engine {
         ts: i64,
         hinted: NaiveDate,
         source: &str,
-    ) -> PyResult<()> {
+    ) -> crate::error::Result<()> {
         self.ensure_session_resolver()?;
         let resolver = self.session_resolver.clone().expect("已构造");
         let computed = match resolver.session_trading_day(ts) {
@@ -732,13 +901,16 @@ impl Engine {
         if added.is_empty() && removed.is_empty() {
             return Ok(());
         }
+        #[cfg(feature = "python")]
         let added_dates = overrides.added.clone();
+        #[cfg(feature = "python")]
         let removed_dates = overrides.removed.clone();
         self.session_config.calendar_overrides = overrides;
         self.invalidate_session_resolver();
         self.ensure_session_resolver()?;
         // 通知已注册的回调(实盘用它把日历修正同步给行情网关的收盘钳制解析器),
         // 传累计修正量: 回调方在基准解析器上叠加即可得到与引擎一致的日历。
+        #[cfg(feature = "python")]
         if let Some(callback) = self.calendar_override_callback.as_ref() {
             Python::attach(|py| {
                 if let Err(err) = callback.bind(py).call1((added_dates, removed_dates)) {
@@ -1086,8 +1258,9 @@ fn futures_product_key(symbol: &str) -> String {
 mod context;
 mod dispatch;
 mod risk;
+mod run;
 mod session;
-mod stream;
+pub(crate) mod stream;
 
 #[cfg(test)]
 mod futures_product_key_tests;

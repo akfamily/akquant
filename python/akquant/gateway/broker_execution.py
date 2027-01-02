@@ -171,10 +171,14 @@ class BrokerExecution:
         持仓从无到有或多空反转的那根 bar 记 1, 之后每根 bar 加 1, 空仓记 0。
         只统计本会话收到的 bar: 会话开始前就有的持仓从第一根 bar 起算, 重启后重新计。
         """
+        resolved = _resolve_symbol(self._s, symbol)
+        bookkeeping = getattr(self._s, "_bookkeeping", None)
+        if bookkeeping is not None:
+            return int(bookkeeping.holding_bars(resolved))
         hold_bars = getattr(self._s, "_hold_bars", None)
         if hold_bars is None:
             return 0
-        return int(hold_bars.get(_resolve_symbol(self._s, symbol), 0))
+        return int(hold_bars.get(resolved, 0))
 
     def get_open_orders(self, symbol: str | None = None) -> list[Any]:
         """获取未完成订单列表(含本地止损).

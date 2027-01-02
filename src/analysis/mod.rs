@@ -1,5 +1,6 @@
 pub mod append_log;
 pub mod live_stats;
+#[cfg(feature = "python")]
 pub mod python;
 pub mod result;
 pub mod strategy_stats;

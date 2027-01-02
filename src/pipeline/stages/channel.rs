@@ -7,11 +7,10 @@ use crate::engine::Engine;
 use crate::event::Event;
 use crate::model::{ExecutionPolicyCore, Order, OrderStatus, PriceBasis, TemporalPolicy};
 use crate::pipeline::processor::{Processor, ProcessorResult};
-use pyo3::prelude::*;
 use std::collections::{HashMap, HashSet};
 
 pub struct ChannelProcessor;
-fn process_order_request(engine: &mut Engine, py: Python<'_>, mut order: Order) {
+fn process_order_request(engine: &mut Engine, mut order: Order) {
     let current_time = engine.context_timestamp();
     engine.maybe_reset_risk_budget_usage(current_time);
     let mut strategy_limit_err = engine.check_strategy_risk_cooldown_mode(&order);
@@ -86,7 +85,7 @@ fn process_order_request(engine: &mut Engine, py: Python<'_>, mut order: Order) 
             )
     };
     if let Err(err) = check_result {
-        reject_order_request(engine, py, order, err.to_string(), current_time);
+        reject_order_request(engine, order, err.to_string(), current_time);
     } else {
         let mut order_payload = HashMap::new();
         order_payload.insert("order_id", order.id.clone());
@@ -97,7 +96,6 @@ fn process_order_request(engine: &mut Engine, py: Python<'_>, mut order: Order) 
             order.owner_strategy_id.clone().unwrap_or_default(),
         );
         engine.emit_stream_event(
-            py,
             "order",
             Some(order.symbol.as_str()),
             "info",
@@ -113,7 +111,6 @@ fn process_order_request(engine: &mut Engine, py: Python<'_>, mut order: Order) 
 /// 产出 `on_order` + `on_reject`)。内置风控拒单与下单前检查拒单共用。
 fn reject_order_request(
     engine: &mut Engine,
-    py: Python<'_>,
     mut order: Order,
     reason: String,
     current_time: i64,
@@ -131,7 +128,6 @@ fn reject_order_request(
         order.owner_strategy_id.clone().unwrap_or_default(),
     );
     engine.emit_stream_event(
-        py,
         "risk",
         Some(order.symbol.as_str()),
         "warn",
@@ -223,9 +219,8 @@ impl Processor for ChannelProcessor {
     fn process(
         &mut self,
         engine: &mut Engine,
-        py: Python<'_>,
         _strategy: &crate::engine::strategy_handler::StrategyHandle,
-    ) -> PyResult<ProcessorResult> {
+    ) -> crate::error::Result<ProcessorResult> {
         let mut trades_to_process = Vec::new();
         let mut pending_order_requests = Vec::new();
         let mut oco_suppressed_fill_order_ids: HashSet<String> = HashSet::new();
@@ -257,7 +252,7 @@ impl Processor for ChannelProcessor {
                         if !order.reject_reason.is_empty() {
                             let reason = std::mem::take(&mut order.reject_reason);
                             let current_time = engine.context_timestamp();
-                            reject_order_request(engine, py, order, reason, current_time);
+                            reject_order_request(engine, order, reason, current_time);
                         } else {
                             pending_order_requests.push(order)
                         }
@@ -265,7 +260,7 @@ impl Processor for ChannelProcessor {
                     // 当场登记, 不等本批排空: 同一通道里随后到达的委托在排空之后才过
                     // 风控, 那时合约已在表里, 不会因合约不存在被拒。
                     Event::RegisterInstruments(instruments) => {
-                        engine.register_running_instruments(py, instruments)?;
+                        engine.register_running_instruments(instruments)?;
                     }
                     Event::OrderValidated(order) => {
                         record_creation_session(engine, &order);
@@ -292,9 +287,7 @@ impl Processor for ChannelProcessor {
                         // 原有的反向持仓): 成交入账后的那次检查发生在子单登记之前,
                         // 这里补一次, 否则它们会一直挂着、作用到之后的新持仓上。
                         if let Some((symbol, updated_at)) = bracket_exit {
-                            cancel_bracket_exits_without_position(
-                                engine, py, &symbol, updated_at,
-                            );
+                            cancel_bracket_exits_without_position(engine, &symbol, updated_at);
                         }
                     }
                     Event::ExecutionReport(order, trade) => {
@@ -310,7 +303,6 @@ impl Processor for ChannelProcessor {
                         }
                         apply_execution_report(
                             engine,
-                            py,
                             order,
                             trade,
                             &mut oco_suppressed_fill_order_ids,
@@ -331,10 +323,10 @@ impl Processor for ChannelProcessor {
                 if engine.on_simulated_tick()
                     || pending_order_requests.iter().any(Order::is_bracket_exit)
                 {
-                    flush_accumulated_trades(engine, py, &mut trades_to_process);
+                    flush_accumulated_trades(engine, &mut trades_to_process);
                 }
                 if settle_reductions_before_increases {
-                    flush_accumulated_trades(engine, py, &mut trades_to_process);
+                    flush_accumulated_trades(engine, &mut trades_to_process);
                     settle_reductions_before_increases = false;
                 }
                 if run_intermediate_reduce_match {
@@ -383,7 +375,7 @@ impl Processor for ChannelProcessor {
                     }
 
                     for order in reduce_orders {
-                        process_order_request(engine, py, order);
+                        process_order_request(engine, order);
                     }
 
                     if !increase_orders.is_empty() {
@@ -411,13 +403,13 @@ impl Processor for ChannelProcessor {
                         }
                     }
                     for order in reduce_orders {
-                        process_order_request(engine, py, order);
+                        process_order_request(engine, order);
                     }
                     pending_order_requests.extend(increase_orders);
                     continue;
                 } else {
                     for order in pending_order_requests.drain(..) {
-                        process_order_request(engine, py, order);
+                        process_order_request(engine, order);
                     }
                 }
                 continue;
@@ -431,13 +423,14 @@ impl Processor for ChannelProcessor {
         // 事件全部处理完仍不认识的撤单订单号: 按原样告警并清空。
         engine.flush_deferred_cancels();
 
-        flush_accumulated_trades(engine, py, &mut trades_to_process);
+        flush_accumulated_trades(engine, &mut trades_to_process);
 
         Ok(ProcessorResult::Next)
     }
 }
 
 #[cfg(test)]
+#[cfg(feature = "python")]
 mod tests {
     use super::record_creation_session;
     use crate::engine::Engine;
@@ -545,16 +538,14 @@ mod tests {
             cancels: cancels.clone(),
         });
         let events = PyList::empty(py);
-        engine.stream_callback = Some(events.getattr("append").unwrap().unbind());
+        engine.set_stream_callback_internal(Some(events.getattr("append").unwrap().unbind()));
         engine.stream_run_id = Some("test".to_string());
         (engine, cancels, events.unbind())
     }
 
     fn run_channel(engine: &mut Engine, py: pyo3::Python<'_>) {
         let strategy = crate::engine::strategy_handler::PyStrategy::handle(py.None());
-        super::ChannelProcessor
-            .process(engine, py, &strategy)
-            .unwrap();
+        super::ChannelProcessor.process(engine, &strategy).unwrap();
     }
 
     /// 流事件里 order 类事件的状态序列(按发出顺序)。

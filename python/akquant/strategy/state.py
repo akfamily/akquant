@@ -10,6 +10,7 @@ import threading
 from collections import defaultdict, deque
 from typing import Any, Dict, Literal, Optional, Tuple, cast
 
+from ..akquant import _StrategyBookkeeping
 from ..indicator_declaration import IndicatorBinding, IndicatorComponentBinding
 from ..sizer import FixedSize
 from ..state_store import STATE_SESSION_ATTR
@@ -52,10 +53,11 @@ def new_strategy_instance(cls: Any, *args: Any, **kwargs: Any) -> Any:
     # 执行 ⇒ add 落到临时集合上随即丢弃。字段预先存在才能让 add 真正生效。
     instance._pending_canceled_order_ids = set()
     instance._pending_canceled_order_id_queue = deque()
-    instance._hold_bars = defaultdict(int)
-    instance._last_position_signs = defaultdict(float)
-    # per-symbol warmup 门槛计数(与全局 _bar_count 分离, 见该字段注释)。
-    instance._symbol_bar_counts = defaultdict(int)
+    # 持仓 bar 计数、上一根持仓方向、per-symbol warmup 计数与全局 bar 计数存
+    # Rust 簿记对象(见 src/engine/python/bookkeeping.rs)。Strategy 上的
+    # _hold_bars / _last_position_signs / _symbol_bar_counts 是只读快照属性,
+    # _bar_count 是读写代理, 都转发到这个对象。
+    instance._bookkeeping = _StrategyBookkeeping()
     instance._symbol_bar_counts_needs_history_backfill = False
     instance._indicator_phase = PHASE_RUN
     instance.timezone = getattr(instance, "timezone", "Asia/Shanghai")
@@ -97,7 +99,6 @@ def new_strategy_instance(cls: Any, *args: Any, **kwargs: Any) -> Any:
     # 滚动训练配置
     instance._rolling_train_window = 0
     instance._rolling_step = 0
-    instance._bar_count = 0
     instance._last_train_bar_count = 0
     instance._symbol_whitelist = None
     instance._symbol_data_warned = set()
@@ -199,6 +200,21 @@ def strategy_getstate(self: Any) -> Dict[str, Any]:
     排除运行时上下文 (ctx) 和临时对象 (current_bar, current_tick).
     """
     state: Dict[str, Any] = self.__dict__.copy()
+    # 簿记状态存 Rust 对象(不可 pickle): 存档仍写旧格式的四个键, 旧版 akquant
+    # 读新存档时照旧能恢复; 本版恢复时由 __setstate__ 从这四个键重建簿记对象。
+    bookkeeping = state.pop("_bookkeeping", None)
+    if bookkeeping is not None:
+        # 三张表写回 defaultdict: 旧版 akquant 读存档时依赖缺键自动补 0/0.0
+        # (如 ``_last_position_signs[symbol]``、``_symbol_bar_counts[symbol]``),
+        # 写成普通 dict 会让旧版遇到未出现过的 symbol 抛 KeyError。
+        state["_hold_bars"] = defaultdict(int, bookkeeping.hold_bars_snapshot())
+        state["_last_position_signs"] = defaultdict(
+            float, bookkeeping.last_position_signs_snapshot()
+        )
+        state["_symbol_bar_counts"] = defaultdict(
+            int, bookkeeping.symbol_bar_counts_snapshot()
+        )
+        state["_bar_count"] = int(bookkeeping.bar_count)
     if "ctx" in state:
         del state["ctx"]
     # 开跑前的账户视图同样是引擎对象, 不可 pickle; 恢复时由运行入口重新挂上。
@@ -290,6 +306,20 @@ def strategy_getstate(self: Any) -> Dict[str, Any]:
 def strategy_setstate(self: Any, state: Dict[str, Any]) -> None:
     """Pickle 反序列化支持."""
     self.__dict__.update(state)
+    # 簿记状态存 Rust 对象: 从旧格式的四个键重建(旧存档可能缺 _symbol_bar_counts,
+    # 也可能四个键存的是 defaultdict; 缺的键按空表/0 处理)。旧键从 __dict__ 摘掉,
+    # 避免属性查找被它们遮住。必须在下面判断 "_symbol_bar_counts" not in state
+    # 之前完成, 但判据读的是入参 state, 不受影响。
+    self.__dict__.pop("_bookkeeping", None)
+    legacy_hold_bars = self.__dict__.pop("_hold_bars", None)
+    legacy_signs = self.__dict__.pop("_last_position_signs", None)
+    legacy_counts = self.__dict__.pop("_symbol_bar_counts", None)
+    self._bookkeeping = _StrategyBookkeeping.from_snapshot(
+        hold_bars=dict(legacy_hold_bars) if legacy_hold_bars is not None else None,
+        last_position_signs=(dict(legacy_signs) if legacy_signs is not None else None),
+        symbol_bar_counts=dict(legacy_counts) if legacy_counts is not None else None,
+        bar_count=int(self.__dict__.pop("_bar_count", 0) or 0),
+    )
     # 不入存档(见 __getstate__); 即使旧对象的 state 里带着也丢弃
     self._framework_run_info = EMPTY_RUN_INFO
     # 恢复出来的实例不在任何实盘会话里, 直到再次交给 run_live
@@ -315,10 +345,10 @@ def strategy_setstate(self: Any, state: Dict[str, Any]) -> None:
         # 旧 snapshot 的 commission_rate 是派生量, 清掉避免遗留死数据
         self.__dict__.pop("commission_rate", None)
     # 兼容旧 snapshot(早于 per-symbol warmup 计数字段落地): 判 state 而非
-    # self.__dict__, 因为 __new__ 已经预置了空 _symbol_bar_counts, naive
-    # hasattr 永远为真, 只有看"传入 snapshot 是否带这个 key"才能识别出
-    # 这是一份旧存档。置位后交给 on_bar_event 首次遇到每个 symbol 时按
-    # 实际恢复的历史深度回填(见 strategy/events.py::_next_symbol_warmup_count),
+    # self.__dict__, 因为 __new__ 已经预置了空的簿记对象, naive hasattr 永远
+    # 为真, 只有看"传入 snapshot 是否带这个 key"才能识别出这是一份旧存档。
+    # 置位后交给 on_bar_event 首次遇到每个 symbol 时按实际恢复的历史深度回填
+    # (见 strategy/events.py::_backfill_symbol_warmup_count),
     # 而不是无条件从 0 重新计数, 也不是无条件当作已攒满放行。
     self._symbol_bar_counts_needs_history_backfill = "_symbol_bar_counts" not in state
     self._order_group_lock = threading.RLock()  # RLock 不入 pickle, 恢复时重建

@@ -6,9 +6,6 @@
 
 use crate::log_context::{AkqLogContext, format_event_time_nanos, render_log_message};
 use crate::model::{Bar, BarExtra};
-use numpy::PyReadonlyArray1;
-use pyo3::exceptions::PyValueError;
-use pyo3::prelude::*;
 use rust_decimal::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -58,115 +55,6 @@ impl BarColumns {
     pub fn len(&self) -> usize {
         self.ts.len()
     }
-
-    /// 从 Python numpy 数组批量构建列式存储 (等价于 `from_arrays` 的取数与校验).
-    #[allow(clippy::too_many_arguments)]
-    pub fn from_py_arrays(
-        timestamps: &Bound<'_, PyAny>,
-        opens: &Bound<'_, PyAny>,
-        highs: &Bound<'_, PyAny>,
-        lows: &Bound<'_, PyAny>,
-        closes: &Bound<'_, PyAny>,
-        volumes: &Bound<'_, PyAny>,
-        symbol: Option<String>,
-        symbols: Option<Vec<String>>,
-        extra: Option<HashMap<String, Py<PyAny>>>,
-        interval_starts: Option<&Bound<'_, PyAny>>,
-        py: Python<'_>,
-    ) -> PyResult<Self> {
-        let timestamps: PyReadonlyArray1<i64> = timestamps.extract()?;
-        let opens: PyReadonlyArray1<f64> = opens.extract()?;
-        let highs: PyReadonlyArray1<f64> = highs.extract()?;
-        let lows: PyReadonlyArray1<f64> = lows.extract()?;
-        let closes: PyReadonlyArray1<f64> = closes.extract()?;
-        let volumes: PyReadonlyArray1<f64> = volumes.extract()?;
-
-        let ts_view = timestamps.as_array();
-        let open_view = opens.as_array();
-        let high_view = highs.as_array();
-        let low_view = lows.as_array();
-        let close_view = closes.as_array();
-        let volume_view = volumes.as_array();
-
-        let len = ts_view.len();
-        if open_view.len() != len
-            || high_view.len() != len
-            || low_view.len() != len
-            || close_view.len() != len
-            || volume_view.len() != len
-        {
-            return Err(PyValueError::new_err(
-                "All arrays must have the same length",
-            ));
-        }
-
-        if let Some(ref syms) = symbols
-            && syms.len() != len
-        {
-            return Err(PyValueError::new_err(
-                "symbols array must have the same length as other arrays",
-            ));
-        }
-
-        let interval_start = match interval_starts {
-            Some(arr) if !arr.is_none() => {
-                let arr: PyReadonlyArray1<i64> = arr.extract()?;
-                let view = arr.as_array();
-                if view.len() != len {
-                    return Err(PyValueError::new_err(format!(
-                        "interval_starts 长度 {} 与行数 {} 不一致",
-                        view.len(),
-                        len
-                    )));
-                }
-                Some(view.to_vec())
-            }
-            _ => None,
-        };
-
-        // extra 列: 校验长度并拷贝为 owned 列
-        let mut extra_map: HashMap<String, Vec<f64>> = HashMap::new();
-        if let Some(ref extra_data) = extra {
-            for (key, val) in extra_data {
-                let arr: PyReadonlyArray1<f64> = val.extract(py)?;
-                let view = arr.as_array();
-                if view.len() != len {
-                    return Err(PyValueError::new_err(format!(
-                        "Extra array '{}' must have the same length as other arrays",
-                        key
-                    )));
-                }
-                extra_map.insert(key.clone(), view.to_vec());
-            }
-        }
-
-        // 逐行解析 symbol (与 from_arrays 相同优先级: symbols[i] > symbol > "UNKNOWN")
-        let mut sym_vec: Vec<String> = Vec::with_capacity(len);
-        for i in 0..len {
-            let sym = if let Some(ref syms) = symbols {
-                syms[i].clone()
-            } else if let Some(ref s) = symbol {
-                s.clone()
-            } else {
-                "UNKNOWN".to_string()
-            };
-            sym_vec.push(sym);
-        }
-
-        Ok(BarColumns {
-            ts: ts_view.to_vec(),
-            open: open_view.to_vec(),
-            high: high_view.to_vec(),
-            low: low_view.to_vec(),
-            close: close_view.to_vec(),
-            volume: volume_view.to_vec(),
-            symbols: sym_vec,
-            extra_keys: Arc::new(extra_map.keys().cloned().collect()),
-            extra: extra_map,
-            interval_start,
-        })
-    }
-
     /// 重构第 `i` 行为 `Bar` (价格→Decimal, 与 `from_arrays` 完全一致).
     pub fn reconstruct_bar(&self, i: usize) -> Bar {
         let ts = self.ts[i];

@@ -17,21 +17,30 @@
 //! Python 侧的 `BrokerOrderSubmitter`(见 `akquant.signal` 的 broker 后端)。
 
 use crossbeam_channel::Sender;
+#[cfg(feature = "python")]
 use pyo3::exceptions::PyValueError;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
+#[cfg(feature = "python")]
 use rust_decimal::Decimal;
+#[cfg(feature = "python")]
 use rust_decimal::prelude::FromPrimitive;
+#[cfg(feature = "python")]
 use uuid::Uuid;
 
 use crate::event::Event;
+#[cfg(feature = "python")]
 use crate::model::{Order, OrderSide, OrderStatus, OrderType, PositionEffect, TimeInForce};
 
+#[cfg(feature = "python")]
 fn to_decimal(value: f64, field: &str) -> PyResult<Decimal> {
     Decimal::from_f64(value)
         .ok_or_else(|| PyValueError::new_err(format!("{field} 不是可用的数值: {value}")))
 }
 
+#[cfg(feature = "python")]
 fn parse_side(side: &str) -> PyResult<OrderSide> {
     match side.trim().to_ascii_lowercase().as_str() {
         "buy" => Ok(OrderSide::Buy),
@@ -42,6 +51,7 @@ fn parse_side(side: &str) -> PyResult<OrderSide> {
     }
 }
 
+#[cfg(feature = "python")]
 fn parse_order_type(order_type: Option<&str>, has_price: bool) -> PyResult<OrderType> {
     match order_type.map(|value| value.trim().to_ascii_lowercase()) {
         None => Ok(if has_price {
@@ -63,8 +73,8 @@ fn parse_order_type(order_type: Option<&str>, has_price: bool) -> PyResult<Order
 ///
 /// 由 `Engine.signal_port(strategy_id)` 取得, **必须在 `run()` 之前取**(取的是
 /// channel sender 的克隆, 取到后即与引擎对象解耦, 可安全交给任意线程)。
-#[gen_stub_pyclass]
-#[pyclass]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass)]
 pub struct SignalPort {
     tx: Sender<Event>,
     owner_strategy_id: String,
@@ -79,6 +89,7 @@ impl SignalPort {
     }
 }
 
+#[cfg(feature = "python")]
 #[gen_stub_pymethods]
 #[pymethods]
 impl SignalPort {

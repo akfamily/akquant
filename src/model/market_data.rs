@@ -1,9 +1,15 @@
+#[cfg(feature = "python")]
 use chrono::{NaiveDate, NaiveDateTime, SecondsFormat, TimeZone, Utc};
+#[cfg(feature = "python")]
 use pyo3::exceptions::{PyTypeError, PyValueError};
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::types::PyBytes;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::*;
 use rust_decimal::Decimal;
+#[cfg(feature = "python")]
 use rust_decimal::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -141,6 +147,7 @@ impl<'de> Deserialize<'de> for BarExtra {
     }
 }
 
+#[cfg(feature = "python")]
 fn format_timestamp_iso(timestamp: i64) -> String {
     let secs = timestamp.div_euclid(1_000_000_000);
     let nanos = timestamp.rem_euclid(1_000_000_000) as u32;
@@ -152,8 +159,8 @@ fn format_timestamp_iso(timestamp: i64) -> String {
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 /// K 线数据结构.
 ///
@@ -165,37 +172,78 @@ fn format_timestamp_iso(timestamp: i64) -> String {
 /// :ivar volume: 成交量
 /// :ivar symbol: 标的代码
 pub struct Bar {
-    #[pyo3(get, set)]
     pub timestamp: i64, // Unix 时间戳 (纳秒)
     pub open: Decimal,
     pub high: Decimal,
     pub low: Decimal,
     pub close: Decimal,
     pub volume: Decimal,
-    #[pyo3(get, set)]
     pub symbol: String, // 标的代码
     pub extra: BarExtra, // 自定义字段
     /// 该 bar 所属周期。基础输入 bar 为 `None`; 引擎 `WindowAggregator` 聚合出的
     /// 窗口 bar 带 `"5min"` / `"1h"` / `"1d"` 之类的标签, 供共用回调分流。
-    #[pyo3(get, set)]
     #[serde(default)]
     pub freq: Option<String>,
     /// 区间起点（UTC 纳秒，不含）：bar 覆盖 `(interval_start, timestamp]`。
     /// `None` 表示未知，按“时间戳前 1ns”判断时段。由数据入口填写。
-    #[pyo3(get, set)]
     #[serde(default)]
     pub interval_start: Option<i64>,
 }
 
 /// pickle 还原函数: 由 `Bar.__reduce__` 引用.
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn _restore_bar(data: &[u8]) -> PyResult<Bar> {
     rmp_serde::from_slice(data).map_err(|e| PyValueError::new_err(format!("Bar 反序列化失败: {e}")))
 }
 
+#[cfg(feature = "python")]
 #[gen_stub_pymethods]
 #[pymethods]
 impl Bar {
+    // 字段上的 `#[pyo3(get, set)]` 改为 getter/setter 方法: pyo3 字段属性不能写在
+    // `cfg_attr` 里, 而 `#[pyclass]` 在无 python feature 时被门控掉。Python 侧属性
+    // 名与行为不变。
+    #[getter]
+    fn get_timestamp(&self) -> i64 {
+        self.timestamp
+    }
+
+    #[setter]
+    fn set_timestamp(&mut self, value: i64) {
+        self.timestamp = value;
+    }
+
+    #[getter]
+    fn get_symbol(&self) -> String {
+        self.symbol.clone()
+    }
+
+    #[setter]
+    fn set_symbol(&mut self, value: String) {
+        self.symbol = value;
+    }
+
+    #[getter]
+    fn get_freq(&self) -> Option<String> {
+        self.freq.clone()
+    }
+
+    #[setter]
+    fn set_freq(&mut self, value: Option<String>) {
+        self.freq = value;
+    }
+
+    #[getter]
+    fn get_interval_start(&self) -> Option<i64> {
+        self.interval_start
+    }
+
+    #[setter]
+    fn set_interval_start(&mut self, value: Option<i64>) {
+        self.interval_start = value;
+    }
+
     /// pickle 支持: 以具名 MessagePack 编码还原.
     fn __reduce__(&self, py: Python<'_>) -> PyResult<(Py<PyAny>, (Py<PyBytes>,))> {
         let data = rmp_serde::to_vec_named(self)
@@ -341,8 +389,8 @@ impl Bar {
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 /// Tick 数据结构.
 ///
@@ -355,11 +403,9 @@ impl Bar {
 /// :ivar bid_volume: 买一量, 无报价为 None
 /// :ivar ask_volume: 卖一量, 无报价为 None
 pub struct Tick {
-    #[pyo3(get, set)]
     pub timestamp: i64,
     pub price: Decimal,
     pub volume: Decimal,
-    #[pyo3(get, set)]
     pub symbol: String,
     /// 一档盘口; 旧版序列化数据没有该字段, 还原为无报价
     #[serde(default)]
@@ -375,6 +421,7 @@ pub struct TopOfBook {
     pub ask_volume: Option<Decimal>,
 }
 
+#[cfg(feature = "python")]
 fn optional_decimal(value: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Decimal>> {
     match value {
         Some(v) if !v.is_none() => extract_decimal(v).map(Some),
@@ -382,20 +429,44 @@ fn optional_decimal(value: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Decimal
     }
 }
 
+#[cfg(feature = "python")]
 fn optional_f64(value: Option<Decimal>) -> Option<f64> {
     value.and_then(|v| v.to_f64())
 }
 
 /// pickle 还原函数: 由 `Tick.__reduce__` 引用.
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn _restore_tick(data: &[u8]) -> PyResult<Tick> {
     rmp_serde::from_slice(data)
         .map_err(|e| PyValueError::new_err(format!("Tick 反序列化失败: {e}")))
 }
 
+#[cfg(feature = "python")]
 #[gen_stub_pymethods]
 #[pymethods]
 impl Tick {
+    // 字段上的 `#[pyo3(get, set)]` 改为 getter/setter 方法, 原因同 `Bar`。
+    #[getter]
+    fn get_timestamp(&self) -> i64 {
+        self.timestamp
+    }
+
+    #[setter]
+    fn set_timestamp(&mut self, value: i64) {
+        self.timestamp = value;
+    }
+
+    #[getter]
+    fn get_symbol(&self) -> String {
+        self.symbol.clone()
+    }
+
+    #[setter]
+    fn set_symbol(&mut self, value: String) {
+        self.symbol = value;
+    }
+
     /// pickle 支持: 以具名 MessagePack 编码还原.
     fn __reduce__(&self, py: Python<'_>) -> PyResult<(Py<PyAny>, (Py<PyBytes>,))> {
         let data = rmp_serde::to_vec_named(self)
@@ -533,6 +604,7 @@ impl Tick {
 }
 
 // Helper functions
+#[cfg(feature = "python")]
 pub fn extract_timestamp(timestamp: &Bound<'_, PyAny>) -> PyResult<i64> {
     if let Ok(val) = timestamp.extract::<i64>() {
         let normalized = if val.abs() < 1_000_000_000_000 {
@@ -567,6 +639,7 @@ pub fn extract_timestamp(timestamp: &Bound<'_, PyAny>) -> PyResult<i64> {
     }
 }
 
+#[cfg(feature = "python")]
 pub fn extract_decimal(value: &Bound<'_, PyAny>) -> PyResult<Decimal> {
     if let Ok(f) = value.extract::<f64>() {
         Decimal::from_f64_retain(f).ok_or_else(|| PyValueError::new_err("Invalid float"))

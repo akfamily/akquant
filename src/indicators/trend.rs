@@ -1,6 +1,6 @@
-use numpy::PyArray1;
-use pyo3::exceptions::PyValueError;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::*;
 use std::collections::VecDeque;
 
@@ -20,8 +20,8 @@ pub use trend_regression::{
     LINEARREG_SLOPE, TSF,
 };
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct CCI {
     period: usize,
@@ -30,10 +30,7 @@ pub struct CCI {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl CCI {
-    #[new]
     pub fn new(period: usize, c: f64) -> Self {
         CCI {
             period,
@@ -80,33 +77,7 @@ impl CCI {
         self.current_value
     }
 
-    pub fn update_many_hlc<'py>(
-        &mut self,
-        py: Python<'py>,
-        highs: Vec<f64>,
-        lows: Vec<f64>,
-        closes: Vec<f64>,
-    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        if highs.len() != lows.len() || highs.len() != closes.len() {
-            return Err(PyValueError::new_err("highs/lows/closes length mismatch"));
-        }
-        let mut out = Vec::with_capacity(highs.len());
-        for (high, (low, close)) in highs.into_iter().zip(lows.into_iter().zip(closes)) {
-            out.push(self.update(high, low, close).unwrap_or(f64::NAN));
-        }
-        Ok(PyArray1::from_vec(py, out))
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
-}
-
-pub fn register_classes(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<CCI>()?;
-    trend_directional::register_classes(m)?;
-    trend_oscillators::register_classes(m)?;
-    trend_regression::register_classes(m)?;
-    Ok(())
 }

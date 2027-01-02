@@ -1,5 +1,3 @@
-use pyo3::exceptions::{PyIOError, PyRuntimeError, PyValueError};
-use pyo3::prelude::*;
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -25,28 +23,16 @@ pub enum AkQuantError {
     #[error("CSV error: {0}")]
     CsvError(#[from] csv::Error),
 
+    #[cfg(feature = "python")]
     #[error("Python error: {0}")]
-    PythonError(#[from] PyErr),
+    PythonError(#[from] pyo3::PyErr),
 
     #[error("Unknown error: {0}")]
     Unknown(String),
 }
 
-impl From<AkQuantError> for PyErr {
-    fn from(err: AkQuantError) -> PyErr {
-        match err {
-            AkQuantError::DataError(msg) => PyValueError::new_err(msg),
-            AkQuantError::OrderError(msg) => PyRuntimeError::new_err(msg),
-            AkQuantError::ConfigError(msg) => PyValueError::new_err(msg),
-            AkQuantError::MarketError(msg) => PyRuntimeError::new_err(msg),
-            AkQuantError::ExecutionError(msg) => PyRuntimeError::new_err(msg),
-            AkQuantError::IoError(e) => PyIOError::new_err(e.to_string()),
-            AkQuantError::CsvError(e) => PyValueError::new_err(e.to_string()),
-            AkQuantError::PythonError(e) => e,
-            AkQuantError::Unknown(msg) => PyRuntimeError::new_err(msg),
-        }
-    }
-}
-
 #[allow(dead_code)]
 pub type Result<T> = std::result::Result<T, AkQuantError>;
+
+#[cfg(feature = "python")]
+mod python;

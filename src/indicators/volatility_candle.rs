@@ -1,6 +1,6 @@
-use numpy::PyArray1;
-use pyo3::exceptions::PyValueError;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::*;
 
 /// 平均 K 线 (Heikin-Ashi) 指标, 输出平滑后的 (open, high, low, close)。
@@ -8,8 +8,8 @@ use pyo3_stub_gen::derive::*;
 /// ha_close = (O+H+L+C)/4; ha_open 第一根取 (O+C)/2, 之后取前一根
 /// (ha_open+ha_close)/2; ha_high = max(H, ha_open, ha_close);
 /// ha_low = min(L, ha_open, ha_close)。第一根即有值。
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct HeikinAshi {
     prev_ha_open: Option<f64>,
@@ -17,10 +17,7 @@ pub struct HeikinAshi {
     current_value: Option<(f64, f64, f64, f64)>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl HeikinAshi {
-    #[new]
     pub fn new() -> Self {
         HeikinAshi {
             prev_ha_open: None,
@@ -52,48 +49,6 @@ impl HeikinAshi {
         self.current_value
     }
 
-    #[allow(clippy::type_complexity)]
-    pub fn update_many_ohlc<'py>(
-        &mut self,
-        py: Python<'py>,
-        opens: Vec<f64>,
-        highs: Vec<f64>,
-        lows: Vec<f64>,
-        closes: Vec<f64>,
-    ) -> PyResult<(
-        Bound<'py, PyArray1<f64>>,
-        Bound<'py, PyArray1<f64>>,
-        Bound<'py, PyArray1<f64>>,
-        Bound<'py, PyArray1<f64>>,
-    )> {
-        let n = opens.len();
-        if highs.len() != n || lows.len() != n || closes.len() != n {
-            return Err(PyValueError::new_err(
-                "opens/highs/lows/closes length mismatch",
-            ));
-        }
-        let mut o = Vec::with_capacity(n);
-        let mut h = Vec::with_capacity(n);
-        let mut l = Vec::with_capacity(n);
-        let mut c = Vec::with_capacity(n);
-        for i in 0..n {
-            let (ao, ah, al, ac) = self
-                .update(opens[i], highs[i], lows[i], closes[i])
-                .unwrap_or((f64::NAN, f64::NAN, f64::NAN, f64::NAN));
-            o.push(ao);
-            h.push(ah);
-            l.push(al);
-            c.push(ac);
-        }
-        Ok((
-            PyArray1::from_vec(py, o),
-            PyArray1::from_vec(py, h),
-            PyArray1::from_vec(py, l),
-            PyArray1::from_vec(py, c),
-        ))
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<(f64, f64, f64, f64)> {
         self.current_value
     }
@@ -103,11 +58,6 @@ impl Default for HeikinAshi {
     fn default() -> Self {
         Self::new()
     }
-}
-
-pub fn register_classes(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<HeikinAshi>()?;
-    Ok(())
 }
 
 #[cfg(test)]

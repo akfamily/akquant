@@ -1,4 +1,5 @@
 use super::*;
+use crate::context::StrategyContext;
 
 impl Engine {
     pub(crate) fn ensure_strategy_context_capacity(&mut self) {
@@ -12,16 +13,15 @@ impl Engine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn get_or_create_strategy_context<'py>(
+    pub(crate) fn get_or_create_strategy_context(
         &mut self,
-        py: Python<'py>,
         slot_index: usize,
         active_orders: Arc<Vec<Order>>,
         step_trades: Vec<Trade>,
         step_rejected_orders: Vec<Order>,
         previous_cash: Decimal,
         previous_account_metrics: AccountMetrics,
-    ) -> PyResult<Py<StrategyContext>> {
+    ) -> ContextHandle {
         self.ensure_strategy_context_capacity();
         let sessions = self.context_sessions();
         let account_metrics = self.current_account_metrics();
@@ -32,15 +32,15 @@ impl Engine {
         };
         let position_entry_prices = self.build_position_entry_prices();
         let frozen_cash = self.frozen_cash_for_context(&active_orders);
-        if let Some(existing_ctx) = self
+        if let Some(handle) = self
             .strategy_contexts
             .get(slot_index)
-            .and_then(|ctx| ctx.as_ref())
+            .and_then(|ctx| ctx.clone())
         {
-            let py_ctx = existing_ctx.clone_ref(py);
-            {
-                let mut ctx_mut = py_ctx.borrow_mut(py);
-                ctx_mut.update_state(crate::context::ContextUpdate {
+            handle
+                .lock()
+                .expect("strategy context 锁被污染")
+                .update_state(crate::context::ContextUpdate {
                     cash: self.state.portfolio.cash,
                     previous_cash,
                     positions: self.state.portfolio.positions.clone(),
@@ -117,8 +117,7 @@ impl Engine {
                     stats_state,
                     stats_equity: account_metrics.equity,
                 });
-            }
-            return Ok(py_ctx);
+            return handle;
         }
 
         let strategy_id = self
@@ -141,12 +140,11 @@ impl Engine {
             order_ledger,
             slot_ownership,
         );
-        let py_ctx = Py::new(py, ctx)?;
-        let persistent_ref = py_ctx.clone_ref(py);
+        let handle: ContextHandle = Arc::new(Mutex::new(ctx));
         if let Some(slot_ctx) = self.strategy_contexts.get_mut(slot_index) {
-            *slot_ctx = Some(persistent_ref);
+            *slot_ctx = Some(handle.clone());
         }
-        Ok(py_ctx)
+        handle
     }
 
     /// 开跑前的账户视图: 按引擎此刻的账户状态生成一份上下文, 供策略在 `on_start`

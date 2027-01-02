@@ -26,14 +26,13 @@ impl Engine {
 
     fn emit_stream_event_py(
         &mut self,
-        py: Python<'_>,
         event_type: &str,
         symbol: Option<String>,
         level: &str,
         payload: HashMap<String, String>,
     ) {
         crate::engine::core::Engine::emit_stream_event_owned(
-            self, py, event_type, symbol, level, payload,
+            self, event_type, symbol, level, payload,
         );
     }
 

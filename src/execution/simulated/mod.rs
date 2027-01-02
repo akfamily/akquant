@@ -13,6 +13,7 @@ use crate::model::{
 use rust_decimal::Decimal;
 use rust_decimal::prelude::*;
 use std::collections::{HashMap, HashSet};
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
 
 /// 竞价期内记录的一笔行情。
@@ -137,6 +138,7 @@ pub struct SimulatedExecutionClient {
     execution_trade_state_blocks: HashMap<String, HashSet<i64>>,
     /// 执行时交易状态复核回调(实盘 paper): 按 bar 的 `(symbol, timestamp_ns)` 现查,
     /// 返回真表示该根 bar 不可交易。未设置时只用上面的静态表(回测预解析结果)。
+    #[cfg(feature = "python")]
     execution_trade_state_check_callback: Option<Py<PyAny>>,
     slice_tracking_timestamp: Option<i64>,
     attempted_same_cycle_order_ids: HashSet<String>,
@@ -304,6 +306,7 @@ impl SimulatedExecutionClient {
             round_fill_price_overrides: HashMap::new(),
             volume_limit_overrides: HashMap::new(),
             execution_trade_state_blocks: HashMap::new(),
+            #[cfg(feature = "python")]
             execution_trade_state_check_callback: None,
             slice_tracking_timestamp: None,
             attempted_same_cycle_order_ids: HashSet::new(),

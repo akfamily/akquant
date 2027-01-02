@@ -41,10 +41,7 @@ impl Engine {
     /// :param instrument: 交易标的对象
     /// :type instrument: Instrument
     pub fn add_instrument(&mut self, instrument: Instrument) {
-        self.instruments
-            .insert(instrument.symbol().to_string(), instrument);
-        // 在用时段表随标的集合变化，下次 run() 重建解析器。
-        self.invalidate_session_resolver();
+        self.register_instrument(instrument);
     }
 
     /// 设置初始资金
@@ -77,7 +74,7 @@ impl Engine {
     ///
     /// :param bars: K 线列表
     fn add_bars(&mut self, bars: Vec<Bar>) -> PyResult<()> {
-        self.state.feed.add_bars(bars)
+        self.state.feed.add_bars(bars).map_err(Into::into)
     }
 
     /// 运行回测
@@ -90,12 +87,11 @@ impl Engine {
     /// :rtype: str
     fn run(
         &mut self,
-        py: Python<'_>,
         strategy: &Bound<'_, PyAny>,
         show_progress: bool,
     ) -> PyResult<String> {
         let handle = PyStrategy::handle(strategy.clone().unbind());
-        self.run_with_strategy(py, &handle, show_progress)
+        Ok(self.run_with_strategy(&handle, show_progress)?)
     }
 
     /// 运行时绩效统计；用于 run() 返回之后（如 on_stop）。期末点的补法与 get_results 相同。

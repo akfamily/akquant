@@ -1,9 +1,13 @@
 use crate::margin::MarginEngine;
 use crate::model::Instrument;
+#[cfg(feature = "python")]
 use crate::model::market_data::extract_decimal;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::*;
 use rust_decimal::Decimal;
+#[cfg(feature = "python")]
 use rust_decimal::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -18,8 +22,8 @@ fn checked_add_or_cap(lhs: Decimal, rhs: Decimal) -> Decimal {
     lhs.checked_add(rhs).unwrap_or(Decimal::MAX)
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 /// 投资组合管理.
 ///
@@ -159,6 +163,7 @@ fn test_portfolio_calculate_margin() {
     assert_eq!(used_margin, Decimal::from(67400));
 }
 
+#[cfg(feature = "python")]
 #[pymethods]
 impl Portfolio {
     /// 创建投资组合.
@@ -382,17 +387,27 @@ mod tests {
 
         // Buy 100
         portfolio.adjust_position("AAPL", Decimal::from(100));
-        assert_eq!(portfolio.get_position("AAPL"), 100.0);
+        assert_eq!(
+            portfolio.positions.get("AAPL").copied(),
+            Some(Decimal::from(100))
+        );
 
         // Buy 50 more
         portfolio.adjust_position("AAPL", Decimal::from(50));
-        assert_eq!(portfolio.get_position("AAPL"), 150.0);
+        assert_eq!(
+            portfolio.positions.get("AAPL").copied(),
+            Some(Decimal::from(150))
+        );
 
         // Sell 200 (Short 50)
         portfolio.adjust_position("AAPL", Decimal::from(-200));
-        assert_eq!(portfolio.get_position("AAPL"), -50.0);
+        assert_eq!(
+            portfolio.positions.get("AAPL").copied(),
+            Some(Decimal::from(-50))
+        );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn test_portfolio_getters() {
         use std::sync::Arc;

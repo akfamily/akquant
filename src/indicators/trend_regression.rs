@@ -1,13 +1,13 @@
-use numpy::PyArray1;
-use pyo3::exceptions::PyValueError;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::*;
 use std::collections::VecDeque;
 
 use crate::indicators::{TA_EPSILON, is_zero};
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct LINEARREG {
     period: usize,
@@ -15,10 +15,7 @@ pub struct LINEARREG {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl LINEARREG {
-    #[new]
     pub fn new(period: usize) -> Self {
         LINEARREG {
             period,
@@ -58,26 +55,13 @@ impl LINEARREG {
         self.current_value
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 #[allow(non_camel_case_types)]
 pub struct LINEARREG_SLOPE {
@@ -86,10 +70,7 @@ pub struct LINEARREG_SLOPE {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl LINEARREG_SLOPE {
-    #[new]
     pub fn new(period: usize) -> Self {
         LINEARREG_SLOPE {
             period,
@@ -127,26 +108,13 @@ impl LINEARREG_SLOPE {
         self.current_value
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 #[allow(non_camel_case_types)]
 pub struct LINEARREG_INTERCEPT {
@@ -155,10 +123,7 @@ pub struct LINEARREG_INTERCEPT {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl LINEARREG_INTERCEPT {
-    #[new]
     pub fn new(period: usize) -> Self {
         LINEARREG_INTERCEPT {
             period,
@@ -197,26 +162,13 @@ impl LINEARREG_INTERCEPT {
         self.current_value
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 #[allow(non_camel_case_types)]
 pub struct LINEARREG_ANGLE {
@@ -225,10 +177,7 @@ pub struct LINEARREG_ANGLE {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl LINEARREG_ANGLE {
-    #[new]
     pub fn new(period: usize) -> Self {
         LINEARREG_ANGLE {
             period,
@@ -267,26 +216,13 @@ impl LINEARREG_ANGLE {
         self.current_value
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct TSF {
     period: usize,
@@ -294,10 +230,7 @@ pub struct TSF {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl TSF {
-    #[new]
     pub fn new(period: usize) -> Self {
         TSF {
             period,
@@ -337,26 +270,13 @@ impl TSF {
         self.current_value
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct CORREL {
     period: usize,
@@ -365,10 +285,7 @@ pub struct CORREL {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl CORREL {
-    #[new]
     pub fn new(period: usize) -> Self {
         CORREL {
             period,
@@ -421,30 +338,13 @@ impl CORREL {
         self.current_value
     }
 
-    pub fn update_many_dual<'py>(
-        &mut self,
-        py: Python<'py>,
-        xs: Vec<f64>,
-        ys: Vec<f64>,
-    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        if xs.len() != ys.len() {
-            return Err(PyValueError::new_err("xs/ys length mismatch"));
-        }
-        let mut out = Vec::with_capacity(xs.len());
-        for (x, y) in xs.into_iter().zip(ys) {
-            out.push(self.update(x, y).unwrap_or(f64::NAN));
-        }
-        Ok(PyArray1::from_vec(py, out))
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct BETA {
     period: usize,
@@ -453,10 +353,7 @@ pub struct BETA {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl BETA {
-    #[new]
     pub fn new(period: usize) -> Self {
         BETA {
             period,
@@ -508,30 +405,13 @@ impl BETA {
         self.current_value
     }
 
-    pub fn update_many_dual<'py>(
-        &mut self,
-        py: Python<'py>,
-        xs: Vec<f64>,
-        ys: Vec<f64>,
-    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        if xs.len() != ys.len() {
-            return Err(PyValueError::new_err("xs/ys length mismatch"));
-        }
-        let mut out = Vec::with_capacity(xs.len());
-        for (x, y) in xs.into_iter().zip(ys) {
-            out.push(self.update(x, y).unwrap_or(f64::NAN));
-        }
-        Ok(PyArray1::from_vec(py, out))
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct COVAR {
     period: usize,
@@ -540,10 +420,7 @@ pub struct COVAR {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl COVAR {
-    #[new]
     pub fn new(period: usize) -> Self {
         COVAR {
             period,
@@ -578,30 +455,13 @@ impl COVAR {
         self.current_value
     }
 
-    pub fn update_many_dual<'py>(
-        &mut self,
-        py: Python<'py>,
-        xs: Vec<f64>,
-        ys: Vec<f64>,
-    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-        if xs.len() != ys.len() {
-            return Err(PyValueError::new_err("xs/ys length mismatch"));
-        }
-        let mut out = Vec::with_capacity(xs.len());
-        for (x, y) in xs.into_iter().zip(ys) {
-            out.push(self.update(x, y).unwrap_or(f64::NAN));
-        }
-        Ok(PyArray1::from_vec(py, out))
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 #[allow(non_camel_case_types)]
 pub struct LINEARREG_R2 {
@@ -610,10 +470,7 @@ pub struct LINEARREG_R2 {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl LINEARREG_R2 {
-    #[new]
     pub fn new(period: usize) -> Self {
         LINEARREG_R2 {
             period,
@@ -658,33 +515,7 @@ impl LINEARREG_R2 {
         self.current_value
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
-}
-
-pub fn register_classes(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<LINEARREG>()?;
-    m.add_class::<LINEARREG_SLOPE>()?;
-    m.add_class::<LINEARREG_INTERCEPT>()?;
-    m.add_class::<LINEARREG_ANGLE>()?;
-    m.add_class::<TSF>()?;
-    m.add_class::<CORREL>()?;
-    m.add_class::<BETA>()?;
-    m.add_class::<COVAR>()?;
-    m.add_class::<LINEARREG_R2>()?;
-    Ok(())
 }

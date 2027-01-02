@@ -1,6 +1,9 @@
+use crate::error::AkQuantError;
 use chrono::NaiveDate;
-use pyo3::exceptions::PyValueError;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
+use pyo3_stub_gen::derive::*;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
@@ -10,8 +13,8 @@ const MIN_SPLIT_RATIO_DP: u32 = 4;
 const MAX_SPLIT_RATIO_SCALE: i64 = 10000;
 const MAX_SPLIT_RATIO_DP: u32 = 0;
 
-fn validation_err(message: &str) -> PyErr {
-    PyValueError::new_err(format!("[{CORP_ACTION_VALIDATION_PREFIX}] {message}"))
+fn validation_err(message: &str) -> AkQuantError {
+    AkQuantError::ConfigError(format!("[{CORP_ACTION_VALIDATION_PREFIX}] {message}"))
 }
 
 fn split_ratio_bounds() -> (Decimal, Decimal) {
@@ -21,11 +24,11 @@ fn split_ratio_bounds() -> (Decimal, Decimal) {
     )
 }
 
-fn validate_corporate_action_value(
+pub(crate) fn validate_corporate_action_value(
     symbol: &str,
     action_type: CorporateActionType,
     value: Decimal,
-) -> PyResult<()> {
+) -> crate::error::Result<()> {
     if symbol.trim().is_empty() {
         return Err(validation_err("symbol must not be empty"));
     }
@@ -50,68 +53,28 @@ fn validate_corporate_action_value(
     Ok(())
 }
 
-#[pyclass(eq, eq_int, from_py_object)]
+#[cfg_attr(feature = "python", pyclass(eq, eq_int, from_py_object))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CorporateActionType {
     Split,    // 拆股/合股
     Dividend, // 分红
 }
 
+#[cfg(feature = "python")]
 impl pyo3_stub_gen::PyStubType for CorporateActionType {
     fn type_output() -> pyo3_stub_gen::TypeInfo {
         pyo3_stub_gen::TypeInfo::with_module("akquant.CorporateActionType", "akquant".into())
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CorporateAction {
-    #[pyo3(get, set)]
     pub symbol: String,
-    #[pyo3(get, set)]
     pub date: NaiveDate, // 除权除息日 (Ex-Date)
-    #[pyo3(get, set)]
     pub action_type: CorporateActionType,
     pub value: Decimal, // Split: ratio (e.g., 2.0 for 1-to-2 split), Dividend: amount per share
-}
-
-use pyo3_stub_gen::derive::*;
-
-#[gen_stub_pymethods]
-#[pymethods]
-impl CorporateAction {
-    #[new]
-    pub fn new(
-        symbol: String,
-        date: NaiveDate,
-        action_type: CorporateActionType,
-        value: &Bound<'_, PyAny>,
-    ) -> PyResult<Self> {
-        let val = extract_action_value(value)?;
-        let symbol = symbol.trim().to_string();
-        validate_corporate_action_value(&symbol, action_type.clone(), val)?;
-        Ok(Self {
-            symbol,
-            date,
-            action_type,
-            value: val,
-        })
-    }
-
-    #[getter]
-    fn get_value(&self) -> f64 {
-        use rust_decimal::prelude::ToPrimitive;
-        self.value.to_f64().unwrap_or(0.0)
-    }
-
-    #[setter]
-    fn set_value(&mut self, value: &Bound<'_, PyAny>) -> PyResult<()> {
-        let val = extract_action_value(value)?;
-        validate_corporate_action_value(&self.symbol, self.action_type.clone(), val)?;
-        self.value = val;
-        Ok(())
-    }
 }
 
 /// 把浮点数按它最短的十进制写法转成 Decimal: `1.44` 就是 1.44。
@@ -119,7 +82,7 @@ impl CorporateAction {
 /// `Decimal::from_f64_retain` 会保留浮点数的二进制尾数(1.44 变成
 /// 1.43999999999999994...)。比例带着这个尾数去乘持仓, 拆股后的持仓就比应有的整数少
 /// 一点点, 全仓卖出时因"可用持仓不足"被拒(#460)。
-fn decimal_from_f64_shortest(value: f64) -> Option<Decimal> {
+pub(crate) fn decimal_from_f64_shortest(value: f64) -> Option<Decimal> {
     use std::str::FromStr;
     if !value.is_finite() {
         return None;
@@ -128,15 +91,6 @@ fn decimal_from_f64_shortest(value: f64) -> Option<Decimal> {
     Decimal::from_str(&value.to_string())
         .ok()
         .or_else(|| Decimal::from_f64_retain(value))
-}
-
-/// 公司行动的数值(拆股比例、每股分红): 浮点数按十进制写法取值, 其余同 `extract_decimal`。
-fn extract_action_value(value: &Bound<'_, PyAny>) -> PyResult<Decimal> {
-    if let Ok(float_value) = value.extract::<f64>() {
-        return decimal_from_f64_shortest(float_value)
-            .ok_or_else(|| PyValueError::new_err("Invalid float"));
-    }
-    crate::model::market_data::extract_decimal(value)
 }
 
 #[cfg(test)]

@@ -30,6 +30,7 @@ from ..akquant import (
     StrategyContext,
     Tick,
     TimeInForce,
+    _StrategyBookkeeping,
 )
 from ..indicator_declaration import (
     IndicatorDeclaration,
@@ -220,9 +221,6 @@ class Strategy(
     _last_prices: Dict[str, float]
     _rolling_train_window: int
     _rolling_step: int
-    # 全局 bar 事件计数(不分 symbol), 供 ML 滚动训练节奏使用(见 strategy/ml.py)。
-    # warmup 门槛请用 per-symbol 的 _symbol_bar_counts, 不要复用这个字段。
-    _bar_count: int
     # 无 validation_config 时滚动训练用的阈值状态: 上次触发训练时的
     # _bar_count(见 strategy/ml.py::should_trigger_training/
     # consume_training_trigger)。
@@ -269,13 +267,14 @@ class Strategy(
     #: 用户消息出口(strategy.notify.notify 的落点): 由运行入口按会话挂上,
     #: 不入存档(见 __getstate__); 为 None 时 notify 静默 no-op。
     _notify_emitter: Optional[Callable[[Optional[str], str, Dict[str, str]], None]]
-    _hold_bars: "defaultdict[str, int]"
-    _last_position_signs: "defaultdict[str, float]"
-    _symbol_bar_counts: "defaultdict[str, int]"
+    # 逐 bar 簿记状态(持仓 bar 计数、上一根持仓方向、per-symbol warmup 计数、
+    # 全局 bar 计数)存在 Rust 对象里; _hold_bars / _last_position_signs /
+    # _symbol_bar_counts 是它的只读快照属性, _bar_count 是读写代理。
+    _bookkeeping: "_StrategyBookkeeping"
     # 热启动兼容标记: 当前快照是否缺 _symbol_bar_counts(早于该字段落地的旧
     # 存档), 由 __setstate__ 置位, on_bar_event 据此在每个 symbol 首次出现
     # 时改用实际恢复的历史深度回填, 而不是从 0 重新计数(见
-    # strategy/events.py::_next_symbol_warmup_count)。
+    # strategy/events.py::_backfill_symbol_warmup_count)。
     _symbol_bar_counts_needs_history_backfill: bool
     # 实盘 preload_history: runner 挂上回放序列, _on_start_internal 末尾消费
     # (见 strategy/preload.py); 回放期间 _indicator_phase 为 "preload", 随
@@ -498,6 +497,34 @@ class Strategy(
     def __setstate__(self, state: Dict[str, Any]) -> None:
         """Pickle 反序列化支持."""
         _strategy_setstate(self, state)
+
+    @property
+    def _bar_count(self) -> int:
+        """全局 bar 事件计数(不分 symbol), 供 ML 滚动训练节奏使用(见 ml.py).
+
+        状态存在 Rust 簿记对象里, 这里只是读写代理; warmup 门槛请用 per-symbol
+        的 ``_symbol_bar_counts``, 不要复用这个字段。
+        """
+        return int(self._bookkeeping.bar_count)
+
+    @_bar_count.setter
+    def _bar_count(self, value: int) -> None:
+        self._bookkeeping.bar_count = int(value)
+
+    @property
+    def _hold_bars(self) -> "defaultdict[str, int]":
+        """持仓 bar 计数的只读快照(每次读取重建副本, 修改副本不影响簿记)."""
+        return defaultdict(int, self._bookkeeping.hold_bars_snapshot())
+
+    @property
+    def _last_position_signs(self) -> "defaultdict[str, float]":
+        """上一根持仓方向的只读快照(每次读取重建副本, 修改副本不影响簿记)."""
+        return defaultdict(float, self._bookkeeping.last_position_signs_snapshot())
+
+    @property
+    def _symbol_bar_counts(self) -> "defaultdict[str, int]":
+        """per-symbol warmup 计数的只读快照(每次读取重建副本, 修改副本不影响簿记)."""
+        return defaultdict(int, self._bookkeeping.symbol_bar_counts_snapshot())
 
     @property
     def run_info(self) -> Mapping[str, Any]:

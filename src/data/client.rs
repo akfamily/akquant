@@ -3,8 +3,6 @@ use crate::error::AkQuantError;
 use crate::event::Event;
 use crate::log_context::{AkqLogContext, format_event_time_nanos, render_log_message};
 use crate::model::{Bar, BarExtra};
-use pyo3::exceptions::PyValueError;
-use pyo3::prelude::*;
 use rust_decimal::prelude::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
@@ -395,8 +393,8 @@ pub struct CsvDataClient {
 }
 
 impl CsvDataClient {
-    pub fn new(path: &str, symbol: &str) -> PyResult<Self> {
-        let file = File::open(path).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    pub fn new(path: &str, symbol: &str) -> crate::error::Result<Self> {
+        let file = File::open(path).map_err(|e| AkQuantError::DataError(e.to_string()))?;
         let reader = csv::ReaderBuilder::new()
             .has_headers(true)
             .from_reader(file);

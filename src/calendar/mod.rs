@@ -4,6 +4,7 @@
 
 pub(crate) mod clock;
 pub mod cn_exchange;
+#[cfg(feature = "python")]
 pub(crate) mod python;
 pub mod resolver;
 pub mod schedule;

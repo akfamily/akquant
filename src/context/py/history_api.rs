@@ -2,16 +2,13 @@ use super::*;
 
 #[gen_stub_pymethods]
 #[pymethods]
-impl StrategyContext {
+impl PyStrategyContext {
     /// 按订单号查订单(本槽账本在途 → 上下文在途 → 终态留档).
     ///
     /// :param order_id: 订单号
     /// :return: 订单快照, 查不到为 None
     fn find_order(&self, order_id: &str) -> Option<Order> {
-        self.order_ledger
-            .lock()
-            .expect("order_ledger 锁被污染")
-            .find(order_id, &self.active_orders_arc)
+        self.with(|ctx| ctx.find_order(order_id))
     }
 
     /// 把历史缓冲区的保留长度加到至少 ``capacity``(只增不减, 已有数据保留).
@@ -22,13 +19,7 @@ impl StrategyContext {
     /// :param capacity: 需要保留的行数
     /// :return: 是否真的加长了(此前保留的不够)
     fn ensure_history_capacity(&self, capacity: usize) -> bool {
-        match &self.history_buffer {
-            Some(buffer) => buffer
-                .write()
-                .expect("history_buffer 写锁被污染")
-                .ensure_capacity(capacity),
-            None => false,
-        }
+        self.with(|ctx| ctx.ensure_history_capacity(capacity))
     }
 
     /// 整体替换若干标的的 K 线历史, 返回回放序列.
@@ -66,90 +57,8 @@ impl StrategyContext {
         bars: Vec<Bar>,
         window_seed: Option<Vec<Bar>>,
     ) -> PyResult<(Vec<Bar>, Vec<(String, Option<String>, i64, usize)>)> {
-        let (Some(buffer_lock), Some(aggregator_lock)) =
-            (&self.history_buffer, &self.window_aggregator)
-        else {
-            return Err(PyRuntimeError::new_err(
-                "replace_bar_history: 上下文未绑定引擎的历史缓冲",
-            ));
-        };
-        let mut depth_by_symbol: HashMap<&str, usize> = HashMap::new();
-        let mut first_ts: HashMap<String, i64> = HashMap::new();
-        let mut last_ts: HashMap<String, i64> = HashMap::new();
-        for bar in &bars {
-            *depth_by_symbol.entry(bar.symbol.as_str()).or_insert(0) += 1;
-            last_ts
-                .entry(bar.symbol.clone())
-                .and_modify(|ts| *ts = (*ts).max(bar.timestamp))
-                .or_insert(bar.timestamp);
-            first_ts
-                .entry(bar.symbol.clone())
-                .and_modify(|ts| *ts = (*ts).min(bar.timestamp))
-                .or_insert(bar.timestamp);
-        }
-        let mut fresh_seed: HashMap<String, Vec<Bar>> = HashMap::new();
-        for bar in window_seed.unwrap_or_default() {
-            fresh_seed.entry(bar.symbol.clone()).or_default().push(bar);
-        }
-        let depth = depth_by_symbol.values().copied().max().unwrap_or(0);
-        // 加锁顺序与引擎写入路径一致: 先历史缓冲, 后窗口聚合器。
-        let mut buffer = buffer_lock.write().expect("history_buffer 写锁被污染");
-        let mut aggregator = aggregator_lock
-            .write()
-            .expect("window_aggregator 写锁被污染");
-        buffer.ensure_capacity(depth);
-        let mut symbols: Vec<String> = depth_by_symbol.keys().map(|s| s.to_string()).collect();
-        symbols.sort();
-        drop(depth_by_symbol);
-        let mut taken = Vec::new();
-        for symbol in &symbols {
-            for (freq, timestamps) in buffer.take_bar_history(symbol) {
-                taken.push((symbol.clone(), freq, timestamps));
-            }
-            aggregator.discard_forming(symbol);
-        }
-        // 做过日线预热的标的: 先由账本重建新数据之前的日线、周线、月线窗口。
-        let mut events = Vec::new();
-        for symbol in &symbols {
-            let boundary = first_ts.get(symbol).copied().unwrap_or(i64::MAX);
-            let through = last_ts.get(symbol).copied().unwrap_or(boundary);
-            for window_bar in
-                aggregator.reseed(symbol, boundary, through, fresh_seed.remove(symbol))
-            {
-                buffer.update_window(&window_bar);
-                events.push(window_bar);
-            }
-        }
-        events.extend(crate::history::feed_bars(
-            &mut buffer,
-            &mut aggregator,
-            bars,
-            |_, _, _, _| {},
-        ));
-        let mut tails: HashMap<(&str, Option<&str>), i64> = HashMap::new();
-        for event in &events {
-            tails.insert(
-                (event.symbol.as_str(), event.freq.as_deref()),
-                event.timestamp,
-            );
-        }
-        for symbol in &symbols {
-            if let Some(&tail) = tails.get(&(symbol.as_str(), None)) {
-                buffer.mark_replaced(symbol, tail);
-            }
-        }
-        let previous = taken
-            .into_iter()
-            .map(|(symbol, freq, timestamps)| {
-                let last = timestamps.back().copied().unwrap_or(i64::MIN);
-                let dropped = match tails.get(&(symbol.as_str(), freq.as_deref())) {
-                    Some(&tail) => timestamps.iter().filter(|ts| **ts > tail).count(),
-                    None => timestamps.len(),
-                };
-                (symbol, freq, last, dropped)
-            })
-            .collect();
-        Ok((events, previous))
+        self.with(move |ctx| ctx.replace_bar_history(bars, window_seed))
+            .map_err(PyErr::from)
     }
 
     /// 某个标的基础周期 K 线历史的全部时间戳(纳秒, 升序).
@@ -160,9 +69,7 @@ impl StrategyContext {
     /// :param symbol: 标的代码
     /// :return: 时间戳列表; 该标的没有基础周期 K 线历史(或上下文未绑定历史缓冲)时为 None
     pub(in crate::context) fn bar_history_timestamps(&self, symbol: &str) -> Option<Vec<i64>> {
-        let buffer = self.history_buffer.as_ref()?.read().expect("history_buffer 读锁被污染");
-        let history = buffer.get_history(symbol)?;
-        Some(history.view().timestamps().collect())
+        self.with(|ctx| ctx.bar_history_timestamps(symbol))
     }
 
     /// 获取历史数据.
@@ -185,38 +92,39 @@ impl StrategyContext {
         end_before_ns: Option<i64>,
         freq: Option<&str>,
     ) -> PyResult<Option<Bound<'py, PyArray1<f64>>>> {
-        if let Some(ref buffer_lock) = self.history_buffer {
-            let buffer = buffer_lock.read().expect("history_buffer 读锁被污染");
-            let slice = match resolve_history(&buffer, &symbol, count, end_before_ns, freq)? {
-                HistoryResolution::MissingSymbol => return Ok(None),
-                HistoryResolution::MissingSeries | HistoryResolution::Empty => {
-                    return Ok(Some(PyArray1::from_iter(py, std::iter::empty::<f64>())));
-                }
-                HistoryResolution::Slice(slice) => slice,
-            };
-            // "price" 是 tick 的自然字段名, 语义 = tick 容器的 close(成交价)。
-            // bar 没有 price 概念, 故仅在实际取的是 tick 容器时放行——
-            // 否则按 extra 列查, 查不到报 Invalid field, 与此前的报错行为一致。
-            let column = match field.as_str() {
-                "price" if slice.use_tick => "close",
-                other => other,
-            };
-            let Some(series) = slice.view.field(column) else {
-                return Err(pyo3::exceptions::PyValueError::new_err(format!(
-                    "Invalid field: '{}'. Available extra fields: {:?}",
-                    field,
-                    slice.view.extra_keys()
-                )));
-            };
-            let py_array = PyArray1::from_iter(
-                py,
-                series
-                    .skip(slice.start)
-                    .take(slice.end.saturating_sub(slice.start)),
-            );
-            return Ok(Some(py_array));
-        }
-        Ok(None)
+        // 只在锁内取共享缓冲的 Arc 克隆; 后续读缓冲与构造 numpy 数组都在锁外。
+        let Some(buffer_lock) = self.with(|ctx| ctx.history_buffer.clone()) else {
+            return Ok(None);
+        };
+        let buffer = buffer_lock.read().expect("history_buffer 读锁被污染");
+        let slice = match resolve_history(&buffer, &symbol, count, end_before_ns, freq)? {
+            HistoryResolution::MissingSymbol => return Ok(None),
+            HistoryResolution::MissingSeries | HistoryResolution::Empty => {
+                return Ok(Some(PyArray1::from_iter(py, std::iter::empty::<f64>())));
+            }
+            HistoryResolution::Slice(slice) => slice,
+        };
+        // "price" 是 tick 的自然字段名, 语义 = tick 容器的 close(成交价)。
+        // bar 没有 price 概念, 故仅在实际取的是 tick 容器时放行——
+        // 否则按 extra 列查, 查不到报 Invalid field, 与此前的报错行为一致。
+        let column = match field.as_str() {
+            "price" if slice.use_tick => "close",
+            other => other,
+        };
+        let Some(series) = slice.view.field(column) else {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "Invalid field: '{}'. Available extra fields: {:?}",
+                field,
+                slice.view.extra_keys()
+            )));
+        };
+        let py_array = PyArray1::from_iter(
+            py,
+            series
+                .skip(slice.start)
+                .take(slice.end.saturating_sub(slice.start)),
+        );
+        Ok(Some(py_array))
     }
 
     /// 批量获取多个字段的历史数据 (一次跨界返回).
@@ -243,47 +151,47 @@ impl StrategyContext {
         end_before_ns: Option<i64>,
         freq: Option<&str>,
     ) -> PyResult<Option<HashMap<String, Bound<'py, PyArray1<f64>>>>> {
-        if let Some(ref buffer_lock) = self.history_buffer {
-            let buffer = buffer_lock.read().expect("history_buffer 读锁被污染");
-            let slice = match resolve_history(&buffer, &symbol, count, end_before_ns, freq)? {
-                HistoryResolution::MissingSymbol => return Ok(None),
-                HistoryResolution::MissingSeries | HistoryResolution::Empty => {
-                    let mut out: HashMap<String, Bound<'py, PyArray1<f64>>> =
-                        HashMap::with_capacity(fields.len());
-                    for field in fields {
-                        out.insert(field, PyArray1::from_iter(py, std::iter::empty::<f64>()));
-                    }
-                    return Ok(Some(out));
+        let Some(buffer_lock) = self.with(|ctx| ctx.history_buffer.clone()) else {
+            return Ok(None);
+        };
+        let buffer = buffer_lock.read().expect("history_buffer 读锁被污染");
+        let slice = match resolve_history(&buffer, &symbol, count, end_before_ns, freq)? {
+            HistoryResolution::MissingSymbol => return Ok(None),
+            HistoryResolution::MissingSeries | HistoryResolution::Empty => {
+                let mut out: HashMap<String, Bound<'py, PyArray1<f64>>> =
+                    HashMap::with_capacity(fields.len());
+                for field in fields {
+                    out.insert(field, PyArray1::from_iter(py, std::iter::empty::<f64>()));
                 }
-                HistoryResolution::Slice(slice) => slice,
-            };
-            let mut out: HashMap<String, Bound<'py, PyArray1<f64>>> =
-                HashMap::with_capacity(fields.len());
-            for field in fields {
-                // 与 history() 保持一致: "price" 仅在实际取的是 tick 容器时
-                // 等价于 close; bar 路径按 extra 列查, 查不到报 Invalid field。
-                let column = match field.as_str() {
-                    "price" if slice.use_tick => "close",
-                    other => other,
-                };
-                let Some(series) = slice.view.field(column) else {
-                    return Err(pyo3::exceptions::PyValueError::new_err(format!(
-                        "Invalid field: '{}'. Available extra fields: {:?}",
-                        field,
-                        slice.view.extra_keys()
-                    )));
-                };
-                let py_array = PyArray1::from_iter(
-                    py,
-                    series
-                        .skip(slice.start)
-                        .take(slice.end.saturating_sub(slice.start)),
-                );
-                out.insert(field, py_array);
+                return Ok(Some(out));
             }
-            return Ok(Some(out));
+            HistoryResolution::Slice(slice) => slice,
+        };
+        let mut out: HashMap<String, Bound<'py, PyArray1<f64>>> =
+            HashMap::with_capacity(fields.len());
+        for field in fields {
+            // 与 history() 保持一致: "price" 仅在实际取的是 tick 容器时
+            // 等价于 close; bar 路径按 extra 列查, 查不到报 Invalid field。
+            let column = match field.as_str() {
+                "price" if slice.use_tick => "close",
+                other => other,
+            };
+            let Some(series) = slice.view.field(column) else {
+                return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                    "Invalid field: '{}'. Available extra fields: {:?}",
+                    field,
+                    slice.view.extra_keys()
+                )));
+            };
+            let py_array = PyArray1::from_iter(
+                py,
+                series
+                    .skip(slice.start)
+                    .take(slice.end.saturating_sub(slice.start)),
+            );
+            out.insert(field, py_array);
         }
-        Ok(None)
+        Ok(Some(out))
     }
 
     /// 获取与历史数值逐行对齐的原始时间戳 (纳秒, UTC 基准).
@@ -306,30 +214,29 @@ impl StrategyContext {
         end_before_ns: Option<i64>,
         freq: Option<&str>,
     ) -> PyResult<Option<Bound<'py, PyArray1<i64>>>> {
-        if let Some(ref buffer_lock) = self.history_buffer {
-            let buffer = buffer_lock.read().expect("history_buffer 读锁被污染");
-            match resolve_history(&buffer, &symbol, count, end_before_ns, freq)? {
-                HistoryResolution::MissingSymbol => Ok(None),
-                HistoryResolution::MissingSeries | HistoryResolution::Empty => {
-                    Ok(Some(PyArray1::from_iter(py, std::iter::empty::<i64>())))
-                }
-                HistoryResolution::Slice(slice) => Ok(Some(PyArray1::from_iter(
-                    py,
-                    slice
-                        .view
-                        .timestamps()
-                        .skip(slice.start)
-                        .take(slice.end.saturating_sub(slice.start)),
-                ))),
+        let Some(buffer_lock) = self.with(|ctx| ctx.history_buffer.clone()) else {
+            return Ok(None);
+        };
+        let buffer = buffer_lock.read().expect("history_buffer 读锁被污染");
+        match resolve_history(&buffer, &symbol, count, end_before_ns, freq)? {
+            HistoryResolution::MissingSymbol => Ok(None),
+            HistoryResolution::MissingSeries | HistoryResolution::Empty => {
+                Ok(Some(PyArray1::from_iter(py, std::iter::empty::<i64>())))
             }
-        } else {
-            Ok(None)
+            HistoryResolution::Slice(slice) => Ok(Some(PyArray1::from_iter(
+                py,
+                slice
+                    .view
+                    .timestamps()
+                    .skip(slice.start)
+                    .take(slice.end.saturating_sub(slice.start)),
+            ))),
         }
     }
 
     #[getter]
     fn get_last_closed_trade(&self) -> Option<ClosedTrade> {
-        self.closed_trades.last().cloned()
+        self.with(|ctx| ctx.closed_trades.last().cloned())
     }
 
     /// 某标的某周期正在形成、尚未闭合的窗口快照; 无则 None。不触发回调。
@@ -341,7 +248,8 @@ impl StrategyContext {
     /// :param freq: 已订阅的窗口周期(如 "5min" / "1h" / "1d" / "1w")
     /// :return: 在形成窗口的 Bar 快照, 无则 None
     pub fn current_window(&self, symbol: &str, freq: &str) -> Option<Bar> {
-        let lock = self.window_aggregator.as_ref()?;
+        // 先取聚合器 Arc, 读锁在上下文锁之外拿。
+        let lock = self.with(|ctx| ctx.window_aggregator.clone())?;
         let aggregator = lock.read().ok()?;
         aggregator.current(symbol, freq)
     }

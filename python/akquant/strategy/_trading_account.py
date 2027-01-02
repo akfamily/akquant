@@ -354,7 +354,12 @@ def get_position_detail(strategy: Any, symbol: Optional[str] = None) -> Position
 def _sim_get_holding_bars(strategy: Any, symbol: Optional[str] = None) -> int:
     if strategy.ctx is None:
         return 0
-    return int(strategy._hold_bars[resolve_symbol(strategy, symbol)])
+    resolved = resolve_symbol(strategy, symbol)
+    bookkeeping = getattr(strategy, "_bookkeeping", None)
+    if bookkeeping is not None:
+        return int(bookkeeping.holding_bars(resolved))
+    # 测试里的假策略对象只有普通 dict 属性, 没有簿记对象。
+    return int(strategy._hold_bars[resolved])
 
 
 def _sim_get_cash(strategy: Any) -> float:

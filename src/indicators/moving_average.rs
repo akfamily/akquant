@@ -1,5 +1,3 @@
-use pyo3::prelude::*;
-
 #[path = "moving_average_compound.rs"]
 mod moving_average_compound;
 #[path = "moving_average_core.rs"]
@@ -22,12 +20,3 @@ pub use moving_average_transforms::{
 pub use moving_average_windowed::{
     AVGDEV, LN, MAX, MAXINDEX, MIDPOINT, MIN, MININDEX, MINMAX, MINMAXINDEX, RANGE, SUM,
 };
-
-pub fn register_classes(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    moving_average_core::register_classes(m)?;
-    moving_average_compound::register_classes(m)?;
-    moving_average_hilbert::register_classes(m)?;
-    moving_average_windowed::register_classes(m)?;
-    moving_average_transforms::register_classes(m)?;
-    Ok(())
-}

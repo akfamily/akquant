@@ -1,7 +1,12 @@
+#[cfg(feature = "python")]
 use crate::data::columns::BarColumns;
+#[cfg(feature = "python")]
 use crate::model::Bar;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::*;
+#[cfg(feature = "python")]
 use std::collections::HashMap;
 
 /// 从数组批量创建 Bar 列表 (Python 优化用 - Zero Copy).
@@ -18,6 +23,7 @@ use std::collections::HashMap;
 /// :param symbol: 标的代码 (可选)
 /// :param symbols: 标的代码数组 (可选)
 /// :param extra: 额外数据 (可选)
+#[cfg(feature = "python")]
 #[gen_stub_pyfunction]
 #[allow(clippy::too_many_arguments)]
 #[pyfunction]

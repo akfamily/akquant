@@ -1,20 +1,14 @@
-use numpy::PyArray1;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::*;
 use std::collections::VecDeque;
 
 use super::moving_average_core::EMA;
 use crate::indicators::is_zero;
 
-/// 多输出指标 `update_many` 的返回：三条等长的 numpy 数组。
-type ThreeArrays<'py> = (
-    Bound<'py, PyArray1<f64>>,
-    Bound<'py, PyArray1<f64>>,
-    Bound<'py, PyArray1<f64>>,
-);
-
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 /// 平滑异同移动平均线：快慢两条 EMA 同在第 slow 根起种子，输出（DIF、DEA、柱），信号线就绪后才有值。
 // TA-Lib MACD: 快线种子取最后 fast 根的均值; 信号线是 MACD 线的 EMA, 三个输出都要等
@@ -32,10 +26,7 @@ pub struct MACD {
     current_value: Option<(f64, f64, f64)>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl MACD {
-    #[new]
     pub fn new(fast_period: usize, slow_period: usize, signal_period: usize) -> Self {
         // TA-Lib: 慢线短于快线时两者互换
         let (fast_period, slow_period) = if slow_period < fast_period {
@@ -80,37 +71,13 @@ impl MACD {
         self.current_value
     }
 
-    pub fn update_many<'py>(&mut self, py: Python<'py>, values: Vec<f64>) -> ThreeArrays<'py> {
-        let mut macd = Vec::with_capacity(values.len());
-        let mut signal = Vec::with_capacity(values.len());
-        let mut hist = Vec::with_capacity(values.len());
-        for value in values {
-            let out = self.update(value);
-            if let Some((m, s, h)) = out {
-                macd.push(m);
-                signal.push(s);
-                hist.push(h);
-            } else {
-                macd.push(f64::NAN);
-                signal.push(f64::NAN);
-                hist.push(f64::NAN);
-            }
-        }
-        (
-            PyArray1::from_vec(py, macd),
-            PyArray1::from_vec(py, signal),
-            PyArray1::from_vec(py, hist),
-        )
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<(f64, f64, f64)> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct DEMA {
     ema1: EMA,
@@ -118,10 +85,7 @@ pub struct DEMA {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl DEMA {
-    #[new]
     pub fn new(period: usize) -> Self {
         DEMA {
             ema1: EMA::new(period),
@@ -138,26 +102,13 @@ impl DEMA {
         self.current_value
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct TRIX {
     ema1: EMA,
@@ -167,10 +118,7 @@ pub struct TRIX {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl TRIX {
-    #[new]
     pub fn new(period: usize) -> Self {
         TRIX {
             ema1: EMA::new(period),
@@ -196,26 +144,13 @@ impl TRIX {
         self.current_value
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct TEMA {
     ema1: EMA,
@@ -224,10 +159,7 @@ pub struct TEMA {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl TEMA {
-    #[new]
     pub fn new(period: usize) -> Self {
         TEMA {
             ema1: EMA::new(period),
@@ -246,26 +178,13 @@ impl TEMA {
         self.current_value
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct KAMA {
     period: usize,
@@ -276,10 +195,7 @@ pub struct KAMA {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl KAMA {
-    #[new]
     pub fn new(period: usize) -> Self {
         KAMA {
             period,
@@ -322,26 +238,13 @@ impl KAMA {
         self.current_value
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 /// 绝对价格振荡器：快慢两条 EMA 各自以前 n 根均值起算后相减。
 // APO / PPO: 两条 EMA 各自起种子(与 MACD 不同, 这是 TA-Lib 的实际行为).
@@ -352,10 +255,7 @@ pub struct APO {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl APO {
-    #[new]
     pub fn new(fast_period: usize, slow_period: usize) -> Self {
         // TA-Lib: 慢线短于快线时两者互换
         let (fast_period, slow_period) = if slow_period < fast_period {
@@ -382,26 +282,13 @@ impl APO {
         self.current_value
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 /// 百分比价格振荡器：（快线 - 慢线）/ 慢线 × 100，两条 EMA 各自以前 n 根均值起算。
 pub struct PPO {
@@ -410,10 +297,7 @@ pub struct PPO {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl PPO {
-    #[new]
     pub fn new(fast_period: usize, slow_period: usize) -> Self {
         // TA-Lib: 慢线短于快线时两者互换
         let (fast_period, slow_period) = if slow_period < fast_period {
@@ -445,26 +329,13 @@ impl PPO {
         self.current_value
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct T3 {
     ema1: EMA,
@@ -477,10 +348,7 @@ pub struct T3 {
     current_value: Option<f64>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl T3 {
-    #[new]
     pub fn new(period: usize, vfactor: f64) -> Self {
         T3 {
             ema1: EMA::new(period),
@@ -512,32 +380,7 @@ impl T3 {
         self.current_value
     }
 
-    pub fn update_many<'py>(
-        &mut self,
-        py: Python<'py>,
-        values: Vec<f64>,
-    ) -> Bound<'py, PyArray1<f64>> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            out.push(self.update(value).unwrap_or(f64::NAN));
-        }
-        PyArray1::from_vec(py, out)
-    }
-
-    #[getter]
     pub fn value(&self) -> Option<f64> {
         self.current_value
     }
-}
-
-pub fn register_classes(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<MACD>()?;
-    m.add_class::<DEMA>()?;
-    m.add_class::<TRIX>()?;
-    m.add_class::<TEMA>()?;
-    m.add_class::<KAMA>()?;
-    m.add_class::<APO>()?;
-    m.add_class::<PPO>()?;
-    m.add_class::<T3>()?;
-    Ok(())
 }

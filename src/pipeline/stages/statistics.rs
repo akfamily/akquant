@@ -2,7 +2,6 @@ use crate::account::{calculate_account_metrics, stock_margin_ratio_override};
 use crate::engine::Engine;
 use crate::event::Event;
 use crate::pipeline::processor::{Processor, ProcessorResult};
-use pyo3::prelude::*;
 use std::collections::HashMap;
 
 pub struct StatisticsProcessor;
@@ -11,9 +10,8 @@ impl Processor for StatisticsProcessor {
     fn process(
         &mut self,
         engine: &mut Engine,
-        py: Python<'_>,
         _strategy: &crate::engine::strategy_handler::StrategyHandle,
-    ) -> PyResult<ProcessorResult> {
+    ) -> crate::error::Result<ProcessorResult> {
         if let Some(Event::Bar(_) | Event::Tick(_)) = engine.current_event.clone()
             // 模拟 tick 不记权益点: 权益曲线与关闭开关时逐点相同(spec S13)。
             && !engine.on_simulated_tick()
@@ -82,7 +80,7 @@ impl Processor for StatisticsProcessor {
             payload.insert("equity", equity.to_string());
             payload.insert("cash", engine.state.portfolio.cash.to_string());
             payload.insert("margin", margin.to_string());
-            engine.emit_stream_event(py, "equity", None, "info", payload);
+            engine.emit_stream_event("equity", None, "info", payload);
         }
         Ok(ProcessorResult::Next)
     }

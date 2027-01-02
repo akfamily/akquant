@@ -1,4 +1,5 @@
 pub mod core;
+#[cfg(feature = "python")]
 pub mod python;
 pub mod state;
 pub mod stop_flag;
@@ -10,8 +11,12 @@ pub use core::Engine;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "python")]
     use crate::model::types::AssetType;
-    use crate::model::{Instrument, PriceBasis, TemporalPolicy};
+    use crate::model::{PriceBasis, TemporalPolicy};
+    #[cfg(feature = "python")]
+    use crate::model::Instrument;
+    #[cfg(feature = "python")]
     use chrono::NaiveTime;
     use rust_decimal::Decimal;
 
@@ -32,6 +37,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn test_engine_set_cash() {
         let mut engine = Engine::new();
@@ -39,6 +45,7 @@ mod tests {
         assert_eq!(engine.state.portfolio.cash, Decimal::from(50000));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn test_engine_add_instrument() {
         use crate::model::instrument::{InstrumentCore, InstrumentKind, ValidationFlags};
@@ -69,6 +76,7 @@ mod tests {
         assert!(engine.instruments.contains_key("AAPL"));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn test_engine_fee_rules() {
         let mut engine = Engine::new();
@@ -85,6 +93,7 @@ mod tests {
         engine.set_futures_fee_rules(0.0005, Some("percent".to_string()));
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn test_engine_timezone() {
         let mut engine = Engine::new();
@@ -93,6 +102,7 @@ mod tests {
         assert!(engine.timezone_name.is_none());
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn test_engine_timezone_name_respects_dst_by_timestamp() {
         let mut engine = Engine::new();
@@ -111,6 +121,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn preload_history_feeds_window_aggregator_without_dispatch() {
         use crate::model::{Bar, BarExtra};
@@ -170,6 +181,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "python")]
     #[test]
     fn configure_window_subscriptions_rejects_bad_freq() {
         let mut engine = Engine::new();
@@ -400,6 +412,7 @@ mod tests {
     }
 
     /// 订单账本按槽位策略 id 由引擎持有: 上下文重建后仍是同一本账, 并随存档往返。
+    #[cfg(feature = "python")]
     #[test]
     fn order_ledger_is_shared_per_slot_and_checkpointed() {
         use crate::model::{Order, OrderSide, OrderType};

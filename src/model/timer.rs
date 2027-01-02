@@ -1,4 +1,7 @@
+use crate::error::AkQuantError;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::*;
 use std::cmp::Ordering;
 
@@ -43,27 +46,24 @@ pub(crate) fn day_close_timer_timestamp(
 }
 
 /// 用户定时器 payload 不能占用引擎内部保留前缀 `__akq_`。
-pub(crate) fn check_user_timer_payload(payload: &str) -> pyo3::PyResult<()> {
+pub(crate) fn check_user_timer_payload(payload: &str) -> crate::error::Result<()> {
     if payload.starts_with(RESERVED_TIMER_PREFIX) {
-        return Err(pyo3::exceptions::PyValueError::new_err(format!(
+        return Err(AkQuantError::ConfigError(format!(
             "定时器 payload 不能以 {RESERVED_TIMER_PREFIX:?} 开头（引擎内部保留，如日终结算专用前缀 {DAY_CLOSE_TIMER_PREFIX:?}），请换一个 payload 名称"
         )));
     }
     Ok(())
 }
 
-#[gen_stub_pyclass]
-#[pyclass(from_py_object)]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(from_py_object))]
 #[derive(Debug, Clone)]
 pub struct Timer {
-    #[pyo3(get, set)]
     pub timestamp: i64,
-    #[pyo3(get, set)]
     pub payload: String,
     /// 所属策略 id。`ctx.schedule`/`schedule_*` 登记的定时器带登记它的槽位 id，
     /// 只派给该槽位；引擎生成的生命周期/日终定时器与 `Engine.add_timer` 登记的
     /// 定时器为 `None`，派给所有槽位。不参与相等与排序比较。
-    #[pyo3(get)]
     pub owner: Option<String>,
 }
 

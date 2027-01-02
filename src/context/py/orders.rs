@@ -2,7 +2,7 @@ use super::*;
 
 #[gen_stub_pymethods]
 #[pymethods]
-impl StrategyContext {
+impl PyStrategyContext {
     /// 本次订单事件检查要通知策略的回调(框架内部使用).
     ///
     /// ``stage=0`` 处理主动撤单 / 拒单 / 过期; 这一段没有要通知的订单时, 在同一次
@@ -20,87 +20,18 @@ impl StrategyContext {
         finalized_limit: usize,
         trade_limit: usize,
     ) -> PyResult<Option<(Vec<(Order, bool)>, Vec<Trade>, bool)>> {
-        use crate::order_ledger::{LedgerLimits, StageAInput, StageBInput};
-        // simulate_ticks 的模拟 tick 步: 待派发的内容原样留到下一步(引擎不清空每步列表)。
-        if self.hold_order_events && self.orders.is_empty() {
-            return Ok(None);
-        }
-        let limits = LedgerLimits {
-            finalized: finalized_limit,
-            trade: trade_limit,
-        };
-        let ownership = self.slot_ownership.as_ref();
-        let mut ledger = self.order_ledger.lock().expect("order_ledger 锁被污染");
-        let stage_b = |ledger: &mut crate::order_ledger::OrderLedger| {
-            ledger.stage_b(
-                StageBInput {
-                    new_orders: &self.orders,
-                    active: &self.active_orders_arc,
-                    trades: &self.recent_trades,
-                    finalized: &self.recent_finalized_orders,
-                },
-                ownership,
-                limits,
-            )
-        };
-        let pack = |events: Vec<crate::order_ledger::OrderEvent>| {
-            events
-                .into_iter()
-                .map(|e| (e.order, e.fire_reject))
-                .collect::<Vec<_>>()
-        };
-        match stage {
-            0 => {
-                let first = ledger.stage_a(
-                    StageAInput {
-                        canceled_ids: &self.canceled_order_ids,
-                        active: &self.active_orders_arc,
-                        rejected: &self.recent_rejected_orders,
-                        expired: &self.recent_expired_orders,
-                    },
-                    ownership,
-                    limits,
-                );
-                if !first.is_empty() {
-                    return Ok(Some((pack(first), Vec::new(), false)));
-                }
-                let (events, trades) = stage_b(&mut ledger);
-                if events.is_empty() && trades.is_empty() {
-                    return Ok(None);
-                }
-                Ok(Some((pack(events), trades, true)))
-            }
-            1 => {
-                let (events, trades) = stage_b(&mut ledger);
-                if events.is_empty() && trades.is_empty() {
-                    return Ok(None);
-                }
-                Ok(Some((pack(events), trades, true)))
-            }
-            other => Err(pyo3::exceptions::PyValueError::new_err(format!(
-                "order_events 的 stage 只能是 0 或 1, 收到 {other}"
-            ))),
-        }
+        self.with(|ctx| ctx.order_events(stage, finalized_limit, trade_limit))
+            .map_err(pyo3::exceptions::PyValueError::new_err)
     }
 
     /// 注册定时器.
     ///
     /// :param timestamp: 触发时间戳 (纳秒)
     /// :param payload: 携带的数据 (如回调函数名)
-    fn schedule(&mut self, timestamp: i64, payload: String) -> PyResult<()> {
+    fn schedule(&self, timestamp: i64, payload: String) -> PyResult<()> {
+        // payload 校验(可能构造 Python 异常)在锁外做。
         crate::model::timer::check_user_timer_payload(&payload)?;
-        let normalized = if timestamp.abs() < 1_000_000_000_000 {
-            timestamp * 1_000_000_000
-        } else {
-            timestamp
-        };
-        if let Ok(mut timers) = self.timers_arc.write() {
-            timers.push(Timer {
-                timestamp: normalized,
-                payload,
-                owner: self.strategy_id.clone(),
-            });
-        }
+        self.with_mut(move |ctx| ctx.schedule(timestamp, payload));
         Ok(())
     }
 
@@ -113,26 +44,15 @@ impl StrategyContext {
     ///
     /// :param first_order_id: 第一张订单 ID
     /// :param second_order_id: 第二张订单 ID
-    fn note_oco_group(&mut self, first_order_id: String, second_order_id: String) {
-        self.noted_oco_pairs.push((first_order_id, second_order_id));
+    fn note_oco_group(&self, first_order_id: String, second_order_id: String) {
+        self.with_mut(move |ctx| ctx.note_oco_group(first_order_id, second_order_id));
     }
 
     /// 取消订单.
     ///
     /// :param order_id: 订单 ID
-    fn cancel_order(&mut self, order_id: String) {
-        if !self
-            .canceled_order_ids
-            .iter()
-            .any(|existing| existing == &order_id)
-        {
-            self.canceled_order_ids.push(order_id.clone());
-        }
-        if let Ok(mut canceled) = self.canceled_order_ids_arc.write()
-            && !canceled.iter().any(|existing| existing == &order_id)
-        {
-            canceled.push(order_id);
-        }
+    fn cancel_order(&self, order_id: String) {
+        self.with_mut(move |ctx| ctx.cancel_order(order_id));
     }
 
     /// 买入下单.
@@ -149,7 +69,7 @@ impl StrategyContext {
     #[pyo3(signature = (symbol, quantity, price=None, time_in_force=None, trigger_price=None, tag=None, order_type=None, trail_offset=None, trail_reference_price=None, fill_mode=None, fill_timer_timing=None, fill_slippage_type=None, fill_slippage_value=None, fill_commission_type=None, fill_commission_value=None, allow_quantity_auto_resize=false, position_effect=None, reduce_only=false, pre_reject_reason=None))]
     #[allow(clippy::too_many_arguments)]
     fn buy(
-        &mut self,
+        &self,
         symbol: String,
         quantity: &Bound<'_, PyAny>,
         price: Option<&Bound<'_, PyAny>>,
@@ -170,6 +90,7 @@ impl StrategyContext {
         reduce_only: bool,
         pre_reject_reason: Option<String>,
     ) -> PyResult<String> {
+        // 参数解析会调进 Python(extract_decimal), 全部在取上下文锁之前完成。
         let qty_decimal = extract_decimal(quantity)?;
         let price_decimal = if let Some(p) = price {
             Some(extract_decimal(p)?)
@@ -205,39 +126,42 @@ impl StrategyContext {
             parse_order_commission_override(fill_commission_type, fill_commission_value)?;
 
         let id = Uuid::new_v4().to_string();
-        let order = Order {
-            id: id.clone(),
-            symbol,
-            side: OrderSide::Buy,
-            order_type: resolved_order_type,
-            quantity: qty_decimal,
-            price: price_decimal,
-            time_in_force: time_in_force.unwrap_or(TimeInForce::GTC),
-            trigger_price: trigger_decimal,
-            trail_offset: trail_offset_decimal,
-            trail_reference_price: trail_reference_decimal,
-            fill_policy_override,
-            slippage_type_override,
-            slippage_value_override,
-            commission_type_override,
-            commission_value_override,
-            graph_id: None,
-            parent_order_id: None,
-            order_role: crate::model::OrderRole::Standalone,
-            position_effect: position_effect.unwrap_or_default(),
-            status: crate::model::OrderStatus::New,
-            filled_quantity: Decimal::ZERO,
-            average_filled_price: None,
-            created_at: self.current_time,
-            updated_at: self.current_time,
-            commission: Decimal::ZERO,
-            tag: tag.unwrap_or_default(),
-            reject_reason: String::new(),
-            owner_strategy_id: self.strategy_id.clone(),
-            allow_quantity_auto_resize,
-            reduce_only,
-        };
-        self.submit_new_order(order, pre_reject_reason);
+        let order_id = id.clone();
+        self.with_mut(move |ctx| {
+            let order = Order {
+                id: order_id,
+                symbol,
+                side: OrderSide::Buy,
+                order_type: resolved_order_type,
+                quantity: qty_decimal,
+                price: price_decimal,
+                time_in_force: time_in_force.unwrap_or(TimeInForce::GTC),
+                trigger_price: trigger_decimal,
+                trail_offset: trail_offset_decimal,
+                trail_reference_price: trail_reference_decimal,
+                fill_policy_override,
+                slippage_type_override,
+                slippage_value_override,
+                commission_type_override,
+                commission_value_override,
+                graph_id: None,
+                parent_order_id: None,
+                order_role: crate::model::OrderRole::Standalone,
+                position_effect: position_effect.unwrap_or_default(),
+                status: crate::model::OrderStatus::New,
+                filled_quantity: Decimal::ZERO,
+                average_filled_price: None,
+                created_at: ctx.current_time,
+                updated_at: ctx.current_time,
+                commission: Decimal::ZERO,
+                tag: tag.unwrap_or_default(),
+                reject_reason: String::new(),
+                owner_strategy_id: ctx.strategy_id.clone(),
+                allow_quantity_auto_resize,
+                reduce_only,
+            };
+            ctx.submit_new_order(order, pre_reject_reason);
+        });
         Ok(id)
     }
 
@@ -255,7 +179,7 @@ impl StrategyContext {
     #[pyo3(signature = (symbol, quantity, price=None, time_in_force=None, trigger_price=None, tag=None, order_type=None, trail_offset=None, trail_reference_price=None, fill_mode=None, fill_timer_timing=None, fill_slippage_type=None, fill_slippage_value=None, fill_commission_type=None, fill_commission_value=None, position_effect=None, reduce_only=false, pre_reject_reason=None))]
     #[allow(clippy::too_many_arguments)]
     fn sell(
-        &mut self,
+        &self,
         symbol: String,
         quantity: &Bound<'_, PyAny>,
         price: Option<&Bound<'_, PyAny>>,
@@ -310,39 +234,42 @@ impl StrategyContext {
             parse_order_commission_override(fill_commission_type, fill_commission_value)?;
 
         let id = Uuid::new_v4().to_string();
-        let order = Order {
-            id: id.clone(),
-            symbol,
-            side: OrderSide::Sell,
-            order_type: resolved_order_type,
-            quantity: qty_decimal,
-            price: price_decimal,
-            time_in_force: time_in_force.unwrap_or(TimeInForce::GTC),
-            trigger_price: trigger_decimal,
-            trail_offset: trail_offset_decimal,
-            trail_reference_price: trail_reference_decimal,
-            fill_policy_override,
-            slippage_type_override,
-            slippage_value_override,
-            commission_type_override,
-            commission_value_override,
-            graph_id: None,
-            parent_order_id: None,
-            order_role: crate::model::OrderRole::Standalone,
-            position_effect: position_effect.unwrap_or_default(),
-            status: crate::model::OrderStatus::New,
-            filled_quantity: Decimal::ZERO,
-            average_filled_price: None,
-            created_at: self.current_time,
-            updated_at: self.current_time,
-            commission: Decimal::ZERO,
-            tag: tag.unwrap_or_default(),
-            reject_reason: String::new(),
-            owner_strategy_id: self.strategy_id.clone(),
-            allow_quantity_auto_resize: false,
-            reduce_only,
-        };
-        self.submit_new_order(order, pre_reject_reason);
+        let order_id = id.clone();
+        self.with_mut(move |ctx| {
+            let order = Order {
+                id: order_id,
+                symbol,
+                side: OrderSide::Sell,
+                order_type: resolved_order_type,
+                quantity: qty_decimal,
+                price: price_decimal,
+                time_in_force: time_in_force.unwrap_or(TimeInForce::GTC),
+                trigger_price: trigger_decimal,
+                trail_offset: trail_offset_decimal,
+                trail_reference_price: trail_reference_decimal,
+                fill_policy_override,
+                slippage_type_override,
+                slippage_value_override,
+                commission_type_override,
+                commission_value_override,
+                graph_id: None,
+                parent_order_id: None,
+                order_role: crate::model::OrderRole::Standalone,
+                position_effect: position_effect.unwrap_or_default(),
+                status: crate::model::OrderStatus::New,
+                filled_quantity: Decimal::ZERO,
+                average_filled_price: None,
+                created_at: ctx.current_time,
+                updated_at: ctx.current_time,
+                commission: Decimal::ZERO,
+                tag: tag.unwrap_or_default(),
+                reject_reason: String::new(),
+                owner_strategy_id: ctx.strategy_id.clone(),
+                allow_quantity_auto_resize: false,
+                reduce_only,
+            };
+            ctx.submit_new_order(order, pre_reject_reason);
+        });
         Ok(id)
     }
 }

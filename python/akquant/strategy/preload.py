@@ -48,7 +48,7 @@ def replay_preload_history(strategy: Any) -> None:
             extra=build_log_extra(phase="live"),
         )
         return
-    counts = strategy._symbol_bar_counts
+    bookkeeping = strategy._bookkeeping
     recorder = getattr(strategy, "_indicator_recorder", None)
     flush = getattr(recorder, "flush_stream_snapshot", None)
     if not callable(flush):
@@ -59,7 +59,7 @@ def replay_preload_history(strategy: Any) -> None:
             if event.freq is None:
                 if flush is not None:
                     flush()
-                counts[str(event.symbol)] += 1
+                bookkeeping.bump_symbol_bar_count(str(event.symbol))
             strategy._update_incremental_indicators(event)
         if flush is not None:
             flush()

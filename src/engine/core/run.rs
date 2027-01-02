@@ -1,6 +1,15 @@
 use super::*;
+use indicatif::ProgressStyle;
 
 impl Engine {
+    /// 扩容历史缓冲并保留已有数据（`HistoryBuffer::set_capacity_preserve_existing`）。
+    pub(crate) fn configure_history_depth(&mut self, depth: usize) {
+        self.history_buffer
+            .write()
+            .expect("history_buffer 写锁被污染")
+            .set_capacity_preserve_existing(depth);
+    }
+
     /// 主策略与全部槽位策略的 `on_start` 都执行完之后, 把共享历史缓冲区加到它们
     /// 要求的最大深度(只增不减, 已有数据保留)。
     ///
@@ -9,13 +18,13 @@ impl Engine {
     /// 侧在 `run()` 之前调, 直接用 `Engine.run` 时同理 —— 这些地方设的深度都要靠
     /// 这里补上, 否则缓冲区停在默认容量(1 行)。回测的 `on_start` 早在 `run()`
     /// 之前、各策略深度已统一下发, 这里不会再加长。读法与开跑前那次相同。
-    fn ensure_history_depth_after_start(&mut self, py: Python<'_>, strategy: &StrategyHandle) {
-        let depth = std::iter::once(strategy.history_depth(py))
+    fn ensure_history_depth_after_start(&mut self, strategy: &StrategyHandle) {
+        let depth = std::iter::once(strategy.history_depth())
             .chain(
                 self.strategy_slot_strategies
                     .iter()
                     .flatten()
-                    .map(|slot_strategy| slot_strategy.history_depth(py)),
+                    .map(|slot_strategy| slot_strategy.history_depth()),
             )
             .flatten()
             .max();
@@ -29,12 +38,11 @@ impl Engine {
 
     /// 用给定策略跑完一次会话(回测或实盘)。Python 的 `Engine.run` 是它的薄包装;
     /// Rust 侧可直接传入任意 [`StrategyHandler`](crate::engine::strategy_handler::StrategyHandler) 实现。
-    pub(crate) fn run_with_strategy(
+    pub fn run_with_strategy(
         &mut self,
-        py: Python<'_>,
         strategy: &StrategyHandle,
         show_progress: bool,
-    ) -> PyResult<String> {
+    ) -> crate::error::Result<String> {
         // 延迟撤单只在一步之内存在: 上一次 run() 若因异常中途退出可能留有残余,
         // 这些订单号属于已结束的会话, 丢弃而不是带进本次运行。
         self.deferred_cancels.clear();
@@ -74,7 +82,9 @@ impl Engine {
             let wall = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0);
             // replay 锚定首个回放事件(见 `_set_live_lifecycle_anchor`); 真实实盘按墙钟。
             match self.live_lifecycle_anchor_ns {
-                Some(anchor) if anchor < wall => self.schedule_live_lifecycle_anchored(anchor)?,
+                Some(anchor) if anchor < wall => {
+                    self.schedule_live_lifecycle_anchored(anchor)?;
+                }
                 _ => self.schedule_live_lifecycle(wall)?,
             }
         } else if let Some(first_ts) = self.state.feed.peek_timestamp() {
@@ -85,12 +95,15 @@ impl Engine {
         }
 
         // 策略要求的历史缓冲深度(Python 策略的 `_history_depth`)。
-        if let Some(depth) = strategy.history_depth(py) {
+        if let Some(depth) = strategy.history_depth() {
             self.configure_history_depth(depth);
         }
 
-        strategy.on_start(py)?;
-        self.ensure_history_depth_after_start(py, strategy);
+        // `on_start` 的上下文是开跑前的只读账户视图(与 `prestart_context` 同源):
+        // 主策略的绑定上下文要到第一个行情回调才建立, 这里不绑定到 `self.ctx`。
+        let prestart = Arc::new(Mutex::new(self.build_prestart_context()));
+        strategy.on_start(&prestart)?;
+        self.ensure_history_depth_after_start(strategy);
 
         // Progress Bar Initialization
         // 传入 symbol_whitelist: 过滤生效后被丢弃标的独占的时间戳不该计入
@@ -130,7 +143,7 @@ impl Engine {
         };
         self.progress_bar = pb;
         self.progress_total_steps = total_progress_steps;
-        self.start_stream_run(py, Some(total_progress_steps));
+        self.start_stream_run(Some(total_progress_steps));
 
         // Record initial equity
         if self.state.feed.peek_timestamp().is_some() {
@@ -141,9 +154,6 @@ impl Engine {
                 .calculate_equity(&prices, &self.instruments);
         }
 
-        // Initialize Pipeline
-        let mut pipeline = self.build_pipeline();
-
         // Run Pipeline
         // 账户指标缓存只在管线运行期间启用(见字段说明); 进出都清掉, 不带旧值。
         self.account_metrics_memo = None;
@@ -153,12 +163,13 @@ impl Engine {
         // 的快照; 两次 run() 之间它们可能被改过(add_instrument / set_risk_config),
         // 这里给已有的上下文换成当前的。
         for ctx in self.strategy_contexts.iter().flatten() {
-            let mut ctx = ctx.borrow_mut(py);
+            let mut ctx = ctx.lock().expect("strategy context 锁被污染");
             ctx.instruments = Arc::clone(&run_instruments);
             ctx.risk_config = self.risk_manager.config.clone();
         }
         self.run_instruments = Some(run_instruments);
-        let pipeline_result = pipeline.run(self, py, strategy);
+        let mut pipeline = self.build_pipeline();
+        let pipeline_result = pipeline.run(self, strategy);
         self.execution_model.flush_run_summary();
         self.run_instruments = None;
         self.account_metrics_memo_enabled = false;
@@ -173,17 +184,18 @@ impl Engine {
             // (让 `_runner.py` 的 `except KeyboardInterrupt` 走既有 live 清理)
             // 之前, 要先补上正常路径本该做的尾部窗口 flush, 否则尾部未满窗口
             // 会静默丢失。其它异常类型维持原样, 不做 flush、立即返回。
-            if e.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py)
-                && let Err(flush_err) = self.flush_window_tail(py, strategy)
+            if Self::is_keyboard_interrupt_bridged(&e)
+                && let Err(flush_err) = self.flush_window_tail(strategy)
             {
                 return Err(flush_err);
             }
+            // 错误文本经桥接格式化: 解释器未初始化时 `PythonError` 的 `Display` 会
+            // 调用 `Python::attach` 而 panic(见 `error_message_bridged`)。
+            let message = Self::error_message_bridged(&e);
             let mut payload: HashMap<String, String> = HashMap::new();
-            payload.insert("message".to_string(), e.to_string());
-            crate::engine::core::Engine::emit_stream_event_owned(
-                self, py, "error", None, "error", payload,
-            );
-            self.finish_stream_run(py, "failed", Some(&e.to_string()));
+            payload.insert("message".to_string(), message.clone());
+            self.emit_stream_event_owned("error", None, "error", payload);
+            self.finish_stream_run("failed", Some(&message));
             // Clean up pb if error
             self.progress_bar = None;
             return Err(e);
@@ -192,9 +204,9 @@ impl Engine {
         // 会话结束: 闭合全部尾部未满窗口并派发(规格 5.3)。写历史与派发顺序同数据阶段。
         // 注意: flush 之后在形成窗口为空, 随后 save_checkpoint 存下的聚合器状态也为空;
         // 续跑时尾部区间会重新形成一根同标签窗口(文档写明, 见 Task 8)。
-        self.flush_window_tail(py, strategy)?;
+        self.flush_window_tail(strategy)?;
 
-        self.flush_terminal_pending_order_events(py, strategy)?;
+        self.flush_terminal_pending_order_events(strategy)?;
 
         // Final cleanup
         self.state.order_manager.cleanup_finished_orders();
@@ -259,10 +271,10 @@ impl Engine {
                 .iter()
                 .map(crate::context::ExpiryEvent::from_executed)
                 .collect();
-            self.emit_expiry_stream_events(py);
-            self.flush_terminal_expiry_events(py, strategy)?;
+            self.emit_expiry_stream_events();
+            self.flush_terminal_expiry_events(strategy)?;
         } else {
-            self.flush_terminal_expiry_events(py, strategy)?;
+            self.flush_terminal_expiry_events(strategy)?;
         }
 
         // 最终快照只在当前交易日未结算时记; 已结算则当日收盘快照已存在。实盘在
@@ -311,7 +323,7 @@ impl Engine {
         }
 
         let count = self.bar_count;
-        self.finish_stream_run(py, "completed", None);
+        self.finish_stream_run("completed", None);
         self.progress_bar = None;
 
         Ok(format!(
@@ -319,5 +331,50 @@ impl Engine {
             count,
             self.state.order_manager.trades.len()
         ))
+    }
+}
+
+/// 无 Python 构建下的占位实现: 解释器不存在, 不可能是 `KeyboardInterrupt`。
+#[cfg(not(feature = "python"))]
+impl Engine {
+    pub(crate) fn is_keyboard_interrupt_bridged(_err: &crate::error::AkQuantError) -> bool {
+        false
+    }
+
+    pub(crate) fn error_message_bridged(err: &crate::error::AkQuantError) -> String {
+        err.to_string()
+    }
+}
+
+/// Python 构建下的桥接辅助: 管线错误可能携带惰性 `PyErr`(`PythonError`)。
+///
+/// `PythonError` 的 `Display` 会调用 `Python::attach`(解释器未初始化时 panic),
+/// 纯 Rust 调用方拿不到 GIL-free 的异常消息, 故未初始化时给固定文案。
+#[cfg(feature = "python")]
+impl Engine {
+    /// 错误的可格式化文本。`PythonError` 只在解释器可用时走 `Display`(内部调用
+    /// `Python::attach`), 未初始化时给固定文案, 保证 `to_string()` 不 panic。
+    pub(crate) fn error_message_bridged(err: &crate::error::AkQuantError) -> String {
+        match err {
+            crate::error::AkQuantError::PythonError(py_err) => {
+                Python::try_attach(|_| py_err.to_string())
+                    .unwrap_or_else(|| "Python 异常(解释器未初始化, 无法读取异常详情)".to_string())
+            }
+            other => other.to_string(),
+        }
+    }
+
+    /// 管线返回的错误是不是 `KeyboardInterrupt`(实盘会话的优雅停止信号)。
+    ///
+    /// 解释器未初始化时(纯 Rust 调用方)不可能是 `KeyboardInterrupt`, 且
+    /// `Python::attach` 会 panic, 所以用 `try_attach` 并在未初始化时返回 false。
+    pub(crate) fn is_keyboard_interrupt_bridged(err: &crate::error::AkQuantError) -> bool {
+        match err {
+            crate::error::AkQuantError::PythonError(py_err) => Python::try_attach(|py| {
+                py_err.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py)
+            })
+            .unwrap_or(false),
+            _ => false,
+        }
     }
 }

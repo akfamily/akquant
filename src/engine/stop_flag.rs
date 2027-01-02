@@ -9,7 +9,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
 
 /// 可从任意线程置位的停止标志。
@@ -21,35 +23,52 @@ use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
 ///
 /// 一个标志只能停下交给它的那次会话；再次运行请新建标志，避免上一轮的停止
 /// 请求误伤新会话。
-#[gen_stub_pyclass]
-#[pyclass(module = "akquant.akquant")]
+#[cfg_attr(feature = "python", gen_stub_pyclass)]
+#[cfg_attr(feature = "python", pyclass(module = "akquant.akquant"))]
 #[derive(Clone, Default)]
 pub struct StopFlag {
     flag: Arc<AtomicBool>,
 }
 
-#[gen_stub_pymethods]
-#[pymethods]
 impl StopFlag {
-    #[new]
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
     /// 置位停止标志；重复调用幂等。
-    fn set(&self) {
+    pub fn set(&self) {
         self.flag.store(true, Ordering::Release);
     }
 
     /// 当前是否已置位。
-    fn is_set(&self) -> bool {
+    pub fn is_set(&self) -> bool {
         self.flag.load(Ordering::Acquire)
     }
-}
 
-impl StopFlag {
     /// 复制出共享的原子标志：引擎持有它，读取不依赖 GIL。
     pub(crate) fn shared(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.flag)
+    }
+}
+
+#[cfg(feature = "python")]
+#[gen_stub_pymethods]
+#[pymethods]
+impl StopFlag {
+    #[new]
+    fn py_new() -> Self {
+        Self::new()
+    }
+
+    /// 置位停止标志；重复调用幂等。
+    #[pyo3(name = "set")]
+    fn py_set(&self) {
+        self.set();
+    }
+
+    /// 当前是否已置位。
+    #[pyo3(name = "is_set")]
+    fn py_is_set(&self) -> bool {
+        self.is_set()
     }
 }

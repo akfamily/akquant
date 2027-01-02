@@ -70,6 +70,7 @@ impl ExecutionClient for SimulatedExecutionClient {
         self.execution_trade_state_blocks = blocks;
     }
 
+    #[cfg(feature = "python")]
     fn set_execution_trade_state_check_callback(&mut self, callback: Option<Py<PyAny>>) {
         self.execution_trade_state_check_callback = callback;
     }

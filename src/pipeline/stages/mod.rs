@@ -16,4 +16,5 @@ pub use statistics::StatisticsProcessor;
 pub use strategy::StrategyProcessor;
 
 #[cfg(test)]
+#[cfg(feature = "python")]
 mod tests;

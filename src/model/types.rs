@@ -1,73 +1,85 @@
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "python")]
 impl pyo3_stub_gen::PyStubType for AssetType {
     fn type_output() -> pyo3_stub_gen::TypeInfo {
         pyo3_stub_gen::TypeInfo::with_module("akquant.AssetType", "akquant".into())
     }
 }
 
+#[cfg(feature = "python")]
 impl pyo3_stub_gen::PyStubType for OptionType {
     fn type_output() -> pyo3_stub_gen::TypeInfo {
         pyo3_stub_gen::TypeInfo::with_module("akquant.OptionType", "akquant".into())
     }
 }
 
+#[cfg(feature = "python")]
 impl pyo3_stub_gen::PyStubType for OptionMarginModel {
     fn type_output() -> pyo3_stub_gen::TypeInfo {
         pyo3_stub_gen::TypeInfo::with_module("akquant.OptionMarginModel", "akquant".into())
     }
 }
 
+#[cfg(feature = "python")]
 impl pyo3_stub_gen::PyStubType for OrderType {
     fn type_output() -> pyo3_stub_gen::TypeInfo {
         pyo3_stub_gen::TypeInfo::with_module("akquant.OrderType", "akquant".into())
     }
 }
 
+#[cfg(feature = "python")]
 impl pyo3_stub_gen::PyStubType for OrderRole {
     fn type_output() -> pyo3_stub_gen::TypeInfo {
         pyo3_stub_gen::TypeInfo::with_module("akquant.OrderRole", "akquant".into())
     }
 }
 
+#[cfg(feature = "python")]
 impl pyo3_stub_gen::PyStubType for OrderSide {
     fn type_output() -> pyo3_stub_gen::TypeInfo {
         pyo3_stub_gen::TypeInfo::with_module("akquant.OrderSide", "akquant".into())
     }
 }
 
+#[cfg(feature = "python")]
 impl pyo3_stub_gen::PyStubType for PositionEffect {
     fn type_output() -> pyo3_stub_gen::TypeInfo {
         pyo3_stub_gen::TypeInfo::with_module("akquant.PositionEffect", "akquant".into())
     }
 }
 
+#[cfg(feature = "python")]
 impl pyo3_stub_gen::PyStubType for OrderStatus {
     fn type_output() -> pyo3_stub_gen::TypeInfo {
         pyo3_stub_gen::TypeInfo::with_module("akquant.OrderStatus", "akquant".into())
     }
 }
 
+#[cfg(feature = "python")]
 impl pyo3_stub_gen::PyStubType for TimeInForce {
     fn type_output() -> pyo3_stub_gen::TypeInfo {
         pyo3_stub_gen::TypeInfo::with_module("akquant.TimeInForce", "akquant".into())
     }
 }
 
+#[cfg(feature = "python")]
 impl pyo3_stub_gen::PyStubType for ExecutionMode {
     fn type_output() -> pyo3_stub_gen::TypeInfo {
         pyo3_stub_gen::TypeInfo::with_module("akquant.ExecutionMode", "akquant".into())
     }
 }
 
+#[cfg(feature = "python")]
 impl pyo3_stub_gen::PyStubType for TradingSession {
     fn type_output() -> pyo3_stub_gen::TypeInfo {
         pyo3_stub_gen::TypeInfo::with_module("akquant.TradingSession", "akquant".into())
     }
 }
 
-#[pyclass(eq, eq_int, from_py_object)]
+#[cfg_attr(feature = "python", pyclass(eq, eq_int, from_py_object))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 /// 结算方式
 pub enum SettlementType {
@@ -76,6 +88,7 @@ pub enum SettlementType {
     ForceClose,
 }
 
+#[cfg(feature = "python")]
 #[pymethods]
 impl SettlementType {
     fn __hash__(&self) -> isize {
@@ -83,13 +96,14 @@ impl SettlementType {
     }
 }
 
+#[cfg(feature = "python")]
 impl pyo3_stub_gen::PyStubType for SettlementType {
     fn type_output() -> pyo3_stub_gen::TypeInfo {
         pyo3_stub_gen::TypeInfo::with_module("akquant.SettlementType", "akquant".into())
     }
 }
 
-#[pyclass(eq, eq_int, from_py_object)]
+#[cfg_attr(feature = "python", pyclass(eq, eq_int, from_py_object))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 /// 资产类型
 pub enum AssetType {
@@ -101,6 +115,7 @@ pub enum AssetType {
     Forex,
 }
 
+#[cfg(feature = "python")]
 #[pymethods]
 impl AssetType {
     fn __hash__(&self) -> isize {
@@ -108,7 +123,7 @@ impl AssetType {
     }
 }
 
-#[pyclass(eq, eq_int, from_py_object)]
+#[cfg_attr(feature = "python", pyclass(eq, eq_int, from_py_object))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 /// 期权类型
 pub enum OptionType {
@@ -116,6 +131,7 @@ pub enum OptionType {
     Put,
 }
 
+#[cfg(feature = "python")]
 #[pymethods]
 impl OptionType {
     fn __hash__(&self) -> isize {
@@ -123,7 +139,7 @@ impl OptionType {
     }
 }
 
-#[pyclass(eq, eq_int, from_py_object)]
+#[cfg_attr(feature = "python", pyclass(eq, eq_int, from_py_object))]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 /// 期权保证金模型
 pub enum OptionMarginModel {
@@ -134,6 +150,7 @@ pub enum OptionMarginModel {
     USBrokerSingleLegVolAdjusted,
 }
 
+#[cfg(feature = "python")]
 #[pymethods]
 impl OptionMarginModel {
     fn __hash__(&self) -> isize {
@@ -141,7 +158,7 @@ impl OptionMarginModel {
     }
 }
 
-#[pyclass(eq, eq_int, from_py_object)]
+#[cfg_attr(feature = "python", pyclass(eq, eq_int, from_py_object))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 /// 订单类型
 pub enum OrderType {
@@ -155,6 +172,7 @@ pub enum OrderType {
     StopTrailLimit,
 }
 
+#[cfg(feature = "python")]
 #[pymethods]
 impl OrderType {
     fn __hash__(&self) -> isize {
@@ -162,7 +180,7 @@ impl OrderType {
     }
 }
 
-#[pyclass(eq, eq_int, from_py_object)]
+#[cfg_attr(feature = "python", pyclass(eq, eq_int, from_py_object))]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 /// 复杂订单节点角色
 pub enum OrderRole {
@@ -175,6 +193,7 @@ pub enum OrderRole {
     TrailStopLimit,
 }
 
+#[cfg(feature = "python")]
 #[pymethods]
 impl OrderRole {
     fn __hash__(&self) -> isize {
@@ -182,7 +201,7 @@ impl OrderRole {
     }
 }
 
-#[pyclass(eq, eq_int, from_py_object)]
+#[cfg_attr(feature = "python", pyclass(eq, eq_int, from_py_object))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 /// 交易方向
 pub enum OrderSide {
@@ -190,6 +209,7 @@ pub enum OrderSide {
     Sell,
 }
 
+#[cfg(feature = "python")]
 #[pymethods]
 impl OrderSide {
     fn __hash__(&self) -> isize {
@@ -197,7 +217,7 @@ impl OrderSide {
     }
 }
 
-#[pyclass(eq, eq_int, from_py_object)]
+#[cfg_attr(feature = "python", pyclass(eq, eq_int, from_py_object))]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 /// 开平语义
 pub enum PositionEffect {
@@ -228,6 +248,7 @@ impl PositionEffect {
     }
 }
 
+#[cfg(feature = "python")]
 #[pymethods]
 impl PositionEffect {
     fn __hash__(&self) -> isize {
@@ -235,7 +256,7 @@ impl PositionEffect {
     }
 }
 
-#[pyclass(eq, eq_int, from_py_object)]
+#[cfg_attr(feature = "python", pyclass(eq, eq_int, from_py_object))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 /// 订单状态
 pub enum OrderStatus {
@@ -248,6 +269,7 @@ pub enum OrderStatus {
     Expired,
 }
 
+#[cfg(feature = "python")]
 #[pymethods]
 impl OrderStatus {
     fn __hash__(&self) -> isize {
@@ -255,7 +277,7 @@ impl OrderStatus {
     }
 }
 
-#[pyclass(eq, eq_int, from_py_object)]
+#[cfg_attr(feature = "python", pyclass(eq, eq_int, from_py_object))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 /// 订单有效期
 #[allow(clippy::upper_case_acronyms)]
@@ -266,6 +288,7 @@ pub enum TimeInForce {
     Day, // Good for Day
 }
 
+#[cfg(feature = "python")]
 #[pymethods]
 impl TimeInForce {
     fn __hash__(&self) -> isize {
@@ -273,7 +296,7 @@ impl TimeInForce {
     }
 }
 
-#[pyclass(eq, eq_int, from_py_object)]
+#[cfg_attr(feature = "python", pyclass(eq, eq_int, from_py_object))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 /// 撮合执行模式
 pub enum ExecutionMode {
@@ -284,6 +307,7 @@ pub enum ExecutionMode {
     NextHighLowMid, // 下一根Bar最高价和最低价的中间价成交
 }
 
+#[cfg(feature = "python")]
 #[pymethods]
 impl ExecutionMode {
     fn __hash__(&self) -> isize {
@@ -383,7 +407,7 @@ impl ExecutionPolicyCore {
     }
 }
 
-#[pyclass(eq, eq_int, from_py_object)]
+#[cfg_attr(feature = "python", pyclass(eq, eq_int, from_py_object))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 /// 交易时段状态
 pub enum TradingSession {
@@ -396,6 +420,7 @@ pub enum TradingSession {
     ClosingAuction, // 收盘集合竞价 (A 股 14:57-15:00)
 }
 
+#[cfg(feature = "python")]
 #[pymethods]
 impl TradingSession {
     fn __hash__(&self) -> isize {
